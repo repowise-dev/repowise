@@ -406,6 +406,59 @@ async def test_index_checkpoint_is_timed(sf, monkeypatch):
     assert "checkpoint.graph" in recorder.timings
 
 
+async def test_the_index_checkpoint_leaves_planner_statistics(sf, monkeypatch):
+    """The analysis after the checkpoint reads the graph it wrote.
+
+    On a first index the store had no statistics until the final write, so
+    SQLite planned every batched ``graph_edges`` read of the reach walks with
+    the wide covering index, a near full scan per query.
+    """
+    from sqlalchemy import text
+
+    from repowise.core.pipeline.phase_timing import PhaseTimingRecorder
+
+    repo_id = await _make_repo(sf)
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_git", _ok)
+
+    recorder = PhaseTimingRecorder(_RecordingProgress())
+    await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+        parsed_files=[],
+        graph_builder=None,
+        git_metadata_list=[],
+        progress=recorder,
+    )
+
+    async with sf() as session:
+        stats = await session.execute(text("SELECT COUNT(*) FROM sqlite_stat1"))
+        assert stats.scalar() > 0
+    assert "checkpoint.planner_stats" in recorder.timings
+
+
+async def test_a_failed_index_checkpoint_leaves_the_statistics_alone(sf, monkeypatch):
+    repo_id = await _make_repo(sf)
+    refreshed: list[object] = []
+
+    def _boom(*_a: object, **_k: object):
+        raise RuntimeError("database is locked")
+
+    async def _refresh(engine: object, *_a: object) -> None:
+        refreshed.append(engine)
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _boom)
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _refresh)
+
+    await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+        parsed_files=[], graph_builder=None, git_metadata_list=[], progress=_RecordingProgress()
+    )
+
+    assert refreshed == []
+
+
 async def test_index_checkpoint_times_the_scan_and_the_change_rebuild(sf, monkeypatch):
     """The security scan and the git walk get their own keys inside the checkpoint.
 
