@@ -78,11 +78,11 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
 };
 
 export function getRepoBreadcrumbSegmentMessageKey(
-  segment: string,
-  previousSegment?: string,
+  segments: readonly string[],
+  index: number,
 ): string | undefined {
-  if (previousSegment === "decisions") return "decision";
-  return SEGMENT_MESSAGE_KEYS[segment];
+  if (index === 1 && segments[0] === "decisions") return "decision";
+  return SEGMENT_MESSAGE_KEYS[segments[index]];
 }
 
 export function getRepoBreadcrumbSegmentLabel(segment: string): string {

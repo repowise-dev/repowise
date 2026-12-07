@@ -44,7 +44,7 @@ export function RepoBreadcrumb({
   let currentPath = `/repos/${repoId}`;
   for (const [index, seg] of rest.entries()) {
     currentPath += `/${seg}`;
-    const messageKey = getRepoBreadcrumbSegmentMessageKey(seg, rest[index - 1]);
+    const messageKey = getRepoBreadcrumbSegmentMessageKey(rest, index);
     segments.push({
       // A configured segment, or a decision id, is translated; anything else
       // (another dynamic id, a path we do not know) keeps its decoded value.
