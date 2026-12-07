@@ -2181,3 +2181,43 @@ def test_an_html_file_a_step_reads_as_config_still_rebuilds(
 
     assert patched.patch_plan.reason == reason
     _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_ORDER_TREE = {
+    "pkg/__init__.py": "VERSION = (1, 0)\nfrom pkg.query import Query\n",
+    "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
+    "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
+    "pkg/query.py": "class Query:\n    pass\n",
+    # An unresolved reference: a file added anywhere could become its target,
+    # so a refreshing patch re-resolves the page.
+    "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
+}
+
+
+def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path) -> None:
+    """A patch re-adds re-resolved files' edges after the seeded ones, so a
+    node's in-edge order is not a full build's; the file page must not show it."""
+    from repowise.core.generation.context.assembler import ContextAssembler
+    from repowise.core.generation.models import GenerationConfig
+
+    tree = tmp_path / "order"
+    _write(tree, _ORDER_TREE)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "pkg/__init__.py").write_text(_ORDER_TREE["pkg/__init__.py"].replace("(1, 0)", "(1, 1, 0)"))
+
+    patched = _patched(tree, seed)
+    full = _full(tree, tmp_path / "order-oracle")
+
+    assert patched.patch_plan.refresh, patched.patch_plan.reason
+    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    target = "pkg/query.py"
+    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
+
+    def dependents(builder: Any) -> list[str]:
+        parsed = builder._parsed_files[target]
+        return ContextAssembler(GenerationConfig(token_budget=2000)).assemble_file_page(
+            parsed, builder.graph(), {}, {}, {}, (tree / target).read_bytes()
+        ).dependents
+
+    assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
