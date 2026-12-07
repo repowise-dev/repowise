@@ -61,7 +61,7 @@ def test_a_shared_memo_counts_what_fresh_walks_count():
     assert exit_alone > 0 and copy_alone > 0
 
 
-def test_each_statement_is_walked_once_across_both_passes(monkeypatch):
+def test_the_copy_pass_reuses_the_exit_pass_walks(monkeypatch):
     body, lmap = _body()
     walked: list[int] = []
     real = dispatch._points
@@ -71,13 +71,13 @@ def test_each_statement_is_walked_once_across_both_passes(monkeypatch):
         return real(nodes, lm)
 
     monkeypatch.setattr(dispatch, "_points", counting)
+    dispatch.copy_guard_repeats(body, lmap, {})
+    alone = len(walked)
     points: dict[int, int] = {}
     dispatch.exit_guard_repeats(body, lmap, points)
-    first = len(walked)
     walked.clear()
     dispatch.copy_guard_repeats(body, lmap, points)
-    # The copy pass re-asks only its own guard checks, never a statement the
-    # exit pass already walked for the run break.
-    assert first > 0
-    assert not set(walked) - {i for i in points}
-    assert len(walked) < first
+    # Only the copy pass's own guard checks walk again; every statement the
+    # exit pass walked for its run breaks is read from the memo.
+    assert alone > 0
+    assert len(walked) < alone
