@@ -1,14 +1,15 @@
 import type { MeasuredRow, MeasuredRun } from "@repowise-dev/types/runtime-evidence";
 
 import {
+  closureText,
   constructedClass,
   databaseText,
   intervalText,
   rowLocation,
+  rowSubject,
   shareText,
   workloadClassLabel,
 } from "../performance/measured-format";
-import { symbolSubject } from "../performance/presentation";
 import { formatNumber } from "../../lib/format";
 import {
   bulletList,
@@ -68,6 +69,14 @@ function callersText(row: MeasuredRow): string {
     .join(", ");
 }
 
+/** Where a closure row's time runs. The symbol id names the defining function; the time is in the closure's body. */
+function closureLine(row: MeasuredRow): string | null {
+  const closure = closureText(row);
+  if (!closure) return null;
+  const body = row.closure?.several ? "those closures' bodies" : "that closure's body";
+  return `   - Closure: ${closure}. The symbol id and location name the function that defines it; the time is in ${body}.`;
+}
+
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   const interval = intervalText(row.share_low, row.share_high);
   const cost =
@@ -75,9 +84,11 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
       ? `rank ${row.rank}`
       : `${shareText(row.share)} of the run${interval ? ` (${interval})` : ""}, rank ${row.rank}`;
   const lines = [
-    `${index + 1}. \`${symbolSubject(row.symbol_id)}\` in \`${rowLocation(row)}\`: ${cost}`,
+    `${index + 1}. \`${rowSubject(row)}\` in \`${rowLocation(row)}\`: ${cost}`,
     `   - Symbol id: \`${row.symbol_id}\``,
   ];
+  const closure = closureLine(row);
+  if (closure) lines.push(closure);
   if (row.next_step) {
     lines.push(`   - Next step: ${row.next_step.next}`);
     lines.push(`   - Why: ${row.next_step.why}`);
