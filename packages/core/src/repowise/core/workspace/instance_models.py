@@ -18,6 +18,7 @@ import ast
 import re
 import weakref
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -751,16 +752,21 @@ def _bound_by_assignment(node: ast.ClassDef) -> frozenset[str]:
             continue
         if isinstance(stmt, ast.If) and _last_name_of(stmt.test) == "TYPE_CHECKING":
             stmt = ast.Module(body=stmt.orelse, type_ignores=[])
-        bare = {
-            id(a.target) for a in ast.walk(stmt) if isinstance(a, ast.AnnAssign) and a.value is None
-        }
-        for n in ast.walk(stmt):
-            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-                if id(n) not in bare:
-                    names.add(n.id)
-            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(n.name)
+        names.update(_bound_in(stmt))
     return frozenset(names)
+
+
+def _bound_in(stmt: ast.AST) -> Iterator[str]:
+    """The names one class-body statement stores or defines; an annotation with no value binds none."""
+    bare = {
+        id(a.target) for a in ast.walk(stmt) if isinstance(a, ast.AnnAssign) and a.value is None
+    }
+    for n in ast.walk(stmt):
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            if id(n) not in bare:
+                yield n.id
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield n.name
 
 
 def _last_name_of(expr: ast.expr) -> str | None:
