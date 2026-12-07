@@ -1698,8 +1698,10 @@ is counted there as `unplaced`.
   only from a loop or lazy load below, or a middleware driver (it runs on every
   request: cache the row by key, or carry what the handlers need in the session
   or token). A database step says "N+1" only when a static
-  `io_in_loop` finding in production code loops over the function or its main
-  driver and the loop's function has a row in every run the rows come from (a
+  `io_in_loop` finding in production code loops over the function, its main
+  driver, or a function past its drivers that drove at least half its time in
+  the same run (two thin wrappers, each driving half, called from one per-item
+  function), and the loop's function has a row in every run the rows come from (a
   loop that never ran in the window repeats nothing there, and one run never
   vouches for another), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
