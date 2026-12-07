@@ -131,14 +131,14 @@ def _decode(
     text: str,
     map_path: str,
     exists: Callable[[str], bool] | None = None,
-    bundle_lines: int | None = None,
+    widths: list[int] | None = None,
 ) -> list[list[_Position]]:
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
         raise _refuse(f"{map_path} is not valid JSON") from None
     if isinstance(data, dict) and data.get("version") == 3 and "sections" in data:
-        return _decode_sections(data, map_path, exists, bundle_lines)
+        return _decode_sections(data, map_path, exists, widths)
     return _decode_map(data, map_path, exists)
 
 
@@ -164,20 +164,21 @@ def _decode_sections(
     data: dict[str, object],
     map_path: str,
     exists: Callable[[str], bool] | None,
-    bundle_lines: int | None = None,
+    widths: list[int] | None = None,
 ) -> list[list[_Position]]:
     """An indexed map (``sections``, what Turbopack writes) as one map's lines.
 
     Each section's own map is decoded as any map and laid at its offset: its
     first line's columns shift by the offset's column, its lines by the
-    offset's line. A section ends where the next one starts, so its positions
-    past that point are dropped, and an unmapped position marks each
-    section's start, so a column before the section's first mapping is
-    unmapped rather than read as the section before it. Sections must come
-    in order and each must hold its map inline: a ``url`` section, a nested
-    index, a ``mappings`` beside ``sections``, or an offset past the
-    bundle's *bundle_lines* is refused. Lines a section's map covers with no
-    mapping stay in the map, as a flat map's trailing empty lines do.
+    offset's line, and it runs until the next section starts (the last one to
+    the bundle's end, when the bundle's line *widths* are known). A line two
+    sections share (one starts mid-line) is left unmapped: a writer that
+    counts that offset's column in other units than V8 (Next 16.0 counts a
+    four-byte character as one column, V8 as two) would put the boundary in
+    the wrong place. Refused: sections out of order or overlapping (a
+    section mapping a position at or past the next one's start), a ``url``
+    section, a nested index, a ``mappings`` beside ``sections``, and an
+    offset outside the bundle's text.
     """
     sections = data["sections"]
     if "mappings" in data or not isinstance(sections, list):
@@ -191,32 +192,29 @@ def _decode_sections(
         at = (offset.get("line"), offset.get("column"))
         if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in at):
             raise _refuse("invalid indexed map offset")
-        if bundle_lines is not None and at[0] >= bundle_lines:
-            raise _refuse("an indexed map section starts past the bundle's end")
+        if widths is not None and (at[0] >= len(widths) or at[1] > widths[at[0]]):
+            raise _refuse("an indexed map section starts outside the bundle")
         if offsets and at <= offsets[-1]:
             raise _refuse("indexed map sections are not ordered")
         offsets.append(at)  # type: ignore[arg-type]
         maps.append(section.get("map"))
-    lines: list[list[_Position]] = []
+    lines: list[list[_Position]] = [[] for _ in widths or ()]
+    shared: set[int] = set()
     for i, ((line, column), inner) in enumerate(zip(offsets, maps, strict=True)):
         end = offsets[i + 1] if i + 1 < len(offsets) else None
-        decoded = _decode_map(inner, map_path, exists)
-        # The rows this section covers: its map's lines, up to the next section's line.
-        last = line + max(len(decoded), 1) - 1
-        if end is not None:
-            last = min(last, end[0])
-        while len(lines) <= last:
-            lines.append([])
-        if not (decoded and decoded[0] and decoded[0][0].column == 0):
-            # Marks the section's start where its first mapping is later on the line.
-            lines[line].append(_Position(column))
-        for k, positions in enumerate(decoded[: last - line + 1]):
+        if column:
+            shared.add(line)
+        for k, positions in enumerate(_decode_map(inner, map_path, exists)):
             row = line + k
+            while len(lines) <= row:
+                lines.append([])
             for position in positions:
                 at = position.column + (column if k == 0 else 0)
                 if end is not None and (row, at) >= end:
-                    break
+                    raise _refuse("indexed map sections overlap")
                 lines[row].append(replace(position, column=at))
+    for row in shared:
+        lines[row] = []
     return lines
 
 
@@ -279,7 +277,8 @@ def _read_map(
     map_lines = read_lines(map_path)
     if map_lines is None:
         raise _refuse(f"{map_path} is missing")
-    return map_path, _decode("\n".join(map_lines), map_path, exists, len(lines or ()))
+    widths = [len(line.encode("utf-16-le")) // 2 for line in lines or ()]
+    return map_path, _decode("\n".join(map_lines), map_path, exists, widths)
 
 
 def _position(line: int, column: int | None, lines: list[list[_Position]]) -> _Position | None:

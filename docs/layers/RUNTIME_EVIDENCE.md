@@ -670,8 +670,10 @@ migration.
   Turbopack source (`turbopack:///[turbopack]/...`, its runtime and Next's
   internals; Turbopack names the project's own files by relative path). An
   indexed map (`sections`, which Next 16's default Turbopack build writes) is
-  read as one map, each section at its offset and ending where the next
-  begins. Generated bundles
+  read as one map, each section at its offset and running until the next
+  begins (the last to the bundle's end); a line two sections share is left
+  unmapped, and sections out of order, overlapping or starting outside the
+  bundle refuse the map. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
   libraries. A map whose source is itself JavaScript naming its own map (a
   facade package that re-bundles another package's `dist/*.mjs`) is followed

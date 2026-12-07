@@ -496,40 +496,52 @@ def test_indexed_map_sections_lay_at_their_offsets():
 
     text = json.dumps({"version": 3, "sections": [
         _section(0, 0, ["a.ts"], "AAAA;AACA"),
-        # Starts mid-line 2 at column 20: its first line's columns shift by 20.
-        _section(1, 20, ["b.ts"], "AAAA,EAAE;AACA"),
+        _section(2, 0, ["b.ts"], "AAAA,EAAE;AACA"),
     ]})
     lines = _decode(text, "dist/chunk.js.map")
     first = _position(1, 1, lines)
     assert (first.source, first.line, first.original_column) == ("dist/a.ts", 1, 1)
-    # Line 2 before column 21 is still a.ts's second line.
-    assert _position(2, 5, lines).source == "dist/a.ts"
-    assert _position(2, 21, lines).source == "dist/b.ts"
-    assert (_position(2, 23, lines).source, _position(2, 23, lines).original_column) == ("dist/b.ts", 3)
-    assert (_position(3, 1, lines).source, _position(3, 1, lines).line) == ("dist/b.ts", 2)
+    assert (_position(2, 5, lines).source, _position(2, 5, lines).line) == ("dist/a.ts", 2)
+    assert _position(3, 1, lines).source == "dist/b.ts"
+    assert (_position(3, 3, lines).source, _position(3, 3, lines).original_column) == ("dist/b.ts", 3)
+    assert (_position(4, 1, lines).source, _position(4, 1, lines).line) == ("dist/b.ts", 2)
 
 
-def test_a_column_before_a_sections_first_mapping_is_unmapped():
+def test_a_line_two_sections_share_is_unmapped():
     from repowise.core.evidence.source_maps import _decode, _position
 
+    # b starts mid-line: a writer may count that column in other units than V8.
     lines = _decode(json.dumps({"version": 3, "sections": [
-        _section(0, 0, ["a.ts"], "AAAA"),
-        _section(0, 10, ["b.ts"], "KAAA"),  # first mapping at column 20
+        _section(0, 0, ["a.ts"], "AAAA;AACA"),
+        _section(1, 10, ["b.ts"], "AAAA;AACA"),
     ]}), "chunk.js.map")
-    assert _position(1, 5, lines).source == "a.ts"
-    assert _position(1, 15, lines) is None  # inside b's section, before its first mapping
-    assert _position(1, 21, lines).source == "b.ts"
+    assert _position(1, 1, lines).source == "a.ts"
+    assert _position(2, 1, lines) is None
+    assert _position(2, 11, lines) is None
+    assert _position(3, 1, lines).source == "b.ts"
 
 
-def test_a_section_ends_where_the_next_begins():
+def test_overlapping_sections_are_refused_and_empty_rows_past_the_next_start_are_not():
     from repowise.core.evidence.source_maps import _decode, _position
 
+    with pytest.raises(EvidenceFormatError, match="overlap"):
+        _decode(json.dumps({"version": 3, "sections": [
+            _section(0, 0, ["a.ts"], "AAAA;AACA;AACA"),  # maps line 2, where b starts
+            _section(1, 0, ["b.ts"], "AAAA"),
+        ]}), "chunk.js.map")
     lines = _decode(json.dumps({"version": 3, "sections": [
-        _section(0, 0, ["a.ts"], "AAAA;AACA;AACA"),  # claims three lines
+        _section(0, 0, ["a.ts"], "AAAA;;"),
         _section(1, 0, ["b.ts"], "AAAA"),
     ]}), "chunk.js.map")
     assert _position(2, 1, lines).source == "b.ts"
-    assert len(lines) == 2
+
+
+def test_the_last_section_runs_to_the_bundles_end():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    text = json.dumps({"version": 3, "sections": [_section(0, 0, ["a.ts"], "A")]})
+    lines = _decode(text, "chunk.js.map", widths=[10, 10, 10])
+    assert _position(3, 1, lines) is None
 
 
 @pytest.mark.parametrize("sections", [
@@ -588,9 +600,10 @@ def test_a_sections_unmapped_trailing_lines_stay_in_the_map():
     assert _position(4, 1, lines) is None
 
 
-def test_a_section_offset_past_the_bundle_is_refused():
+@pytest.mark.parametrize("offset", [(10**9, 0), (1, 11)])
+def test_a_section_offset_outside_the_bundle_is_refused(offset):
     from repowise.core.evidence.source_maps import _decode
 
-    text = json.dumps({"version": 3, "sections": [_section(10**9, 0, ["a.ts"], "AAAA")]})
-    with pytest.raises(EvidenceFormatError, match="past the bundle"):
-        _decode(text, "chunk.js.map", bundle_lines=3)
+    text = json.dumps({"version": 3, "sections": [_section(*offset, ["a.ts"], "AAAA")]})
+    with pytest.raises(EvidenceFormatError, match="outside the bundle"):
+        _decode(text, "chunk.js.map", widths=[10, 10, 10])
