@@ -881,7 +881,7 @@ async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str
     """The handler's shares of profile run *run_id* from its stored costs
     (``crud.run_cost_shares``): ``share`` (self) and ``inclusive``, the same
     shares of the run a ranked row carries, and ``driven``, the functions it
-    drives there (``{symbol id: (self share, share it drove)}``). ``None``
+    drives whole there, ranked or not (``{symbol id: self share}``). ``None``
     when the run stores none for it, or the read fails (the answer stands
     without it)."""
     from repowise.core.persistence.crud import run_cost_shares
@@ -892,7 +892,7 @@ async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str
         ctx = await _resolve_repo_context(repo)
         async with get_session(ctx.session_factory) as session:
             repo_id = (await _get_repo(session)).id
-            shares = await run_cost_shares(session, repo_id, run_id, handler)
+            shares = await run_cost_shares(session, repo_id, run_id, handler, whole=_WHOLE_DRIVER)
     except Exception:
         _log.debug("get_answer: the route handler's cost row skipped", exc_info=True)
         return None
@@ -905,25 +905,25 @@ def _explained_share(
     own: dict[str, Any] | None, handler: str, listed: list[dict[str, Any]]
 ) -> tuple[float, float] | None:
     """The share of the handler's time in its profile run (*own*,
-    :func:`_handler_cost`) that the listed rows hold, and that the functions
-    it drives whole, not listed, hold: the handler's own self time (the route
-    row names it) plus the self time of each listed profile row the handler
-    drives whole (``caller_shares``), over the handler's inclusive time in
-    that run. Every share is of the one run, so no denominator mixes windows.
-    A driver's share is of a row's inclusive time, so only a whole one says
-    all of the row's self time is under the handler. ``None`` without *own*,
-    or when a listed row is not driven whole by the handler."""
-    named = _held_share(own, listed, handler) if own else None
-    if own is None or named is None:
+    :func:`_handler_cost`) that the listed rows hold, and that the other
+    functions it drives whole hold: the handler's own self time (the route
+    row names it) plus the self time of each listed row, then of each other
+    function it drives whole, over its inclusive time in that run. Every
+    share is of the one run, so no denominator mixes windows. ``None``
+    without *own*, or when a listed row is not one the handler drives whole."""
+    if own is None or own["inclusive"] <= 0:
         return None
-    shown = {row["symbol_id"] for row in listed}
-    held = sum(
-        own_self
-        for sid, (own_self, drove) in own["driven"].items()
-        if drove >= _WHOLE_DRIVER and sid not in shown
-    )
-    other = held / own["inclusive"]
-    return (named, other) if named + other <= 1.01 else None
+    driven = own["driven"]
+    shown = {row["symbol_id"] for row in listed} - {handler}
+    if not shown <= driven.keys():
+        return None
+    named = (own["share"] + sum(driven[sid] for sid in shown)) / own["inclusive"]
+    other = sum(share for sid, share in driven.items() if sid not in shown) / own["inclusive"]
+    # Self times under the handler stay within its whole; past it (a rounded
+    # stored driver share), nothing is said.
+    if named + other > 1.01:
+        return None
+    return min(named, 1.0), min(other, 1.0 - min(named, 1.0))
 
 
 def _profile_row(row: dict[str, Any]) -> bool:
@@ -947,35 +947,6 @@ def _route_handler(
     if len(asked) != 1 or len(handlers) != 1 or served != asked or len(workloads) != 1:
         return None
     return next(iter(handlers)), workloads
-
-
-def _held_share(own: dict[str, Any], listed: list[dict[str, Any]], handler: str) -> float | None:
-    """:func:`_explained_share` over the handler's own profile row *own*."""
-    whole, held = own.get("inclusive"), own.get("share")
-    if not isinstance(whole, int | float) or whole <= 0 or not isinstance(held, int | float):
-        return None
-    for row in listed:
-        if row["symbol_id"] == handler:
-            continue
-        if not _drives_whole(row, handler):
-            return None
-        held += row["share"]
-    share = held / whole
-    # Wholly driven rows' self time sits under the handler, so the sum stays
-    # within its whole but for a driver share stored rounded (``_WHOLE_DRIVER``);
-    # past that, the rows are not this handler's time and nothing is said.
-    return min(share, 1.0) if share <= 1.01 else None
-
-
-def _drives_whole(row: dict[str, Any], handler: str) -> bool:
-    """Whether *handler* drives all of profile *row*'s time (``caller_shares``),
-    so all of its self time is under the handler, and the row has a share."""
-    drives = (row.get("caller_shares") or {}).get(handler)
-    return (
-        isinstance(drives, int | float)
-        and drives >= _WHOLE_DRIVER
-        and isinstance(row.get("share"), int | float)
-    )
 
 
 def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:

@@ -1165,9 +1165,10 @@ def _stored_from(view):
         if own.get("inclusive") is None:
             continue
         driven = {
-            r["symbol_id"]: (r["share"], r["caller_shares"][own["symbol_id"]])
+            r["symbol_id"]: r["share"]
             for r in rows
-            if r["run_id"] == own["run_id"] and own["symbol_id"] in (r.get("caller_shares") or {})
+            if r["run_id"] == own["run_id"]
+            and (r.get("caller_shares") or {}).get(own["symbol_id"], 0) >= 0.999
         }
         out[(own["run_id"], own["symbol_id"])] = (own["share"], own["inclusive"], driven)
     return out
@@ -1178,8 +1179,8 @@ async def _route_answer(
 ):
     """The answer over *view*; *stored* is ``{(run id, symbol id): (self, inclusive,
     driven)}``, the costs a run stores for the handler and the functions it
-    drives (``{symbol id: (self, share it drove)}``). By default the view's own
-    profile rows are what the run stores."""
+    drives whole (``{symbol id: self}``). By default the view's own profile
+    rows are what the run stores."""
     import repowise.server.mcp_server.tool_answer.measured as measured
 
     if stored is None:
@@ -1312,9 +1313,8 @@ async def test_a_handler_ranked_below_the_rows_read_is_read_from_its_runs_costs(
     driven = {("p", line)}
     view = _route_and_profile_view()
     del view["measured"]["rows"][1]
-    # Two template lines it drives whole that rank nowhere, one it shares.
-    costs = {line: (0.34, 1.0), "app/a.html::<template>:3": (0.2, 1.0),
-             "app/b.html::<template>:9": (0.1, 1.0), "app/c.py::helper": (0.1, 0.6)}
+    # Two template lines it drives whole that rank nowhere (one through the other).
+    costs = {line: 0.34, "app/a.html::<template>:3": 0.2, "app/b.py::count": 0.1}
     stored = {("p", handler): (0.08, 0.84, costs)}
     payload = await _route_answer(monkeypatch, view, driven, stored=stored)
     assert (

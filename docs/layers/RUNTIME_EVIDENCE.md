@@ -2247,7 +2247,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   attributed to a function named here.``; the run named as the rows name it):
   the handler's self time plus the self time of each listed row the handler
   drives whole, then the self time of every other function the run stores
-  that the handler drives whole (ranked or not), over the handler's time
+  that the handler drives whole (ranked or not; down measured callers that
+  each drove all of a function's time, hop by hop), over the handler's time
   with callees, all read from the stored costs of one profile run of the
   route window's workload (the run the listed rows come from, or with none
   listed the one profile run of that workload; a run that counts calls, or

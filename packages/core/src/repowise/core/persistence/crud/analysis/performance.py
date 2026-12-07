@@ -2570,14 +2570,20 @@ async def rows_driven_by(
     return out
 
 
+#: Most hops :func:`run_cost_shares` follows from a function down whole drivers.
+_WHOLE_HOPS = 24
+
+
 async def run_cost_shares(
-    session: AsyncSession, repository_id: str, run_id: str, symbol_id: str
-) -> tuple[float, float, dict[str, tuple[float, float]]] | None:
+    session: AsyncSession, repository_id: str, run_id: str, symbol_id: str, *, whole: float
+) -> tuple[float, float, dict[str, float]] | None:
     """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id* from
     its stored costs, as ``evidence.hotness`` gives a ranked row of the run its
-    ``self_share`` and ``total_share``, and the functions it drives in the run:
-    ``{symbol id: (self share, share of its time the function drove)}`` over
-    their stored measured callers (``drivers``), ranked or not.
+    ``self_share`` and ``total_share``, and the functions it drives whole in
+    the run, ranked or not: ``{symbol id: self share}``, each reached down
+    stored measured callers (``drivers``) holding *whole* or more of its time
+    (a driver's share is of a function's inclusive time, so only a whole one
+    puts all of the function's self time under it), hop by hop.
 
     ``None`` where hotness gives no share or would not rank the row: a run
     that is not a profile with a total, a run that counts calls (its rows only
@@ -2595,15 +2601,14 @@ async def run_cost_shares(
         return None
     if await _counts_calls(session, run_id):
         return None
-    driven = await _driven_costs(session, run_id, symbol_id)
+    driven = await _driven_whole(session, run_id, symbol_id, whole)
     fresh = await _fresh_bodies(session, repository_id, run, [cost, *driven])
     if symbol_id not in fresh:
         return None
-    shares = {c.symbol_id: (_run_share(c.self_value, run), s) for c, s in driven.items()}
     return (
         _run_share(cost.self_value, run),
         _run_share(cost.total_value, run),
-        {sid: share for sid, share in shares.items() if sid in fresh},
+        {c.symbol_id: _run_share(c.self_value, run) for c in driven if c.symbol_id in fresh},
     )
 
 
@@ -2624,29 +2629,35 @@ async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
     return found is not None
 
 
-async def _driven_costs(session: AsyncSession, run_id: str, caller: str) -> dict[Any, float]:
-    """Each cost row of *run_id* whose stored measured callers name *caller*,
-    with the share of its time *caller* drove."""
+async def _driven_whole(session: AsyncSession, run_id: str, caller: str, whole: float) -> list[Any]:
+    """The cost rows of *run_id* under *caller* through stored measured
+    callers each driving *whole* or more of a row's time, at most
+    :data:`_WHOLE_HOPS` hops down."""
     from ....evidence.payloads import json_list
     from ...models import EvidenceSymbolCost
 
-    found = await session.scalars(
-        select(EvidenceSymbolCost).where(
-            EvidenceSymbolCost.run_id == run_id,
-            EvidenceSymbolCost.symbol_id != caller,
-            EvidenceSymbolCost.drivers_json.contains(caller),
+    rows = (
+        await session.scalars(
+            select(EvidenceSymbolCost).where(
+                EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.drivers_json.is_not(None)
+            )
         )
-    )
-    out: dict[Any, float] = {}
-    for row in found:
-        shares = [
-            float(d.get("share") or 0.0)
+    ).all()
+    up = {
+        row.symbol_id: {
+            d["symbol"]
             for d in json_list(row.drivers_json) or ()
-            if isinstance(d, Mapping) and d.get("symbol") == caller
-        ]
-        if shares:
-            out[row] = max(shares)
-    return out
+            if isinstance(d, Mapping) and d.get("symbol") and float(d.get("share") or 0) >= whole
+        }
+        for row in rows
+    }
+    under = {caller}
+    for _ in range(_WHOLE_HOPS):
+        found = {sid for sid, drivers in up.items() if drivers & under} - under
+        if not found:
+            break
+        under |= found
+    return [row for row in rows if row.symbol_id in under and row.symbol_id != caller]
 
 
 async def _fresh_bodies(

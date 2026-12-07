@@ -2083,23 +2083,23 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
             self_value=80.0, total_value=430.0, **over,
         )
 
-    def under(name: str, share: float) -> str:
-        return json.dumps([{"symbol": f"{APP}::handler", "share": share}])
+    def under(caller: str, share: float) -> str:
+        return json.dumps([{"symbol": f"{APP}::{caller}", "share": share}])
 
     async_session.add_all([
         cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9),
-        cost("r1", "render", drivers_json=under("render", 1.0)),
-        cost("r1", "shared", drivers_json=under("shared", 0.4)),
+        cost("r1", "render", drivers_json=under("handler", 1.0)),
+        cost("r1", "count", drivers_json=under("render", 1.0)),
+        cost("r1", "shared", drivers_json=under("handler", 0.4)),
+        cost("r1", "below_shared", drivers_json=under("shared", 1.0)),
     ])
     await async_session.flush()
 
     def shares(run_id: str, name: str = "handler"):
-        return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}")
+        return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}", whole=0.999)
 
-    # The functions it drives come with the share of their time it drove.
-    assert await shares("r1") == (
-        0.08, 0.43, {f"{APP}::render": (0.08, 1.0), f"{APP}::shared": (0.08, 0.4)}
-    )
+    # The functions it drives whole, hop by hop: not one it shares, nor below that.
+    assert await shares("r1") == (0.08, 0.43, {f"{APP}::render": 0.08, f"{APP}::count": 0.08})
     assert await shares("r1", "other") is None
     assert await shares("w1") is None
     assert await shares("gone") is None
