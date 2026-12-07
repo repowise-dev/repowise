@@ -886,7 +886,7 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     # profile there, cleaned first, and the ingest line takes the directory.
     assert js["command"] == "node --cpu-prof --cpu-prof-dir=.repowise/node-bin-fx-js bin/fx.js " + ARGS_PLACEHOLDER
     assert js["profile"] == ".repowise/node-bin-fx-js"
-    assert js["prerequisites"] == ["git clean -fqx -- .repowise/node-bin-fx-js"]
+    assert js["prerequisites"] == ["npm install", "git clean -fqx -- .repowise/node-bin-fx-js"]
     assert js["ingest"] == (
         "repowise evidence add .repowise/node-bin-fx-js "
         f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --command "node bin/fx.js {ARGS_PLACEHOLDER}" '
@@ -894,6 +894,23 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     )
     assert "cpuprofile" not in js["reason"]
     assert ts["command"] is None and "TypeScript" in ts["reason"]
+
+
+def test_a_node_bin_installs_its_dependencies_when_the_test_runner_is_unclear(tmp_path: Path) -> None:
+    """markdown-it: a ``test`` script Repowise cannot read still leaves a bin that imports from node_modules."""
+    (tmp_path / "package.json").write_text(
+        '{"name": "md", "bin": {"md": "bin/md.mjs"}, "scripts": {"test": "make test"}}'
+    )
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "md.mjs").write_text("import 'argparse';\n")
+
+    # No run that may lead is stored yet, so the call leads with this bin.
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+
+    (target,) = [t for u in plan["units"] for t in u["runtime"] if t["class"] == "entry_point"]
+    assert target["prerequisites"][0] == "npm ci"
+    assert "npm ci" in [s["run"] for s in plan["next_call"]["steps"]]
 
 
 def test_next_call_profiles_before_running_tests_with_coverage(tmp_path: Path) -> None:

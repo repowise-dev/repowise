@@ -273,3 +273,21 @@ def test_workspace_member_prints_the_running_command_name(
     ev = CliRunner().invoke(evidence_cmd.evidence_group, ["setup"])
     assert ev.exit_code == 0, (ev.output, ev.exception)
     assert "evidence reads" in ev.output
+
+
+def test_a_runtime_targets_installs_print_once_beside_it() -> None:
+    """A server target never reaches next_call, so its install (dotnet-trace) prints with it."""
+    trace = "dotnet tool install --global dotnet-trace"
+    target = {"class": "entry_point", "workload": "dotnet run", "command": "dotnet-trace collect -p <pid>",
+              "reason": "Start the program to measure.", "ingest": None,
+              "prerequisites": [trace, "git clean -fqx -- .repowise/dotnet-run.nettrace"]}
+    unit = {
+        "root": "", "stack": "dotnet", "runner": "dotnet test", "package_manager": "dotnet",
+        "coverage": {"command": "dotnet test", "prerequisites": ["dotnet restore"], "found": [], "ingest": None,
+                     "reason": None, "notes": []},
+        "runtime": [target, {**target, "workload": "dotnet run 2", "prerequisites": [trace, "dotnet restore"]}],
+    }
+    text = "\n".join(evidence_cmd._setup_lines(unit))
+    assert text.count(f"needs: [cyan]{trace}[/cyan]") == 1
+    assert text.count("dotnet restore") == 1 and "git clean" not in text
+    assert text.index(trace) < text.index("dotnet-trace collect")

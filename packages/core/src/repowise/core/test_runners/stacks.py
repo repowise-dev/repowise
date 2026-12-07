@@ -94,6 +94,9 @@ class Stack:
     notes: tuple[str, ...] = ()
     #: Commands to run once, from ``root``, before ``test`` works on a workstation.
     requires: tuple[str, ...] = ()
+    #: The command that installs the unit's dependencies, which its programs need
+    #: whatever its test runner; empty when Repowise does not know it. Node only for now.
+    install: str = ""
     #: ``""`` when ``test`` runs in any shell; ``github-actions`` when it needs its CI step.
     shell: str = ""
     #: The command a workstation runs instead, when ``test`` needs its CI step.
@@ -1075,8 +1078,8 @@ def _node(root: set[str], files: dict[str, str]) -> Stack | None:
         notes=_node_notes(test, workspace, str(scripts.get("test") or ""), base,
                           reporter=bool(reporter), hooks=_hooks_note(pm, hooks)),
         # The install comes first: the runner and the coverage provider live in node_modules.
-        requires=(install, *_run_lines(prepare)) if test else (), pattern=_NODE, editor=editor,
-        suite=_suite(scripts, deps),
+        requires=(install, *_run_lines(prepare)) if test else (), install=install,
+        pattern=_NODE, editor=editor, suite=_suite(scripts, deps),
         **_node_junit(runner, _mocha_junit(pm, test) if _runs_mocha(scripts) else ""),
     )
 
@@ -1752,6 +1755,11 @@ def _runs_python(root: str, found: _Units, paths: list[str], files: Mapping[str,
     # The repository root keeps its guess when pip's own spelling names its requirements.
     if not root and any(_PIP_REQUIREMENTS.fullmatch(n) for n in names):
         return True
+    if root and "__init__.py" in names:
+        # A ``setup.py`` beside an ``__init__.py`` below the root is a module named
+        # setup (CTFd's ``CTFd/constants/setup.py``), not a project to install; an
+        # old flat layout keeps both at the root.
+        names -= {"setup.py"}
     return _has_pytest_suite(names, rel, {r: t for p, t in files.items() if (r := _under(root, p)) is not None})
 
 

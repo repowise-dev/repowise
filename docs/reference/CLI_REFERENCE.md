@@ -1575,7 +1575,9 @@ writes nothing.
   carries them under `env`, and the unit's `coverage.env` names what its coverage command needs
   (`COVERAGE_CORE=ctrace` for pytest with per-test contexts). Workload names and profile files of a unit below
   the root start with its root (`tools: go bench .`). A Python target's `prerequisites` are the
-  unit's own test install plus the profiler; a Python run that fails writes no profile, and the
+  unit's own test install plus the profiler, and a JavaScript `bin` target's start with the
+  package's install (`npm ci`); the text output prints a target's install steps beside it
+  (`needs:`), each once per unit; a Python run that fails writes no profile, and the
   pytest-benchmark and Go steps first remove an older profile, so a failed run's `evidence add`
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app

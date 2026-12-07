@@ -1427,3 +1427,12 @@ def test_rust_detects_nextest_config_from_ancestor_directory(tmp_path: Path):
     assert stack.test == "cargo llvm-cov nextest --profile ci --lcov --output-path lcov.info"
     assert stack.junit_report == "target/nextest/ci/junit.xml"
 
+
+
+def test_a_setup_module_inside_a_package_is_no_python_unit():
+    """CTFd's ``CTFd/constants/setup.py`` is a module of the package, not a project to pip install."""
+    paths = ["pyproject.toml", "CTFd/__init__.py", "CTFd/constants/__init__.py", "CTFd/constants/setup.py",
+             "tests/test_app.py"]
+    files = {"pyproject.toml": '[project]\nname = "ctfd"\n'}
+    found = _python_by_root(dict.fromkeys(paths, "") | files)
+    assert set(found) == {""} and found[""].test_ignores == ()

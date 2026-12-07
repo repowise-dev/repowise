@@ -284,14 +284,18 @@ read, a program with no profiler flag).
   (a directory with its own `pyproject.toml`, say): a coverage command and
   unit-test profile that collect from the unit's root pass `--ignore=<dir>`
   for it, and `--cov` leaves its packages out. A uv workspace member the root
-  runs stays the root's.
+  runs stays the root's. A `setup.py` beside an `__init__.py` below the root is
+  a module named setup (CTFd's `CTFd/constants/setup.py`), not a unit.
 - A JavaScript `bin` target prints a `node --cpu-prof` command and its ingest
   line; a TypeScript `bin` gets a reason only, with the recipe that does
   profile it (`repowise perf profile -- bun <script>.ts`, or `node <script>.ts`
   on Node 22.18 or later). The command writes into a
   directory of its own (`.repowise/node-bin-cli-js`), cleaned first, where
   every process and worker thread leaves its own `.cpuprofile`; the ingest line
-  names that directory, so the run's files merge into one run. Node writes a
+  names that directory, so the run's files merge into one run. Its
+  prerequisites start with the package's install (`npm ci`, `pnpm install
+  --frozen-lockfile`, ...), whatever its test runner, since the program imports
+  from `node_modules`. Node writes a
   profile even when the program throws or exits nonzero, so check the exit code
   before ingesting.
 - A JavaScript test suite whose test script is the runner alone (Mocha, Jest

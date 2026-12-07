@@ -309,7 +309,7 @@ def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
 _INGEST_WORKLOAD = re.compile(r'--workload "([^"]*)"')
 _INGEST_COMMAND = re.compile(r'--command "([^"]*)"')
 #: Prerequisite steps ``perf profile`` does itself: removing an older profile.
-_CLEAN_STEP = "git clean "
+CLEAN_STEP = "git clean "
 
 
 def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | None:
@@ -328,7 +328,7 @@ def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | Non
         f"run: in --workload a short name for them (the subcommand), after -- the full "
         "arguments. One command profiles the run and stores it.",
         "steps": [
-            *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(_CLEAN_STEP)),
+            *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(CLEAN_STEP)),
             {
                 **cwd,
                 "run": f"{PERF_PROFILE} --no-baseline --class {target['class']} "

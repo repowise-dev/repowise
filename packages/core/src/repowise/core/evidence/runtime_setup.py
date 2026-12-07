@@ -1093,7 +1093,8 @@ def _node_targets(
                 profile=profile,
                 commit=commit,
                 input_format="cpuprofile",
-                prerequisites=[_fresh(_from(root, profile))],
+                # The program imports its dependencies from node_modules, whatever the test runner.
+                prerequisites=[*filter(None, [stack.install]), _fresh(_from(root, profile))],
                 timed=_rerun(root, f"node {rel}"),
             )
         )
