@@ -32,13 +32,15 @@ import math
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.git_sha import is_full_sha
+from repowise.core.utc import as_utc
 
 from .format_v1 import EVIDENCE_FORMAT, EvidenceDocument, EvidenceFormatError, parse_evidence
 from .ingest import PRODUCTION_FLAG_REFUSAL, EvidenceCaps, RunProvenance
@@ -99,6 +101,8 @@ class PreparedEvidence:
     #: The repo-relative directory the file (or every file) was read from
     #: (:func:`evidence_report_dir`); ``""`` when unknown or the root.
     report_dir: str = ""
+    #: When the run was measured, as the file records it (:func:`_file_time`); None when it does not.
+    measured_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -155,13 +159,40 @@ MAX_COMMAND_CHARS = 1000
 #: redirection, substitution and expansion. A stored command is printed in a
 #: verify line an agent runs, and a host stores what an uploader sent.
 _SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
+#: What a shell still expands inside double quotes.
+_DOUBLE_QUOTED_SYNTAX = frozenset("$`!")
+#: A command's pieces, in order: a single-quoted word, a double-quoted one (its
+#: escapes kept inside), a backslash and the character it escapes, or any one
+#: character (a lone quote or backslash is one left open).
+_COMMAND_PIECE_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|.""", re.DOTALL)
+
+
+def _unquoted_shell_syntax(command: str) -> list[str] | None:
+    """The shell syntax (:data:`_SHELL_SYNTAX`) *command* holds outside quotes, and
+    what it holds inside double quotes that a shell still expands there; None
+    when a quote is left open. Single quotes keep everything literal, so a jq
+    filter or an awk program (``jq '.[] | select(.a)' f``) is one argument. A
+    backslash keeps a quote from closing, but never makes shell syntax safe:
+    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``, and ends a double-quoted
+    word at its ``\\"``, so such a word is checked as if it were unquoted."""
+    found: set[str] = set()
+    for piece in _COMMAND_PIECE_RE.findall(command):
+        if piece in ("'", '"', "\\"):
+            return None
+        if piece[0] == "'" and len(piece) > 1:
+            continue
+        quoted = piece[0] == '"' and '\\"' not in piece
+        found.update((_DOUBLE_QUOTED_SYNTAX if quoted else _SHELL_SYNTAX).intersection(piece))
+    return sorted(found)
 
 
 def _check_command(command: str | None) -> None:
     """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
-    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
-    which also refuses ``<args>`` left unfilled): a verify line prints it as
-    one program for an agent to run. Quotes pass, for arguments with spaces."""
+    holds a control character, or holds shell syntax outside quotes
+    (:func:`_unquoted_shell_syntax`, which also refuses ``<args>`` left
+    unfilled): a verify line prints it as one program for an agent to run.
+    Quoted arguments pass as they are, spaces and ``| ( ) $`` in single quotes
+    included."""
     if command is None:
         return
     if not command.strip():
@@ -170,11 +201,15 @@ def _check_command(command: str | None) -> None:
         raise _bad_option(
             "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
         )
-    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+    found = _unquoted_shell_syntax(command)
+    if found is None:
+        raise _bad_option("--command", "a quote is left open; close it.")
+    if found:
         raise _bad_option(
             "--command",
-            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
-            "for an agent to run (fill in <args> if the line still holds it).",
+            f"one program and its arguments, without {' '.join(found)} outside single quotes: "
+            "a verify line prints it for an agent to run (single-quote an argument that holds "
+            "them, such as a jq filter; fill in <args> if the line still holds it).",
         )
 
 
@@ -246,24 +281,36 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
 #: format's file was under 1 MB), and PowerShell's ``>`` doubles it as UTF-16.
 #: Its reader peaks at about 3 times the file, the JSON readers at 5 to 7.
 JFR_TEXT_SIZE_FACTOR = 4
+#: How many times ``evidence.max_file_mb`` a dotnet-trace speedscope export may
+#: be. It writes an open and a close event per frame change on every thread, so
+#: two minutes of a busy server is 174 MB (about 9 times the ``.nettrace``), and
+#: its events are read one at a time: the reader peaks at about 2 times the file.
+#: Ceiling: the ``.nettrace`` dotnet-trace converts from is a ninth the size, but
+#: reading it needs a parser for its binary format; the export is what is read.
+DOTNET_TRACE_SIZE_FACTOR = 10
 
 
 def check_file_size(size: int, max_file_mb: float, name: str, head: bytes = b"") -> None:
     """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
 
     *head* is the file's first bytes: a file whose content reads as ``jfr
-    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting. The
+    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting, and a
+    dotnet-trace speedscope export :data:`DOTNET_TRACE_SIZE_FACTOR` times. The
     content decides, not ``--input-format``, so naming the format never lifts
     the cap on another file.
     """
-    from .profile_formats import jfr
+    from .profile_formats import jfr, speedscope
 
-    factor = JFR_TEXT_SIZE_FACTOR if jfr.sniff(head) else 1
+    factor, kind = 1, ""
+    if jfr.sniff(head):
+        factor, kind = JFR_TEXT_SIZE_FACTOR, "jfr print text"
+    elif speedscope.dotnet_trace(head):
+        factor, kind = DOTNET_TRACE_SIZE_FACTOR, "a dotnet-trace export"
     if size > max_file_mb * factor * 1024 * 1024:
         mb = size / 1048576
         cap = f"evidence.max_file_mb ({max_file_mb:g})"
         if factor > 1:
-            cap = f"{factor} times {cap}, the cap on jfr print text"
+            cap = f"{factor} times {cap}, the cap on {kind}"
         raise EvidenceRefusedError(
             "file_too_large",
             f"{name} is {mb:.1f} MB, over {cap}.",
@@ -413,7 +460,6 @@ def prepare_evidence(
     companion metadata. *max_file_mb*, when given, refuses a larger file.
     Raises :class:`EvidenceRefusedError`.
     """
-    from .profile_convert import refuse_compiled_positions
     from .profile_formats import SNIFF_BYTES, profile_formats
 
     if max_file_mb is not None:
@@ -422,6 +468,7 @@ def prepare_evidence(
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    run_time: datetime | None = None
     try:
         if not data.strip():
             # Every reader would name a format the file lacks; the run that writes it never finished.
@@ -441,11 +488,12 @@ def prepare_evidence(
             if reader.to_v1 is not None:
                 text = json.dumps(reader.convert_to_v1(data, name, checkout_root), sort_keys=True)
                 doc = parse_evidence(text)
+                run_time = reader.run_time(data) if reader.run_time is not None else None
             else:
+                # Compiled positions are refused at conversion, which reads the
+                # index: TypeScript a runtime ran itself joins as it is
+                # (profile_convert.accept_source_positions).
                 run = reader.read(data)
-                # TypeScript only: what is bundled output needs the stored
-                # code_origin, so convert_profile checks it against the index.
-                refuse_compiled_positions(run, str(checkout_root))
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
     if doc is not None and doc.kind == "test_timing" and doc.entries and all(
@@ -467,7 +515,22 @@ def prepare_evidence(
         text=text,
         doc=doc,
         run=run,
+        measured_at=_file_time(doc, run, run_time),
     )
+
+
+def _file_time(
+    doc: EvidenceDocument | None, run: Any, run_time: datetime | None
+) -> datetime | None:
+    """When the run was measured, from the file alone: a profile's own start
+    (:attr:`ProfileRun.measured_at`), a report format's ``run_time``, else the
+    end of the window a v1 document covers. Never the file's mtime, which is
+    when it was copied as often as when it was written."""
+    if run is not None:
+        return run.measured_at
+    if run_time is not None:
+        return run_time
+    return doc.window_end if doc is not None else None
 
 
 def prepare_evidence_files(
@@ -548,7 +611,10 @@ def prepare_evidence_files(
         run = merge_runs([p.run for p in parts])
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
-    return replace(parts[0], run=run, profiles=len(parts))
+    # The earliest process started the run; known only when every profile says when it started.
+    times = [p.measured_at for p in parts]
+    started = None if None in times else min(t for t in times if t is not None)
+    return replace(parts[0], run=run, profiles=len(parts), measured_at=started)
 
 
 def evidence_report_dir(paths: Sequence[Path], checkout_root: Path) -> str:
@@ -643,16 +709,34 @@ def _measured_commit(
     return measured
 
 
+def _joins_sites(doc: Any) -> bool:
+    """Whether *doc* has entries that join through the stored statement sites."""
+    return evidence_kinds[doc.kind].join == "statement" or (
+        doc.kind == "query_count" and any(e.get("path") is None for e in doc.entries)
+    )
+
+
 async def _statement_sites(session: Any, repo_id: str, doc: Any) -> list[Any]:
     """The stored statement sites, when *doc* has entries that join through them."""
-    spec = evidence_kinds[doc.kind]
-    if spec.join != "statement" and not (
-        doc.kind == "query_count" and any(e.get("path") is None for e in doc.entries)
-    ):
+    if not _joins_sites(doc):
         return []
     from repowise.core.persistence.crud.statement_sites import list_statement_sites
 
     return await list_statement_sites(session, repo_id)
+
+
+async def _join_stamp(session: Any, repo_id: str, doc: Any) -> str:
+    """The fingerprints of the stored sites and routes *doc*'s join reads, so the
+    same file joins afresh once they are read another way (``run_key``)."""
+    from repowise.core.persistence.crud.http_routes import stored_routes_fingerprint
+    from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+
+    parts = []
+    if _joins_sites(doc):
+        parts.append(f"sites={await stored_sites_fingerprint(session, repo_id)}")
+    if evidence_kinds[doc.kind].join == "route":
+        parts.append(f"routes={await stored_routes_fingerprint(session, repo_id)}")
+    return ";".join(parts)
 
 
 async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
@@ -662,6 +746,18 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     from repowise.core.persistence.crud.http_routes import list_http_routes
 
     return await list_http_routes(session, repo_id)
+
+
+def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None) -> EvidenceDocument:
+    """*doc* covering ``--window``, as a file that states it would: stored with the
+    run, named in the add result, its end the run's time when nothing else says
+    one. Refused for a file that states its own."""
+    if window is None:
+        return doc
+    if doc.window_start or doc.window_end:
+        raise _bad_option("--window", "the file states its own window; leave --window out.")
+    start, end = (as_utc(at) for at in window)
+    return replace(doc, window_start=start, window_end=end)
 
 
 async def store_evidence(
@@ -679,6 +775,8 @@ async def store_evidence(
     verified: bool = False,
     measured_at: datetime | None = None,
     command: str | None = None,
+    ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -686,7 +784,13 @@ async def store_evidence(
     stale, and its settings rank the refreshed read model. *workload_class*
     None takes the class from the kind; *verified* lets a host that verified
     the sender store ``production`` (:func:`~.ingest.run_class`).
-    *measured_at* is when the run was measured, when the sender knows.
+    *measured_at* is when the run was measured, when the sender knows: it
+    wins, and corrects a stored run's time on a re-add. Else the time the file
+    records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
+    caller ran the workload, ``perf profile``'s start); those only fill a time
+    a re-added run lacks.
+    *window* (``--window``) is the wall-clock window a run whose file states
+    none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -732,6 +836,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
+    doc = _with_window(doc, window)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -741,7 +846,7 @@ async def store_evidence(
     origins = await load_origins(session, repo.id, paths)
     joined = join_entries(
         doc,
-        await load_symbols(session, repo.id, paths),
+        _template_files(doc, conversion) | await load_symbols(session, repo.id, paths),
         origins,
         changed or frozenset(),
         await _statement_sites(session, repo.id, doc),
@@ -773,9 +878,7 @@ async def store_evidence(
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
-        warning = _unprofiled_children(summary["conversion"], prepared.profiles)
-        if warning is not None:
-            warnings.append(warning)
+        warnings += await _conversion_warnings(session, repo.id, prepared, summary, outside)
     if stored_class == "production":
         summary["window"] = _window(doc)
         if prepared.commit is None:
@@ -798,21 +901,26 @@ async def store_evidence(
         doc,
         provenance,
         joined,
-        key=run_key(text, provenance, doc.kind, index_commit, prepared.report_dir),
+        key=run_key(
+            text,
+            provenance,
+            doc.kind,
+            index_commit,
+            prepared.report_dir,
+            await _join_stamp(session, repo.id, doc),
+        ),
         truncated=truncated,
         mapping_partial=partial,
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
     if measured_at is not None:
-        # Stored times are UTC (SQLite keeps no zone); a naive time is read as UTC.
-        fields["measured_at"] = (
-            measured_at.astimezone(UTC) if measured_at.tzinfo is not None else measured_at
-        )
+        fields["measured_at"] = as_utc(measured_at)
     write = await save_evidence_run(
         session,
         repo.id,
         fields,
         rows,
+        inferred_measured_at=as_utc(prepared.measured_at or doc.window_end or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )
@@ -822,6 +930,7 @@ async def store_evidence(
         await refresh_symbol_hotness(
             session, repo.id, head_commit=index_commit, repo_path=repo_path
         )
+    await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
     payload = {
         **summary,
         "stored": True,
@@ -835,6 +944,40 @@ async def store_evidence(
         # Only when the run ranks nothing, so every other result is unchanged.
         payload.update(await _unranked(session, repo.id, write.run_id, repo_path))
     return StoredEvidence(payload, rows_kept=len(rows))
+
+
+#: Run kinds the performance causes read (``crud.finalize_performance_opportunities``):
+#: measured hotspots from profiles, the ``queries`` facet from query counts, and
+#: the N+1 lead from production statement windows.
+_CAUSE_KINDS = frozenset({"profile", "query_count", "statement_stats"})
+
+
+async def _refresh_causes(
+    session: Any, repo_id: str, kind: str, commit: str | None, repo_path: Path
+) -> None:
+    """Rebuild the performance causes after a run they read is stored, so a
+    measured item reaches Fix first at once, not at the next update that
+    analyses a file (an update with nothing to analyse never rebuilds them).
+    Plans follow the repository's ``refactoring`` settings, as at index time.
+    Best effort: a failure leaves the causes as they were and the run stored."""
+    if kind not in _CAUSE_KINDS:
+        return
+    from repowise.core.analysis.health.config import HealthConfig
+    from repowise.core.analysis.health.refactoring.performance_fix import PerformancePlanPolicy
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+
+    try:
+        cfg = HealthConfig.load(repo_path)
+        policy = PerformancePlanPolicy(
+            enabled=cfg.refactoring_enabled and "performance_fix" not in cfg.disabled_refactorings,
+            min_confidence=cfg.refactoring_min_confidence,
+        )
+        async with session.begin_nested():
+            await finalize_performance_opportunities(
+                session, repo_id, analyzed_commit=commit, plan_policy=policy
+            )
+    except Exception as exc:  # best effort: the run is what was asked for
+        _log.warning("performance causes not rebuilt after evidence add: %s", exc)
 
 
 #: Skips for code nobody here maintains (the converter's and the join's): not
@@ -921,10 +1064,6 @@ async def _names_repo_files(
     Ceiling: a library file that shares a root-level file's name (a vendored
     ``utils.py`` beside the repo's own) reads as this code too, and the run is
     refused as it was before, never stored wrongly."""
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import WikiSymbol
-
     frames = {
         f.path.replace("\\", "/").casefold()
         for f in run.frames
@@ -932,21 +1071,121 @@ async def _names_repo_files(
     }
     if not frames:
         return False
-    indexed = {
-        path.casefold()
-        for path in (
+    indexed, tails = await _indexed_paths(session, repository_id)
+    names = _names_by_short_path if short_python else _names_indexed_file
+    return any(names(frame, indexed, tails) for frame in frames)
+
+
+async def _indexed_files(session: Any, repository_id: str) -> list[str]:
+    """The repository's indexed file paths, as the index spells them."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    return list(
+        (
             await session.execute(
                 select(WikiSymbol.file_path)
                 .where(WikiSymbol.repository_id == repository_id)
                 .distinct()
             )
         ).scalars()
+    )
+
+
+def _tails(path: str) -> list[str]:
+    """Every tail of *path* on a segment boundary: ``a/b/c.py`` gives ``a/b/c.py``, ``b/c.py``, ``c.py``."""
+    return ["/".join(path.split("/")[i:]) for i in range(path.count("/") + 1)]
+
+
+async def _indexed_paths(session: Any, repository_id: str) -> tuple[set[str], set[str]]:
+    """The repository's indexed file paths without case, and every tail of each (:func:`_tails`)."""
+    indexed = {path.casefold() for path in await _indexed_files(session, repository_id)}
+    return indexed, {tail for p in indexed for tail in _tails(p)}
+
+
+async def _installed_copy(
+    session: Any, repository_id: str, run: Any, conversion: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """A warning when this repository's own Python code ran from an installed
+    copy (``site-packages/<pkg>/...``, a non-editable install) for
+    :data:`~.status.HOLDS` or more of a run that spent under
+    :data:`~.status.REPO_BOUND` in the checkout's code: those frames are not
+    the checkout's files, so none of them joined. A frame is a copy when the
+    path below ``site-packages`` is a package module (``pkg/mod.py``, not a
+    lone ``mod.py``) that ends an indexed path of the repository's production
+    code (``code_origin``: a vendored copy is someone else's, so an installed
+    ``requests`` is no copy of ``src/pip/_vendor/requests``), and the run holds
+    two such modules or more. Ceiling:
+    an installed library that shares a package and module name with one this
+    repository maintains reads as a copy."""
+    from .status import HOLDS, outside_repo_code
+
+    if not conversion.get("total") or not outside_repo_code(conversion):
+        return None
+    below = _installed_modules(run)
+    if not below:
+        return None
+    own = await _own_tails(session, repository_id, set(below.values()))
+    copies = {i for i, tail in below.items() if tail in own}
+    if len({below[i] for i in copies}) < 2:
+        # One module is a name collision as often as a copy: a copy runs several.
+        return None
+    by_package: Counter[str] = Counter()
+    for stack in run.stacks:
+        if hit := copies.intersection(stack.frames):
+            by_package[below[min(hit)].split("/", 1)[0]] += stack.weight
+    share = sum(by_package.values()) / conversion["total"]
+    if share < HOLDS:
+        return None
+    package = by_package.most_common(1)[0][0]
+    return {
+        "code": "installed_copy",
+        "installed_copy_share": round(share, 4),
+        "message": (
+            f"{share:.0%} of this run ran this repository's own code from an installed "
+            f"copy (site-packages/{package}), not from the checkout, so none of it joined."
+        ),
+        "remedy": (
+            "Install the package editable (pip install -e ., uv pip install -e .) or run "
+            "it from the checkout, then profile again."
+        ),
     }
-    # Every tail of every indexed path on a segment boundary: ``a/b/c.py``
-    # gives ``a/b/c.py``, ``b/c.py`` and ``c.py``.
-    tails = {"/".join(p.split("/")[i:]) for p in indexed for i in range(p.count("/") + 1)}
-    names = _names_by_short_path if short_python else _names_indexed_file
-    return any(names(frame, indexed, tails) for frame in frames)
+
+
+def _installed_modules(run: Any) -> dict[int, str]:
+    """Per Python frame of *run* in an installed package module, the path below
+    ``site-packages`` without case (``pkg/mod.py``; a lone ``mod.py`` is left out)."""
+    from .profile_convert import installed_module_path
+
+    return {
+        i: tail.casefold()
+        for i, f in enumerate(run.frames)
+        if f.language == "python"
+        and (tail := installed_module_path(f.path)) is not None
+        and "/" in tail
+    }
+
+
+async def _own_tails(session: Any, repository_id: str, wanted: set[str]) -> set[str]:
+    """Those of *wanted* that end an indexed path of the repository's production
+    code (``code_origin``, stored or by path): not a vendored or generated copy,
+    nor an example or test module that shares a library's name."""
+    from .ingest import load_origins
+
+    owners: dict[str, list[str]] = {}
+    for path in await _indexed_files(session, repository_id):
+        for tail in _tails(path.casefold()):
+            if tail in wanted:
+                owners.setdefault(tail, []).append(path)
+    if not owners:
+        return set()
+    origins = await load_origins(session, repository_id, {p for ps in owners.values() for p in ps})
+    return {
+        tail
+        for tail, paths in owners.items()
+        if any(origins.get(p) == "production" for p in paths)
+    }
 
 
 def _names_indexed_file(frame: str, indexed: set[str], tails: set[str]) -> bool:
@@ -1080,7 +1319,23 @@ def _window(doc: EvidenceDocument) -> dict[str, Any]:
     }
 
 
-def _unprofiled_children(conversion: Mapping[str, Any], profiles: int) -> dict[str, Any] | None:
+async def _conversion_warnings(
+    session: Any, repo_id: str, prepared: PreparedEvidence, summary: Mapping[str, Any], outside: bool
+) -> list[dict[str, Any]]:
+    """What a converted profile warns about: an installed copy of the repo's own
+    package (:func:`_installed_copy`) and processes it did not profile
+    (:func:`_unprofiled_children`). An installed copy explains a run with no
+    repo frame, so the server-master reading of it would be a second, wrong remedy."""
+    copy = await _installed_copy(session, repo_id, prepared.run, summary["conversion"])
+    # A file of several processes (py-spy --subprocesses) holds its workers, as several files do.
+    processes = max(prepared.profiles, prepared.run.processes or 1)
+    children = _unprofiled_children(summary, processes, stored_outside=outside and copy is None)
+    return [w for w in (children, copy) if w is not None]
+
+
+def _unprofiled_children(
+    summary: Mapping[str, Any], profiles: int, *, stored_outside: bool = False
+) -> dict[str, Any] | None:
     """A warning when a single profile spent time starting or waiting on other processes.
 
     Read from the profile's own frames (multiprocessing, process pools and
@@ -1088,7 +1343,36 @@ def _unprofiled_children(conversion: Mapping[str, Any], profiles: int) -> dict[s
     threads in Node): the parent's side is all a profile of one process can
     show. With several profiles the caller has passed the workers, and which
     process a file sampled is not recorded, so no warning is given.
+
+    A run stored as outside repo code (*stored_outside*: not one of another
+    checkout, whose frames ran the app under other paths) that sampled no
+    frame in repo code (``status.sampled_no_repo_code`` over the *summary*'s
+    ``skipped`` and ``matched``) gets it too, however many files: a prefork
+    server's master (gunicorn's arbiter) forks its workers without a frame any
+    profiler shows, then sleeps, so the frames above never fire on it, yet its
+    workers did all the repo's work.
     """
+    from .status import sampled_no_repo_code
+
+    conversion = summary["conversion"]
+    if (
+        stored_outside
+        and conversion.get("total")
+        and sampled_no_repo_code(summary["skipped"], summary["matched"])
+    ):
+        return {
+            "code": "unprofiled_child_processes",
+            "child_process_share": conversion.get("child_process_share"),
+            "message": (
+                "No sampled frame is in repo code: this profile is of a process that runs "
+                "none of it, such as a prefork server's master (gunicorn, uvicorn --workers, "
+                "celery prefork) or a launcher, whose workers do the work."
+            ),
+            "remedy": (
+                "Re-record with py-spy record --subprocesses (or profile each worker process) "
+                "and pass every profile to one `repowise evidence add`."
+            ),
+        }
     share = conversion.get("child_process_share")
     if profiles > 1 or share is None or share < UNPROFILED_CHILD_SHARE:
         return None
@@ -1387,6 +1671,7 @@ async def _convert(
             symbols.update(original_symbols)
             origins.update(original_origins)
         working_tree = _working_tree_files(root, symbols, code)
+        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code, reader)
         conversion = convert_profile(
             mapped,
             root=str(root),
@@ -1398,6 +1683,7 @@ async def _convert(
             map_sources=False,
             working_tree=working_tree,
             changed_reason=code.reason,
+            jinja_setup=jinja_setup,
         )
         return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
@@ -1548,6 +1834,19 @@ def _source_by_id(symbols: Sequence[Any], raw: bytes) -> dict[str, bytes]:
     return {sid: text for sid, text in out.items() if sid not in twice}
 
 
+def _template_files(doc: Any, conversion: Any) -> dict[str, Any]:
+    """The templates a converted profile's frames joined (``frame_resolver._template``),
+    as files with no symbols, so their line rows join. A template is not indexed;
+    only the resolver's read of the checkout vouches for one, so a hand-written
+    document's template entry stays ``unknown_file``."""
+    from .format_v1 import TEMPLATE_FUNCTION
+    from .ingest import TEMPLATE_FILE
+
+    if conversion is None:
+        return {}
+    return {e["path"]: TEMPLATE_FILE for e in doc.entries if e.get("function") == TEMPLATE_FUNCTION}
+
+
 @dataclass(frozen=True)
 class _CodeState:
     """How the profiled code compares with the indexed code, file by file.
@@ -1648,6 +1947,64 @@ def _paths_between(root: Path, base: str, ran_at: str | None) -> frozenset[str] 
     return frozenset(p for p in proc.stdout.split("\0") if p)
 
 
+#: What a Python file that sets up Jinja holds (:mod:`repowise.core.jinja_setup`).
+_JINJA_SETUP_GREP = (
+    r"jinja2|Jinja2Templates|jinja_options|jinja_env|trim_blocks|lstrip_blocks|\b(Flask|Quart)\("
+)
+
+
+def _jinja_setup_files(root: Path, rev: str | None) -> list[str] | None:
+    """The Python files at *rev* (on disk when None) that may set up Jinja;
+    None when git cannot list them."""
+    from repowise.core.analysis.git_cli import run_git
+
+    where = [rev] if rev is not None else ["--untracked"]
+    try:
+        proc = run_git(
+            ["grep", "-l", "-z", "-I", "-E", "-e", _JINJA_SETUP_GREP, *where, "--", "*.py"], root
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 1):  # 1: no file matched
+        return None
+    prefix = f"{rev}:" if rev is not None else ""
+    return [name.removeprefix(prefix) for name in proc.stdout.split("\0") if name]
+
+
+async def _jinja_setup(
+    session: Any,
+    repo_id: str,
+    frames: Sequence[Any],
+    root: Path,
+    code: _CodeState,
+    reader: Any,
+) -> Any:
+    """The repo's Jinja whitespace settings, read from its Python as *code*
+    ran it, for a run that rendered Jinja; None otherwise: a template frame
+    then maps under all four. None too when git cannot list the files, or
+    when a file read from disk differs from the commit (or git cannot say):
+    the run may have had either text. Vendored and generated files are not
+    the app's settings."""
+    if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
+        return None
+    from repowise.core.jinja_setup import read_jinja_setup
+
+    from .ingest import load_origins
+
+    paths = _jinja_setup_files(root, code.ran_at)
+    if paths is None or (
+        code.ran_at is None and (code.changed is None or not code.changed.isdisjoint(paths))
+    ):
+        return None
+    origins = await load_origins(session, repo_id, paths)
+    sources = {
+        path: "\n".join(lines)
+        for path in paths
+        if origins[path] not in ("vendored", "generated") and (lines := reader(path)) is not None
+    }
+    return read_jinja_setup(sources, origins)
+
+
 def _read_at(root: Path, path: str, rev: str | None) -> bytes | None:
     """*path*'s bytes at *rev*, or on disk when *rev* is None; None when unreadable."""
     from repowise.core.analysis.git_cli import run_git
@@ -1665,10 +2022,11 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
 
     A file git does not hold at *rev* (an untracked bundle or source map) is
-    read from disk and added to *from_disk*; a tracked file that differs at
+    read from disk and, when it is there, added to *from_disk*; a tracked file that differs at
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
+    from repowise.core.analysis.security.masking import source_lines
     from repowise.core.frame_resolver import checkout_reader
 
     on_disk = checkout_reader(root)
@@ -1681,9 +2039,9 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
-            if text is None:
-                from_disk.add(rel)
-            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+            cache[rel] = source_lines(text) if text is not None else on_disk(rel)
+            if text is None and cache[rel] is not None:
+                from_disk.add(rel)  # A file on neither side was not read at all.
         return cache[rel]
 
     return read_lines

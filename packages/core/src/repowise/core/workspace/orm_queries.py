@@ -19,7 +19,10 @@ derived table), and its selected column names (a model's mapped columns,
 ``Model.col``, ``.label()`` of a column, ``with_only_columns``,
 ``add_columns``, ``load_only``, a subquery's ``.c.name``, ``select(*COLUMNS)``
 over a module-level tuple or list). A join starts from the table its onclause
-or relationship names, never from the first column's.
+or relationship names, never from the first column's. A send also says which
+columns its ``WHERE`` tests (``.where`` / ``.filter`` / ``.filter_by``): a
+condition that renders a mapped column first names it, anything else leaves
+the list open, and a condition in one branch only is optional.
 
 Precision first. Whatever the reader cannot read is unknown, never a guess:
 an option that changes the columns in a way it does not model, a model with
@@ -33,7 +36,13 @@ load (lazy, ``selectin``), an expired instance's refresh after a commit, a
 deferred column's load on first access. Each adds a site with no function
 (``via="lazy"``): per relationship on its target, per mapped model its
 columns by primary key, per deferred column that column by primary key. A
-statement one of them could send is never named for a function.
+statement one of them could send is never named for a function. A
+relationship's site sits where it is declared and, when the reader read its
+join whole, says how its loads filter (a one-to-many's key filter and the
+target's columns, a many-to-many's association table and key columns, or that
+it is a many-to-one), so the join can name the relationship itself
+(``issuer="relationship"``), with the code lines that read the attribute when
+its name is that relationship's alone.
 
 A send whose first ``FROM`` the reader cannot place keeps open sites at the
 send on every table its function names; a send or ``get`` named like a
@@ -48,12 +57,31 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
+from repowise.core.evidence.statement_join import (
+    Clauses,
+    Columns,
+    SiteRelationship,
+    StatementSite,
+)
 from repowise.core.pyparse import parse_python
+
+from .instance_models import InstanceModels, _rebinds_self
+from .sqlalchemy_models import (
+    _RELATIONSHIP_CALLS,
+    Model,
+    Models,
+    Relationship,
+    _callee,
+    _keyword,
+    _last,
+    _module_of,
+    _string,
+    tablename,
+)
 
 if TYPE_CHECKING:
     from .statement_sites import _Calls, _Function, _Module, _Repo
@@ -81,6 +109,24 @@ _KEEP = frozenset(
     }
 )  # fmt: skip
 _JOINS = frozenset({"join", "outerjoin"})
+#: Python comparisons a column renders first (``t.col = $1``).
+_COMPARE = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+#: Column operators that render the column first (``t.col IN (...)``, ``t.col IS NULL``).
+_COLUMN_OPS = frozenset(
+    {
+        "in_", "not_in", "notin_", "is_", "is_not", "isnot", "like", "ilike", "not_like",
+        "notlike", "not_ilike", "notilike", "between", "startswith", "endswith",
+    }
+)  # fmt: skip
+#: Spellings that let a repo add a ``WHERE`` to statements no query shows
+#: (global criteria, a custom ``Query`` class, a soft-delete library that
+#: installs such a hook): every filter set stays open. Ceiling: a dependency
+#: that installs a hook while nothing in the repo's text names it is not seen;
+#: upgrade path: read the dependency manifest for known ones.
+_CRITERIA_RE = re.compile(
+    r"\b(?:with_loader_criteria|do_orm_execute|before_compile|query_class|query_cls"
+    r"|sqlalchemy_easy_softdelete|sqlalchemy_softdelete)\b"
+)
 #: Builder methods that reshape a query (its columns, FROM, or into a subquery).
 _SHAPING = frozenset(
     {
@@ -116,553 +162,6 @@ _SEPARATE_LOADS = frozenset(
 )
 #: Loader options that add a related model's columns to the main statement.
 _JOINED_LOADS = frozenset({"joinedload", "contains_eager"})
-#: Relationship ``lazy=`` values that join into the parent's statement.
-_JOINED_LAZY = frozenset({"joined", False})
-#: Bases that bring no columns: the libraries' declarative bases and mixins.
-_EMPTY_BASES = frozenset(
-    {
-        "DeclarativeBase", "DeclarativeBaseNoMeta", "MappedAsDataclass", "AsyncAttrs",
-        "SQLModel", "object", "Generic",
-    }
-)  # fmt: skip
-_COLUMN_CALLS = frozenset({"mapped_column", "Column"})
-_RELATIONSHIP_CALLS = frozenset({"relationship", "relation"})
-#: Class attributes that map no column.
-_NOT_COLUMNS = frozenset(
-    {
-        "synonym", "hybrid_property", "association_proxy", "property", "staticmethod",
-        "classmethod", "validates", "ConfigDict", "Index", "UniqueConstraint",
-        "CheckConstraint", "PrimaryKeyConstraint", "ForeignKeyConstraint",
-    }
-)  # fmt: skip
-#: Class-body names a declarative base or model sets that are not columns.
-_SETTINGS = frozenset({"metadata", "type_annotation_map", "registry", "query_class"})
-_COLLECTIONS = frozenset({"list", "List", "set", "Set", "Optional", "Union", "None", "Mapped"})
-
-
-# ---------------------------------------------------------------------------
-# Models
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Relationship:
-    attr: str
-    target: str | None
-    lazy: object
-    #: The module that names the target (its imports say which class it is).
-    path: str = ""
-    #: Loads one row (``Mapped[B]``, ``uselist=False``), never a collection.
-    scalar: bool = False
-
-
-@dataclass
-class _Model:
-    """What a mapped class or a ``Table`` says about the statements on it."""
-
-    name: str
-    table: str
-    #: attribute -> column name.
-    columns: dict[str, str] = field(default_factory=dict)
-    pk: set[str] = field(default_factory=set)
-    #: Every column is read, so an entity select sends exactly these.
-    complete: bool = True
-    #: An entity select may send more (a joined relationship, a column_property).
-    adds: bool = False
-    #: A subclass of another mapped class: its FROM is not its own table alone.
-    inherits: bool = False
-    #: Columns left out of an entity select, each loaded on access (``deferred``).
-    deferred: set[str] = field(default_factory=set)
-    #: A mapped class (a ``Table`` maps none: nothing loads or refreshes it on its own).
-    mapped: bool = True
-    relationships: dict[str, _Relationship] = field(default_factory=dict)
-    path: str = ""
-    line: int = 0
-
-    @property
-    def key(self) -> str:
-        return f"{self.path}::{self.name}"
-
-    def entity(self) -> list[_Item]:
-        """The columns ``select(Model)`` sends; one unknown item when unread."""
-        if self.inherits:
-            return [_Item(self.key, None, None, None, single=False)]
-        source = (self.table, False)
-        known = [_Item(self.key, c, c, source) for c in self.loaded()]
-        if not self.complete:
-            # Its own columns at least; a base or member the reader cannot read may add more.
-            return [*known, _Item(self.key, None, None, source, single=False, more=True)]
-        return known
-
-    def loaded(self) -> list[str]:
-        """The column names an entity select sends that the reader read (not the deferred ones)."""
-        return sorted(set(self.columns.values()) - self.deferred)
-
-
-class _Models:
-    """Every mapped class and ``Table`` of the parsed modules, found the way
-    Python finds a name: defined in the module, imported, or the one of its name."""
-
-    def __init__(self, repo: _Repo) -> None:
-        self.repo = repo
-        self.by_key: dict[str, _Model] = {}
-        self.by_name: dict[str, _Model | None] = {}
-        self.classes: dict[str, list[tuple[_Module, ast.ClassDef]]] = {}
-        for mod in list(repo.modules.values()):
-            for cls in mod.classes:
-                self.classes.setdefault(cls.name, []).append((mod, cls))
-        backrefs: list[tuple[str | None, _Relationship]] = []
-        for mod in list(repo.modules.values()):
-            self._read_module(mod, backrefs)
-        for owner, rel in backrefs:
-            for model in self.targets(rel.path, owner):
-                model.relationships.setdefault(rel.attr, replace(rel, path=model.path))
-                if rel.lazy in _JOINED_LAZY or rel.lazy == "?":
-                    model.adds = True  # the backref joins into the target's own select
-
-    def _read_module(self, mod: _Module, backrefs: list[tuple[str | None, _Relationship]]) -> None:
-        """The mapped classes of *mod*, then the ``Table`` objects it assigns to a name."""
-        for cls in mod.classes:
-            table = _tablename(cls)
-            if table is not None:
-                self._add(self._read_class(mod, cls, table, backrefs))
-        for node in mod.nodes:
-            model = _table_assign(mod, node)
-            if model is not None:
-                self._add(model)
-
-    def _add(self, model: _Model) -> None:
-        self.by_key[model.key] = model
-        known = self.by_name.get(model.name, model)
-        # Two models of one name: only an import says which.
-        self.by_name[model.name] = model if known is model else None
-
-    def get(self, key: str | None) -> _Model | None:
-        return self.by_key.get(key) if key else None
-
-    def named(
-        self, mod: _Module, name: str, depth: int = 0, at: ast.AST | None = None
-    ) -> _Model | None:
-        """The model *name* is in *mod* (at node *at*): its own, imported (at the
-        top, in the function, through re-exports), or the one model of that name."""
-        from .statement_sites import _import_of
-
-        own = self.by_key.get(f"{mod.path}::{name}")
-        if own is not None:
-            return own
-        source = _import_of(mod, at, name) if at is not None else mod.imports.get(name)
-        if source is not None:
-            other = self.repo.module_named(source[0])
-            if other is None or other is mod or depth > 3:
-                return None
-            return self.named(other, source[1], depth + 1)
-        if any(c.name == name for c in mod.classes):
-            return None  # a class of its own that maps no table
-        return self.by_name.get(name)
-
-    def targets(self, path: str, name: str | None) -> list[_Model]:
-        """The models a relationship's target names, read from the module at *path*."""
-        if not name:
-            return []
-        mod = self.repo.modules.get(path)
-        found = self.named(mod, name) if mod is not None else None
-        if found is not None:
-            return [found]
-        return [m for m in self.by_key.values() if m.name == name]
-
-    def of(self, expr: ast.expr, fn: _Function | None = None) -> _Model | None:
-        """The model *expr* spells: ``Offer``, ``models.Offer``, or ``cls`` in a model's method."""
-        mod = fn.module if fn is not None else None
-        if isinstance(expr, ast.Name):
-            return self._of_name(expr, fn)
-        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and mod is not None:
-            return self._of_module(mod, expr, expr.value.id)
-        return None
-
-    def _of_name(self, expr: ast.Name, fn: _Function | None) -> _Model | None:
-        """The model a bare name spells: ``cls`` in a model's method, else the name's model."""
-        if expr.id == "cls" and fn is not None and fn.in_class:
-            return self.get(f"{fn.module.path}::{fn.qualname.rsplit('.', 1)[0].rsplit('.', 1)[-1]}")
-        if fn is None:
-            return self.by_name.get(expr.id)
-        return self.named(fn.module, expr.id, at=expr)
-
-    def _of_module(self, mod: _Module, expr: ast.Attribute, alias_name: str) -> _Model | None:
-        """``models.Offer``: the model of that name in the repo module the alias stands for."""
-        alias = _module_of(mod, expr, alias_name)
-        other = self.repo.module_named(alias) if alias else None
-        if other is not None:
-            return self.named(other, expr.attr)
-        return None
-
-    def relationships(self) -> Iterator[tuple[_Model, _Relationship]]:
-        for model in self.by_key.values():
-            for rel in model.relationships.values():
-                yield model, rel
-
-    # --- reading a class ---------------------------------------------------
-
-    def _read_class(
-        self,
-        mod: _Module,
-        cls: ast.ClassDef,
-        table: str,
-        backrefs: list[tuple[str | None, _Relationship]],
-    ) -> _Model:
-        model = _Model(cls.name, table.lower(), path=mod.path, line=cls.lineno)
-        self._read_body(cls, model, backrefs)
-        for base in cls.bases:
-            self._read_base(mod, base, model, backrefs, depth=0)
-        return model
-
-    def _read_base(
-        self,
-        mod: _Module,
-        base: ast.expr,
-        model: _Model,
-        backrefs: list[tuple[str | None, _Relationship]],
-        depth: int,
-    ) -> None:
-        name = _last(base)
-        if name is None or depth > 4:
-            model.complete = False
-            return
-        if isinstance(base, ast.Attribute) and name == "Model":
-            return  # Flask-SQLAlchemy's ``db.Model``
-        found = self._resolve_class(mod, base, name)
-        if found is None:
-            model.complete = False  # two classes of that name, and no import says which
-            return
-        if not found:
-            if _outside_base(mod, name):
-                model.complete = False  # a base outside the repo may carry columns
-            return
-        self._read_repo_base(found[0], model, backrefs, depth)
-
-    def _read_repo_base(
-        self,
-        found: tuple[_Module, ast.ClassDef],
-        model: _Model,
-        backrefs: list[tuple[str | None, _Relationship]],
-        depth: int,
-    ) -> None:
-        """A base class of the repo: a mapped one is inheritance, a mixin adds its members."""
-        base_mod, base_cls = found
-        if _tablename(base_cls) is not None:
-            model.inherits = True
-            model.complete = False
-            return
-        self._read_body(base_cls, model, backrefs)
-        for inner in base_cls.bases:
-            self._read_base(base_mod, inner, model, backrefs, depth + 1)
-
-    def _resolve_class(
-        self, mod: _Module, base: ast.expr, name: str
-    ) -> list[tuple[_Module, ast.ClassDef]] | None:
-        """The repo class a base expression names: defined in *mod*, imported
-        from a repo module, or the one class of that name; [] when none, None
-        when the name is ambiguous."""
-        own = [(mod, c) for c in mod.classes if c.name == name]
-        if isinstance(base, ast.Name) and own:
-            return own[:1]
-        source = mod.imports.get(name) if isinstance(base, ast.Name) else None
-        if source is not None:
-            return self._imported_class(source)
-        found = self.classes.get(name, [])
-        return found if len(found) <= 1 else None
-
-    def _imported_class(self, source: tuple[str, str]) -> list[tuple[_Module, ast.ClassDef]]:
-        """The class an import names, when its module is in the repo."""
-        other = self.repo.module_named(source[0])
-        if other is not None:
-            return [(other, c) for c in other.classes if c.name == source[1]][:1]
-        return []
-
-    def _read_body(
-        self, cls: ast.ClassDef, model: _Model, backrefs: list[tuple[str | None, _Relationship]]
-    ) -> None:
-        for stmt in cls.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if any(_last(d) == "declared_attr" for d in stmt.decorator_list):
-                    model.complete = False  # a column or relationship built per class
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                self._read_member(model, stmt.target.id, stmt.value, stmt.annotation, backrefs)
-            elif isinstance(stmt, ast.Assign):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        self._read_member(model, target.id, stmt.value, None, backrefs)
-
-    def _read_member(
-        self,
-        model: _Model,
-        attr: str,
-        value: ast.expr | None,
-        annotation: ast.expr | None,
-        backrefs: list[tuple[str | None, _Relationship]],
-    ) -> None:
-        if attr.startswith("__") or attr in _SETTINGS:
-            if attr in ("__table__", "__mapper_args__"):
-                model.complete = False
-            return
-        if isinstance(value, ast.Call):
-            self._read_called(model, attr, value, annotation, backrefs)
-        elif value is None and annotation is not None:
-            self._read_annotated(model, attr, annotation)
-
-    def _read_annotated(self, model: _Model, attr: str, annotation: ast.expr) -> None:
-        """``x: Mapped[int]``: a column named by the attribute (2.0 declarative)."""
-        if not _mapped(annotation):
-            return
-        if self._names_model(annotation):
-            model.complete = False
-        else:
-            model.columns[attr] = attr.lower()
-
-    def _read_called(
-        self,
-        model: _Model,
-        attr: str,
-        value: ast.Call,
-        annotation: ast.expr | None,
-        backrefs: list[tuple[str | None, _Relationship]],
-    ) -> None:
-        """A class attribute set by a call: a column, a relationship, or one that may add columns."""
-        called = _callee(value)
-        if called in _COLUMN_CALLS:
-            _read_column(model, attr, value)
-        elif (
-            called == "deferred" and _callee(value.args[0] if value.args else None) in _COLUMN_CALLS
-        ):
-            _read_column(model, attr, value.args[0])  # ``deferred(Column(...))``
-            model.deferred.add(model.columns[attr])
-            model.complete = False
-        elif called in _RELATIONSHIP_CALLS:
-            self._read_relationship(model, attr, value, annotation, backrefs)
-        elif called in ("column_property", "query_expression"):
-            model.adds = True
-        elif called not in _NOT_COLUMNS:
-            model.complete = False  # deferred(), composite(), or a call that may make a column
-
-    def _names_model(self, annotation: ast.expr) -> bool:
-        for node in ast.walk(annotation):
-            name = node.id if isinstance(node, ast.Name) else None
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                name = node.value
-            if name and self.classes.get(name.split(".")[-1].strip()):
-                return True
-        return False
-
-    def _read_relationship(
-        self,
-        model: _Model,
-        attr: str,
-        call: ast.Call,
-        annotation: ast.expr | None,
-        backrefs: list[tuple[str | None, _Relationship]],
-    ) -> None:
-        lazy = _lazy(_keyword(call, "lazy"))
-        if lazy in _JOINED_LAZY or lazy == "?":
-            model.adds = True
-        target = _relationship_target(call, annotation)
-        model.relationships[attr] = _Relationship(
-            attr, target, lazy, model.path, _scalar(call, annotation)
-        )
-        backref = _keyword(call, "backref")
-        if backref is None:
-            return
-        name, back_lazy = _backref(backref)
-        # The reverse side is an attribute of the target that loads this model.
-        backrefs.append((target, _Relationship(name or "?", model.name, back_lazy, model.path)))
-
-
-def _scalar(call: ast.Call, annotation: ast.expr | None) -> bool:
-    """Whether a relationship loads one row: ``uselist=False``, or annotated
-    ``Mapped[B]`` / ``Mapped[B | None]`` / ``Mapped[Optional[B]]`` (no collection)."""
-    uselist = _keyword(call, "uselist")
-    if uselist is not None:
-        return isinstance(uselist, ast.Constant) and uselist.value is False
-    if not isinstance(annotation, ast.Subscript) or not _mapped(annotation):
-        return False
-    names = {n.id for n in ast.walk(annotation.slice) if isinstance(n, ast.Name)}
-    texts = [n.value for n in ast.walk(annotation.slice) if isinstance(n, ast.Constant)]
-    collection = {"list", "List", "set", "Set", "dict", "Dict", "Sequence", "tuple", "Tuple"}
-    return not names & collection and not any(
-        isinstance(t, str) and t.split("[")[0].strip() in collection for t in texts
-    )
-
-
-def _lazy(node: ast.expr | None) -> object:
-    if node is None:
-        return "select"
-    return node.value if isinstance(node, ast.Constant) else "?"
-
-
-def _backref(backref: ast.expr) -> tuple[str | None, object]:
-    """The name and ``lazy=`` of the reverse side ``backref=`` declares."""
-    if isinstance(backref, ast.Constant) and isinstance(backref.value, str):
-        return backref.value, "select"
-    if isinstance(backref, ast.Call) and backref.args:
-        return _string(backref.args[0]), _lazy(_keyword(backref, "lazy"))
-    return None, "select"
-
-
-def _string(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
-
-def _is_true(node: ast.expr | None) -> bool:
-    return isinstance(node, ast.Constant) and node.value is True
-
-
-def _outside_base(mod: _Module, name: str) -> bool:
-    """Whether a base no repo class defines may carry columns (not a library's empty base)."""
-    return name not in _EMPTY_BASES and not _declarative_assign(mod, name)
-
-
-def _table_assign(mod: _Module, node: ast.AST) -> _Model | None:
-    """``users = Table(...)`` at module level: the table, named by the name it is assigned to."""
-    if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
-        return None
-    target = node.targets[0]
-    if not isinstance(target, ast.Name):
-        return None
-    model = _read_table(mod, node.value)
-    if model is not None:
-        model.name = target.id
-    return model
-
-
-def _tablename(cls: ast.ClassDef) -> str | None:
-    for stmt in cls.body:
-        if isinstance(stmt, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "__tablename__" for t in stmt.targets
-        ):
-            value = stmt.value
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                return value.value
-            return None
-    return None
-
-
-def _last(node: ast.expr | None) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
-def _callee(node: ast.expr | None) -> str | None:
-    return _last(node.func) if isinstance(node, ast.Call) else None
-
-
-def _keyword(call: ast.Call, name: str) -> ast.expr | None:
-    return next((kw.value for kw in call.keywords if kw.arg == name), None)
-
-
-def _declarative_assign(mod: _Module, name: str) -> bool:
-    """``Base = declarative_base()``: a base with no columns of its own."""
-    return any(
-        isinstance(stmt, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
-        and _callee(stmt.value) == "declarative_base"
-        for stmt in mod.tree.body
-    )
-
-
-def _mapped(annotation: ast.expr) -> bool:
-    head = annotation.value if isinstance(annotation, ast.Subscript) else annotation
-    return _last(head) == "Mapped"
-
-
-def _read_column(model: _Model, attr: str, call: ast.Call) -> None:
-    named = _string(call.args[0] if call.args else _keyword(call, "name"))
-    column = (named if named is not None else attr).lower()
-    if any(kw.arg is None for kw in call.keywords):
-        model.complete = False  # keywords not read
-    if _defers(call):
-        model.deferred.add(column)  # left out of an entity select, loaded on access
-        model.complete = False
-    model.columns[attr] = column
-    if _is_true(_keyword(call, "primary_key")):
-        model.pk.add(column)
-
-
-def _defers(call: ast.Call) -> bool:
-    """Whether a column says ``deferred=``, ``deferred_raiseload=`` (anything but
-    ``False``) or ``deferred_group=``: deferred either way."""
-    found = [_keyword(call, k) for k in ("deferred", "deferred_raiseload", "deferred_group")]
-    return any(
-        node is not None and not (isinstance(node, ast.Constant) and node.value in (False, None))
-        for node in found
-    )
-
-
-def _relationship_target(call: ast.Call, annotation: ast.expr | None) -> str | None:
-    first = call.args[0] if call.args else _keyword(call, "argument")
-    named = _string(first)
-    if named is not None:
-        return named.split(".")[-1].strip()
-    if isinstance(first, ast.Name):
-        return first.id
-    if first is not None or not isinstance(annotation, ast.Subscript):
-        return None
-    return _annotation_target(annotation)
-
-
-def _annotation_target(annotation: ast.Subscript) -> str | None:
-    """``Mapped[list["B"]]``, ``Mapped[B | None]``, ``Mapped[Optional[B]]``: the one class named."""
-    names = set()
-    for node in ast.walk(annotation.slice):
-        if isinstance(node, ast.Name) and node.id not in _COLLECTIONS:
-            names.add(node.id)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            names.add(node.value.split(".")[-1].strip())
-    return names.pop() if len(names) == 1 else None
-
-
-def _read_table(mod: _Module, value: ast.expr) -> _Model | None:
-    """``users = Table("users", metadata, Column("id", ...), ...)``."""
-    if not (isinstance(value, ast.Call) and _last(value.func) == "Table" and value.args):
-        return None
-    name = _string(value.args[0])
-    if name is None:
-        return None
-    model = _Model("", name.lower(), path=mod.path, line=value.lineno, mapped=False)
-    for arg in value.args[1:]:
-        _read_table_arg(model, arg)
-    if any(kw.arg is None for kw in value.keywords):
-        model.complete = False
-    return model
-
-
-def _read_table_arg(model: _Model, arg: ast.expr) -> None:
-    """One argument of ``Table(...)`` after its name: a column, a constraint or
-    index, the metadata, or anything else (then the columns are not all read)."""
-    if isinstance(arg, ast.Call) and _read_table_column(model, arg):
-        return
-    called = _callee(arg)
-    if called is not None and (called.endswith("Constraint") or called == "Index"):
-        return
-    if not _metadata(arg):
-        model.complete = False
-
-
-def _read_table_column(model: _Model, arg: ast.Call) -> bool:
-    """``Column("id", ...)``: its column (and key) on *model*, False when *arg* is not one."""
-    column = _string(arg.args[0] if arg.args else _keyword(arg, "name"))
-    if _callee(arg) != "Column" or column is None:
-        return False
-    model.columns[column] = column.lower()
-    if _is_true(_keyword(arg, "primary_key")):
-        model.pk.add(column.lower())
-    return True
-
-
-def _metadata(arg: ast.expr) -> bool:
-    return _last(arg) == "metadata" or (
-        isinstance(arg, ast.Name) and arg.id.lower().endswith("metadata")
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -693,6 +192,22 @@ class _Item:
     more: bool = False
 
 
+def _entity(model: Model) -> list[_Item]:
+    """The columns ``select(Model)`` sends; one unknown item when unread."""
+    if model.inherits:
+        return [_Item(model.key, None, None, None, single=False)]
+    source = (model.table, False)
+    known = [_Item(model.key, c, c, source) for c in model.loaded()]
+    if not model.complete:
+        # Its own columns at least; a base or member the reader cannot read may add more.
+        return [*known, _Item(model.key, None, None, source, single=False, more=True)]
+    return known
+
+
+#: A select with no ``WHERE`` yet: it tests no column, and nothing else.
+_NO_WHERE = Columns()
+
+
 @dataclass(frozen=True)
 class _Variant:
     """One way a select may look when sent (branches give several)."""
@@ -707,6 +222,11 @@ class _Variant:
     adds: bool = False
     #: Sent as ``SELECT count(*) FROM (...)`` (``Query.count``, a paginate's count).
     counted: bool = False
+    #: The columns its ``WHERE`` tests (``required`` in every branch, ``optional``
+    #: in some; not ``closed`` when a condition is unread); None: no claim at all
+    #: (SQLAlchemy adds a condition the reader does not read: ``with_parent``,
+    #: polymorphic loading).
+    filters: Columns | None = _NO_WHERE
 
 
 @dataclass(frozen=True)
@@ -779,10 +299,51 @@ def _merge_values(a: _Value, b: _Value) -> _Value:
             origins=a.every_origin() | b.every_origin(),
             holes=a.every_hole() | b.every_hole(),
         )
-    variants = a.variants | b.variants
+    variants = _collapse(a.variants | b.variants)
     if len(variants) > _MAX_VARIANTS:
         variants = frozenset(replace(v, items=None) for v in variants)
     return _Value(a.kind, variants, a.origins | b.origins, a.holes | b.holes)
+
+
+def _collapse(variants: frozenset[_Variant]) -> frozenset[_Variant]:
+    """Variants that differ only in what their ``WHERE`` tests, as one: the
+    columns every one tests are required, the ones some test optional."""
+    groups: dict[_Variant, list[Columns | None]] = {}
+    for v in variants:
+        groups.setdefault(replace(v, filters=None), []).append(v.filters)
+    return frozenset(replace(v, filters=_either(found)) for v, found in groups.items())
+
+
+def _either(found: list[Columns | None]) -> Columns | None:
+    known = [f for f in found if f is not None]
+    if len(known) != len(found):
+        return None
+    required = frozenset.intersection(*(f.required for f in known))
+    every = frozenset().union(*(f.required | f.optional for f in known))
+    return Columns(required, every - required, all(f.closed for f in known))
+
+
+#: The columns a ``WHERE`` condition tests, and whether it tests nothing else.
+_Tested = tuple[frozenset[str], bool]
+_UNREAD: _Tested = (frozenset(), False)
+
+
+def _whole(tested: _Tested) -> _Tested:
+    """*tested* when every part of it was read, else nothing: a part left unread
+    may be a constant SQLAlchemy folds the rest into."""
+    return tested if tested[1] else _UNREAD
+
+
+def _filtered(v: _Variant, tested: _Tested) -> _Variant:
+    """*v* with one more ``WHERE`` condition: its columns are tested, and one
+    it does not read whole leaves room for more."""
+    f = v.filters
+    if f is None:
+        return v
+    columns, whole = tested
+    return replace(
+        v, filters=Columns(f.required | columns, f.optional - columns, f.closed and whole)
+    )
 
 
 def _expression(values: Iterable[_Value | None]) -> _Value | None:
@@ -905,7 +466,7 @@ def _add_columns(v: _Variant, items: tuple[_Item, ...] | None, adds: bool) -> _V
     return replace(v, items=v.items + items, adds=v.adds or adds)
 
 
-def _load_only(v: _Variant, model: _Model | None, columns: list[str] | None) -> _Variant:
+def _load_only(v: _Variant, model: Model | None, columns: list[str] | None) -> _Variant:
     """``load_only(M.a, M.b)``: the entity ``M`` sends those and its primary key."""
     if v.items is None or model is None or columns is None or not model.pk:
         return replace(v, items=None)
@@ -952,17 +513,6 @@ def _option_names(opt: ast.Call) -> list[str] | None:
     return names
 
 
-def _module_of(mod: _Module, at: ast.AST, name: str) -> str | None:
-    """The dotted name *name* stands for where *at* reads it: ``from x import name``
-    (at the top or in the function) gives ``x.name``; ``import x as name`` gives ``x``."""
-    from .statement_sites import _import_of
-
-    source = _import_of(mod, at, name)
-    if source is not None:
-        return ".".join(p for p in source if p)
-    return mod.module_aliases.get(name)
-
-
 def _root(node: ast.expr) -> ast.Name | None:
     """The name an attribute chain starts from (``sub`` of ``sub.c.id``)."""
     while isinstance(node, ast.Attribute):
@@ -981,7 +531,7 @@ def _listed(repo: _Repo, mod: _Module, name: ast.Name) -> tuple[_Module, list[as
     holder, wanted = mod, name.id
     source = _import_of(mod, name, name.id)
     if source is not None:
-        other = repo.module_named(source[0])
+        other = repo.module_named(source[0], mod.path, source[1])
         if other is None:
             return None
         holder, wanted = other, source[1]
@@ -1007,12 +557,12 @@ def _grown(mod: _Module, name: str) -> bool:
 
 
 def _constant_item(
-    models: _Models, mod: _Module, expr: ast.expr, label: str | None
+    models: Models, mod: _Module, expr: ast.expr, label: str | None
 ) -> list[_Item] | None:
     """A model (``Offer``) or a model's column (``Offer.id``) a module-level list holds."""
     if isinstance(expr, ast.Name) and label is None:
         model = models.named(mod, expr.id)
-        return model.entity() if model is not None else None
+        return _entity(model) if model is not None else None
     if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
         owner = models.named(mod, expr.value.id)
         if owner is None or owner.inherits or expr.attr not in owner.columns:
@@ -1075,29 +625,205 @@ def _sent_by(node: ast.Call, name: str) -> bool | None:
     return None
 
 
-def _lazy_site(model: _Model, rel: _Relationship, target: _Model) -> StatementSite:
-    """The site with no function a relationship's own load gives on its target."""
+def _implicit_where(model: Model) -> bool:
+    """Whether SQLAlchemy may add a condition to *model*'s selects (polymorphic loading)."""
+    return model.inherits or model.mapper_args
+
+
+def _lazy_site(
+    model: Model,
+    rel: Relationship,
+    target: Model,
+    reads: tuple[tuple[str, int], ...] | None = None,
+    *,
+    keyed: bool = True,
+    secondary: Model | None = None,
+    subquery_loaded: frozenset[str] = frozenset(),
+    late: bool = False,
+) -> StatementSite:
+    """The site with no function a relationship's own load gives on its target,
+    where the relationship is declared. Its relationship carries how that load
+    filters, when the reader read the join whole: the key filter of a
+    one-to-many (:func:`_key_filter`), the association table's columns of a
+    many-to-many (:func:`_through`), or that it is a many-to-one
+    (:func:`_to_one`); so the join can name the relationship. The site itself
+    says no more than before (a candidate for the same statements). *keyed*
+    False: a relationship the reader cannot see may share the target, so none
+    of the three is said."""
     columns = None
     if target.complete and not target.adds and rel.lazy not in ("dynamic", "write_only"):
         # At least the target's columns; a selectin load adds the key it groups by.
         columns = Columns(frozenset(target.columns.values()), frozenset(), False)
     # A lazy, selectin or immediate load selects from the target itself.
     plain = rel.lazy in ("select", True, "selectin", "immediate") and target.complete
+    path, line = rel.at if rel.at[0] else (model.path, model.line)
+    relationship = None
+    if rel.attr != "?" and model.name:
+        relationship = SiteRelationship(
+            f"{model.path}::{model.name}::{rel.attr}",
+            reads,
+            key_filter=_key_filter(model, rel, target) if keyed else None,
+            loads=frozenset(target.loaded()),
+            through=_through(model, rel, target, secondary) if keyed else None,
+            to_one=keyed and _to_one(model, rel, target),
+            order=_order(rel, target),
+            on_access=rel.lazy in ("select", True)
+            and not {rel.attr, _ANY_ATTRIBUTE} & subquery_loaded,
+        )
     return StatementSite(
-        model.path, model.line, "sql", "table", target.table, "select", "lazy",
-        columns=columns, clauses=Clauses(derived=False) if plain else None,
+        path, line, "sql", "table", target.table, "select", "lazy",
+        columns=columns, clauses=_plain_form(plain, columns is not None and not late),
+        relationship=relationship,
     )  # fmt: skip
 
 
-def _send_site(path: str, line: int, v: _Variant) -> StatementSite:
-    """The site one variant of a described send gives."""
+def _order(rel: Relationship, target: Model) -> tuple[str, ...] | None:
+    """The ``ORDER BY`` a lazy load of *rel* ends with, as the join reads a
+    statement's (``evidence.statement_join.lazy_order``): ``table.column``,
+    `` desc`` when descending. Empty with no ``order_by=``; None when an item
+    is not a column of the target the reader read (another class, an
+    attribute it did not read as a column), so such a load is never named."""
+    if rel.order_by is None:
+        return None
+    out = []
+    for owner, attr, descending in rel.order_by:
+        column = target.columns.get(attr) if owner == target.name else None
+        if column is None:
+            return None
+        out.append(f"{target.table}.{column}{' desc' if descending else ''}".lower())
+    return tuple(out)
+
+
+def _plain_form(plain: bool, listed: bool) -> Clauses | None:
+    """The form of a load SQLAlchemy writes from a model's own table: never
+    through a subquery (*plain*), and, when its column list is read
+    (*listed*: no ``column_property`` or other added expression), plain
+    columns, never a call (``count(...)``, an aggregate). None: not plain."""
+    if not plain:
+        return None
+    return Clauses(derived=False, computed=False) if listed else Clauses(derived=False)
+
+
+#: ``lazy=`` modes whose own statements a relationship's key filter is read for:
+#: a lazy load (``WHERE $1 = t.fk``) and a subquery-eager one (joined on ``t.fk``).
+_KEYED_LAZY = ("select", True, "subquery")
+
+
+def _read_whole(owner: Model, target: Model) -> bool:
+    """Whether a relationship between *owner* and *target* joins two models the
+    reader read whole (every foreign key and relationship either can declare),
+    two tables, and the target's selects add nothing but its joined loads."""
+    read = owner.whole and target.whole and not (owner.fk_unread or target.fk_unread)
+    return read and owner is not target and owner.table != target.table and not target.extra
+
+
+def _fk_column(rel: Relationship, model: Model) -> str | None:
+    """The column ``foreign_keys=`` names, when it is *model*'s."""
+    if rel.foreign_key is None or rel.foreign_key[0] != model.name:
+        return None
+    return model.columns.get(rel.foreign_key[1])
+
+
+def _key_filter(owner: Model, rel: Relationship, target: Model) -> Columns | None:
+    """The filter column of a lazy load of *rel* (owner -> target) when it is a
+    one-to-many: ``WHERE $1 = target.fk``. A plain join (no join keywords) has
+    it when exactly one target column references the owner's table and none
+    of the owner's the target's; ``foreign_keys=`` naming one target column
+    that references the owner's table has that column. None whenever the join
+    is anything else, its ``lazy=`` sends other statements (joined, selectin),
+    or the reader did not read it whole: another join keyword, a
+    self-reference, keys both ways or several, an unread foreign key, a
+    ``declared_attr`` it could not read, a repo base or mixin it could not
+    resolve, or inheritance (:attr:`Model.whole`). A plain relationship has
+    exactly one foreign-key path between its two tables (SQLAlchemy refuses
+    to map it otherwise), so the key read is the key."""
+    if rel.lazy not in _KEYED_LAZY or not _read_whole(owner, target):
+        return None
+    named = _fk_column(rel, target)
+    if named is not None:
+        return Columns(frozenset({named})) if target.fks.get(named) == owner.table else None
+    if not rel.plain:
+        return None
+    to_owner = [c for c, t in target.fks.items() if t == owner.table]
+    to_target = [c for c, t in owner.fks.items() if t == target.table]
+    # Many-to-one (the key on the owner) loads by the target's primary key: the
+    # text of the target's own refresh, so it could never name the relationship.
+    return Columns(frozenset(to_owner)) if len(to_owner) == 1 and not to_target else None
+
+
+def _to_one(owner: Model, rel: Relationship, target: Model) -> bool:
+    """Whether *rel* is a many-to-one the reader read whole: the key on the
+    owner (one plain foreign key to the target, none back, or the owner's
+    column ``foreign_keys=`` names). Its loads go by the target's key, column
+    first, whatever its ``lazy=``."""
+    if not _read_whole(owner, target):
+        return False
+    named = _fk_column(rel, owner)
+    if named is not None:
+        return owner.fks.get(named) == target.table
+    if not rel.plain:
+        return False
+    to_owner = [c for c, t in target.fks.items() if t == owner.table]
+    to_target = [c for c, t in owner.fks.items() if t == target.table]
+    return len(to_target) == 1 and not to_owner
+
+
+def _through(
+    owner: Model, rel: Relationship, target: Model, secondary: Model | None
+) -> tuple[str, str, str] | None:
+    """A many-to-many's association table and its two key columns (to the
+    owner, to the target), when the reader read that table whole and exactly
+    one of its columns references each side. Any ``lazy=``: its loads filter
+    on the association table, never ``WHERE $1 = t.fk`` alone."""
+    if secondary is None or secondary.mapped or not secondary.complete or secondary.fk_unread:
+        return None
+    if not _read_whole(owner, target):
+        return None  # a relationship the reader cannot see may share the table (or is self-referential)
+    to_owner = [c for c, t in secondary.fks.items() if t == owner.table]
+    to_target = [c for c, t in secondary.fks.items() if t == target.table]
+    if len(to_owner) != 1 or len(to_target) != 1:
+        return None
+    return (secondary.table, to_owner[0], to_target[0])
+
+
+def _send_site(path: str, line: int, v: _Variant, criteria: bool) -> StatementSite:
+    """The site one variant of a described send gives; *criteria*: the repo may
+    add conditions of its own to any statement, so its filters stay open."""
     first = _first(v)
     assert first is not None
     columns, clauses = _send_shape(v, first)
+    filters = _send_filters(v, first)
+    if filters is not None and criteria:
+        filters = replace(filters, closed=False)
     return StatementSite(
         path, line, "sql", "table", first[0], "select", "model",
-        columns=columns, clauses=clauses,
+        columns=columns, filters=filters, clauses=clauses,
     )  # fmt: skip
+
+
+def _unplaced_filters(value: _Value) -> Columns | None:
+    """What an unplaced send's ``WHERE`` tests (its FROM is unread, its
+    conditions are not), when every variant reads only plain tables: a
+    subquery in its FROM would make the statement test that subquery's."""
+    found: list[Columns | None] = []
+    for v in value.variants:
+        sources = [i.source for i in v.items or ()]
+        plain = v.items is not None and all(s is not None and not s[1] for s in sources)
+        if v.explicit is not None and v.explicit[1]:
+            plain = False
+        found.append(v.filters if plain else None)
+    return _either(found) if found else None
+
+
+def _send_filters(v: _Variant, first: _Source) -> Columns | None:
+    """What a send of *v* says its ``WHERE`` tests (a count's: its subquery's).
+    A joined load that wraps a limited query moves the ``WHERE`` into that
+    subquery, which the statement then reads as its own (the outer select has
+    none), so the same columns either way. A select over a subquery the code
+    built does not say."""
+    if first[1]:
+        return None
+    return v.filters
 
 
 def _send_shape(v: _Variant, first: _Source) -> tuple[Columns | None, Clauses | None]:
@@ -1133,7 +859,12 @@ class _Reader:
     def __init__(self, repo: _Repo, calls: _Calls) -> None:
         self.repo = repo
         self.calls = calls
-        self.models = _Models(repo)
+        self.models = Models(repo)
+        self.instances = InstanceModels(repo, self.models)
+        #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
+        self._built_tables: dict[str, bool] = {}
+        #: Attribute names a ``subqueryload`` option names (:meth:`_subquery_loaded`).
+        self._subquery_names: frozenset[str] | None = None
         self.sites: set[StatementSite] = set()
         #: Builder nodes the reader read, with the module holding each.
         self.built: dict[ast.AST, tuple[_Module, _Value]] = {}
@@ -1160,7 +891,8 @@ class _Reader:
         self._stack: list[int] = []
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
         #: The send names a production function of the repo defines, with its widest arity.
-        self._defined: dict[str, int] | None = None
+        self._defined: dict[str, tuple[int, bool]] | None = None
+        self.criteria = _global_criteria(repo)
 
     def read(self, mods: Iterable[_Module]) -> None:
         pending = list(mods)
@@ -1202,9 +934,14 @@ class _Reader:
             self.functions[id(fn.node)] = fn
         for fn in mod.functions:
             holes = {p: _Value("hole", holes=frozenset({(id(fn.node), p)})) for p in _params(fn)}
-            returned = self.run(fn, holes, depth=0)
-            if returned is not None:
-                self.returned.append((id(fn.node), returned))
+            # A method on a model its constructor took: read once per model.
+            held = self.instances.bindings(fn) or [{}]
+            for models in held:
+                binding: dict[str, _Value | None] = dict(holes)
+                binding.update({k: _Value("model", model=key) for k, key in models.items()})
+                returned = self.run(fn, binding, depth=0)
+                if returned is not None:
+                    self.returned.append((id(fn.node), returned))
 
     def _callers_read(self, fid: int) -> bool:
         """Whether every call of the function is placed and was read in a function."""
@@ -1290,15 +1027,22 @@ class _Reader:
             return
         self.sent |= value.every_origin()
         for v in value.variants:
-            self.sites.add(_send_site(mod.path, line, v))
+            self.sites.add(_send_site(mod.path, line, v, self.criteria))
 
-    def shadowed(self, name: str) -> bool:
+    def shadowed(self, name: str, receiver: ast.expr | None = None) -> bool:
         """Whether a repo function of the send's name may be the one called (a
-        wrapper that forwards); for ``get``, only one taking two arguments or more."""
+        wrapper that forwards); for ``get``, only one taking two arguments or more.
+        On a receiver named like a session (``session``, ``db.session``) only a
+        wrapper that may wrap a session's send (:func:`_wrappers`) may be."""
         if self._defined is None:
-            self._defined = _wrappers(self.repo.texts)
-        width = self._defined.get(name)
-        return width is not None and (name != "get" or width >= 2)
+            self._defined = _wrappers(self.repo)
+        found = self._defined.get(name)
+        if found is None:
+            return False
+        width, on_session = found
+        if receiver is not None and _session_named(receiver) and not on_session:
+            return False
+        return name != "get" or width >= 2
 
     def open_tables(self) -> dict[ast.AST, tuple[_Module, frozenset[str]]]:
         """Each escaped builder, its module and the tables its open sites name."""
@@ -1324,12 +1068,16 @@ class _Reader:
                 if built is not None:
                     tables |= self.mentions(built[0], built[0].enclosing(node))
             form = _common_form(value)
+            filters = _unplaced_filters(value)
+            if filters is not None and self.criteria:
+                filters = replace(filters, closed=False)
             for table in sorted(tables):
                 out.append(
                     StatementSite(
-                        mod.path, line, "sql", "table", table, "select", "open", clauses=form
+                        mod.path, line, "sql", "table", table, "select", "open",
+                        filters=filters, clauses=form,
                     )
-                )
+                )  # fmt: skip
         return out
 
     def mentions(self, mod: _Module, fn: _Function | None) -> frozenset[str]:
@@ -1352,40 +1100,270 @@ class _Reader:
         a ``selectinload`` or ``lazyload`` option can load it on its own), and
         each mapped model's refresh and deferred-column loads."""
         out = []
+        hidden = self._hidden_relationships()
+        # A ``column_property`` set after the class (``Offer.n = column_property(...)``)
+        # adds an expression the model reader never sees: no load is then said plain.
+        late = any(
+            _LATE_PROPERTY_RE.search(text)
+            for path, text in self.repo.texts.items()
+            if path.endswith(".py") and self.repo.origin(path) not in ("test", "docs_example")
+        )
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
-                out.append(_lazy_site(model, rel, target))
+                keyed = hidden is not None and not {model.name, target.name} & hidden
+                reads = self.models.reads_of(rel)
+                secondary = self._unbuilt(self.models.secondary(rel))
+                out.append(
+                    _lazy_site(
+                        model, rel, target, reads, keyed=keyed, secondary=secondary,
+                        subquery_loaded=self._subquery_loaded(), late=late,
+                    )
+                )  # fmt: skip
         for model in self.models.by_key.values():
             if model.mapped:
-                out.extend(_load_sites(model))
+                out.extend(_load_sites(model, late))
         return out
+
+    def _subquery_loaded(self) -> frozenset[str]:
+        """Every attribute name a ``subqueryload(...)`` option in production code
+        names (``subqueryload(A.b)``, ``subqueryload("b")``): such a
+        relationship's statements may be its subquery-eager loads, not loads
+        on access."""
+        if self._subquery_names is None:
+            names: set[str] = set()
+            for path, text in self.repo.texts.items():
+                if path.endswith(".py") and self.repo.origin(path) == "production":
+                    names |= _subquery_options(text)
+            self._subquery_names = frozenset(names)
+        return self._subquery_names
+
+    def _unbuilt(self, table: Model | None) -> Model | None:
+        """*table* (a ``secondary=`` association table) when only the ORM's own
+        loads go through it: no production code names it (its Python name, or
+        its table name as a string) beyond its declaration and ``secondary=``,
+        and none calls ``with_parent``. Code that does may build the text a
+        relationship's own load writes (``bindparam(...) == t.c.col``), so a
+        many-to-many through it is never named (its join reads unread)."""
+        if table is None:
+            return None
+        if table.table not in self._built_tables:
+            self._built_tables[table.table] = self._names_table(table)
+        return None if self._built_tables[table.table] else table
+
+    def _names_table(self, table: Model) -> bool:
+        """Whether production code names *table* beyond its declaration and
+        ``secondary=``, or calls ``with_parent``."""
+        name, spelled = re.escape(table.name), re.escape(table.table)
+        declared = re.compile(
+            rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
+            rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
+        )
+        named = re.compile(rf"\b{name}\b|[\"']{spelled}[\"']|\bwith_parent\b")
+        return any(
+            named.search(declared.sub(" ", text))
+            for path, text in self.repo.texts.items()
+            if path.endswith(".py") and self.repo.origin(path) == "production"
+        )
+
+    def _hidden_relationships(self) -> set[str] | None:
+        """The model class names a relationship the reader cannot place may
+        load or belong to: a target it cannot resolve (``lambda: B``, a name of
+        two classes), or ``Model.attr = relationship(...)`` assigned after the
+        class. None when a class may be mapped where no model is read
+        (``map_imperatively``, ``mapper(...)``, a ``__table__`` class): then any
+        relationship may have a twin the reader never sees."""
+        if any(_IMPERATIVE_RE.search(t) for p, t in self.repo.texts.items() if p.endswith(".py")):
+            return None
+        out: set[str] = set()
+        for model, rel in self.models.relationships():
+            if not self.models.targets(rel.path, rel.target):
+                out.update(n for n in (model.name, rel.target) if n)
+        for mod in self.repo.modules.values():
+            for cls in mod.classes:
+                if tablename(cls) is None and _sets_table(cls):
+                    return None
+            out.update(_assigned_relationships(mod))
+        return out
+
+
+#: A ``subqueryload(...)`` option's arguments, and the names in them.
+_SUBQUERY_OPTION_RE = re.compile(r"\bsubqueryload\s*\(([^()]*)\)")
+#: Every ``subqueryload(`` call, read or not.
+_SUBQUERY_CALL_RE = re.compile(r"\bsubqueryload\s*\(")
+_OPTION_NAME_RE = re.compile(r"\.\s*(\w+)|[\"'](\w+)[\"']")
+#: ``import subqueryload as sq``: the option under another name.
+_SUBQUERY_ALIAS_RE = re.compile(r"\bsubqueryload\s+as\s+\w")
+#: An import statement, one line or a parenthesised list.
+_IMPORT_RE = re.compile(r"^[ \t]*(?:from\s+[\w.]+\s+)?import\s+(?:\([^)]*\)|[^\n]*)", re.M)
+#: ``subqueryload`` written without its call (``load = subqueryload``, passed on).
+_SUBQUERY_UNCALLED_RE = re.compile(r"\bsubqueryload\b(?!\s*\()")
+#: Stands for every attribute name in :meth:`_Reader._subquery_loaded`.
+_ANY_ATTRIBUTE = "*"
+
+
+def _subquery_options(text: str) -> set[str]:
+    """The attribute names a module's ``subqueryload(...)`` options name;
+    :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
+    option under another name or passed on, a call inside its arguments)."""
+    if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
+        return {_ANY_ATTRIBUTE}
+    options = _SUBQUERY_OPTION_RE.findall(text)
+    # ``subqueryload(A.b.of_type(C))``: arguments with a call in them are not read.
+    if len(options) != len(_SUBQUERY_CALL_RE.findall(text)):
+        return {_ANY_ATTRIBUTE}
+    names: set[str] = set()
+    for args in options:
+        found = {n for pair in _OPTION_NAME_RE.findall(args) for n in pair if n}
+        names |= found if found and "*" not in args else {_ANY_ATTRIBUTE}
+    return names
+
+
+#: An expression property added to a mapped class outside its body.
+_LATE_PROPERTY_RE = re.compile(
+    r"^\s*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
+    r"|\.add_propert(?:y|ies)\s*\(",
+    re.M,
+)
+#: A class mapped without a declarative model the reader reads.
+_IMPERATIVE_RE = re.compile(r"\bmap_imperatively\s*\(|\bmapper\s*\(")
+
+
+def _sets_table(cls: ast.ClassDef) -> bool:
+    """Whether a class body maps a ``__table__`` (no ``__tablename__`` to read)."""
+    return any(
+        isinstance(stmt, ast.Assign | ast.AnnAssign) and _assigns(stmt, "__table__")
+        for stmt in cls.body
+    )
+
+
+def _assigned_relationships(mod: _Module) -> set[str]:
+    """The class names ``Model.attr = relationship(...)`` adds a relationship to
+    outside the class body, at a module's top level."""
+    return {
+        target.value.id
+        for node in mod.nodes
+        if isinstance(node, ast.Assign) and _callee(node.value) in _RELATIONSHIP_CALLS
+        for target in node.targets
+        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+    }
 
 
 _WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
-def _wrappers(texts: Mapping[str, str]) -> dict[str, int]:
+def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
     """Each send name (``execute``, ``get``, ...) a function of the repo's
-    production code defines, with the most arguments one takes (besides
-    ``self`` / ``cls``; ``*args`` counts two). Every Python file is read, not
-    only the parsed ones: a wrapper's file need not name SQL. A test double
-    never runs in production, so tests and doc examples are left out."""
-    from repowise.core.code_origin import path_origin
+    production code defines: the most arguments one takes (besides ``self`` /
+    ``cls``; ``*args`` counts two), and whether one may wrap a session's send:
+    a method of a ``Session`` subclass (through the file's own classes too), or
+    one that passes its own parameter on as a send's statement or model
+    (:func:`_forwards`, a session held by composition). Every Python
+    file is read, not only the parsed ones: a wrapper's file need not name
+    SQL. A test double never runs in production, so tests and doc examples
+    are left out."""
+    out: dict[str, tuple[int, bool]] = {}
 
-    out: dict[str, int] = {}
-    for path, text in texts.items():
+    def add(name: str, width: int, on_session: bool) -> None:
+        old_width, old_session = out.get(name, (0, False))
+        out[name] = (max(old_width, width), old_session or on_session)
+
+    for path, text in repo.texts.items():
         found = set(_WRAPPER_RE.findall(text)) if path.endswith(".py") else set()
-        if not found or path_origin(path) in ("test", "docs_example"):
+        if not found or repo.origin(path) in ("test", "docs_example"):
             continue
         try:
             tree = parse_python(text)
         except (SyntaxError, ValueError):
-            out.update(dict.fromkeys(found, 99))  # unread: may take anything
+            for name in found:
+                add(name, 99, True)  # unread: may take anything
             continue
+        in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
-                out[node.name] = max(out.get(node.name, 0), _arity(node))
+                add(node.name, _arity(node), id(node) in in_session or _forwards(node))
     return out
+
+
+def _session_classes(tree: ast.AST) -> list[ast.ClassDef]:
+    """The classes of a file that subclass a session: a base named like one, or
+    another class of the file that does."""
+    classes = [c for c in ast.walk(tree) if isinstance(c, ast.ClassDef)]
+    names: set[str] = set()
+    while True:
+        found = {
+            c.name for c in classes if any(_session_named(b) or _last(b) in names for b in c.bases)
+        }
+        if found <= names:
+            return [c for c in classes if c.name in names]
+        names |= found
+
+
+#: Calls through which a wrapper hands its caller's statement or model on.
+_FORWARD_CALLS = _SEND | {_PAGINATE, "get", "query", "select"}
+
+
+def _forwards(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a function named like a send may send what its caller passes: a
+    call named like one (:data:`_FORWARD_CALLS`) takes one of its parameters in
+    its first argument (the statement, the model), or it has no body of its
+    own (an override may). A route handler's ``get(self, app_id)`` that runs
+    ``session.get(App, app_id)`` passes only a key on: no wrapper. Ceiling: a
+    wrapper that hands the statement to a helper of another name first is not
+    seen; upgrade path: follow the parameter through the repo's calls."""
+    if _stub(node):
+        return True
+    args = node.args
+    params = {
+        a.arg
+        for a in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        if a is not None and a.arg not in ("self", "cls")
+    }
+    return any(
+        _rooted_at(first, params)
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and _last(call.func) in _FORWARD_CALLS
+        for first in [
+            *call.args[:1],
+            *(k.value for k in call.keywords if k.arg in (None, "statement")),
+        ]
+    )
+
+
+def _rooted_at(expr: ast.expr, params: set[str]) -> bool:
+    """Whether *expr* is one of *params*, or a chain built on one
+    (``stmt.where(...)``, ``*args``): the caller's value itself, not a value
+    a query of the function's own merely mentions (``select(App).where(App.id
+    == app_id)``)."""
+    while isinstance(expr, ast.Attribute | ast.Call | ast.Subscript | ast.Starred):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return isinstance(expr, ast.Name) and expr.id in params
+
+
+def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A body of only a docstring, ``pass``, ``...`` or a ``raise``."""
+    return all(
+        isinstance(stmt, ast.Pass | ast.Raise)
+        or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        for stmt in node.body
+    )
+
+
+def _session_named(node: ast.expr) -> bool:
+    """Whether *node* is named like a SQLAlchemy session (``session``,
+    ``db.session``, ``self._session``, ``AsyncSession``)."""
+    name = _last(node)
+    return name is not None and name.lower().endswith("session")
+
+
+def _global_criteria(repo: _Repo) -> bool:
+    """Whether production code may add a condition to statements no query shows
+    (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
+    return any(
+        path.endswith(".py")
+        and repo.origin(path) not in ("test", "docs_example")
+        and _CRITERIA_RE.search(text) is not None
+        for path, text in repo.texts.items()
+    )
 
 
 def _arity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -1416,7 +1394,7 @@ def _from_tables(value: _Value) -> set[str] | None:
     return {first[0] for first in firsts if first is not None}
 
 
-def _load_sites(model: _Model) -> list[StatementSite]:
+def _load_sites(model: Model, late: bool = False) -> list[StatementSite]:
     """What SQLAlchemy sends for *model* with no code line: an instance's refresh
     (after a commit expires it) or a many-to-one load, ``SELECT <columns> FROM t
     WHERE t.pk = $1``, and each deferred column's load on first access."""
@@ -1427,7 +1405,7 @@ def _load_sites(model: _Model) -> list[StatementSite]:
     refresh = StatementSite(
         model.path, model.line, "sql", "table", model.table, "select", "lazy",
         columns=columns, filters=by_key,
-        clauses=Clauses(derived=False) if model.complete else None,
+        clauses=_plain_form(model.complete, columns is not None and not late),
     )  # fmt: skip
     out = [refresh]
     for column in sorted(model.deferred):
@@ -1626,7 +1604,10 @@ class _Walker:
         if node.attr == "query":
             model = self.model_of(node.value)
             if model is not None:
-                return self.build(node, "query", _Variant(tuple(model.entity()), adds=model.adds))
+                variant = _Variant(tuple(_entity(model)), adds=model.adds)
+                if _implicit_where(model):
+                    variant = replace(variant, filters=None)
+                return self.build(node, "query", variant)
         base = self.value(node.value)
         if base is None:
             return None
@@ -1640,8 +1621,17 @@ class _Walker:
             return None
         return _expression([base])  # ``sub.c.x``: an expression over it
 
-    def model_of(self, expr: ast.expr) -> _Model | None:
-        """The model *expr* spells, or a caller passed in the parameter it names."""
+    def model_of(self, expr: ast.expr) -> Model | None:
+        """The model *expr* spells, a caller passed in the parameter it names, or
+        ``self.<attr>`` holds in this read (:mod:`.instance_models`)."""
+        held = _held_key(expr)
+        if held is not None:
+            value = self.env.get(held)
+            return (
+                self.r.models.get(value.model)
+                if value is not None and value.kind == "model"
+                else None
+            )
         value = self.env.get(expr.id) if isinstance(expr, ast.Name) and expr.id != "cls" else None
         if value is not None:
             # A local or a parameter: a model only when a caller passed one.
@@ -1650,7 +1640,12 @@ class _Walker:
 
     def build(self, node: ast.AST, kind: str, variant: _Variant, acc: _Acc | None = None) -> _Value:
         value = _Value(kind, frozenset({variant}), frozenset({node}))
-        self.r.built[node] = (self.mod, value)
+        earlier = self.r.built.get(node)
+        if earlier is not None and any(k.startswith("self.") for k in self.env):
+            # A read per held model: the builder may hold any of them.
+            self.r.built[node] = (self.mod, _merge(earlier[1], value) or value)
+        else:
+            self.r.built[node] = (self.mod, value)
         return value.absorb(acc) if acc is not None else value
 
     # --- calls -------------------------------------------------------------
@@ -1669,17 +1664,22 @@ class _Walker:
         if self.model_query(node, func.attr):
             self.expr(func.value)
             return self.select(node, "query")
+        own = self.r.instances.own_method(self.fn, func.attr) if _held_key(func) else None
+        if own is not None:
+            return self.repo_call(node, own)  # ``self.helper(q)``: the one method it runs
         receiver = self.value(func.value)
         if self.session_get(node, func.attr, receiver):
             # ``session.get(Model, pk)``; ``repo.get(Model, pk)`` on an object may
             # be a wrapper of the repo's own: then it keeps an open site.
-            return self.get(node, sent=receiver is not None or not self.r.shadowed("get"))
+            return self.get(
+                node, sent=receiver is not None or not self.r.shadowed("get", func.value)
+            )
         if receiver is not None and receiver.kind == "hole":
             return self.hole_call(node, receiver, func.attr)
         if receiver is not None:
             return self.method(node, receiver, func.attr)
         counted = _sent_by(node, func.attr)
-        if counted is not None and not self.r.shadowed(func.attr):
+        if counted is not None and not self.r.shadowed(func.attr, func.value):
             return self.send(node, counted=counted)
         return self.other_call(node)
 
@@ -1748,6 +1748,8 @@ class _Walker:
         operator of a model's column (``Offer.id.in_``): it sends nothing."""
         node = func
         while isinstance(node, (ast.Attribute, ast.Call)):
+            if node is not func and _held_key(node) is not None and self.model_of(node) is not None:
+                return True  # ``self.model.id.in_``: an operator of a held model's column
             node = node.value if isinstance(node, ast.Attribute) else node.func
         if not isinstance(node, ast.Name):
             return False
@@ -1762,10 +1764,17 @@ class _Walker:
         assert model is not None
         for arg in [*node.args[1:], *(kw.value for kw in node.keywords)]:
             self.expr(arg)
-        items: tuple[_Item, ...] | None = tuple(model.entity())
+        items: tuple[_Item, ...] | None = tuple(_entity(model))
         if any(kw.arg in ("options", None) for kw in node.keywords):
             items = None
-        value = self.build(node, "select", _Variant(items, adds=model.adds))
+        # Its ``WHERE`` is the primary key, column first (``t.id = $1``), unless
+        # polymorphic loading adds a condition of its own; a key the reader may
+        # not have read whole (a base outside the repo, a constraint) is a floor.
+        by_key = None
+        if model.pk and not _implicit_where(model):
+            whole_key = model.complete and not model.pk_unread
+            by_key = Columns(frozenset(model.pk), closed=whole_key)
+        value = self.build(node, "select", _Variant(items, adds=model.adds, filters=by_key))
         if sent:
             self.r.send(self.mod, node.lineno, value)
         else:
@@ -1798,7 +1807,21 @@ class _Walker:
         for kw in node.keywords:
             self.embed(kw.value, acc)
         adds = any((m := self.model_of(a)) is not None and m.adds for a in args)
-        return self.build(node, kind, _Variant(items, adds=adds), acc)
+        variant = _Variant(items, adds=adds)
+        if not self.where_known(args):
+            variant = replace(variant, filters=None)
+        return self.build(node, kind, variant, acc)
+
+    def where_known(self, args: list[ast.expr]) -> bool:
+        """Whether no model *args* select may get a ``WHERE`` from SQLAlchemy itself
+        (an inheriting or polymorphic one)."""
+        for arg in args:
+            model = self.model_of(arg)
+            if model is None and isinstance(arg, ast.Attribute):
+                model = self.model_of(arg.value)
+            if model is not None and _implicit_where(model):
+                return False
+        return True
 
     def items(self, args: list[ast.expr], acc: _Acc) -> tuple[_Item, ...] | None:
         out: list[_Item] = []
@@ -1830,7 +1853,7 @@ class _Walker:
         """The columns one select argument adds, or None when it is not one the reader reads."""
         model = self.model_of(arg)
         if model is not None:
-            return model.entity()
+            return _entity(model)
         if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.Name):
             return self.listed_items(arg.value)
         label, arg = _unlabelled(arg)
@@ -2056,6 +2079,9 @@ class _Walker:
         for arg in [*node.args, *(kw.value for kw in node.keywords)]:
             self.embed(arg, acc)
         sent = value.absorb(acc)
+        if name in ("get", "get_or_404"):
+            # ``Query.get(pk)`` adds the key's condition.
+            sent = _map(sent, sent.kind, lambda v: replace(v, filters=None))
         if name in ("count", _PAGINATE):
             self.r.send(
                 self.mod, node.lineno, _map(sent, "query", lambda v: replace(v, counted=True))
@@ -2087,7 +2113,10 @@ class _Walker:
             if name in _JOINS and args:
                 source, named = self.join_target(node, acc)
                 return _map(value, value.kind, lambda v: _join(v, source, named))
-            return value
+            return self.condition(node, value, name)
+        adding = ("with_only_columns", "with_entities", "add_columns", "add_entity")
+        if name in adding and not self.where_known(args):
+            value = _map(value, value.kind, lambda v: replace(v, filters=None))
         if name in ("with_only_columns", "with_entities"):
             items = self.items(args, acc)
             keep = _keyword(node, "maintain_column_froms")
@@ -2121,6 +2150,105 @@ class _Walker:
         if name in ("scalar_subquery", "as_scalar", "exists", "label", "lateral", "in_"):
             return replace(value, kind="embedded")
         return None
+
+    def condition(self, node: ast.Call, value: _Value, name: str) -> _Value:
+        """``where`` / ``filter`` / ``filter_by`` / ``with_parent``: what the
+        statement's ``WHERE`` tests from here on."""
+        if name in ("where", "filter"):
+            tested = self.conditions(node.args)
+            return _map(value, value.kind, lambda v: _filtered(v, tested))
+        if name == "filter_by":
+            return _map(value, value.kind, lambda v: _filtered(v, self.filtered_by(v, node)))
+        if name == "with_parent":
+            return _map(value, value.kind, lambda v: _filtered(v, _UNREAD))
+        return value
+
+    def conditions(self, args: list[ast.expr]) -> _Tested:
+        """The columns some ``WHERE`` conditions test, and whether each was read."""
+        if any(isinstance(a, ast.Starred) for a in args):
+            return _UNREAD
+        columns: frozenset[str] = frozenset()
+        whole = True
+        for arg in args:
+            found, read = self.tested(arg)
+            columns |= found
+            whole = whole and read
+        return columns, whole
+
+    def tested(self, cond: ast.expr) -> _Tested:
+        """The columns one condition tests where its SQL starts with each of them
+        (``t.col = $1``, ``t.col IN (...)``, ``and_`` / ``or_`` of those), and
+        whether it holds nothing else (``lower(t.col)``, a bare boolean column,
+        a local condition: unread).
+
+        SQLAlchemy folds a constant away with what it decides (``or_(x, true())``
+        is ``true``, ``and_(x, false())`` is ``false``): under ``or_`` and a
+        negation a column counts only when every part is read; a top-level
+        ``false`` leaves a ``WHERE`` of constants, which the statement side
+        reads as saying nothing."""
+        if isinstance(cond, ast.UnaryOp) and isinstance(cond.op, ast.Invert):
+            return _whole(self.tested(cond.operand))
+        if isinstance(cond, ast.Compare):
+            single = len(cond.ops) == 1 and isinstance(cond.ops[0], _COMPARE)
+            return self.column_test(cond.left if single else None)
+        return self.call_test(cond) if isinstance(cond, ast.Call) else _UNREAD
+
+    def call_test(self, cond: ast.Call) -> _Tested:
+        """A column operator (``Model.col.in_(...)``) or ``and_`` / ``or_`` / ``not_``."""
+        func = cond.func
+        if isinstance(func, ast.Attribute) and func.attr in _COLUMN_OPS:
+            # ``like(x, escape="\\")`` adds an ``ESCAPE`` after the column's test.
+            plain = all(kw.arg == "escape" for kw in cond.keywords)
+            return self.column_test(func.value if plain else None)
+        name = _last(func)
+        if not self.boolean_call(cond, name):
+            return _UNREAD
+        found = self.conditions(cond.args)
+        return found if name == "and_" else _whole(found)
+
+    def boolean_call(self, cond: ast.Call, name: str | None) -> bool:
+        """``and_(...)`` / ``or_(...)`` / ``not_(x)`` from SQLAlchemy, plainly called."""
+        if name not in ("and_", "or_", "not_") or cond.keywords or not cond.args:
+            return False
+        return self.sql_callee(cond.func) and (name != "not_" or len(cond.args) == 1)
+
+    def column_test(self, expr: ast.expr | None) -> _Tested:
+        column = self.filter_column(expr) if expr is not None else None
+        return (frozenset({column}), True) if column else _UNREAD
+
+    def sql_callee(self, func: ast.expr) -> bool:
+        """``and_`` imported from SQLAlchemy, or ``sa.and_``."""
+        if isinstance(func, ast.Name):
+            return self.sql_name(func.id, func)
+        return (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and self.sql_name(func.value.id, func)
+        )
+
+    def filter_column(self, expr: ast.expr) -> str | None:
+        """The column ``Model.col`` names, for a model with no ``WHERE`` of its own."""
+        if not isinstance(expr, ast.Attribute):
+            return None
+        owner = self.model_of(expr.value)
+        if owner is None or _implicit_where(owner):
+            return None
+        return owner.columns.get(expr.attr)
+
+    def filtered_by(self, v: _Variant, node: ast.Call) -> _Tested:
+        """``filter_by(a=x)``: the primary entity's columns, with no join to
+        make another entity the one it filters."""
+        model = self.filtered_model(v, node)
+        columns = [model.columns.get(kw.arg or "") for kw in node.keywords] if model else [None]
+        if any(c is None for c in columns):
+            return _UNREAD
+        return frozenset(c for c in columns if c), True
+
+    def filtered_model(self, v: _Variant, node: ast.Call) -> Model | None:
+        """The model ``filter_by`` reads its keywords against, when the reader knows it."""
+        plain = not (v.chain or v.explicit is not None or node.args) and node.keywords
+        model = self.r.models.get(v.items[0].model) if plain and v.items else None
+        return None if model is None or _implicit_where(model) else model
 
     def join_target(
         self, node: ast.Call, acc: _Acc
@@ -2210,9 +2338,9 @@ class _Walker:
         if not whole or (name == "joinedload" and not rel.scalar):
             return replace(v, adds=True)
         assert v.items is not None
-        return replace(v, items=v.items + tuple(target.entity()))
+        return replace(v, items=v.items + tuple(_entity(target)))
 
-    def relationship_load(self, expr: ast.expr) -> tuple[_Relationship, _Model] | None:
+    def relationship_load(self, expr: ast.expr) -> tuple[Relationship, Model] | None:
         """``Owner.rel``: the relationship and the one model it loads."""
         if not isinstance(expr, ast.Attribute):
             return None
@@ -2229,7 +2357,7 @@ class _Walker:
         columns = [o[1] for o in owners if o is not None] if model else None
         return _load_only(v, model, columns)
 
-    def relationship(self, expr: ast.expr) -> tuple[_Model, _Model] | None:
+    def relationship(self, expr: ast.expr) -> tuple[Model, Model] | None:
         """``Owner.rel``: the owner model and the one model the relationship loads."""
         if not isinstance(expr, ast.Attribute):
             return None
@@ -2292,28 +2420,56 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
-        from .statement_sites import _calls
+        from .statement_sites import _calls, _partial_of
 
         func = node.func
+        if isinstance(func, ast.Name):
+            # ``order = partial(order_results, ...)``: a call of what it wraps.
+            func = _partial_of(self.mod, func.id, func) or func
         name = _last(func)
         if name is None:
             return None
-        candidates: list[_Function] = []
-        if isinstance(func, ast.Name):
-            candidates = self.named_functions(node, name)
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            candidates = self.member_functions(func, func.value.id, name)
+        through = self.class_methods(func, name)
+        candidates = through if through is not None else self.candidates(func, name)
         placed = [f for f in candidates if _calls(self.r.repo, self.mod, node, f)]
+        if through is None and not candidates:
+            # A package re-export: the stored code graph says where it goes.
+            return self.r.repo.graph_target(self.mod, node)
         return placed[0] if len(placed) == 1 else None
 
-    def named_functions(self, node: ast.Call, name: str) -> list[_Function]:
+    def class_methods(self, func: ast.expr, name: str) -> list[_Function] | None:
+        """``Model.name`` / ``module.Model.name`` on a repo class: the method of
+        that name the class defines (none when it defines none); None when
+        *func* is not called through a class."""
+        from .statement_sites import _named_class
+
+        if not isinstance(func, ast.Attribute) or (
+            isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")
+        ):
+            return None
+        through = _named_class(self.r.repo, self.mod, func.value, func)
+        if through is None:
+            return None
+        if self.r.instances.stores(name) != 0:
+            return []  # ``Model.m = ...`` somewhere: the method may be replaced
+        return [f for f in through[0].functions if f.qualname == f"{through[1]}.{name}"]
+
+    def candidates(self, func: ast.expr, name: str) -> list[_Function]:
+        """The functions a bare name or ``owner.name`` may be."""
+        if isinstance(func, ast.Name):
+            return self.named_functions(func, name)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            return self.member_functions(func, func.value.id, name)
+        return []
+
+    def named_functions(self, node: ast.AST, name: str) -> list[_Function]:
         """The functions a bare callee name may be: this module's, or the one it imports."""
         from .statement_sites import _import_of
 
         source = _import_of(self.mod, node, name)
         if source is None:
             return [f for f in self.mod.functions if f.qualname == name]
-        other = self.r.repo.module_named(source[0])
+        other = self.r.repo.module_named(source[0], self.mod.path, source[1])
         return [f for f in other.functions if f.qualname == source[1]] if other else []
 
     def member_functions(self, func: ast.Attribute, owner: str, name: str) -> list[_Function]:
@@ -2321,7 +2477,7 @@ class _Walker:
         if owner in ("self", "cls"):
             return [f for f in self.mod.functions if f.in_class and f.name == name]
         alias = _module_of(self.mod, func, owner)
-        other = self.r.repo.module_named(alias) if alias else None
+        other = self.r.repo.module_named(alias, self.mod.path, name) if alias else None
         return [f for f in other.functions if f.qualname == name] if other else []
 
     def repo_call(self, node: ast.Call, target: _Function) -> _Value | None:
@@ -2335,10 +2491,28 @@ class _Walker:
             if model is not None:
                 read[inner] = _Value("model", model=model.key)  # ``run(db, Offer)``
         binding, placed = _bind_arguments(node, target, read)
+        if _self_call(node) and not _rebinds_self(target):
+            # ``self.helper()``: the same instance, so the same held models.
+            binding.update({k: v for k, v in self.env.items() if k.startswith("self.")})
         for arg, value in read.items():
             if value is not None and id(arg) not in placed:
                 self.r.escape(value)  # handed to a parameter the reader cannot place
         return self.r.run(target, binding, self.depth + 1)
+
+
+def _held_key(expr: ast.expr) -> str | None:
+    """``self.<attr>``: the key its held model has in a read's bindings."""
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+    ):
+        return f"self.{expr.attr}"
+    return None
+
+
+def _self_call(node: ast.Call) -> bool:
+    return _held_key(node.func) is not None
 
 
 def _bind_arguments(

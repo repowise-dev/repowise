@@ -50,7 +50,7 @@ def _render_agent_hidden_line(hidden: int) -> None:
     if hidden:
         console.print(
             f"[dim]Fix first and the causes above count {hidden} measured hotspot"
-            f"{'s' if hidden != 1 else ''} with no next step yet (profile first); "
+            f"{'s' if hidden != 1 else ''} with no next step yet (investigate: profile first); "
             "get_health leaves those out.[/dim]"
         )
 
@@ -84,9 +84,12 @@ def _render_performance_section(report: Any, coverage: Any, causes: Any | None) 
 
     parts = []
     if causes is not None:
+        # Measured hotspots with no next step read as investigate, as Fix first labels them.
+        investigate = f" · {causes.investigate:,} to investigate" if causes.investigate else ""
         parts.append(
             f"[bold]{causes.now:,}[/bold] cause{'s' if causes.now != 1 else ''} worth "
-            f"fixing now · {causes.production:,} open in production code · {causes.all:,} overall"
+            f"fixing now{investigate} · {causes.production:,} open in production code · "
+            f"{causes.all:,} overall"
         )
         if causes.per_10k_loc is not None:
             parts.append(f"{causes.per_10k_loc}/10K covered LOC")
@@ -151,7 +154,8 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
                 console.print(f"  [dim]{escape(line)}[/dim]")
             rows = [r for r in group["rows"] if r["run_id"] == run["run_id"]]
             for row in rows:
-                # An import row reads "<file> import time", not "<file>::<module>".
+                # An import row reads "<file> import time", not "<file>::<module>";
+                # a template line's "<file> template line 27".
                 name = row["symbol_id"]
                 if row.get("label"):
                     name = f"{row['file_path']} {row['label']}"

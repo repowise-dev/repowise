@@ -75,7 +75,7 @@ def test_each_run_states_its_basis_and_where_its_time_went() -> None:
     assert "src/app.py::serve" in out and "src/app.py::thin" in out
     # The cost leads; inclusive time is context, never "94% of the run".
     assert (
-        "self 30% of the run (27% to 33%) · with callees 94% · 1,590 samples · 2 callers · "
+        "self with libraries 30% of the run (27% to 33%) · with callees 94% · 1,590 samples · 2 callers · "
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · nearest test" in out
     )
     assert "94% of the run" not in out
@@ -280,4 +280,5 @@ def test_the_store_gives_the_reason_only_when_evidence_is_stored(tmp_path, tmp_p
             workload="client", workload_class="entry_point", commit=head)
     view = _load_measured_costs(tmp_path)
     assert list(view) == ["status", "note"] and view["status"] == "not_ranked"
-    assert view["note"].startswith("client: most time is outside repo code")
+    # Every frame outside the checkout: the note says to profile the process that runs repo code.
+    assert view["note"].startswith("client: no sampled frame is in repo code")

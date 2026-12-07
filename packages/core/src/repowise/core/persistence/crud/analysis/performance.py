@@ -13,17 +13,19 @@ for the same reason - they can no longer describe the current tree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from bisect import bisect_left
-from collections.abc import Collection, Iterable
-from datetime import UTC, datetime
+from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import case, delete, false, func, not_, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ....utc import as_utc
 from ...batches import chunked
 from ...models import (
     HealthFileMetric,
@@ -91,6 +93,8 @@ def opportunity_details(
     the payload cannot drift into disagreeing about the same fact. *plan* is
     the stored plan's validation and economics, resolved once at finalize.
     """
+    from ....analysis.health.perf.actionability import LEADS_WITH_STEP
+
     return {
         **({"plan": plan} if plan else {}),
         "biomarker_types": list(opportunity.biomarker_types),
@@ -119,12 +123,6 @@ def opportunity_details(
     }
 
 
-#: The ``details_json`` key a measured hotspot (or a database loop cause a
-#: production statement row confirms) that may lead stores its next step's
-#: rule under; absent on every other cause.
-LEADS_WITH_STEP = "measured_step"
-
-
 def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
     """A measured row's next step when the item may lead with it."""
     if not opportunity.may_lead or opportunity.measured_row is None:
@@ -134,18 +132,23 @@ def _lead_step(opportunity: OpportunityModel) -> dict[str, Any] | None:
 
 def agent_hidden(model: Any = PerformanceOpportunity) -> Any:
     """SQL: a cause the agent surfaces leave out, a measured hotspot with no
-    next step to lead with (``perf.opportunities._measured_hotspot``). One that
-    leads Fix first with a next step and a verify command is work an agent can
-    do, so ``get_health`` (Fix first, the perf page, the headline counts) and
-    ``get_overview``'s Do next keep it. A hotspot stored before hotspots
-    carried a row reads as hidden until the next update."""
-    from ....analysis.health.perf.actionability import MEASURED_HOTSPOT
+    next step to lead with, stored ``investigate`` at finalize
+    (``perf.opportunities._measured_hotspot``; Python twin
+    ``perf.actionability.to_investigate``). One that leads Fix first with a
+    next step and a verify command is work an agent can do, so ``get_health``
+    (Fix first, the perf page, the headline counts) and ``get_overview``'s Do
+    next keep it. A hotspot stored before the state was (``plan_ready``, no
+    step stored) reads as hidden until the next update."""
+    from ....analysis.health.perf.actionability import LEADS_WITH_STEP, MEASURED_HOTSPOT
 
     # CASE, so PostgreSQL parses the details of measured hotspots only.
     return case(
         (
             model.biomarker_type == MEASURED_HOTSPOT,
-            json_text(model.details_json, LEADS_WITH_STEP).is_(None),
+            or_(
+                model.actionability_state == "investigate",
+                json_text(model.details_json, LEADS_WITH_STEP).is_(None),
+            ),
         ),
         else_=false(),
     )
@@ -930,9 +933,18 @@ class PerformanceHeadline(NamedTuple):
     all: int
     per_10k_loc: float | None
     """Every cause per 10K lines a performance detector ran on; ``None`` with none."""
+    investigate: int = 0
+    """Causes the queue holds that a person reads before acting: measured
+    hotspots with no next step, stored ``investigate`` (:func:`agent_hidden`),
+    which Fix first labels ``investigate``. Not in ``now``; 0 on a surface
+    that leaves them out."""
 
     def as_dict(self) -> dict[str, Any]:
-        return self._asdict()
+        out = self._asdict()
+        # Only when there are some, so a surface without them reads as before.
+        if not self.investigate:
+            del out["investigate"]
+        return out
 
 
 async def measured_hotspot_ids(
@@ -964,25 +976,50 @@ async def measured_hotspot_ids(
     return frozenset(result.scalars().all())
 
 
-async def measured_hotspot_counts(
-    session: AsyncSession, repository_id: str, *, include_unverified: bool = False
-) -> tuple[int, int]:
-    """``(open, in the default queue)`` over the causes an agent surface
-    leaves out (:func:`agent_hidden`) that a language gate does not hold
-    back, to take out of a stored rollup. One aggregate."""
+class MeasuredHotspotCounts(NamedTuple):
+    """The causes an agent surface leaves out (:func:`agent_hidden`) that a
+    language gate does not hold back."""
 
+    open: int
+    queued: int
+    """In the default queue: only a row stored before the state moved."""
+    held: int
+    """Stored ``investigate``, so out of the default queue under
+    ``no_strategy`` while Fix first lists them."""
+
+    @property
+    def investigate(self) -> int:
+        """What the headline and the Performance view count ``investigate``."""
+        return self.queued + self.held
+
+
+async def measured_hotspot_counts(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    include_unverified: bool = False,
+    file_paths: tuple[str, ...] | None = None,
+) -> MeasuredHotspotCounts:
+    """:class:`MeasuredHotspotCounts`, to take out of a stored rollup and to
+    count ``investigate`` apart from ``now``. One aggregate."""
+    p = PerformanceOpportunity
     row = (
         await session.execute(
             select(
                 func.count(),
-                func.count().filter(PerformanceOpportunity.queue_eligible.is_(True)),
+                func.count().filter(p.queue_eligible.is_(True)),
+                func.count().filter(
+                    p.queue_eligible.is_not(True), p.actionability_state == "investigate"
+                ),
             ).where(
-                *_predicates(repository_id, include_unverified=include_unverified),
+                *_predicates(
+                    repository_id, include_unverified=include_unverified, file_paths=file_paths
+                ),
                 agent_hidden(),
             )
         )
     ).one()
-    return int(row[0]), int(row[1])
+    return MeasuredHotspotCounts(int(row[0]), int(row[1]), int(row[2]))
 
 
 async def performance_headline(
@@ -999,26 +1036,42 @@ async def performance_headline(
     grouped aggregate, so a headline never states a number that view
     contradicts. *covered_nloc* is the caller's ``PerfCoverage.covered_nloc``.
     ``include_measured_hotspots=False`` leaves out the causes an agent surface
-    does not show (:func:`agent_hidden`).
+    does not show (:func:`agent_hidden`). Otherwise those the queue holds are
+    counted as ``investigate`` (their stored state keeps them out of
+    ``now``), as Fix first labels them; ``production`` and ``all`` count them.
     """
     from ....analysis.health.perf.serving import scope_counts
     from .queue_counts import any_unjudged
 
-    groups = await performance_facet_counts(
-        session,
-        repository_id,
-        include_unverified=include_unverified,
-        scoped=True,
-        include_measured_hotspots=include_measured_hotspots,
-    )
     judged = not await any_unjudged(session, repository_id, "causes")
-    scopes = scope_counts(groups, judged=judged)
+
+    async def scopes_of(with_hotspots: bool) -> dict[str, int]:
+        groups = await performance_facet_counts(
+            session,
+            repository_id,
+            include_unverified=include_unverified,
+            scoped=True,
+            include_measured_hotspots=with_hotspots,
+        )
+        return scope_counts(groups, judged=judged)
+
+    # ``now`` without them: the same count once stored ``investigate``, and
+    # right on a store from before the state moved (still ``plan_ready``).
+    leading = await scopes_of(False)
+    scopes = await scopes_of(True) if include_measured_hotspots else leading
+    investigate = 0
+    if include_measured_hotspots:
+        counts = await measured_hotspot_counts(
+            session, repository_id, include_unverified=include_unverified
+        )
+        investigate = counts.investigate
     every = scopes["all"]
     return PerformanceHeadline(
-        now=scopes["now"],
+        now=leading["now"],
         production=scopes["production"],
         all=every,
         per_10k_loc=round(10000.0 * every / covered_nloc, 2) if covered_nloc > 0 else None,
+        investigate=investigate,
     )
 
 
@@ -1373,22 +1426,31 @@ async def measured_costs(
     cause sits on it and that cause's evidence runs in production code,
     ``on_static_findings`` with the cause ids. *comparisons*
     (``evidence.compare``), when the host read them, add ``slower`` to a row
-    they name. Each row is ``evidence.action_row.action_row``'s JSON form.
-    Stale evidence and code outside production are never rows.
+    they name. A profile row whose function issues statements the join put on
+    it carries ``database`` (``evidence.measured_fold.database_time``): their
+    share of the newest production window's statement time, beside its self
+    share, never ranked with it. Each row is
+    ``evidence.action_row.action_row``'s JSON form. Stale evidence and code
+    outside production are never rows.
     """
-    from ....evidence.action_row import route_facts, statement_facts
+    from ....evidence.action_row import route_facts
     from ....evidence.hotness import LEAD_CLASSES
+    from ....evidence.measured_fold import database_time
     from ....ingestion.symbol_identity import file_of_symbol
     from .evidence import (
         newer_unranked,
         ranked_by_workload,
         route_costs,
         statement_costs,
-        statement_steps,
         step_findings,
     )
 
     ranked = await ranked_by_workload(session, repository_id)
+    # A relationship row names first the readers a leading run measured,
+    # however the request filters the runs, so the row reads the same.
+    shares = _self_shares(
+        [(run, rows) for run, rows in ranked if run.workload_class in LEAD_CLASSES]
+    )
     if run_id is not None:
         ranked = [(run, rows) for run, rows in ranked if run.id == run_id]
     # A verdict reads its whole run (a caller or helper may sit past the cut).
@@ -1403,6 +1465,9 @@ async def measured_costs(
     # Whether production windows name the calls, read before any filter so a
     # run's note does not move with one.
     windows = bool(all_statements or all_routes)
+    # Each function's database time, from the newest window naming it, before
+    # any filter: a profile row carries it beside its self share.
+    database = database_time(all_statements)
     statements = _window_runs(all_statements, run_id, symbol_ids, keep_unjoined=True)
     routes = _window_runs(all_routes, run_id, symbol_ids)
     benchmarks = await _benchmark_group(session, repository_id, limit, now, run_id)
@@ -1419,10 +1484,12 @@ async def measured_costs(
         key: [(run, rows[: max(limit, 0)]) for run, rows in runs] for key, runs in groups.items()
     }
     statement_rows = [r for found in statements for r in found.rows[: max(limit, 0)]]
+    # A relationship's row names no function: no lines, callers, tests or step.
+    function_rows = [r for r in statement_rows if r.issuer == "function"]
     route_rows = [r for found in routes for r in found.rows[: max(limit, 0)]]
     ids = sorted(
         {r.symbol_id for runs in shown.values() for _, rows in runs for r in rows}
-        | {r.symbol_id for r in statement_rows}
+        | {r.symbol_id for r in function_rows}
         | {r.symbol_id for r in route_rows}
     )
     spans = await _symbol_spans(session, repository_id, {file_of_symbol(i) for i in ids})
@@ -1450,6 +1517,14 @@ async def measured_costs(
     }
     coverings = await _coverings(session, repository_id, whole)
     verdicts = _run_verdicts(whole, found, costs, coverings)
+    verdicts = await _template_loads(
+        session, repository_id, whole, found, verdicts, all_statements, costs
+    )
+    through = await driven_through(
+        session,
+        repository_id,
+        {(r.run_id, r.symbol_id) for runs in shown.values() for _, rows in runs for r in rows},
+    )
     no_calls = await _runs_without_calls(session, whole)
     comparisons = list(comparisons)
     listed = [run for runs in groups.values() for run, _ in runs]
@@ -1483,6 +1558,9 @@ async def measured_costs(
                         found[(r.run_id, r.symbol_id)],
                         verdicts.get((r.run_id, r.symbol_id)),
                         comparisons,
+                        through.get((r.run_id, r.symbol_id)),
+                        # Production work only: a unit-test run's row stays apart.
+                        database.get(r.symbol_id) if key == "measured" else None,
                     )
                     for run, rows in runs
                     for r in rows
@@ -1490,29 +1568,15 @@ async def measured_costs(
                 "total": sum(len(rows) for _, rows in groups[key]),
             }
     if statements:
-        by_run = {found.run.id: found.run for found in statements}
-        steps = await statement_steps(
+        view["statements"] = await _statement_group(
             session,
             repository_id,
+            statements,
             statement_rows,
-            {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+            (spans, context, covered),
+            at,
+            shares,
         )
-        view["statements"] = {
-            "runs": [_statement_run(found, at) for found in statements],
-            "rows": [
-                _window_row(
-                    r,
-                    by_run[r.run_id],
-                    spans,
-                    context,
-                    covered,
-                    statements=statement_facts(r),
-                    step=steps.get((r.run_id, r.symbol_id)),
-                )
-                for r in statement_rows
-            ],
-            "total": sum(len(found.rows) for found in statements),
-        }
     if routes:
         by_run = {found.run.id: found.run for found in routes}
         view["routes"] = {
@@ -1564,18 +1628,25 @@ async def _benchmark_group(
     }
 
 
+def _run_age(run: Any, at: datetime) -> dict[str, Any]:
+    """``measured_at`` and ``age_days`` of *run* at *at*: both null when the run
+    stored no measurement time, since its ingest time is not when it ran (a
+    profile can be added weeks after it was recorded)."""
+    measured_at = as_utc(run.measured_at)
+    return {
+        "measured_at": measured_at.isoformat() if measured_at else None,
+        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+    }
+
+
 def _benchmark_run(run: Any, at: datetime) -> dict[str, Any]:
     """A benchmark run's basis: workload, commit and age."""
-    measured_at = run.measured_at or run.ingested_at
-    if measured_at is not None and measured_at.tzinfo is None:
-        measured_at = measured_at.replace(tzinfo=UTC)
     return {
         "run_id": run.id,
         "workload_class": run.workload_class,
         "workload_name": run.workload_name,
         "commit": run.commit_sha,
-        "measured_at": measured_at.isoformat() if measured_at else None,
-        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+        **_run_age(run, at),
     }
 
 
@@ -1672,6 +1743,8 @@ class _FunctionContext(NamedTuple):
     tests: dict[str, Any]
     # The command rerunning the benchmarks that measure the function.
     benchmark: dict[str, str]
+    # Per constructor, the callers reaching it only by constructing its class.
+    constructs: dict[str, set[str]]
 
 
 class _Costed(NamedTuple):
@@ -1713,12 +1786,13 @@ async def _function_context(
     from .function_facts import tests_for_functions
 
     if not symbol_ids:
-        return _FunctionContext({}, {}, {}, {}, {})
+        return _FunctionContext({}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
     degrees = await get_node_degree_counts_bulk(
         session, repository_id, symbol_ids, edge_types=sorted(SYMBOL_USE_EDGE_TYPES)
     )
-    sources = await _callers_of(session, repository_id, symbol_ids)
+    constructs: dict[str, set[str]] = {}
+    sources = await _callers_of(session, repository_id, symbol_ids, constructs)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(s) for found in sources.values() for s in found}
     )
@@ -1726,7 +1800,12 @@ async def _function_context(
         sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
         for sid, found in sources.items()
     }
-    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, sources)
+    # A benchmark reaches a function by its direct calls, as before constructions were listed.
+    direct = {
+        sid: [s for s in found if s not in constructs.get(sid, ())]
+        for sid, found in sources.items()
+    }
+    reach, ran = await _benchmark_reach(session, repository_id, symbol_ids, spans, direct)
     near = await tests_for_functions(session, repository_id, symbol_ids)
     # The nearest tests are asked too, so a stored benchmark there is never listed as a test.
     listed = {t.selector for found in near.values() for t in found}
@@ -1754,6 +1833,7 @@ async def _function_context(
             for sid in symbol_ids
         },
         benchmark=benchmark,
+        constructs=constructs,
     )
 
 
@@ -1929,15 +2009,22 @@ async def _stored_benchmarks(
 
 
 async def _callers_of(
-    session: AsyncSession, repository_id: str, symbol_ids: list[str]
+    session: AsyncSession,
+    repository_id: str,
+    symbol_ids: list[str],
+    constructs: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
     One statement per chunk of ids for all of them, reading two columns, so
     the cost is the callers the shown functions have, not one query each.
+    Given *constructs*, a Python ``__init__`` is also called by whatever
+    constructs its class (``crud.construction_edges``), listed after its
+    direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
     from ...models import GraphEdge
+    from ..graph import construction_edges
 
     out: dict[str, list[str]] = {}
     for batch in chunked(sorted(symbol_ids)):
@@ -1957,6 +2044,17 @@ async def _callers_of(
         )
         for target, source in result:
             out.setdefault(target, []).append(source)
+    built = (
+        await construction_edges(session, repository_id, symbol_ids)
+        if constructs is not None
+        else {}
+    )
+    for target, edges in built.items():
+        direct = set(out.get(target, ()))
+        added = [e.source_node_id for e in edges if e.source_node_id not in direct]
+        out.setdefault(target, []).extend(added)
+        if added:
+            constructs[target] = set(added)
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}
 
@@ -2034,16 +2132,12 @@ def _measured_run(
         unattributed_share,
     )
 
-    measured_at = run.measured_at or run.ingested_at
-    if measured_at is not None and measured_at.tzinfo is None:
-        measured_at = measured_at.replace(tzinfo=UTC)
     out = {
         "run_id": run.id,
         "workload_class": run.workload_class,
         "workload_name": run.workload_name,
         "commit": run.commit_sha,
-        "measured_at": measured_at.isoformat() if measured_at else None,
-        "age_days": max((at - measured_at).days, 0) if measured_at else None,
+        **_run_age(run, at),
         "samples": run_samples(run),
         **time_split(run),
         "unattributed_share": unattributed_share(run),
@@ -2052,8 +2146,10 @@ def _measured_run(
         "ordering_only": any(r.ordering_only for r in rows),
         "newer_run": newer,
     }
-    # An entry point's verify runs it; only when stored, so other runs do not grow.
-    if run.workload_command and run.workload_class == "entry_point":
+    # An entry point's verify runs it, and so does a unit-test run's when a
+    # question names it (``action_row.run_verify``); only when stored, so
+    # other runs do not grow.
+    if run.workload_command and run.workload_class in ("entry_point", "unit_test"):
         out["workload_command"] = run.workload_command
     # Production only, so other runs do not grow.
     window = production_window(run)
@@ -2126,8 +2222,9 @@ async def _changed_since(
     function moved or deleted with no lineage, so surfaces say "changed"."""
     from ...models import SymbolHotness
 
+    # A wait owner's row holds no self time (``evidence.hotness``): it sets no floor.
     floor = {
-        run.id: min((r.self_share for r in rows if r.self_share is not None), default=None)
+        run.id: min((r.self_share for r in rows if r.self_share), default=None)
         for run, rows in ranked
     }
     if not floor:
@@ -2163,11 +2260,15 @@ def _measured_row(
     found: Any,
     verdict: Any,
     comparisons: list[Any],
+    through: dict[str, dict[str, Any]] | None = None,
+    database: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One ranked row of *run* as ``evidence.action_row`` builds it; *costs*
     are what its run measured inside the function and calling it, *found*
-    its next step or why it has none (:func:`_explain`) and *verdict* its
-    run's verdict on it (:func:`_run_verdicts`)."""
+    its next step or why it has none (:func:`_explain`), *verdict* its
+    run's verdict on it (:func:`_run_verdicts`), *through* the callers
+    driving its caller on one path with it (:func:`driven_through`) and
+    *database* its statements' time (``evidence.measured_fold.database_time``)."""
     from ....evidence.action_row import action_row
     from ....evidence.next_step import NextStep
     from ....ingestion.symbol_identity import file_of_symbol
@@ -2175,7 +2276,7 @@ def _measured_row(
     symbol_id = row.symbol_id
     held = spans.get(file_of_symbol(symbol_id), ())
     span = next((s for s in held if s.symbol_id == symbol_id), None)
-    _, drivers_json = costs
+    inside_json, drivers_json = costs
     step = found if isinstance(found, NextStep) else None
     return action_row(
         row,
@@ -2186,6 +2287,7 @@ def _measured_row(
         next_step=step,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
+        constructors=context.constructs.get(symbol_id, ()),
         drivers_json=drivers_json,
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
@@ -2193,7 +2295,168 @@ def _measured_row(
         compare=comparisons,
         static_causes=covered.get(symbol_id, ()),
         verdict=verdict,
+        driven_through=through,
+        inside_json=inside_json,
+        database=database,
     ).as_dict()
+
+
+async def _template_loads(
+    session: AsyncSession,
+    repository_id: str,
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: dict[tuple[str, str], Any],
+    statements: list[Any],
+    costs: Mapping[tuple[str, str], tuple[str | None, str | None]],
+) -> dict[tuple[str, str], Any]:
+    """*verdicts* with each template row whose Jinja attribute access is one
+    relationship's lazy load read through to it (``evidence.template_loads``):
+    its reason names the load, its ``symbol`` the relationship's key, so the
+    statement row of that relationship reads as this line's. The line is read
+    as it was at the run's commit; a run with none, or a repository whose
+    checkout git cannot read, reads nothing through."""
+    from ....evidence.payloads import json_list
+    from ....evidence.template_loads import look_through, read_through
+    from ....evidence.verdict import INVESTIGATE, Verdict
+    from ...models import Repository
+
+    rows = _reading_rows(whole, found, verdicts)
+    loads = await _lazy_loads(session, repository_id, statements) if rows else []
+    repo = await session.get(Repository, repository_id) if loads else None
+    if repo is None:
+        return verdicts
+    reader = _file_reader(repo.local_path)
+
+    def look() -> list[Any]:
+        return [
+            read_through(
+                sid,
+                json_list(costs.get((run.id, sid), (None, None))[1]) or [],
+                lambda path, commit=run.commit_sha: reader(commit, path),
+                loads,
+            )
+            for run, sid in rows
+        ]
+
+    out = dict(verdicts)
+    # ``git show`` blocks: off the event loop, one call per file and commit.
+    for (run, symbol_id), load in zip(rows, await asyncio.to_thread(look), strict=True):
+        if load is not None:
+            reason = look_through(found[(run.id, symbol_id)], load)
+            out[(run.id, symbol_id)] = Verdict(INVESTIGATE, reason, load.key)
+    return out
+
+
+def _reading_rows(
+    whole: list[tuple[Any, list[Any]]],
+    found: Mapping[tuple[str, str], Any],
+    verdicts: Mapping[tuple[str, str], Any],
+) -> list[tuple[Any, str]]:
+    """``(run, template row id)`` of each template row whose verdict is
+    ``investigate`` (no other row covers it, it does not wait) and whose time
+    is mostly in Jinja's attribute access, in a run that names its commit."""
+    from ....evidence.format_v1 import template_row_line
+    from ....evidence.template_loads import reads_attribute_access
+    from ....evidence.verdict import INVESTIGATE
+
+    return [
+        (run, r.symbol_id)
+        for run, ranked in whole
+        if run.commit_sha
+        for r in ranked
+        if getattr(verdicts.get((run.id, r.symbol_id)), "kind", None) == INVESTIGATE
+        and template_row_line(r.symbol_id) is not None
+        and reads_attribute_access(found.get((run.id, r.symbol_id)))
+    ]
+
+
+async def _lazy_loads(
+    session: AsyncSession, repository_id: str, statements: list[Any]
+) -> list[Any]:
+    """The relationship rows of *statements* (``StatementRun``) whose
+    relationship loads on access (its stored site's ``on_access``), as
+    ``evidence.template_loads.RelationshipLoad``, each with the
+    subquery-eager loads it sets off in its window
+    (``template_loads.set_off_loads``)."""
+    from ....evidence.template_loads import one_to_many_loads, set_off_loads, window_loads
+    from ..statement_sites import relationship_loads
+
+    def rows(window: Any) -> list[tuple[str, int, float | None, str | None]]:
+        return [
+            (c.symbol_id, c.calls, c.self_share, window.run.workload_name)
+            for c in window.rows
+            if c.issuer == "relationship"
+        ]
+
+    keys = {row[0] for window in statements for row in rows(window)}
+    held = await relationship_loads(session, repository_id, keys)
+    on_access = [k for k, s in held.items() if s.relationship and s.relationship.on_access]
+    if not on_access:
+        return []
+    # Every relationship: a load two of them could send sets off nothing.
+    sites = await relationship_loads(session, repository_id, None)
+    parents = one_to_many_loads((s.name, s.relationship) for s in sites.values() if s.relationship)
+    set_off = set_off_loads(await _relationship_statements(session, statements), parents)
+    return [
+        load
+        for window in statements
+        for load in window_loads(
+            rows(window),
+            on_access,
+            {key: found for (run, key), found in set_off.items() if run == window.run.id},
+        )
+    ]
+
+
+async def _relationship_statements(
+    session: AsyncSession, statements: list[Any]
+) -> list[tuple[str, str, str | None, float | None]]:
+    """Each statement the join put on a relationship in *statements*' windows:
+    ``(run id, relationship key, stored text, share of the window's
+    statement time)``."""
+    from ...models import EvidenceStatementStats as Stats
+
+    windows = {w.run.id: w for w in statements}
+    result = await session.execute(
+        select(Stats.run_id, Stats.symbol_id, Stats.query_text, Stats.total_ms).where(
+            Stats.run_id.in_(sorted(windows)),
+            Stats.issuer == "relationship",
+            Stats.symbol_id.is_not(None),
+        )
+    )
+    out = []
+    for run_id, key, stored, ms in result:
+        whole = windows[run_id].total_ms
+        share = (ms or 0.0) / whole if whole > 0 else None
+        out.append((run_id, key, stored, share))
+    return out
+
+
+def _file_reader(root: str) -> Any:
+    """``read(commit, path)``: a repo file's lines as they were at *commit* in
+    the checkout at *root*; None when git cannot read it. One ``git show``
+    per file and commit."""
+    import subprocess
+    from pathlib import Path
+
+    from ....analysis.git_cli import run_git
+
+    files: dict[tuple[str, str], list[str] | None] = {}
+
+    def read(commit: str, path: str) -> list[str] | None:
+        if (commit, path) not in files:
+            try:
+                proc = run_git(["show", f"{commit}:./{path}"], Path(root), text=False)
+                ok = proc.returncode == 0
+                files[(commit, path)] = (
+                    proc.stdout.decode("utf-8", errors="replace").splitlines() if ok else None
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                files[(commit, path)] = None
+        return files[(commit, path)]
+
+    return read
 
 
 def _explain(
@@ -2212,6 +2475,7 @@ def _explain(
         run.workload_class,
         findings,
         run.workload_command,
+        run.id,
     )
 
 
@@ -2272,6 +2536,289 @@ async def _coverings(
         if held:
             out[run.id] = held
     return out
+
+
+async def rows_driven_by(
+    session: AsyncSession, rows: Iterable[tuple[str, str]], callers: Collection[str]
+) -> set[tuple[str, str]]:
+    """Of *rows* (``(run id, symbol id)`` of ranked profile rows), those one of
+    *callers* drives at least ``evidence.covering.DRIVES`` of, over the stored
+    driver paths (``evidence.covering.driven_share``), or drives at least
+    ``evidence.covering.HOLDS_PART`` of and whose self time under it holds that
+    share of the caller's inclusive time
+    (``evidence.covering.part_under``: a cost every request runs, such as an ORM
+    event listener, that this caller drives part of). Each run's functions are
+    read with :func:`_run_cost_rows` at its least floor (``_WALK_FLOOR`` of the
+    run): a row or a function on its path cheaper than that ends the path, so
+    such a row reads as under no caller. The route row and the profile rows
+    may come from different runs: the handler's code is what drives them."""
+    from ...models import EvidenceRun
+
+    by_run: dict[str, list[str]] = {}
+    for run_id, symbol_id in rows:
+        by_run.setdefault(run_id, []).append(symbol_id)
+    out: set[tuple[str, str]] = set()
+    # One read per run: a view lists a run per leading workload, a handful.
+    for run_id, symbol_ids in sorted(by_run.items()):
+        run = await session.get(EvidenceRun, run_id)
+        if run is None or run.kind != "profile" or not run.total_value:
+            continue
+        costs, _ = await _run_cost_rows(session, run, [])
+        by_id = {c.symbol_id: c for c in costs}
+        out.update(
+            (run_id, sid) for sid in symbol_ids if any(_under(sid, c, by_id) for c in callers)
+        )
+    return out
+
+
+#: Most hops :func:`run_cost_shares` follows from a function down whole drivers.
+_WHOLE_HOPS = 24
+
+
+async def run_cost_shares(
+    session: AsyncSession, repository_id: str, run_id: str, symbol_id: str, *, whole: float
+) -> tuple[float, float, dict[str, float]] | None:
+    """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id* from
+    its stored costs, as ``evidence.hotness`` gives a ranked row of the run its
+    ``self_share`` and ``total_share``, and the functions it drives whole in
+    the run, ranked or not: ``{symbol id: self share}``, each reached down
+    stored measured callers (``drivers``) holding *whole* or more of its time
+    (a driver's share is of a function's inclusive time, so only a whole one
+    puts all of the function's self time under it), hop by hop.
+
+    ``None`` where hotness gives no share or would not rank the row: a run
+    that is not a profile with a total, a run that counts calls (its rows only
+    order), no cost stored under *symbol_id* (an id the function had at the
+    run's commit, since renamed, is not followed), or a stale body (the run is
+    not at the indexed commit and the body digest it stored is not the
+    indexed one). A driven function with a stale body is left out."""
+    from ...models import EvidenceRun, EvidenceSymbolCost
+
+    run = await session.get(EvidenceRun, run_id)
+    if run is None or run.kind != "profile" or not run.total_value:
+        return None
+    cost = await session.get(EvidenceSymbolCost, (run_id, symbol_id))
+    if cost is None or cost.self_value is None or cost.total_value is None:
+        return None
+    if await _counts_calls(session, run_id):
+        return None
+    rows = (
+        await session.execute(
+            select(
+                EvidenceSymbolCost.symbol_id,
+                EvidenceSymbolCost.self_value,
+                EvidenceSymbolCost.drivers_json,
+                EvidenceSymbolCost.body_digest,
+            ).where(
+                EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.drivers_json.is_not(None)
+            )
+        )
+    ).all()
+    fresh = await _fresh_bodies(session, repository_id, run, [cost, *rows])
+    if symbol_id not in fresh:
+        return None
+    # A body changed since the run may drive other code now: the walk stops there.
+    driven = _driven_whole([r for r in rows if r.symbol_id in fresh], symbol_id, whole)
+    return (
+        _run_share(cost.self_value, run),
+        _run_share(cost.total_value, run),
+        {r.symbol_id: _run_share(r.self_value, run) for r in driven},
+    )
+
+
+def _run_share(value: float | None, run: Any) -> float:
+    """*value* as a share of *run*'s total, as ``evidence.hotness`` gives it."""
+    return min((value or 0.0) / run.total_value, 1.0)
+
+
+async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
+    """Whether *run_id* counts calls (a tracer's): its rows only order."""
+    from ...models import EvidenceSymbolCost
+
+    found = await session.scalar(
+        select(EvidenceSymbolCost.symbol_id)
+        .where(EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.call_count.is_not(None))
+        .limit(1)
+    )
+    return found is not None
+
+
+def _driven_whole(rows: list[Any], caller: str, whole: float) -> list[Any]:
+    """The cost *rows* under *caller* through stored measured callers each
+    driving *whole* or more of a row's time, at most :data:`_WHOLE_HOPS` hops
+    down."""
+    from ....evidence.payloads import json_list
+
+    up = {
+        row.symbol_id: {
+            _driver_id(d)
+            for d in json_list(row.drivers_json) or ()
+            if isinstance(d, Mapping) and float(d.get("share") or 0) >= whole
+        }
+        - {None}
+        for row in rows
+    }
+    under = {caller}
+    for _ in range(_WHOLE_HOPS):
+        found = {sid for sid, drivers in up.items() if drivers & under} - under
+        if not found:
+            break
+        under |= found
+    return [row for row in rows if row.symbol_id in under and row.symbol_id != caller]
+
+
+def _driver_id(driver: Mapping[str, Any]) -> str | None:
+    """A stored driver's symbol; a template line's driver, stored by its path
+    and ``<path>:<line>`` name only, as its template row (``<path>::<template>:<line>``)."""
+    from ....evidence.format_v1 import template_row_id
+
+    if driver.get("symbol"):
+        return str(driver["symbol"])
+    path, name = driver.get("path"), str(driver.get("name") or "")
+    line = name[len(path) + 1 :] if path and name.startswith(f"{path}:") else ""
+    return template_row_id(path, int(line)) if line.isdigit() else None
+
+
+async def _fresh_bodies(
+    session: AsyncSession, repository_id: str, run: Any, costs: Iterable[Any]
+) -> set[str]:
+    """The symbol ids of *costs* whose body is the one *run* measured: every
+    one when the run is at the indexed commit, else those whose stored body
+    digest is the indexed one (``evidence.hotness`` freshness)."""
+    from ....analysis.health.coverage.freshness import coverage_freshness
+    from ...models import FunctionFact, Repository
+
+    costs = list(costs)
+    repo = await session.get(Repository, repository_id)
+    if coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current":
+        return {c.symbol_id for c in costs}
+    ids = sorted({c.symbol_id for c in costs})
+    indexed: dict[str, str | None] = {}
+    # Chunked: an IN list past the database's bound-parameter limit fails.
+    for start in range(0, len(ids), 500):
+        found = await session.execute(
+            select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(ids[start : start + 500]),
+            )
+        )
+        indexed.update(found.all())
+    return {
+        c.symbol_id for c in costs if c.body_digest and c.body_digest == indexed.get(c.symbol_id)
+    }
+
+
+def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:
+    """Whether *caller* drives most of *symbol_id* or a part of its own time
+    (:func:`rows_driven_by`)."""
+    from ....evidence.covering import DRIVES, HOLDS_PART, driven_share, part_under
+
+    driven = driven_share(symbol_id, caller, by_id)
+    return driven >= DRIVES or (
+        driven >= HOLDS_PART and part_under(symbol_id, caller, by_id, driven) >= HOLDS_PART
+    )
+
+
+async def driven_through(
+    session: AsyncSession, repository_id: str, pairs: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
+    """``{(run id, symbol id): {caller: {"drivers": ..., "via": ...}}}``: for each of *pairs*
+    (ranked profile rows), its measured caller on one path with it and the
+    callers driving that one (``evidence.covering.pass_through_drivers``).
+    Pairs with none are left out.
+
+    Read up the stored driver chain one level per statement, only past callers
+    on one path, so a row with none costs one read of its callers' costs. Each ``CostRow`` holds raw values, not shares: the fold
+    compares a function with its caller in the same run only.
+    """
+    from ....evidence.covering import ONE_PATH, pass_through_drivers
+
+    if not pairs:
+        return {}
+    known: dict[tuple[str, str], Any] = {}
+    await _read_cost_rows(session, repository_id, set(pairs), known)
+    walk = {pair for pair in pairs if pair in known}
+    walked: set[tuple[str, str]] = set()
+    # One read per level of the chain, never per row: a bounded walk up.
+    while walk:
+        walked |= walk
+        await _read_cost_rows(session, repository_id, _callers(walk, known) - known.keys(), known)
+        walk = _one_path_callers(walk, known, ONE_PATH) - walked
+    by_run: dict[str, dict[str, Any]] = {}
+    for (run_id, sid), row in known.items():
+        by_run.setdefault(run_id, {})[sid] = row
+    out: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for run_id, sid in pairs:
+        held = pass_through_drivers(sid, by_run.get(run_id, {}))
+        if held:
+            out[(run_id, sid)] = held
+    return out
+
+
+def _callers(walk: set[tuple[str, str]], known: dict[tuple[str, str], Any]) -> set[tuple[str, str]]:
+    """Each measured caller with a symbol of the functions in *walk*, by run."""
+    return {
+        (run_id, str(d["symbol"]))
+        for run_id, sid in walk
+        for d in known[(run_id, sid)].drivers
+        if d.get("symbol")
+    }
+
+
+def _one_path_callers(
+    walk: set[tuple[str, str]], known: dict[tuple[str, str], Any], one_path: float
+) -> set[tuple[str, str]]:
+    """The callers of *walk* on one path with the function under them
+    (``evidence.covering``): driving *one_path* of it, with *one_path* of
+    their own time there."""
+    out = set()
+    for run_id, sid in walk:
+        below = known[(run_id, sid)]
+        for d in below.drivers:
+            caller = (run_id, str(d.get("symbol") or ""))
+            held = known.get(caller)
+            drives = float(d.get("share") or 0.0)
+            if held is not None and drives >= one_path <= below.inclusive / max(
+                held.inclusive, 1e-12
+            ):
+                out.add(caller)
+    return out
+
+
+async def _read_cost_rows(
+    session: AsyncSession,
+    repository_id: str,
+    pairs: Collection[tuple[str, str]],
+    into: dict[tuple[str, str], Any],
+) -> None:
+    """Each of *pairs*' stored cost as an ``evidence.covering.CostRow`` of raw
+    values (inclusive and self), with its ``drivers``, into *into*."""
+    from ....evidence.covering import CostRow
+    from ....evidence.payloads import json_list
+    from ...models import EvidenceSymbolCost
+
+    runs = sorted({run for run, _ in pairs})
+    for batch in chunked(sorted({sid for _, sid in pairs})):
+        found = await session.execute(
+            select(
+                EvidenceSymbolCost.run_id,
+                EvidenceSymbolCost.symbol_id,
+                EvidenceSymbolCost.self_value,
+                EvidenceSymbolCost.total_value,
+                EvidenceSymbolCost.inside_json,
+                EvidenceSymbolCost.drivers_json,
+            ).where(
+                EvidenceSymbolCost.repository_id == repository_id,
+                EvidenceSymbolCost.run_id.in_(runs),
+                EvidenceSymbolCost.symbol_id.in_(batch),
+            )
+        )
+        # ``inside`` says whether a driver only passes requests on (a middleware).
+        for run_id, sid, own, total, inside, drivers in found:
+            if (run_id, sid) in pairs:
+                into[(run_id, sid)] = CostRow(
+                    sid, total or 0.0, own or 0.0, json_list(inside) or (), json_list(drivers) or ()
+                )
 
 
 async def _run_cost_rows(
@@ -2397,6 +2944,84 @@ def _route_run(found: Any, at: datetime) -> dict[str, Any]:
     }
 
 
+async def _statement_group(
+    session: AsyncSession,
+    repository_id: str,
+    statements: list[Any],
+    rows: list[Any],
+    functions: tuple[dict[str, list[Any]], _FunctionContext, dict[str, set[str]]],
+    at: datetime,
+    shares: Mapping[str, float],
+) -> dict[str, Any]:
+    """The ``statements`` group of :func:`measured_costs`: each window run and
+    its shown *rows*, a function's with its context (*functions*: its spans,
+    callers and tests, static causes) and next step, a relationship's with
+    where it is declared and who reads it (:func:`_relationship_row`), the
+    readers a leading run measured first (*shares*, by self share)."""
+    from ....evidence.action_row import statement_facts
+    from ..statement_sites import relationship_loads
+    from .evidence import statement_steps
+
+    spans, context, covered = functions
+    by_run = {found.run.id: found.run for found in statements}
+    steps = await statement_steps(
+        session,
+        repository_id,
+        [r for r in rows if r.issuer == "function"],
+        {rid: (run.workload_name, run.workload_class) for rid, run in by_run.items()},
+    )
+    loads = await relationship_loads(
+        session, repository_id, {r.symbol_id for r in rows if r.issuer != "function"}
+    )
+    return {
+        "runs": [_statement_run(found, at) for found in statements],
+        "rows": [
+            _window_row(
+                r,
+                by_run[r.run_id],
+                spans,
+                context,
+                covered,
+                statements=statement_facts(r),
+                step=steps.get((r.run_id, r.symbol_id)),
+            )
+            if r.issuer == "function"
+            else _relationship_row(r, by_run[r.run_id], loads.get(r.symbol_id), shares)
+            for r in rows
+        ],
+        "total": sum(len(found.rows) for found in statements),
+    }
+
+
+def _self_shares(runs: list[tuple[Any, list[Any]]]) -> dict[str, float]:
+    """Each ranked function's largest self share over the leading *runs*."""
+    shares: dict[str, float] = {}
+    for _, rows in runs:
+        for r in rows:
+            if r.self_share is not None and r.self_share > shares.get(r.symbol_id, 0.0):
+                shares[r.symbol_id] = r.self_share
+    return shares
+
+
+def _relationship_row(
+    cost: Any, run: Any, site: Any, shares: Mapping[str, float]
+) -> dict[str, Any]:
+    """A relationship's production statements (``StatementCost`` with issuer
+    ``relationship``) as a measured row: its numbers, the relationship
+    (``evidence.action_row.relationship_facts``, from its stored site; only its
+    name when the index no longer holds it) and the next window as its verify.
+    No function issued them, so no lines, callers, tests, owner or step."""
+    from ....evidence.action_row import action_row, relationship_facts, statement_facts
+
+    return action_row(
+        cost,
+        workload_name=run.workload_name,
+        workload_class=run.workload_class,
+        statements=statement_facts(cost),
+        relationship=relationship_facts(cost.symbol_id, site, shares),
+    ).as_dict()
+
+
 def _window_runs(
     found: list[Any],
     run_id: str | None,
@@ -2417,8 +3042,8 @@ def _window_runs(
 
 
 def _iso(at: datetime | None) -> str | None:
-    # SQLite hands back the stored UTC time without its zone.
-    return at.replace(tzinfo=at.tzinfo or UTC).isoformat() if at is not None else None
+    at = as_utc(at)
+    return at.isoformat() if at is not None else None
 
 
 def _window_row(
@@ -2456,6 +3081,7 @@ def _window_row(
         workload_class=run.workload_class,
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
+        constructors=context.constructs.get(symbol_id, ()),
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
         static_causes=covered.get(symbol_id, ()),
@@ -2466,9 +3092,9 @@ def _window_row(
 
 
 __all__ = [
-    "LEADS_WITH_STEP",
     "PerformanceHeadline",
     "agent_hidden",
+    "driven_through",
     "fill_static_costs",
     "finalize_performance_opportunities",
     "gated_performance_counts",
@@ -2484,4 +3110,5 @@ __all__ = [
     "opportunity_details",
     "performance_facet_counts",
     "performance_headline",
+    "rows_driven_by",
 ]

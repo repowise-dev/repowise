@@ -21,7 +21,7 @@ from repowise.core.code_origin import path_origin
 from repowise.core.test_paths import in_test_tree
 
 from ...execution_roles import COLD_ROLES, EXECUTION_ROLES
-from ..perf.actionability import EXPECTED_REASONS, NO_STRATEGY_FOR_MARKER
+from ..perf.actionability import EXPECTED_REASONS, MEASURED_HOTSPOT, NO_STRATEGY_FOR_MARKER
 from ..perf.causal import code_context
 from ..rows import detail_map, field, json_field
 from ..worth import (
@@ -432,11 +432,27 @@ DEFAULT_QUEUE_PROOFS = frozenset({"proven"})
 work with a strategy whose loop size is known.
 
 Test, tooling and unclassified code, ``expected`` repetition, causes with no
-supported strategy (``investigate``, whose plan state is always ``no_safe_plan``)
-and causes whose loop nobody measured (``worth.cost_proof``) are true and stay one
+supported strategy or no rule naming the fix (``investigate``) and causes
+whose loop nobody measured (``worth.cost_proof``) are true and stay one
 filter away, but none of them is work to schedule. Each is counted by
 :func:`perf_queue_counts` so leaving it out is never silent.
 """
+
+
+def measured_investigate(item: Any) -> bool:
+    """Whether *item* is a measured hotspot stored ``investigate``: a leading
+    run proved its cost but no rule names the fix (``perf.actionability.to_investigate``).
+
+    The default queue (the ``now`` scope) leaves it out as it leaves out any
+    cause with no strategy to apply (``no_strategy``, "need investigation"),
+    while Fix first lists it, labelled ``investigate``, judged as the
+    ``plan_ready`` cause it was before its state moved (``investigate=True``
+    on the verdicts below). Reads an opportunity, an ORM row or a plain row.
+    """
+    return (
+        field(item, "actionability_state") == "investigate"
+        and field(item, "biomarker_type") == MEASURED_HOTSPOT
+    )
 
 DEFAULT_QUEUE_EXCLUSIONS = (
     "test",
@@ -474,19 +490,20 @@ def observation(item: Any) -> bool:
 
 
 def perf_strategy_verdict(
-    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
 ) -> Verdict:
     """Whether a cause is work to schedule, by context and state.
 
     Reads an opportunity, an ORM row or a plain row. *contexts* widens it for a
     caller that asked for more (Fix first's ``scope="all"`` keeps test code);
-    the state rule never moves.
+    the state rule never moves. *investigate* admits a
+    :func:`measured_investigate` cause: Fix first's list, not the default queue.
     """
     context = field(item, "execution_context")
     if context not in contexts:
         return _verdict(context)
     state = field(item, "actionability_state")
-    if state in DEFAULT_QUEUE_STATES:
+    if state in DEFAULT_QUEUE_STATES or (investigate and measured_investigate(item)):
         return ELIGIBLE
     if state != "expected":
         return Verdict("no_strategy")
@@ -530,13 +547,15 @@ def queue_proof(item: Any) -> QueueProof:
     return proof
 
 
-def perf_queue_verdict(item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS) -> Verdict:
+def perf_queue_verdict(
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
+) -> Verdict:
     """Whether the performance default queue holds *item*.
 
     One reason per cause, context first and role last, so the counts of every
     reason and the queue add up to the whole.
     """
-    verdict = perf_strategy_verdict(item, contexts)
+    verdict = perf_strategy_verdict(item, contexts, investigate=investigate)
     if verdict.eligible and cost_proof(item) not in DEFAULT_QUEUE_PROOFS:
         return Verdict("unmeasured_cost")
     return verdict if not verdict.eligible else _verdict(_role_reason(item))
@@ -571,7 +590,11 @@ def _unconfirmed(item: Any) -> bool:
     # that bar by founder decision a32439c7: a database loop a production
     # statement row confirmed with its N+1 step (3 of 3 right on a labelled
     # prod window).
-    if field(item, "actionability_state") != "plan_ready" and not _window_confirmed(item):
+    if (
+        field(item, "actionability_state") != "plan_ready"
+        and not _window_confirmed(item)
+        and not measured_investigate(item)
+    ):
         return True
     facets = perf_facets(item)
     if lead_reason(field(item, "biomarker_type"), facets) is not None:
@@ -586,7 +609,7 @@ def _unconfirmed(item: Any) -> bool:
 
 
 def perf_confident_verdict(
-    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS
+    item: Any, contexts: frozenset[str] = DEFAULT_QUEUE_CONTEXTS, *, investigate: bool = False
 ) -> Verdict:
     """Whether *item* is a cause sure enough to be told to do: the only
     performance work Fix first, Do next and the queue's lead name.
@@ -594,7 +617,7 @@ def perf_confident_verdict(
     A default-queue cause (:func:`perf_queue_verdict`) that :func:`_unconfirmed`
     clears; the rest stay listed in the performance queue.
     """
-    verdict = perf_queue_verdict(item, contexts)
+    verdict = perf_queue_verdict(item, contexts, investigate=investigate)
     if verdict.eligible and _unconfirmed(item):
         return Verdict("unconfirmed_cost")
     return verdict
@@ -632,14 +655,17 @@ def perf_fix_verdict(
     """Whether the causes one intervention groups make a Fix first item, and
     the rows worth one.
 
-    Only a confident cause (:func:`perf_confident_verdict`) is work here. An
-    item needs a stored plan to quote. ``unreachable()`` says whether dead
-    code covers the intervention.
+    Only a confident cause (:func:`perf_confident_verdict`) is work here, a
+    :func:`measured_investigate` one too (labelled ``investigate``). An item
+    needs a stored plan to quote. ``unreachable()`` says whether dead code
+    covers the intervention.
     """
     # A row with no plan is judged on strategy alone: its facets are not loaded,
     # and it is no item either way, so it counts as ``no_plan``.
     verdicts = [
-        perf_confident_verdict(r, contexts) if _has_plan(r) else perf_strategy_verdict(r, contexts)
+        perf_confident_verdict(r, contexts, investigate=True)
+        if _has_plan(r)
+        else perf_strategy_verdict(r, contexts, investigate=True)
         for r in rows
     ]
     ready = [r for r, v in zip(rows, verdicts, strict=True) if v.eligible and _has_plan(r)]
@@ -681,6 +707,7 @@ __all__ = [
     "dead_spans",
     "dead_target",
     "finding_verdict",
+    "measured_investigate",
     "observation",
     "path_verdict",
     "perf_confident_verdict",

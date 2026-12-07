@@ -34,6 +34,7 @@ from repowise.core.persistence.models import (
     Page,
 )
 from repowise.core.stats_highlights import file_mix
+from repowise.core.utc import as_utc
 from repowise.server.services.attention import build_attention
 from repowise.server.services.hotspots import count_hotspots
 from repowise.server.services.knowledge_map import (
@@ -438,12 +439,12 @@ def sync_times(job_rows: list[Any], repo_updated_at: Any) -> dict:
     completed sync job is the last sync.
     """
     sync_job, resync_job, active_job_id = _scan_jobs(job_rows)
-    job_times = [crud.as_utc(j.finished_at) for j in (sync_job, resync_job) if j is not None]
+    job_times = [as_utc(j.finished_at) for j in (sync_job, resync_job) if j is not None]
     # A job stamps the row before it finishes, so the stamp wins only for a
     # sync made outside the server, and only when newer than the last full
     # re-index so a re-index is not relabelled as a sync. That sync's model
     # is unknown, so the job's model is not carried over to it.
-    stamp = crud.as_utc(repo_updated_at)
+    stamp = as_utc(repo_updated_at)
     if stamp is not None and all(stamp > t for t in job_times):
         last_sync_at, last_sync_model = repo_updated_at.isoformat(), None
     elif sync_job is not None:

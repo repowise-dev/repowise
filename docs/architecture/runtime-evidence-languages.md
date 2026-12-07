@@ -134,7 +134,7 @@ names `symbol_identity.clr_parameter_type` writes into ids before calling it.
 
 A skipped frame is counted under exactly one `SkipReason`. Use the existing
 ones; a new reason also needs the list in
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md#how-entries-join-to-code).
+[runtime-evidence.md](runtime-evidence.md#how-entries-join-to-code).
 
 | Reason | Set by | When |
 |---|---|---|
@@ -153,6 +153,7 @@ ones; a new reason also needs the list in
 | `second_signal_mismatch` | your join | the field disagrees with the symbol |
 | `inlined_line` | `_jvm` | a Kotlin frame's line lies past its file's end (an inlined call's mapped line) and its name fits no single method |
 | `nested_def` | `_python` | a Python frame named only by its own name (`_do`, a bare `<lambda>`) inside an indexed function's body, where that body holds a `def` of the name; kept in `FrameResolution.nested` with that function, so a caller chain can pass through it |
+| `unmapped_template` | `_template` | a Jinja template's frame (an unsupported language whose function Jinja writes: `root`, `block_*`, `macro`, `loop`) whose compiled line maps to no one template line (`jinja_template_line`) |
 
 ### Generated and vendored code
 
@@ -276,7 +277,7 @@ and assert each entry's `test_id` and `test_file` after `place_test_entries`.
   "Must not change" line.
 - Run the test files named above locally; CI runs the full suite on the PR.
 - Update `docs/`: the sentences naming the joined languages (Python, Go,
-  JavaScript, Java, Kotlin, Rust, Pascal, C# and C/C++) in [RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md#accuracy-and-limits)
+  JavaScript, Java, Kotlin, Rust, Pascal, C# and C/C++) in [runtime-evidence.md](runtime-evidence.md#joins-per-language)
   and [LANGUAGE_SUPPORT.md](../layers/LANGUAGE_SUPPORT.md#runtime-evidence),
   and that page's table.
   The maintainers update the docs site.

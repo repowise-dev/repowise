@@ -9,6 +9,7 @@ from repowise.core.frame_resolver import (
     ProfileFrame,
     WorkingTreeFile,
     anchor_relative_frames,
+    checkout_reader,
     relative_frame_paths,
     resolve_frames,
 )
@@ -277,6 +278,13 @@ def test_stored_origin_wins_over_the_path() -> None:
     assert len(res.resolved) == 1
 
 
+def test_an_installed_python_environment_inside_the_checkout_is_outside_the_repo() -> None:
+    # The app's virtualenv holds installed dependencies, not repo code (any case on Windows).
+    for path in (".venv/lib/python3.12/site-packages/sa/x.py",
+                 "api/venv/lib/python3.13/site-packages/flask/app.py"):
+        assert _resolve(_py(3, "f", path=path)).skipped == {"outside_root": 1}, path
+
+
 def test_dependency_inside_the_checkout_is_vendored() -> None:
     frame = ProfileFrame(f"{ROOT}/node_modules/qs/lib/parse.js", 3, "javascript", column=1)
     assert _resolve(frame).skipped == {"vendored": 1}
@@ -455,6 +463,120 @@ def test_javascript_columns_count_utf16_units() -> None:
 
 def test_javascript_column_past_the_line_is_a_mismatch() -> None:
     assert _js_line("function handler() {}", 99).skipped == {"second_signal_mismatch": 1}
+
+
+# -- wrapped handlers: const h = wrap(async (req, res) => ...) --------------------
+
+# Positions as Node 22's cpuprofile reports them (probed): an async arrow at
+# ``async``, an arrow with one bare parameter at that parameter, a ``function``
+# expression at its parameter list.
+WRAPPED = [
+    "const catchAsync = (fn) => (req, res, next) => {",  # 1
+    "  Promise.resolve(fn(req, res, next)).catch((err) => next(err));",
+    "};",
+    "const createUser = catchAsync(async (req, res) => {",  # 4
+    "  res.send(await make(req.body, (x) => x));",
+    "});",
+    "export const GET = withWorkspace(",  # 7
+    "  async ({ req, workspace }) => {",
+    "    return 1;",
+    "  },",
+    '  { requiredPermissions: ["x"] },',
+    ");",
+    "const getUser = catchAsync(async function (req) {",  # 13
+    "  return 1;",
+    "});",
+    "const both = withAuth(opts, async (req) => req);",  # 16
+    "const nested = withA(withB(req => req));",  # 17
+    "const later = await wrap(async () => 1);",  # 18
+    "const made = new Wrap(async () => 1);",  # 19
+    "function outer() {",  # 20
+    "  const inner = wrap(async () => 1);",
+    "}",
+    "const result = (wrap)(async () => 1);",  # 23
+    "const typed: Handler = catchAsync(async (req) => req);",  # 24
+    "const names = users.map((u) => u.name);",  # 25
+    "const timer = setTimeout(() => tick(), 10);",  # 26
+    "const viaMember = api.wrap(async (req) => req);",  # 27
+]
+WRAPPED_SYMBOLS = [
+    _sym("src/c.js", "c.catchAsync", 1, 3),
+    _sym("src/c.js", "c.createUser", 4, 6, "variable"),
+    _sym("src/c.js", "c.GET", 7, 12, "constant"),
+    _sym("src/c.js", "c.getUser", 13, 15, "variable"),
+    _sym("src/c.js", "c.both", 16, 16, "variable"),
+    _sym("src/c.js", "c.nested", 17, 17, "variable"),
+    _sym("src/c.js", "c.later", 18, 18, "variable"),
+    _sym("src/c.js", "c.made", 19, 19, "variable"),
+    _sym("src/c.js", "c.outer", 20, 22),
+    _sym("src/c.js", "c.result", 23, 23, "variable"),
+    _sym("src/c.js", "c.typed", 24, 24, "constant"),
+    _sym("src/c.js", "c.names", 25, 25, "constant"),
+    _sym("src/c.js", "c.timer", 26, 26, "constant"),
+    _sym("src/c.js", "c.viaMember", 27, 27, "constant"),
+]
+
+
+def _wrapped(line: int, at: str, *, nth: int = 0, symbols=WRAPPED_SYMBOLS):
+    text = WRAPPED[line - 1]
+    column = -1
+    for _ in range(nth + 1):
+        column = text.index(at, column + 1)
+    frame = ProfileFrame(f"{ROOT}/src/c.js", line, "javascript", column=column + 1)
+    res = resolve_frames(
+        [frame],
+        root=ROOT,
+        symbols_by_file={"src/c.js": list(symbols)},
+        read_lines=lambda _p: WRAPPED,
+    )
+    if res.resolved:
+        hit = res.resolved[0]
+        return hit.symbol.name, hit.folded
+    return res.reasons[0]
+
+
+def test_javascript_wrapped_handler_joins_the_const_it_is_bound_to() -> None:
+    assert _wrapped(4, "async") == ("createUser", False)
+    assert _wrapped(8, "async") == ("GET", False)  # the call opens a line above
+    assert _wrapped(13, "(", nth=1) == ("getUser", False)  # function expression: its parameter list
+    assert _wrapped(17, "req") == ("nested", False)  # first argument of nested wrappers
+    assert _wrapped(24, "async") == ("typed", False)
+
+
+def test_javascript_curried_arrow_folds_into_its_function() -> None:
+    # catchAsync's returned (req, res, next) => ... opens on catchAsync's own line.
+    assert _wrapped(1, "(req") == ("catchAsync", True)
+    # The outer arrow itself still joins unfolded.
+    assert _wrapped(1, "(fn)") == ("catchAsync", False)
+
+
+def test_javascript_curried_arrow_reads_async_as_a_keyword_only_before_a_space_or_bracket() -> None:
+    syms = [_sym("src/d.js", "d.outer", 1, 1)]
+    text = ["const outer = asyncx => (req) => req;"]
+    frame = ProfileFrame(f"{ROOT}/src/d.js", 1, "javascript", column=text[0].index("(req") + 1)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"src/d.js": syms}, read_lines=lambda _p: text)
+    assert [(r.symbol.name, r.folded) for r in res.resolved] == [("outer", True)]
+
+
+def test_javascript_wrapped_shapes_that_do_not_single_out_the_handler_stay_skipped() -> None:
+    assert _wrapped(16, "async") == "no_span"  # not the first argument
+    assert _wrapped(5, "(x)") == "no_span"  # a callback written in the handler's body
+    assert _wrapped(18, "async") == "no_span"  # awaited: not a wrapper call
+    assert _wrapped(19, "async") == "no_span"  # a constructor
+    assert _wrapped(23, "async") == "no_span"  # a parenthesised callee
+    assert _wrapped(4, "res)") == "no_span"  # a column inside the parameter list
+    assert _wrapped(25, "(u)") == "no_span"  # a method's callback, not the binding's function
+    assert _wrapped(26, "()") == "no_span"  # a timer's callback
+    assert _wrapped(27, "async") == "no_span"  # ceiling: a wrapper reached through a member
+
+
+def test_javascript_wrapped_const_inside_a_function_folds_into_that_function() -> None:
+    assert _wrapped(21, "async") == ("outer", True)
+
+
+def test_javascript_wrapped_needs_one_binding_holding_the_line() -> None:
+    twin = _sym("src/c.js", "c.other", 4, 6, "variable")
+    assert _wrapped(4, "async", symbols=[*WRAPPED_SYMBOLS, twin]) == "no_span"
 
 
 def test_drive_root_without_slash_and_unc_roots_fold_case() -> None:
@@ -731,3 +853,179 @@ def test_cpp_line_zero_is_placed_by_the_declaration_line() -> None:
 
 def test_cpp_frame_without_a_name_has_no_second_signal() -> None:
     assert _cpp_resolve(_cpp(20, "")).skipped == {"no_second_signal": 1}
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "line"),
+    [
+        ("parse.isra.0", "src/plain.c", 4),
+        ("parse.constprop.0.isra.0", "src/plain.c", 4),
+        ("parse.part.0", "src/plain.c", 4),
+        ("parse.cold", "src/plain.c", 4),
+        ("ns::Tree::FindPairs(int) [clone .isra.0]", "src/tree.cpp", 20),
+        ("ns::Tree::FindPairs(int) [clone .constprop.0] [clone .cold]", "src/tree.cpp", 20),
+    ],
+)
+def test_cpp_compiler_clone_is_its_function(name: str, path: str, line: int) -> None:
+    resolution = _cpp_resolve(_cpp(line, name, path))
+    assert _one(resolution).name in ("parse", "FindPairs")
+    assert not resolution.resolved[0].folded
+
+
+def test_openmp_region_body_folds_into_its_function() -> None:
+    resolution = _cpp_resolve(_cpp(4, "parse._omp_fn.1", "src/plain.c"))
+    assert _one(resolution).name == "parse"
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize("name", ["other.isra.0", "parse_all.isra.0", "parse.isra"])
+def test_cpp_clone_of_another_function_is_still_a_mismatch(name: str) -> None:
+    # ``parse.isra`` with no number is no suffix GCC writes, so the name stays as is.
+    assert _cpp_resolve(_cpp(4, name, "src/plain.c")).skipped == {"second_signal_mismatch": 1}
+
+
+# FindPairs (lines 10-40) with a lambda on lines 12-14 and a one-line lambda on 16.
+CPP_LAMBDA_SOURCE = {
+    "src/tree.cpp": [""] * 9
+    + [
+        "void Tree::FindPairs(int n) {",  # 10
+        "  // a comment with a [bracket] and a { brace",
+        "  auto pick = [&](const Node* a, const Node* b) -> bool {",  # 12
+        '    return a->key("{") < b->key;',
+        "  };",  # 14
+        "  if (v[0]) { run(); }",
+        "  std::sort(v.begin(), v.end(), [](int a, int b) { return a < b; });",  # 16
+        "  Arr x = Arr{1, 2};",
+    ]
+    + [""] * 30,
+}
+
+
+@pytest.mark.parametrize("line", [12, 13, 14, 16])
+def test_cpp_bare_operator_call_in_a_lambda_body_folds_into_its_function(line: int) -> None:
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=CPP_LAMBDA_SOURCE.get
+    )
+    assert _one(resolution) is CPP_FIND
+    assert resolution.resolved[0].folded
+
+
+@pytest.mark.parametrize("line", [10, 11, 15, 17])
+def test_cpp_bare_operator_call_outside_any_lambda_is_a_mismatch(line: int) -> None:
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=CPP_LAMBDA_SOURCE.get
+    )
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+def _find_body(*body: str) -> dict[str, list[str]]:
+    """FindPairs (lines 10-40) whose body starts at line 11."""
+    return {"src/tree.cpp": [""] * 9 + ["void Tree::FindPairs(int n) {", *body] + [""] * 30}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("  int a[3]{", "    1,", "    2};"),  # an array's brace initializer
+        ("  auto* p = new int[3]{", "    1,", "    2};"),
+        ('  auto s = R"(x [&]{ y)";', "  int b = 0;", "  run(b);"),  # a raw string
+        ("#if FAST", "  auto f = [&] {", "#else", "  auto f = [=] {", "#endif", "  };"),
+        # A // comment continued by a backslash swallows the next line.
+        ("  // note \\", "  auto fake = [] {", "  run(n);"),
+    ],
+)
+def test_cpp_bare_operator_call_where_the_scan_cannot_see_a_lambda_is_a_mismatch(body) -> None:
+    resolution = _resolve(
+        _cpp(12, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=_find_body(*body).get
+    )
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("  return [&](int x) {", "    return x + n;", "  };"),
+        ("  #define STEP 2  // don't", "  run([&] {", "    step(STEP);", "  });"),
+    ],
+)
+def test_cpp_bare_operator_call_in_a_returned_or_passed_lambda_folds(body) -> None:
+    line = 12 if len(body) == 3 else 13
+    resolution = _resolve(
+        _cpp(line, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=_find_body(*body).get
+    )
+    assert _one(resolution) is CPP_FIND
+
+
+def test_cpp_bare_operator_call_without_source_is_a_mismatch() -> None:
+    resolution = _resolve(_cpp(13, "operator()"), symbols_by_file=CPP_SYMBOLS, read_lines=None)
+    assert resolution.skipped == {"second_signal_mismatch": 1}
+
+
+def test_an_unsymbolized_library_the_repo_built_is_outside_its_source() -> None:
+    # pprof names only the file of an address with no symbols; a .so under the
+    # checkout is a build output, never a source row, so it charges its caller.
+    frame = ProfileFrame(f"{ROOT}/build/libfoo.so.1", 0, "unknown")
+    assert _resolve(frame, symbols_by_file=CPP_SYMBOLS).skipped == {"outside_root": 1}
+
+
+def test_checkout_reader_numbers_lines_as_git_does_past_a_form_feed(tmp_path) -> None:
+    # C sources put a form feed between sections; the profile's line numbers do not break there.
+    (tmp_path / "a.c").write_bytes(b"int a;\n\x0c\nint f(void) {\r\n  return 1;\n}\n")
+    lines = checkout_reader(tmp_path)("a.c")
+    assert lines is not None and lines[2] == "int f(void) {" and lines[3] == "  return 1;"
+
+
+CPP_VALUE = _sym("lib/vfvalue.h", "lib.vfvalue.Value", 48, 90, "class")
+CPP_VALUE_SYMBOLS = {
+    "lib/vfvalue.h": [CPP_VALUE, _sym("lib/vfvalue.h", "lib.vfvalue.Value.isKnown", 60, 62, "method")]
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["ValueFlow::Value::Value", "ValueFlow::Value::Value(ValueFlow::Value const&)",
+     "ValueFlow::Value::~Value", "ValueFlow::Value::operator=(ValueFlow::Value&&)"],
+)
+def test_cpp_member_the_compiler_wrote_at_its_class_line_folds_into_the_class(name: str) -> None:
+    resolution = _resolve(_cpp(48, name, "lib/vfvalue.h"), symbols_by_file=CPP_VALUE_SYMBOLS)
+    assert _one(resolution) is CPP_VALUE
+    assert resolution.resolved[0].folded
+
+
+CPP_SMALL_VECTOR = _sym("lib/smallvector.h", "lib.smallvector.SmallVector", 56, 70, "class")
+CPP_TEMPLATE_SOURCE = {
+    "lib/smallvector.h": [""] * 55
+    + ["template<typename T, std::size_t N = 3>", "class SmallVector : public std::vector<T>", "{"]
+    + [""] * 20
+}
+
+
+def test_cpp_member_the_compiler_wrote_for_a_template_folds_into_the_class_by_its_head_line() -> None:
+    # The index starts a template class at its ``template <...>`` line; DWARF names the class line.
+    symbols = {"lib/smallvector.h": [CPP_SMALL_VECTOR]}
+    hit = _resolve(
+        _cpp(57, "SmallVector::~SmallVector", "lib/smallvector.h"),
+        symbols_by_file=symbols,
+        read_lines=CPP_TEMPLATE_SOURCE.get,
+    )
+    assert _one(hit) is CPP_SMALL_VECTOR
+    inside = _resolve(
+        _cpp(58, "SmallVector::SmallVector", "lib/smallvector.h"),
+        symbols_by_file=symbols,
+        read_lines=CPP_TEMPLATE_SOURCE.get,
+    )
+    assert inside.skipped == {"no_span": 1}
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("ValueFlow::Value::Value", 49),  # not the class's own line
+        ("ValueFlow::Value::Other", 48),  # not a member a compiler writes
+        ("ValueFlow::Other::Other", 48),  # another class's constructor
+        ("Value", 48),  # no class to check
+    ],
+)
+def test_cpp_other_frames_at_a_class_line_stay_no_span(name: str, line: int) -> None:
+    resolution = _resolve(_cpp(line, name, "lib/vfvalue.h"), symbols_by_file=CPP_VALUE_SYMBOLS)
+    assert resolution.skipped == {"no_span": 1}

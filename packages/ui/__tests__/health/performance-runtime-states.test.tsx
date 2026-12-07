@@ -134,8 +134,8 @@ describe("Drawer: runs that measured it", () => {
     expect(within(panel).getByText("cli build · entry point")).toBeTruthy();
     expect(within(panel).getByText("2.9%")).toBeTruthy();
     expect(within(panel).getByText("2.5 to 3.4%")).toBeTruthy();
-    expect(within(panel).getByText(/154 of 5,312 samples · self time · 4f9c2a1 · current/)).toBeTruthy();
-    expect(within(panel).getByText(/Inclusive share in cli build: 6.8%, for context. The rank is by self time./)).toBeTruthy();
+    expect(within(panel).getByText(/154 of 5,312 samples · self with libraries · 4f9c2a1 · current/)).toBeTruthy();
+    expect(within(panel).getByText(/Inclusive share in cli build: 6.8%, for context. The rank is by self time, with the libraries it calls./)).toBeTruthy();
     expect(within(panel).getByText(/1 other run also measured it/)).toBeTruthy();
     expect(getMeasuredFunctions).toHaveBeenCalledWith({ symbolId: expect.any(String) });
   });

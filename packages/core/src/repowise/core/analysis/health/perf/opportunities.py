@@ -416,6 +416,11 @@ def _assemble(
 _TOP_PLACE_POINTS = 3
 
 
+#: What a measured hotspot with no next step asks for when its run says
+#: nothing more about it (no verdict on its row).
+PROFILE_IT = "profile it to find the repeated work"
+
+
 def _measured_hotspot(
     symbol_id: str, workload: str, rank: int | None, row: Mapping[str, Any] | None = None
 ) -> PerformanceOpportunity:
@@ -426,12 +431,13 @@ def _measured_hotspot(
     workload's run. Its next step, when a rule fired on what the run measured
     inside the function (``evidence.next_step``), is the item's why and its
     one step, and only then may the item lead: a measured item says what to
-    do before it is the first thing to fix. Without one it stays listed with
-    the generic step, never first. Unit-test and benchmark runs never get
+    do before it is the first thing to fix. Without one it is stored
+    ``investigate`` (a person reads it before acting) and stays listed with
+    the generic step, never first and never in ``now``. Unit-test and benchmark runs never get
     here (*hot* is a leading workload's tier), so they never lead either.
 
     The run is the proof of cost (``confirmed`` ``measured``) and of reach
-    (``measured``), so it is plan-ready work in production, never a guess:
+    (``measured``), so it is work in production, never a guess:
     ``evidence.hotness`` lists production functions only (``code_origin``),
     charges library and built-in time to the repo frame that called it, never
     counts a wait as self time, and ranks no stale row, so a framework,
@@ -477,13 +483,14 @@ def _measured_hotspot(
         "confirmed": "measured",
     }
     step = (row or {}).get("next_step")
+    leads = may_lead(marker, set(), facets) and step is not None
     fix = PerformanceFix(
         "reduce_measured_self_time",
         "advisory",
         f"The {workload} run measured this function above the lead bar: {step['why']}."
         if step
         else f"The {workload} run measured this function above the lead bar and no "
-        "static check names the cause: profile it to find the repeated work.",
+        f"static check names the cause: {PROFILE_IT}.",
     )
     return PerformanceOpportunity(
         opportunity_id=stable_id(key),
@@ -520,14 +527,17 @@ def _measured_hotspot(
         provenance="direct",
         confidence="high",
         facets=facets,
-        actionability_state="plan_ready",
+        # Without a step no rule names the fix, so a person reads it before
+        # acting: stored ``investigate``, out of the ``now`` scope, still
+        # listed (``queue.eligibility.measured_investigate``).
+        actionability_state="plan_ready" if leads else "investigate",
         actionability_reason="measured_cost",
         prerequisites=(),
         rank_score=sum(factors.values()),
         rank_factors=factors,
         why_ranked=why_ranked(factors, inputs),
         fix=fix,
-        may_lead=may_lead(marker, set(), facets) and step is not None,
+        may_lead=leads,
         measured_row=dict(row) if row is not None else None,
     )
 

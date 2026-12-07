@@ -3278,7 +3278,9 @@ class EvidenceTestTiming(Base):
     test_id: Mapped[str] = mapped_column(Text, primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     test_file: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The test function, when it resolved to an indexed symbol.
+    # The test function, when it resolved to an indexed symbol; a case written
+    # as a callback (JavaScript's ``it("...", () => ...)``) has none, so it is
+    # the test file's module symbol (``<path>::__module__``).
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     lineage_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # NULL when the test reported no duration (a skip, a collection error).
@@ -3382,8 +3384,10 @@ class EvidenceStatementStats(Base):
     ``queryid``) or a digest of the text. ``query_text`` is normalized, cut
     short and has every value masked (``evidence.format_v1.statement_text``).
     ``symbol_id`` is the function that issues it, when the statement-site
-    join (``evidence.statement_join``) finds exactly one. ``issuer`` says
-    what the join found: ``function``, ``ambiguous`` (several could),
+    join (``evidence.statement_join``) finds exactly one, or the ORM
+    relationship (``<file>::<Owner>::<attr>``) whose own load sends it.
+    ``issuer`` says what the join found: ``function``, ``relationship``,
+    ``ambiguous`` (several could),
     ``database_schedule`` (only a ``cron.schedule`` job runs it), NULL when
     nothing matched.
     """
@@ -3581,7 +3585,10 @@ class StatementSiteRow(Base):
     site, NULL at module level or for a database schedule. ``columns_json``
     and ``filters_json`` hold ``Columns`` as JSON, NULL when the code does not
     say; ``clauses_json`` holds ``Clauses`` (a PostgREST chain's ``*``, order,
-    count, upsert and returning), NULL when nothing was read.
+    count, upsert and returning), NULL when nothing was read;
+    ``relationship_json`` holds ``SiteRelationship`` (the ORM relationship a
+    lazy-load site stands for, its key filter and the functions that read
+    it), NULL on every other site.
     """
 
     __tablename__ = "statement_sites"
@@ -3600,6 +3607,7 @@ class StatementSiteRow(Base):
     columns_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     filters_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     clauses_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    relationship_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 

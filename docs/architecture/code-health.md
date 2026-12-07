@@ -508,7 +508,9 @@ decided with the performance queue's in `analysis/health/queue/`:
   product's `app/docs/` route is production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
-  say how many they left out and why.
+  say how many they left out and why. So is a file that opens with the comment terser
+  leaves when it moves the licenses out (`/*! For license information please see
+  x.js.LICENSE.txt */`), even when it was reformatted onto short lines afterwards.
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
@@ -528,7 +530,8 @@ decided with the performance queue's in `analysis/health/queue/`:
    importers). A performance fix's value is its cost; production, entry-reachable,
    data-growing DB or network calls are the top band.
 2. **Tier** `now` / `next` / `later`; at most `HEAD_PER_KIND` (3) of the first `HEAD` (5)
-   per kind.
+   per kind. A measured hotspot with no next step ranks by its value tier but is labelled
+   `investigate` (`fix_first.model.INVESTIGATE_TIER`), which is never due.
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead

@@ -449,6 +449,13 @@ def test_fix_first_emits_now_and_next_and_leaves_later() -> None:
     assert len({a.action_id for a in actions}) == 2
 
 
+def test_fix_first_leaves_a_measured_hotspot_to_investigate() -> None:
+    items = _fix_items()
+    labelled = (replace(items[0], tier="investigate"), *items[1:])
+    actions = _run(code.fix_first, _facts(fix_first=labelled)).actions
+    assert [a.title for a in actions] == [items[1].title]
+
+
 def test_a_fix_first_row_reads_its_findings_severity() -> None:
     """GraphFlow's row said medium while its own severity fact said high."""
     from repowise.core.analysis.health.fix_first.model import FixFact

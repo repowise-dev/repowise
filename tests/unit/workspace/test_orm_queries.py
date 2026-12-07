@@ -8,7 +8,11 @@ ambiguous and is never named for another function.
 from __future__ import annotations
 
 from repowise.core.evidence.statement_join import match_statement, statement_shape
-from repowise.core.workspace.statement_sites import attach_functions, read_python_sites
+from repowise.core.workspace.statement_sites import (
+    attach_functions,
+    graph_calls,
+    read_python_sites,
+)
 
 MODELS = """
 from sqlalchemy import ForeignKey
@@ -39,6 +43,7 @@ OFFER_ALL = (
     "SELECT offers.id, offers.shop_id, offers.price, offers.tags FROM offers WHERE offers.id = $1"
 )
 OFFER_TAGS = "SELECT offers.tags FROM offers"
+OFFER_ID_PRICE_ONLY = "SELECT offers.id, offers.price FROM offers"
 
 
 def _spans(texts: dict[str, str]) -> dict[str, list[tuple[int, int, str]]]:
@@ -57,12 +62,13 @@ def _spans(texts: dict[str, str]) -> dict[str, list[tuple[int, int, str]]]:
     return spans
 
 
-def _sites(texts: dict[str, str]):
-    return attach_functions(read_python_sites(texts), _spans(texts))
+def _sites(texts: dict[str, str], graph=None):
+    return attach_functions(read_python_sites(texts, graph=graph), _spans(texts))
 
 
-def _issuer(texts: dict[str, str], statement: str) -> tuple[str | None, str | None]:
-    match = match_statement(statement_shape(statement), _sites({"app/models.py": MODELS, **texts}))
+def _issuer(texts: dict[str, str], statement: str, graph=None) -> tuple[str | None, str | None]:
+    sites = _sites({"app/models.py": MODELS, **texts}, graph)
+    match = match_statement(statement_shape(statement), sites)
     return match.issuer, match.symbol_id
 
 
@@ -80,8 +86,9 @@ def test_a_query_built_in_a_helper_is_named_where_it_is_sent() -> None:
             "    return db.scalars(base().with_only_columns(Offer.tags)).all()\n"
         ),
     }
-    assert _issuer(texts, OFFER_ID_PRICE) == ("function", "app/views.py::prices")
-    assert _issuer(texts, OFFER_TAGS) == ("function", "app/views.py::tags")
+    where = " WHERE offers.price > $1"
+    assert _issuer(texts, OFFER_ID_PRICE_ONLY + where) == ("function", "app/views.py::prices")
+    assert _issuer(texts, OFFER_TAGS + where) == ("function", "app/views.py::tags")
     # The helper sends nothing itself: no site of its own is left.
     sites = _sites({"app/models.py": MODELS, **texts})
     assert not [s for s in sites if s.file_path == "app/queries.py"]
@@ -95,7 +102,8 @@ def test_a_query_passed_to_a_helper_that_sends_it_is_read_with_the_callers_value
             "def prices(db):\n    return _run(db, select(Offer.id, Offer.price))\n"
         ),
     }
-    assert _issuer(texts, OFFER_ID_PRICE) == ("function", "app/views.py::_run")
+    statement = OFFER_ID_PRICE_ONLY + " ORDER BY offers.id"
+    assert _issuer(texts, statement) == ("function", "app/views.py::_run")
 
 
 def test_a_query_stored_on_an_object_keeps_its_open_site() -> None:
@@ -257,7 +265,7 @@ def test_select_and_helpers_imported_inside_the_function_are_read() -> None:
             "def prices(db):\n    from app.queries import base\n    return db.execute(base()).all()\n"
         ),
     }
-    assert _issuer(texts, OFFER_ID_PRICE) == ("function", "app/views.py::prices")
+    assert _issuer(texts, OFFER_ID_PRICE_ONLY) == ("function", "app/views.py::prices")
 
 
 def test_a_select_inside_an_update_is_part_of_that_statement() -> None:
@@ -288,12 +296,9 @@ def test_load_only_keeps_the_primary_key() -> None:
     )
 
 
-def test_a_query_sent_by_a_helper_the_reader_cannot_place_names_no_builder() -> None:
-    # ``paginate`` reached through a package re-export: the call is not placed, so
-    # the builder's open site is the only candidate. It is built in ``listing``
-    # but sent in ``paginate``: never named for the builder.
-    texts = {
-        "app/db/__init__.py": "from app.db.meta import paginate\n",
+def _paginated(reexport: str) -> dict[str, str]:
+    return {
+        "app/db/__init__.py": reexport,
         "app/db/meta.py": (
             "from sqlalchemy import func, select\n\n\n"
             "def paginate(session, query):\n"
@@ -304,11 +309,49 @@ def test_a_query_sent_by_a_helper_the_reader_cannot_place_names_no_builder() -> 
             "def listing(session):\n    return paginate(session, select(Offer).order_by(Offer.price))\n"
         ),
     }
-    count = (
-        "SELECT count(*) AS count_1 FROM (SELECT offers.id AS id, offers.shop_id AS shop_id, "
-        "offers.price AS price, offers.tags AS tags FROM offers ORDER BY offers.price) AS anon_1"
+
+
+#: What ``paginate`` sends for ``listing``'s query.
+PAGINATED_COUNT = (
+    "SELECT count(*) AS count_1 FROM (SELECT offers.id AS id, offers.shop_id AS shop_id, "
+    "offers.price AS price, offers.tags AS tags FROM offers ORDER BY offers.price) AS anon_1"
+)
+
+
+def test_a_query_sent_by_a_helper_the_reader_cannot_place_names_no_builder() -> None:
+    # ``paginate`` reached through a star re-export: the call is not placed, so
+    # the builder's open site is the only candidate. It is built in ``listing``
+    # but sent in ``paginate``: never named for the builder.
+    texts = _paginated("from app.db.meta import *\n")
+    assert _issuer(texts, PAGINATED_COUNT) == ("ambiguous", None)
+
+
+def test_a_helper_the_code_graph_resolves_through_a_reexport_is_placed() -> None:
+    # ``from app.db import paginate`` where ``app/db/__init__.py`` re-exports it
+    # from ``meta``: the module's own imports do not place the call, the stored
+    # code graph does (an import-scoped edge), so the send is named where it runs.
+    texts = _paginated("from app.db.meta import paginate\n")
+    edge = ("app/views.py::listing", "app/db/meta.py::paginate", 0.9, "[7]")
+    assert _issuer(texts, PAGINATED_COUNT, graph_calls([edge])) == (
+        "function",
+        "app/db/meta.py::paginate",
     )
-    assert _issuer(texts, count) == ("ambiguous", None)
+    # A repo-wide name match (0.75) never places it.
+    weak = graph_calls([(*edge[:2], 0.75, edge[3])])
+    assert _issuer(texts, PAGINATED_COUNT, weak) == ("ambiguous", None)
+    # Nor does an edge with several call lines (its confidence is its best call's).
+    several = graph_calls([(*edge[:3], "[7, 9]")])
+    assert _issuer(texts, PAGINATED_COUNT, several) == ("ambiguous", None)
+    # Nor a line holding a second call of that name (the edge may be the other's).
+    same_line = dict(texts)
+    same_line["app/views.py"] = texts["app/views.py"].replace(
+        "order_by(Offer.price))", "order_by(Offer.price)), pager.paginate(1)"
+    )
+    assert _issuer(same_line, PAGINATED_COUNT, graph_calls([edge]))[0] == "ambiguous"
+    # Nor an edge the graph draws to two functions of that name on the line.
+    two = graph_calls([edge, ("app/views.py::listing", "app/db/alt.py::paginate", 0.9, "[7]")])
+    texts["app/db/alt.py"] = texts["app/db/meta.py"]
+    assert _issuer(texts, PAGINATED_COUNT, two) == ("ambiguous", None)
 
 
 #: ``Shop`` with listings, for the join reads.
@@ -566,8 +609,7 @@ def test_a_model_passed_as_an_argument_is_read_where_it_is_selected() -> None:
             "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
             "def run(db, model):\n    return db.execute(select(model.id, model.price)).all()\n\n\n"
             "def caller(db):\n    return run(db, Offer)\n\n\n"
-            "def prices(db):\n"
-            "    return db.execute(select(Offer.id, Offer.price).where(Offer.price > 0)).all()\n"
+            "def prices(db):\n    return db.execute(select(Offer.id, Offer.price)).all()\n"
         ),
     }
     match = _match(texts, "SELECT offers.id, offers.price FROM offers")
@@ -635,6 +677,98 @@ def test_get_is_a_wrapper_only_when_a_repo_get_takes_two_arguments() -> None:
 
     assert not sent("class Store:\n    def get(self, model, key):\n        return None\n")
     assert sent("class Cache:\n    def get(self, key):\n        return None\n")
+
+
+def test_a_session_named_receiver_sends_unless_a_session_subclass_wraps_the_send() -> None:
+    view = (
+        "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+        "def one(session, offer_id):\n"
+        "    with session.begin():\n"
+        "        return db.session.get(Offer, offer_id)\n\n\n"
+        "def listed(maker):\n"
+        "    with maker() as session:\n"
+        "        return session.execute(select(Offer.id, Offer.price)).all()\n"
+    )
+
+    def sent(wrapper: str) -> set[int]:
+        texts = {"app/models.py": MODELS, "app/store.py": wrapper, "app/views.py": view}
+        return {s.line for s in _sites(texts) if s.file_path == "app/views.py" and s.via == "model"}
+
+    methods = (
+        "    def get(self, model, key):\n        return self.cache[model, key]\n\n"
+        "    def execute(self, stmt):\n        return self.cache[stmt]\n"
+    )
+    assert sent("class Store:\n" + methods) == {7, 12}
+    # A wrapper that passes its parameter on may hold a session (``db.session = Store()``).
+    forwards = (
+        "    def get(self, model, key):\n        return self.db.get(model, key)\n\n"
+        "    def execute(self, stmt):\n        return self.db.execute(stmt.where(True))\n"
+    )
+    assert sent("class Store:\n" + forwards) == set()
+    # A route handler that uses its key inside a query of its own wraps nothing.
+    handler = (
+        "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+        "class ShopApi:\n"
+        "    def get(self, shop_id, page):\n"
+        "        return db.session.execute(select(Shop).where(Shop.id == shop_id))\n"
+    )
+    assert sent(handler) == {7, 12}
+    session = "from sqlalchemy.orm import Session\n\n\nclass TenantSession(Session):\n"
+    assert sent(session + methods) == set()
+    # Through the file's own base class too.
+    base = "from sqlalchemy.orm import Session\n\n\nclass Base(Session):\n    pass\n\n\n"
+    assert sent(base + "class Tenant(Base):\n" + methods) == set()
+
+
+def test_version_mapper_args_leave_a_models_filters_read() -> None:
+    def filters(mapper_args: str):
+        models = MODELS.replace(
+            '    __tablename__ = "shops"\n',
+            f'    __tablename__ = "shops"\n    __mapper_args__ = {mapper_args}\n',
+        )
+        texts = {
+            "app/models.py": models,
+            "app/views.py": (
+                "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+                "def named(db, name):\n"
+                "    return db.execute(select(Shop.id).where(Shop.name == name)).all()\n"
+            ),
+        }
+        site = next(s for s in _sites(texts) if s.file_path == "app/views.py")
+        return site.filters
+
+    assert filters('{"version_id_col": "id", "eager_defaults": True}') is not None
+    assert filters('{"polymorphic_on": "name"}') is None
+    assert filters("make_args()") is None
+
+
+def test_a_relationship_or_refresh_load_never_sends_an_aggregate() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import func, select\nfrom app.models import Offer\n\n\n"
+            "def priced(db, shop):\n"
+            "    return db.scalar(select(func.count(Offer.id)).where(Offer.shop_id == shop))\n"
+        ),
+    }
+    models = MODELS + (
+        "\n\nclass Store(Base):\n"
+        '    __tablename__ = "stores"\n'
+        "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+        '    offers = relationship("Offer")\n'
+    )
+    count = "SELECT count(offers.id) AS count_1 FROM offers WHERE offers.shop_id = $1"
+    sites = _sites({**texts, "app/models.py": models})
+    match = match_statement(statement_shape(count), sites)
+    assert (match.issuer, match.symbol_id) == ("function", "app/views.py::priced")
+    # The relationship's own load still agrees with the plain select it sends.
+    load = "SELECT offers.id, offers.shop_id, offers.price, offers.tags FROM offers WHERE $1 = offers.shop_id"
+    assert match_statement(statement_shape(load), sites).issuer != "function"
+    # A column_property set after the class may make any load an expression.
+    late = (
+        models + "\n\nOffer.n = column_property(select(func.count(Offer.id)).scalar_subquery())\n"
+    )
+    sites = _sites({**texts, "app/models.py": late})
+    assert match_statement(statement_shape(count), sites).issuer == "ambiguous"
 
 
 def test_a_select_over_a_module_list_of_columns_is_read() -> None:
@@ -711,12 +845,9 @@ def test_a_deferred_columns_load_and_a_refresh_come_from_no_function() -> None:
     # An expired instance's refresh sends the entity's columns by key.
     refresh = "SELECT offers.id, offers.shop_id, offers.price FROM offers WHERE offers.id = $1"
     assert _named(texts, refresh)[0] == "ambiguous"
-    # Neither loads without the key.
+    # Neither loads without the key, nor does ``tags_of``, which tests it.
     match = _match(texts, OFFER_TAGS)
-    assert {s.symbol_id for s in match.sites} == {
-        "app/views.py::tags_of",
-        "app/views.py::all_tags",
-    }
+    assert {s.symbol_id for s in match.sites} == {"app/views.py::all_tags"}
 
 
 def test_reading_many_calling_functions_stays_fast() -> None:
@@ -793,3 +924,198 @@ def test_a_joined_collection_leaves_the_list_unread() -> None:
 def test_a_relationship_declared_lazy_raise_still_has_its_own_load_site() -> None:
     sites = attach_functions(read_python_sites({"app/models.py": _RELATED}), {})
     assert any(s.via == "lazy" and s.name == "offers" and s.symbol_id is None for s in sites)
+
+
+def _by(where: str) -> str:
+    return f"SELECT offers.id, offers.price FROM offers WHERE {where}"
+
+
+def test_selects_that_differ_only_in_their_where_name_their_own_function() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import and_, func, or_, select\nfrom app.models import Offer\n\n\n"
+            "def by_shop(db, shop):\n"
+            "    return db.execute(select(Offer.id, Offer.price).where(Offer.shop_id == shop)).all()\n\n\n"
+            "def cheap(db):\n"
+            "    q = select(Offer.id, Offer.price).filter(or_(Offer.price < 5, Offer.price.is_(None)))\n"
+            "    return db.execute(q).all()\n\n\n"
+            "def by_shop_tagged(db, shop, tag):\n"
+            "    q = select(Offer.id, Offer.price).filter_by(shop_id=shop)\n"
+            "    if tag:\n        q = q.where(Offer.tags.ilike(tag, escape='\\\\'))\n"
+            "    return db.execute(q).all()\n"
+        ),
+    }
+    # ``by_shop`` and ``by_shop_tagged`` (no tag) both send this one: never one alone.
+    assert _issuer(texts, _by("offers.shop_id = $1"))[0] == "ambiguous"
+    assert _issuer(texts, _by("offers.shop_id = $1 AND offers.tags ILIKE $2 ESCAPE '\\'")) == (
+        "function",
+        "app/views.py::by_shop_tagged",
+    )
+    assert _issuer(texts, _by("offers.price < $1 OR offers.price IS NULL")) == (
+        "function",
+        "app/views.py::cheap",
+    )
+    # A site that tests exactly ``shop_id`` never sends a statement testing more.
+    assert _issuer(texts, _by("offers.shop_id = $1 AND lower(offers.tags) = $2")) == (None, None)
+
+
+def test_a_condition_the_reader_cannot_read_keeps_its_site_open() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import func, select\nfrom app.models import Offer\n\n\n"
+            "def by_shop(db, shop):\n"
+            "    return db.execute(select(Offer.id, Offer.price).where(Offer.shop_id == shop)).all()\n\n\n"
+            "def by_name(db, shop, name):\n"
+            "    q = select(Offer.id, Offer.price).where(Offer.shop_id == shop)\n"
+            "    return db.execute(q.where(func.lower(Offer.tags) == name)).all()\n"
+        ),
+    }
+    statement = _by("offers.shop_id = $1 AND lower(offers.tags) = $2")
+    assert _issuer(texts, statement) == ("function", "app/views.py::by_name")
+    # Open, but what it reads stays required: ``by_name`` tests ``shop_id``.
+    assert _issuer(texts, _by("lower(offers.tags) = $1")) == (None, None)
+
+
+def test_a_count_carries_the_where_of_the_query_it_counts() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import func, select\nfrom app.models import Offer\n\n\n"
+            "def count_all(session):\n    return session.query(Offer).count()\n\n\n"
+            "def listing(session):\n    return session.query(Offer).filter(Offer.shop_id == 1).count()\n"
+        ),
+    }
+    inner = (
+        "SELECT offers.id AS id, offers.shop_id AS shop_id, offers.price AS price, "
+        "offers.tags AS tags FROM offers WHERE offers.{} AS anon_1"
+    )
+    count = "SELECT count(*) AS count_1 FROM (" + inner
+    assert _issuer(texts, count.format("shop_id = $1)")) == ("function", "app/views.py::listing")
+    every = count.split(" WHERE ")[0] + ") AS anon_1"
+    assert _issuer(texts, every) == ("function", "app/views.py::count_all")
+
+
+def test_conditions_sqlalchemy_adds_itself_make_no_filter_claim() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def one(db, offer_id):\n    return db.get(Offer, offer_id)\n\n\n"
+            "def legacy(session, offer_id):\n    return session.query(Offer).get(offer_id)\n\n\n"
+            "def all_offers(db):\n    return db.scalars(select(Offer)).all()\n"
+        ),
+    }
+    statement = OFFER_ALL  # ``WHERE offers.id = $1``: either get, never ``all_offers``
+    match = _match({"app/models.py": MODELS, **texts}, statement)
+    assert match.issuer == "ambiguous"
+    assert {"app/views.py::one", "app/views.py::legacy"} <= {s.symbol_id for s in match.sites}
+    assert "app/views.py::all_offers" not in {s.symbol_id for s in match.sites}
+
+
+def test_a_repo_that_adds_global_criteria_keeps_every_filter_open() -> None:
+    texts = {
+        "app/hooks.py": (
+            "from sqlalchemy import event\nfrom sqlalchemy.orm import Session, with_loader_criteria\n\n\n"
+            "@event.listens_for(Session, 'do_orm_execute')\n"
+            "def soft_delete(state):\n    state.statement = state.statement.options(with_loader_criteria(...))\n"
+        ),
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def by_shop(db, shop):\n"
+            "    return db.execute(select(Offer.id, Offer.price).where(Offer.shop_id == shop)).all()\n"
+        ),
+    }
+    # The hook may add a condition: the site still sends this statement.
+    statement = _by("offers.shop_id = $1 AND offers.tags IS NULL")
+    assert _issuer(texts, statement) == ("function", "app/views.py::by_shop")
+
+
+def test_an_unplaced_send_says_what_its_where_tests() -> None:
+    # ``join(Shop)`` leaves the first FROM to SQLAlchemy, so the send keeps open
+    # sites; its WHERE is read all the same, so a statement testing other
+    # columns is not one it can send.
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer, Shop\n\n\n"
+            "def kmdian(db):\n"
+            "    return db.scalar(select(Offer.id).join(Shop).where(Shop.name == 'k').limit(1))\n\n\n"
+            "def cheap_ids(db):\n"
+            "    return db.scalars(select(Offer.id).where(Offer.price < 5)).all()\n"
+        ),
+    }
+    cheap = "SELECT offers.id FROM offers WHERE offers.price < $1"
+    assert _issuer(texts, cheap) == ("function", "app/views.py::cheap_ids")
+    by_name = (
+        "SELECT offers.id FROM offers JOIN shops ON shops.id = offers.shop_id "
+        "WHERE shops.name = $1 LIMIT $2"
+    )
+    assert _issuer(texts, by_name)[0] == "ambiguous"
+
+
+def test_a_polymorphic_model_makes_no_filter_claim() -> None:
+    # Polymorphic loading may add ``WHERE kind IN (...)`` no query shows.
+    models = MODELS.replace(
+        '    __tablename__ = "shops"\n',
+        '    __tablename__ = "shops"\n    __mapper_args__ = {"polymorphic_on": "name"}\n',
+    )
+    texts = {
+        "app/models.py": models,
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Shop\n\n\n"
+            "def shops(db):\n    return db.execute(select(Shop.id, Shop.name)).all()\n"
+        ),
+    }
+    statement = "SELECT shops.id, shops.name FROM shops WHERE shops.name IN ($1, $2)"
+    assert _named(texts, statement) == ("function", "app/views.py::shops")
+
+
+def test_a_constant_sqlalchemy_may_fold_leaves_no_column_required() -> None:
+    # ``or_(x, cond)`` folds to ``true`` when ``cond`` is ``true()``: its columns
+    # are not required. A top-level part stays required.
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import or_, select\nfrom app.models import Offer\n\n\n"
+            "def listing(db, cond):\n"
+            "    q = select(Offer.id, Offer.price).where(or_(Offer.price < 5, cond))\n"
+            "    return db.execute(q.where(Offer.shop_id == 1)).all()\n"
+        ),
+    }
+    assert _issuer(texts, _by("offers.shop_id = $1")) == ("function", "app/views.py::listing")
+
+
+def test_session_get_filters_by_the_primary_key() -> None:
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def one(db, pk):\n    return db.get(Offer, pk)\n\n\n"
+            "def cheap(db, pk):\n"
+            "    return db.scalar(select(Offer).where(Offer.id == pk, Offer.price < 5))\n"
+        )
+    }
+    get = next(s for s in _sites({"app/models.py": MODELS, **texts}) if s.line == 6)
+    assert get.filters is not None and get.filters.required == {"id"} and get.filters.closed
+    # Only ``cheap`` can send a WHERE that also tests the price.
+    statement = OFFER_ALL + " AND offers.price < $2"
+    assert _issuer(texts, statement) == ("function", "app/views.py::cheap")
+    # A key the reader may not have read whole is a floor: ``one`` stays a candidate.
+    unread = MODELS.replace(
+        "class Offer(Base):\n",
+        "class Offer(Base):\n    __table_args__ = (PrimaryKeyConstraint('id'),)\n",
+    )
+    sites = _sites({"app/models.py": unread, **texts})
+    assert match_statement(statement_shape(statement), sites).issuer == "ambiguous"
+
+
+def test_a_joined_load_keeps_the_queries_where_columns() -> None:
+    joined = MODELS.replace(
+        "    tags: Mapped[list[str]] = mapped_column()\n",
+        "    tags: Mapped[list[str]] = mapped_column()\n"
+        '    shop: Mapped["Shop"] = relationship(lazy="joined")\n',
+    )
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer\n\n\n"
+            "def by_shop(db, shop):\n"
+            "    return db.scalars(select(Offer).where(Offer.shop_id == shop).limit(3)).all()\n"
+        )
+    }
+    site = next(s for s in _sites({"app/models.py": joined, **texts}) if s.line == 6)
+    assert site.filters is not None and site.filters.required == {"shop_id"}

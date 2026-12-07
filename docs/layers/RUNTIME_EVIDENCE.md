@@ -1,17 +1,17 @@
 # Runtime Evidence
 
-Runtime evidence is what a real run of your code showed: a CPU profile, benchmark
-results, test timings or per-test query counts. `repowise evidence add` reads one
+Runtime evidence is what a real run of your code showed, such as a CPU profile,
+benchmark results, test timings or per-test query counts. `repowise evidence add` reads one
 run from a file, joins every entry to a function of the index and stores it with
-where it came from: the commit, the checkout, the workload and its class, and
+where it came from (the commit, the checkout, the workload and its class) and
 what did not map.
 
 - **What it is:** facts about this repository's own functions, from runs you or
   your agent already make. Each profile or query-count row names one indexed
-  function at the commit that was measured; a benchmark or test row names its
+  function at the commit that was measured. A benchmark or test row names its
   function when it links and is kept as a series when it does not.
 - **What it is not:** a profiler or a benchmark runner. Repowise runs your code
-  only on a command you hand it: `perf profile -- <command>` runs it once under
+  only on a command you hand it. `perf profile -- <command>` runs it once under
   the profiler its language takes and stores the profile, and `perf measure`
   times it. Otherwise `evidence setup` prints the commands, you or your agent
   run them, and `evidence add` reads the file they wrote.
@@ -21,14 +21,114 @@ what did not map.
 Repowise already holds the call graph, git and fix history, owners, which tests
 cover which code and the static performance findings. Evidence adds what a run
 measured, and the two together answer three questions no profiler answers on
-its own.
+its own. What to fix, why, and how to check it. Which measured code a change
+touches. What got slower, and which commit did it.
 
-## What you learn
+Every rule behind these answers is in
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
-### What to fix, why, and how to check it
+## Quick start
+
+Five commands take a repository from nothing measured to a checked fix.
+
+```bash
+repowise evidence setup                          # 1. what to run here, per build unit
+repowise perf profile -- mytool build            # 2. profile one real run and store it
+repowise health                                  # 3. the measured rows, inside Fix first
+# 4. fix what the first row names
+repowise perf measure --against before -- mytool build   # 5. faster, slower or noise
+```
+
+1. **`repowise evidence setup`** prints, for each build unit, the coverage
+   command and the runtime targets (entry points first, then benchmarks, then
+   the unit-test suite) with the exact profiler and ingest lines. It runs
+   nothing. Its `next_call` is the sequence to run next. On a repository with
+   no index, `next_call` starts with `repowise init --yes --no-prose`, which
+   needs no API key.
+2. **`repowise perf profile -- <command>`** runs a command you already use once
+   under the profiler its language takes, stores the profile, prints the run's
+   measured rows and saves a `perf measure` baseline named `before`. Add
+   `--check "<tests>"` to record the tests the fix must keep passing.
+3. **Ask.** `repowise health` lists the measured rows inside Fix first. An agent
+   asks `get_answer` "what is slow in `mytool build`?" and gets the top rows
+   first, with or without a model.
+4. **Fix first.** A measured function with a next step leads the
+   [Fix first](PERFORMANCE.md#how-measured-evidence-creates-and-orders-work)
+   queue, ahead of every static finding.
+5. **`repowise perf measure --against before -- <command>`** times the command
+   again and gives a verdict (`faster`, `slower`, `noise`, `too_cheap`, or
+   `behaviour_changed` when the check fails).
+
+### Let your agent connect it
+
+Paste this prompt into your coding agent, from the repository root. It runs
+`evidence setup`, follows its `next_call` steps until there is nothing left to
+collect, and reports what is stored. The commands always come from `setup`, so
+the prompt is the same for every stack.
+
+```text
+Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
+```
+
+Workloads already measured at HEAD are not asked for again, so rerunning
+`setup` after each step comes to an end. `next_call` is then `null` and
+`reason` says why. Only a run of the program (an entry point, a load test or
+production) leads a speed answer, so `setup` asks for one first.
+
+### Profile a server
+
+A server runs until it is stopped. Start it under `perf profile`, send it
+representative requests, then press Ctrl-C (or send SIGTERM). The profiler
+writes its profile and the run is stored as it stands, as a `load_test` unless
+`--class` says otherwise. `--duration 60` stops it after 60 seconds, so an
+agent can start it, send requests, and read the rows when it ends.
+
+```bash
+repowise perf profile --duration 60 -- gunicorn app:app
+```
+
+`evidence setup` prints this for you. A FastAPI or Starlette app built at
+module level is served under uvicorn and the profiler. A WSGI app (a Flask app
+built at module level, or the `app` or `application` a `wsgi.py` builds, such
+as Django's `get_wsgi_application()`) is served by gunicorn under `repowise perf
+profile --duration 60 --profiler py-spy`, which stores the run itself.
+`--duration` runs on Linux and macOS. On Windows, stop the run with Ctrl-C.
+
+### Recipes per stack
+
+`perf profile` picks the profiler from the command. A missing profiler is named
+with its install line, and nothing is installed.
+
+| Stack | Command to hand `perf profile` | Profiler it runs | Also read by `evidence add` |
+|---|---|---|---|
+| Python | `python script.py`, `python -m mod`, a console script, `pytest ...`, `gunicorn app:app` | pyinstrument in process for scripts, modules and console scripts, py-spy for other Python commands and every-thread runs | Speedscope, collapsed stacks, pstats, pytest-benchmark JSON |
+| Node | `node app.js`, `node script.ts` on Node 22.18 or later | `node --cpu-prof` | `.cpuprofile`, bundles through their source maps, Vitest benchmark JSON |
+| Bun | `bun script.ts` | `bun --cpu-prof` | `.cpuprofile` |
+| Go | `go test ./pkg` (a benchmark or test) | `go test -cpuprofile` | pprof, `go test -bench` output, `go test -json` |
+| C# / .NET | `dotnet <bin>/<app>.dll <args>` | `dotnet-trace collect` (Speedscope). For a server, attach with the line `setup` prints | Speedscope from `dotnet-trace` |
+| C / C++ | `./build/app <args>`, a Linux binary the checkout built with `-g` and `-fno-omit-frame-pointer` | gperftools `libprofiler.so`, symbolized by `pprof -proto` | pprof, collapsed stacks, Google Benchmark JSON |
+| JVM (Java, Kotlin) | `java -cp <classpath> <MainClass> ...` | async-profiler when `asprof` is on `PATH`, else JDK Flight Recorder | `jfr print` text, async-profiler collapsed stacks |
+| Rust | `cargo run`, `cargo test`, `cargo bench`, a binary under `target/` | Linux `perf record` | pprof (pprof-rs), collapsed stacks, Criterion estimates |
+
+Maven and Gradle builds get a Flight Recorder recipe from `evidence setup`,
+which the agent finishes. Any stack can also hand `evidence add` a file its own
+profiler, benchmark runner or test runner wrote (hyperfine JSON, JUnit XML and
+the formats above). The full list is in
+[kinds and input formats](../architecture/runtime-evidence.md#kinds-and-input-formats).
+
+When a run starts worker processes, profile each one and pass every file to one
+`evidence add`. They merge into one run.
+
+```bash
+repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
+```
+
+## Reading the results
+
+### A measured row
 
 `repowise health` lists, for each workload's newest run, the functions that cost
-the most, each as one row: the next step first, then what the run measured
+the most, each as one row. It opens with the next step, then what the run measured
 inside the function, the callers that drove it, the measurement with its owner
 and last change, the tests that ran it and one command to run before and after
 the fix.
@@ -39,27 +139,52 @@ Measured (entry_point "repowise status" at 3f9c2b7, 0 days old: repo code itself
      next: walk with os.scandir and use each entry's is_file() and stat(), which reuse the directory read, instead of a Path.is_file or stat per path
      why: 96% of it is filesystem metadata calls during a directory walk (57% is_file, 25% select_recursive, 15% stat): a stat per entry
      driven by: status_cmd.py::_workspace_rows 100%
-     self 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · owner Ada · last changed 2026-10-03 (abcdef1, #42) · test that ran it tests/unit/cli/test_status_storage.py::test_sums
+     self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · owner Ada · last changed 2026-10-03 (abcdef1, #42) · test that ran it tests/unit/cli/test_status_storage.py::test_sums
      verify: repowise perf measure --save before --check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status before the change, then --against before after it
 ```
 
-A row with a next step from an entry-point, load-test or production run becomes
-a Fix first item ("Speed up `_index_storage_bytes`", gain `up to 9% of the
-"repowise status" run`) and leads it: see
-[how measured evidence creates and orders work](PERFORMANCE.md#how-measured-evidence-creates-and-orders-work).
-An agent gets the same row: `get_health(include=["performance"])` lists it
-compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
-measures the function), and `get_context` on the function adds the `why` and
-`driven by` parts to its `measured` line. A `get_answer` question about speed
-(what is slow, what to make faster, where the time goes) leads with the top three
-rows, with or without a model, and the generated `CLAUDE.md` / `AGENTS.md` block
-says so in one line while it has evidence to lead with. A run of the program
-whose time is outside repo code, or too short to rank, is that evidence too:
-the answer opens with why it ranks nothing and where its time went. The `measured` line reads each workload's newest
-run, so after a fix the next run closes the loop: a function it no longer
-measures reads `dropped:` with the older numbers as history, never the older
-rank. The rules for each field are under
-[Where it shows up](#where-it-shows-up).
+| Line | What it says |
+|---|---|
+| header | The workload, its class, the commit measured, its age, and where the run's time went (repo code itself, waits, libraries) |
+| `next` | What to change, read from the callee family that holds at least half of the function's time |
+| `why` | What that time is, from the run's own frames |
+| `driven by` | The callers that drove the time, with their share |
+| measurement | Self share of the run with its 95% interval, inclusive share, samples, owner, last change and the tests that ran it |
+| `verify` | One command to run before and after the fix. A benchmark of the function wins over a rerun of the workload |
+
+Functions rank by self time, waits excluded. A wait, a library call and an
+import each land on the function that made them, so the row names code you can
+change.
+
+### Verdicts
+
+A row with no next step carries a verdict and a plain reason.
+
+| Verdict | Meaning | What to do |
+|---|---|---|
+| `act` | A rule names the next step | Make the change in `next`, then run `verify` |
+| `covered` | A caller holds this row's time through one shared helper | Act at that caller first, then measure this row again |
+| `waits` | The time is blocked waiting, or finishes and sends the response | Fewer round-trips, batched or cached |
+| `expected` | The time is the work (the framework's request chain, decoding the input once) | Leave it |
+| `investigate` | No rule names what the time is | Read the function with the row's `why` beside it |
+
+`repowise health` labels an `investigate` row as such in Fix first, at the
+place its value puts it. The rules for each verdict and next step are in
+[next-step rules](../architecture/runtime-evidence.md#next-step) and
+[verdict](../architecture/runtime-evidence.md#verdict).
+
+### When a run ranks nothing
+
+A run whose time is outside repo code, or too short to rank, says so instead of
+guessing. `evidence add` prints a "Ranks no function" line with the reason and
+where the time went. A run with under 10% of its time in repo code itself names
+where to look instead (waits or libraries). A short CLI run under pyinstrument
+is sampled again every 1 ms so it ranks. Every answer states only what the
+evidence holds. Test groups are listed for a suite of a minute or more, ranked
+functions come from runs of the program (a benchmark profile ranks none), a
+regression is named only past the band's own noise, a `why` needs a dominant
+callee, and an owner or last change comes from function-level blame (never the
+file's owner instead).
 
 ### When a change touches measured code
 
@@ -78,23 +203,17 @@ risk score.
 ### Checking that a fix made it faster
 
 `repowise perf measure` times the workload before and after the fix and gives a
-verdict: `faster`, `slower`, `noise`, or `too_cheap` when a run is under twice what
-an empty shell takes to start. With `--base-dir <base checkout>` it runs paired
-rounds of base, head and an A/A control that repeats one of them, changing the order each
-round, and calls a change only when the 95% interval of the per-round head/base
-ratio clears the band the control measured on this machine in the same session.
-A result that looks like a change but does not clear the band runs up to twice
-the rounds and is decided once more, held to a 97.5% interval.
-`--save` then `--against` compares runs from two different sessions, unpaired: a short
-CPU probe timed before every run is the same code in both, and the band a change
-must clear is how far that probe moved between the sessions plus the runs' own
-lean, never narrower than twice that lean and at least 5%. The probe sees CPU speed and load, not a slower disk or network,
-so `--base-dir` is the stronger check when a base checkout is at hand.
-CPU time, child processes included, sits next to wall time, and every saved run
-records the machine it ran on. `--check "<tests>"` runs a behaviour check on each
-side first: when the head fails it, the verdict is `behaviour_changed` and
-nothing is timed. A measured row's `verify` names its tests as that check. The rules are under
-[`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command).
+verdict of `faster`, `slower`, `noise`, or `too_cheap` when a run is under twice what
+an empty shell takes to start. It runs in two forms.
+
+| Form | When | How it decides |
+|---|---|---|
+| `--base-dir ../main -- <command>` | A base checkout sits beside the head | Paired rounds of base, head and an A/A control, a change called only past the band the control measured |
+| `--save before`, then `--against before` | Two sessions on one checkout | A CPU probe timed before every run sets the band, at least 5% |
+
+`--check "<tests>"` runs a behaviour check on each side first. When the head
+fails it, the verdict is `behaviour_changed` and nothing is timed. The exact
+rules are in [`perf measure`](../architecture/runtime-evidence.md#perf-measure).
 
 ### What got slower, and which commit did it
 
@@ -116,701 +235,40 @@ than the rest's pace (55% of the suite), 15 of them through fixture indexed (tes
 
 `evidence add` prints the comparison line for the workload it stored,
 `repowise update` prints it when a workload is slower, and `get_health` lists
-it under `performance_measured.slower`.
+it under `performance_measured.slower`. For a benchmark comparison you can
+trust at every commit, run the benchmark step twice per commit in CI and add
+both files under the same workload and commit. The band rules are in
+[`evidence status`](../architecture/runtime-evidence.md#evidence-status) and
+[`evidence tests`](../architecture/runtime-evidence.md#evidence-tests).
 
-Every answer stays silent when the evidence does not hold it: no list for a
-suite under a minute, no ranked function from a benchmark profile, no
-regression inside the band's own noise, no `why` without a dominant callee,
-and no owner or last change when function-level blame has none (never the
-file's owner instead).
+## Production inputs
 
-## Connect it
+Production runs carry real traffic. They are stored as `production`, so
+`evidence add` takes no `--class` for them, and `--commit` names the commit
+deployed while the counters ran. Without it the run is stored with "deployed
+commit unknown" and its rows never rank against code changed since.
 
-Paste this prompt into your coding agent, from the repository root. It runs
-`evidence setup`, follows its `next_call` steps until there is nothing left to
-collect, and reports what is stored. The commands always come from `setup`, so
-the prompt is the same for every stack.
+### Route latency
 
-```text
-Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
-```
-
-To profile one command you already run, without the plan, hand it to
-`perf profile`. It picks the profiler (pyinstrument for `python script.py`,
-`python -m` and the repository's console scripts, py-spy for other Python
-commands, `go test -cpuprofile`, `node --cpu-prof`), runs the command once,
-stores the profile, prints the run's measured rows and saves a `perf measure`
-baseline of the command, so the fix is checked with one more line:
+A Spring Boot service with Actuator and Micrometer's Prometheus registry
+already times every request by the route template Spring matched. One scrape
+is the file:
 
 ```bash
-repowise perf profile --check "pytest tests/test_build.py" -- mytool build
-# fix what the first row names, then:
-repowise perf measure --against before -- mytool build
+curl -s http://localhost:8080/actuator/prometheus > routes.prom
+repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 ```
 
-A missing profiler is named with its install line, and nothing is installed.
-Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-perf-profile----command).
-
-From Python, `repowise.core.agent_prompts.render_connect_evidence(flavor)`
-returns the same text with the agent's role line before it. To keep evidence
-fresh on every push, `repowise evidence setup --write` writes a CI file
-([In CI](#in-ci)).
-
-A service that already holds measurements (a database's statement statistics,
-a continuous profiler) connects through a plugin instead of a file:
-**[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source)**.
-Its runs are stored exactly as a file of the same entries would be. For
-Postgres, [`repowise-postgres`](../../plugins/repowise-postgres/) is that
-plugin ([on a schedule](#production-files)).
-
-The rest of this page is the reference: the steps `setup` prints, every input
-format, how entries join to code, and where each answer shows up.
-
-## Run the steps yourself
-
-Four commands, run from the repository root. `add` needs an index. On a
-repository with none, `setup` prints the coverage plan and a `next_call` of
-`repowise init --yes --no-prose` (no API key) followed by `setup` again.
-
-```bash
-repowise evidence setup --format json      # 1. what to run here, per build unit
-# 2. run the steps in next_call, each in its cwd, exactly as printed
-repowise evidence add <file> --workload "<name>" --class <class> --commit <sha>   # 3. ingest
-repowise evidence status                   # 4. what is stored and how fresh it is
-```
-
-`evidence setup` runs nothing and writes nothing unless asked (see `--write` below). For each build unit it prints
-the stack, the coverage command and its ingest line, then the runtime targets
-(entry points first, then benchmarks, then the unit-test suite), each with a
-profiler command that needs no elevated privileges, its prerequisites, where the
-profile lands (under `.repowise/`) and the exact `evidence add` line. `next_call`
-is the sequence to run next: a coverage report already on disk, then the best
-profile, then the tests with coverage. Only a run of the program (an entry
-point, a load test or production) leads a speed answer, so until one is stored
-an entry point waiting for its arguments comes first: its steps hold `<args>`
-for the agent to fill, and `fallback` holds what to run instead when the
-program cannot run here. For an entry point at the repository root, outside
-uv, the steps are the unit's installs and one `repowise perf profile
---no-baseline --class entry_point --workload "app <args>" -- app <args>` line,
-which profiles the run and stores it under that workload and command. With no entry point to profile, the purpose of a test
-or benchmark profile says answers will not lead with it. The test step also writes the unit's test
-timings (JUnit XML, or `go test -json` for Go) and ingests them, so one run gives
-coverage and timings, and `evidence tests` has something to rank. A step that
-needs environment variables carries them under `env` (name to value), never in
-the command text, since sh and PowerShell spell an assignment differently; a
-pytest run with per-test contexts sets `COVERAGE_CORE=ctrace`, because
-coverage.py's default tracer from Python 3.14 records no contexts. Coverage
-stored at HEAD without the unit's timings still runs the tests once more.
-Workloads already measured at HEAD are
-not asked for again, so rerunning `setup` after each step comes to an end:
-`next_call` is `null` and `reason` says why. A target with no ingest line carries
-a `reason` instead (no commit to stamp, a recipe whose output this build does not
-read, a program with no profiler flag).
-
-- Each unit lists up to three targets per class. A unit below the repository
-  root prefixes its workload names with its root (`tools: go bench .`), so two
-  units never share a workload.
-- A Python profile is written when the program's own exit is clean; an
-  uncaught exception or a nonzero exit writes nothing, and an older profile is
-  removed first, so a crashed run is never stored. The unit-test suite runs the
-  test paths the unit's coverage command runs (`tests/unit` when integration
-  tests sit beside it, `tests` when test files elsewhere would be collected
-  too); a path in its arguments (`tests/api`, a node id) replaces them. Its profile is kept when tests fail (pytest exit 1),
-  with the failed count recorded on the run (`tests_failed`, shown by `evidence
-  status`); a suite that could not run (exit 2 to 5) writes nothing. A run
-  stopped with Ctrl-C still writes what it collected, so a subset of the suite
-  is enough. SIGTERM, which a timeout sends, writes the profile and ends the
-  process with exit code 143; a Windows kill sends no SIGTERM, so there a
-  killed run leaves nothing.
-- A Python entry file that builds a FastAPI or Starlette app at module level
-  (`app = FastAPI()`) is served under uvicorn and the profiler (`serve
-  app.main:app`). Its `reason` asks for representative requests while it runs,
-  then Ctrl-C; it is named under `next_call.optional`, never a step.
-- A Python coverage command adds `-n auto` when the printed install brings
-  pytest-xdist and the config sets no worker count. When two requirements
-  files pin a package to different versions, each installs on its own, the
-  test requirements last.
-- A Python unit keeps out each Python unit below it that runs its own tests
-  (a directory with its own `pyproject.toml`, say): a coverage command and
-  unit-test profile that collect from the unit's root pass `--ignore=<dir>`
-  for it, and `--cov` leaves its packages out. A uv workspace member the root
-  runs stays the root's.
-- A JavaScript `bin` target prints a `node --cpu-prof` command and its ingest
-  line; a TypeScript `bin` gets a reason only. The command writes into a
-  directory of its own (`.repowise/node-bin-cli-js`), cleaned first, where
-  every process and worker thread leaves its own `.cpuprofile`; the ingest line
-  names that directory, so the run's files merge into one run. Node writes a
-  profile even when the program throws or exits nonzero, so check the exit code
-  before ingesting.
-- A JavaScript test suite whose test script is the runner alone (Mocha, Jest
-  or Vitest and plain arguments, past an exec wrapper such as `npx`) gets a
-  `node tests` target (`unit_test`): `node --cpu-prof` runs the runner's own
-  script from the unit's `node_modules` (`node_modules/mocha/bin/mocha.js`),
-  so the profile holds the tests and not the package manager. A unit whose
-  test files are mostly TypeScript gets a reason only.
-- A `package.json` whose `packageManager` names a tool Repowise does not know
-  (not npm, pnpm, Yarn or Bun) gets one note saying so and no install step:
-  install the dependencies with that tool. The test command runs the runner
-  through `npx --no`, which stops at once when the runner is not installed.
-- `repowise coverage setup` prints the same plan with the coverage part only.
-
-### Python example
-
-On a package whose `pyproject.toml` declares a console script `app =
-"app.cli:main"` and a `test` extra with `pytest-benchmark`, `setup` lists three
-targets: `app` (`entry_point`), `pytest bench` (`benchmark`) and `python tests`
-(`unit_test`). An entry point waits for its arguments. Until a run of the
-program is stored, `next_call` leads with `app`: the unit's installs, then
-`repowise perf profile --no-baseline --class entry_point --workload "app <args>" -- app <args>`
-(under uv, the recipe's command and its ingest line, both holding `<args>`),
-and carries the benchmark profile below under `fallback`.
-The ingest line stores the program without the profiler as
-`--command "app <args>"` (`uv run app <args>` under uv), so the run's `verify`
-reruns `app` with the same arguments.
-Once one is stored, `next_call` profiles the benchmark and names the entry
-point under `optional`:
-
-```json
-"next_call": {
-  "purpose": "Profile pytest bench (benchmark), then ingest the profile.",
-  "steps": [
-    { "cwd": "/work/app", "run": "python -m pip install -e \".[test]\" pytest pytest-cov" },
-    { "cwd": "/work/app", "run": "git clean -fqx -- .repowise/pytest-bench.json" },
-    { "cwd": "/work/app", "run": "pytest --benchmark-only --benchmark-json=.repowise/pytest-bench.json" },
-    { "cwd": "/work/app", "run": "repowise evidence add .repowise/pytest-bench.json --workload \"pytest bench\" --class benchmark --commit 3f9c2b7e8a41d06c5b19e2f7a0d4c8b6e1f53a92" },
-    { "cwd": "/work/app", "run": "repowise evidence status" }
-  ],
-  "optional": {
-    "purpose": "Fill <args> of these entry points (units[].runtime) with a representative run, then run each command and its ingest line.",
-    "workloads": ["app"]
-  }
-}
-```
-
-The `app` target's command is `python -c "..." <args>`: pyinstrument in process,
-sampling every 10 ms, written as a sampled Speedscope profile (one sample per
-pyinstrument sample, weighted by the wall time it covered), so every run
-carries its sample count and each share gets an interval. Its ingest line names
-the workload `app <args>`: the agent fills both, so an `app build` run and an
-`app serve` run keep separate histories. A unit that runs under `uv` gets `uv
-run --with pyinstrument python -c ...` and no install step.
-
-pyinstrument's in-process hook runs on every Python call and return, so a run
-under the recipe takes longer than the program alone, and a function that makes
-many small calls takes more of that extra time than the rest. Measured on
-`repowise health` (8 to 10 s unprofiled, three runs of each), the recipe ran 1.3
-to 1.9 times longer than the unprofiled program on an idle machine and 3.2
-times longer in one paired run on a loaded one. As an inclusive share of the
-run, `with_package_inits` (one call doing thousands of path operations) read
-5.7% under the recipe against 3.4% of the unprofiled wall time, measured by
-timing the call itself, and a function filling one dictionary read 1.9%
-against 2.3%. When two rows sit close, or a share decides whether a change is
-worth making, profile with py-spy, which samples from outside the process with
-no per-call hook (3.3% and 2.5% on the same two functions):
-
-```bash
-py-spy record --format speedscope -o app.speedscope.json -- <command>
-repowise evidence add app.speedscope.json --workload "app <args>" --command "<command>" --class entry_point --commit "$(git rev-parse HEAD)" --value-kind cpu
-```
-
-py-spy keeps samples only from the threads it judges busy, every such thread
-counted, so its shares approximate on-CPU time and a wait shows only where a
-thread stays busy. Add `--subprocesses` when the command starts Python through
-a launcher, such as a uv virtual environment's `python` on Windows.
-
-### Go example
-
-On a module with a benchmark in `work/work_test.go` and a `package main` in
-`cmd/fx`, `setup` lists `go run ./cmd/fx` (`entry_point`, with the reason "go run
-takes no profiler flag; profile this program through a benchmark or test."),
-`go bench ./work` and `go bench results ./work` (both `benchmark`) and
-`go test ./work` (`unit_test`). Its `next_call` profiles the benchmark through
-`go test -cpuprofile`:
-
-```json
-"next_call": {
-  "purpose": "Profile go bench ./work (benchmark), then ingest the profile.",
-  "steps": [
-    { "cwd": "/work/fx", "run": "go test '-run=^$' -bench . -benchmem -count=1 -o .repowise/go-bench-work.test -cpuprofile .repowise/go-bench-work.pprof ./work" },
-    { "cwd": "/work/fx", "run": "repowise evidence add .repowise/go-bench-work.pprof --workload \"go bench ./work\" --class benchmark --commit 3f9c2b7e8a41d06c5b19e2f7a0d4c8b6e1f53a92" },
-    { "cwd": "/work/fx", "run": "repowise evidence status" }
-  ]
-}
-```
-
-`go bench results ./work` runs the same benchmarks without the profiler and
-saves what `go test` prints, so allocations per operation are stored as a
-series:
-
-```text
-go test '-run=^$' -bench . -benchmem -count=1 ./work > .repowise/go-bench-results-work.txt
-repowise evidence add .repowise/go-bench-results-work.txt --workload "go bench results ./work" --class benchmark --commit <sha>
-```
-
-## Reading the results
-
-### `evidence add`
-
-```bash
-repowise evidence add .repowise/app.speedscope.json --workload "app" --class entry_point --commit $(git rev-parse HEAD)
-repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
-repowise evidence add .repowise/pytest-bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
-repowise evidence add run.json --workload "nightly tests" --class unit_test --environment ci   # a v1 file with commit_sha
-repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
-```
-
-| Flag | What it does |
-|---|---|
-| `--workload` | What ran, e.g. `cli build`. Required. Runs of one workload and environment form its history. |
-| `--class` | The workload class (below). Required. |
-| `--commit` | The full 40- or 64-character SHA measured. Required for a converted file. For a v1 file it defaults to `commit_sha`, must agree with it, and is required when the file has none. |
-| `--checkout-root` | The checkout the run used. Default: the repository root. |
-| `--dirty` / `--clean` | Whether the tree had uncommitted changes. Default: the file's `dirty`, else the working tree when `--commit` is HEAD. |
-| `--environment` | Where it ran, one word of up to 32 characters. Default: the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`). |
-| `--input-format` | Read the file as this format instead of detecting it from the content. |
-| `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled, when its format does not say. For a v1 file, leave it out or pass the file's own `value_kind`. |
-| `--allow-partial` | Store a profile or query-count run even when more than half its entries did not map (flagged partial). |
-| `--format json` | The full result as JSON. |
-
-It exits 1 when nothing was stored and 2 on a usage error. A run that reads
-but does not store has `stored: false` and a `reason` (`no_index`,
-`mostly_unmapped`, `nothing_matched`). A profile with no frame in repo code is
-stored with no rows when its time is outside repo code (under 10% in repo code
-itself, every frame left out ran outside the checkout or in generated or
-vendored code, every frame names its file, and no frame names a file of this
-repository from outside the checkout), so "the time is outside your code" is kept as its split; a profile
-whose repo frames did not resolve is still `nothing_matched`. When a refused
-profile's Python frames name repo files by a shorter relative path (`mypkg/x.py`
-for the indexed `src/mypkg/x.py`: py-spy without `--full-filenames`, in a src
-layout or run from a subdirectory), the result carries a `remedy` that says to
-re-record with `py-spy --full-filenames`, and the text output prints it. A stored profile
-run that ranks no function says why in `unranked` (JSON) and a "Ranks no
-function" line: most time outside repo code, with the split and where the time
-is, or `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`
-when no function reached `evidence.rank_min_samples`; `repowise health` prints
-the same reason, and its `--format json` carries it as `measured_costs`
-(`{status, note}`). A Python frame whose file is a relative path (py-spy without
-`--full-filenames` writes each file relative to the `sys.path` entry it was
-imported from, `app\work.py` on Windows) is read from the checkout root, with
-`/` for `\` and without case on Windows, only when that path is an indexed
-file; any other relative path (the standard library's `json\__init__.py`, a
-repo file named from a subdirectory, a path that climbs out with `..`) stays
-outside the checkout, and a short standard-library wait (`multiprocessing\pool.py`,
-`threading.py`) reads as a wait as its full path does. The profile does not record its working directory, so
-`--full-filenames` remains the exact way. A file refused before it is read
-(`file_too_large`, `invalid_evidence`) prints an `error`, `message` and
-`remedy` instead; for `file_too_large` the remedy is the `repowise config set
-evidence.max_file_mb <n>` line that admits the file. The text output names what was
-stored, what was skipped by reason and whether the run reads as stale. An
-`entry_point` profile that covers under 3 seconds is stored with a warning: a
-program that deferred its work or printed its usage measured little. The JSON
-result carries `stored`, `kind`, `workload`, `class`, `commit_sha`, `environment`,
-`index_commit`, `stale`, `dirty`, `entries`, `matched`, `skipped`, `unlinked`,
-`mapping_partial`, `unmatched_sample`, `tests_failed`, `input_format`, `profiles`,
-`conversion` (for a converted profile: `total`, `unit`, `repo_self_share`,
-`wait_share`, `library_share`, `child_process_share`, `explained_share`,
-`skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`),
-`warnings` when there is one, and once stored `run_id`, `restamped`,
-`rows_written`, `truncated` and `runs_pruned`. Every flag:
-[CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-evidence).
-
-#### Several profiles of one run
-
-A profile of one process misses the work of the processes it starts. When a
-run has workers, profile each process and pass every file to one `evidence
-add` (several FILE arguments, or a directory holding them): they merge into
-one run before the join, so the run is stored, ranked and superseded as one,
-and its shares are over every process's samples. The files share the run's
-flags (workload, class, commit, clock) and must share a format, a unit and a
-tool; mixed ones, the same file twice, and v1 files or benchmark results given
-together are refused with the reason. The merged run does not depend on the
-order the files are named in.
-
-A single profile that spent at least 1% of its time starting or waiting on
-other processes is stored with a warning (`warnings`, `code:
-unprofiled_child_processes`, with the share). The signal is the parent's own
-frames below its innermost repo frame, so what it sees depends on the format:
-
-| Format | Seen | Not seen |
-|---|---|---|
-| Speedscope, collapsed stacks (Python) | `multiprocessing` and process pools, `subprocess`, `os.fork` and `os.posix_spawn` frames | Workers the parent never waited on while sampled; `py-spy --subprocesses`, which already holds the children, still warns |
-| Go pprof | `os/exec` and `os.(*Process)` frames | Goroutines are in the profile already, so only other processes count |
-| `.cpuprofile` | `child_process`, `cluster` and worker-thread frames | Which file belongs to which process |
-
-With several profiles no warning is given: which process each file sampled is
-not recorded, so a missing worker cannot be told apart.
-
-Every run carries an environment tag, the OS and whether it ran in a CI job
-(`linux-ci`, `macos-local`), unless `--environment` names another. Runs of
-one workload in different environments keep separate histories. The tag does
-not catch everything that slows one machine (antivirus scanning on file open,
-for one); two agreeing runs are the guard.
-
-A server that receives the same file calls
-`repowise.core.evidence.add.ingest_evidence(session, repo, data, repo_path=..., workload=..., workload_class=...)`
-with the file's bytes (or `(name, bytes)` pairs for the profiles of one run),
-an open session, the repository row and the checkout the index was built from,
-plus the other options above as keywords. Its environment defaults to
-`unknown`: only the machine that ran the profile can tag it. It runs the
-same checks, stores the same run and returns the same result; a file or option
-it will not take raises `EvidenceRefusedError` with a `code`, the `option` at
-fault and a `hint`.
-
-#### Workload classes
-
-The class says what kind of run produced the numbers, so a reader knows how far
-they reach.
-
-| Class | The run | What its numbers stand for |
-|---|---|---|
-| `unit_test` | The test suite, profiled or timed | Where time goes while tests run; test-shaped, not production-shaped |
-| `benchmark` | A benchmark run | One series per benchmark, named by the benchmark; never the cost of the production functions it calls. A benchmark profile ranks no function and never leads: each benchmark gets about the same time, so a function's share tracks how many benchmarks target it. Benchmark results list per benchmark, with the function it measures (a function it calls directly whose name its own name carries) and its time and allocations per operation |
-| `entry_point` | A real command or a request replay, profiled | Where time goes on that path |
-| `load_test` | A load test, profiled | Where time goes under that load |
-| `production` | Production traffic, from a [production file](#production-files) or a verified source | Where time goes for real users over a window; `--class production` is refused |
-
-`setup` ranks its targets `entry_point`, then `benchmark`, then `unit_test`, so
-the first profile it asks for is the one closest to real use.
-
-### Kinds and input formats
-
-One file holds one run of one kind; the profiles of one run's processes may come in
-several files (see [Several profiles of one run](#several-profiles-of-one-run)).
-
-| Kind | Entries | Input formats read |
-|---|---|---|
-| `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
-| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
-| `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
-| `query_count` | Per test or request and call site: statements issued | A v1 document |
-| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A v1 document |
-| `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
-
-The format is detected from the content, never the file name;
-`--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `jfr`, `collapsed`, or one a plugin registers).
-
-Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
-its entry validator, the join it needs, the table its rows go to, its
-retention and the workload classes it takes. Two more names are reserved,
-with a shape and no reader yet, so a document of either kind is refused:
-`error_event` (production errors: per error group its stack `frames` as
-locations leaf first, `count`, `users`, `first_seen` and `last_seen` in
-ISO 8601, and the `release` or `commit_sha` it was first seen in) and
-`executed_set` (production coverage: the `symbols` or `files` executed at
-least once over the run's `window`). A plugin kind stores into one of the
-built-in row tables; a kind with a table of its own waits for a core
-migration.
-
-#### Profiles as the profiler wrote them
-
-| Format | Written by | What a frame carries |
-|---|---|---|
-| `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
-| `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
-| `cpuprofile` | `node --cpu-prof`, as `setup` prints, or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
-| `speedscope` from `dotnet-trace` | `dotnet-trace collect --format speedscope -- <app>` | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (the sampler counts waiting threads too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory |
-| `jfr` | `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
-| `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
-| `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
-
-- **Clock.** A profile needs `cpu` or `wall`. pyinstrument, cProfile and `.cpuprofile`
-  output is wall clock and pprof says its own sample type; for py-spy,
-  collapsed stacks and other Speedscope exporters pass `--value-kind`.
-- **TypeScript and bundled code.** A profile whose frames name TypeScript files
-  of the checkout directly is refused: its positions are in compiled JavaScript.
-  Profile the emitted JavaScript with a `//# sourceMappingURL=` comment and a
-  local Source Map v3 file instead. Before joining, the shared converter maps
-  positions to the original checkout source (JavaScript or TypeScript), then
-  applies the usual position, dirty-file and code-origin checks. Map sources
-  are checkout-relative paths or webpack's `webpack://<namespace>/<path>`
-  form (Next.js writes `webpack://_N_E/./src/page.tsx`), read from the
-  deepest directory above the map where the file exists; a webpack module
-  that names no file (`webpack://_N_E/?3f2a`) stays unjoined. Generated bundles
-  with usable maps can resolve to maintained sources; vendored files remain
-  libraries. A bundle with no `sourceMappingURL` comment joins at its own
-  positions. When a bundle's comment points at a map that cannot be used
-  (missing, inline `data:`, remote, indexed, or with sources outside the
-  checkout or in another scheme), a generated bundle stays a library frame,
-  and any other bundle refuses the whole profile with an error naming that
-  bundle. A frame at a position the map leaves unmapped (tsc's shebang line,
-  a helper the compiler wrote) is skipped as `not_indexed` and the rest of the
-  profile joins; a frame past the map's last line still refuses it, since that
-  map was built from another bundle. Generate
-  external maps for every bundle the profile runs. Collapsed frames without
-  columns need exactly one mapping segment starting at column zero on their
-  generated line.
-- **Go `-trimpath`.** A binary built with `-trimpath` names its files by import
-  path, under no checkout, so its profile is refused. Profile a build without
-  it. A build made in another directory (CI, a container) joins with that
-  directory as `--checkout-root`.
-
-#### Benchmark results as the runner wrote them
-
-| Format | Written by | What a benchmark carries |
-|---|---|---|
-| `pytest-benchmark` | `pytest --benchmark-only --benchmark-json=PATH` | `fullname` (the pytest node id, parameters included) names the series; `min`, `max`, `mean`, `median`, `stddev` in seconds, `rounds`, `iterations` |
-| `go-bench` | `go test -bench . -benchmem` saved to a file, as text or `-json` | the package import path and benchmark name (`example.com/m/strs.BenchmarkJoin/n=5`) name the series; time per op in `ns`, `allocs_per_op`, `bytes_per_op`, `iterations`; `-count=N` repeats fold into one value with `rounds` |
-| `hyperfine` | `hyperfine --export-json PATH` | one series per result, named `command 1`, `command 2`, ... (the command line is never stored); `min`, `max`, `mean`, `median`, `stddev` in seconds, `rounds` (the number of timed runs) |
-| `google-benchmark` | a C++ binary built with Google Benchmark, run with `--benchmark_format=json` | `name` (``BM_Sort/1024``) names the series; a plain run carries `mean` from `real_time` with its `iterations`; a run with `--benchmark_repetitions` folds its `mean`, `median` and `stddev` aggregate rows into the entry, and `iterations` is the repetition count. The row's `time_unit` is the unit; the file carries no source path, so no entry claims a function |
-| `vitest-bench` | `vitest bench --outputJson=PATH` | `fullName > name` names the series, with a numeric suffix on repeated names; `min`, `max`, `mean`, `median` in milliseconds, lower is better, and `rounds` from `sampleCount` |
-| `criterion` | Cargo Criterion, `target/criterion/<group>/<id>/new/estimates.json` | one series, named by the sibling `benchmark.json`'s `full_id` (`criterion benchmark` when that file is missing); `mean`, `median`, `stddev` from the point estimates, in nanoseconds |
-
-- The node id without its parameters is the benchmark function's symbol id, so
-  `benchmarks/test_io.py::TestCache::test_get[small]` links to
-  `TestCache::test_get` in `benchmarks/test_io.py`, and only that exact symbol.
-  A benchmark whose function is not indexed keeps its series, counted under
-  `unlinked`. Node ids are relative to pytest's rootdir, so run pytest from the
-  repository root; from a subdirectory every benchmark is `unlinked` as
-  `unknown_file`.
-- `--commit` is required. The commit pytest-benchmark recorded is a
-  cross-check only: a file that recorded another commit is refused. Its `dirty`
-  flag is kept unless `--dirty` or `--clean` says otherwise.
-- Machine details, parameters and `extra_info` are not read.
-- **Go.** The package's directory comes from the `go.mod` files under
-  `--checkout-root`, and the benchmark links to the `BenchmarkX` function in
-  that directory's `_test.go` file. The `-P` GOMAXPROCS suffix is dropped
-  when every result of the package ends in the same one and a top-level
-  result or a `=== RUN` line (`-v`, `-json`) shows it is GOMAXPROCS;
-  otherwise (`-cpu 1,4`, GOMAXPROCS 1 where Go prints none, or only
-  sub-benchmarks in plain output) names stay whole. Over repeats the
-  fewest allocations and bytes are kept: a stray allocation only ever adds.
-  Allocations and bytes per operation are exact; time per operation is not.
-  `repowise perf check` gates a change on allocations per operation.
-  A failed top-level benchmark is counted under `skipped` as `failed`; output with no
-  result line is refused. Text that PowerShell 5 redirected (UTF-16) reads
-  the same. Custom metrics (`MB/s`, `b.ReportMetric`) are not read. A
-  result that a benchmark's own printing split over two lines is joined
-  back.
-- A Criterion estimate links to no function either: the confidence intervals and a null `slope` are not read, and the entry is named `criterion benchmark` when the sibling `benchmark.json` is missing.
-- A hyperfine result links to no function: it times a command line, not a symbol, so every entry is a series on its own. `user`, `system`, `parameters` and the exit codes are not read.
-- Vitest's labels include nested suites. Each result stays a standalone series.
-
-#### Test reports as the runner wrote them
-
-| Format | Written by | What a test carries |
-|---|---|---|
-| `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
-
-| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
-
-- A Maven or Gradle report directory, one file per test class, is one run:
-  pass the directory (or several report files) as FILE. A multi-module build
-  writes one directory per module; a quoted glob
-  (`'**/target/surefire-reports/*.xml'`) names them all, and `evidence add`
-  expands it from the current directory itself.
-- A run in which every test errored (a collection or session error) is
-  refused: it timed no test.
-- **Go.** A test links to the `TestX` function in its package's `_test.go`
-  file, found as for benchmarks; one outside the checkout keeps its timing
-  under `<package>::<name>`. A `go test -json` file holding benchmark results
-  is read as benchmarks (`go-bench`). UTF-16 output from PowerShell 5 reads
-  the same.
-- Mocha 11.6 and later write each test's file relative to where Mocha runs
-  (`showRelativePaths`); older releases write it absolute, and those tests keep
-  their timing without a file. The files in it that
-  are not JUnit XML (Surefire's `.txt` summaries, `failsafe-summary.xml`, a
-  file that declares a document type) are left out.
-- A test is stored under its `path::qualname` id, the id coverage contexts
-  use, and linked to its indexed test function, parameters cut
-  (`test_adds[1]` and `addsItem()` link to `test_adds` and `addsItem`).
-- A runner that does not write the file (pytest's default report, Surefire,
-  Gradle) names the test by its dotted `classname`; the test is placed on the
-  one indexed file that name leads to (`com.acme.CartTest` to
-  `src/test/java/com/acme/CartTest.java`) among the files the health index
-  holds. A name that leads to no file, or to two, keeps its timing under the
-  runner's name, counted under `unlinked` as `unplaced`. jest-junit names files
-  only through its options, so `setup` gives a jest unit the environment
-  `JEST_JUNIT_CLASSNAME={filepath}` (plus `JEST_JUNIT_FILE_PATH_PREFIX` with the
-  unit's directory below the root), which makes each classname the test's
-  repo-relative file. A path outside the repository (an absolute `file`) is not stored: the
-  test is placed by its classname, or keeps only its own name when the
-  classname is that path.
-- A single report that declares a document type is refused.
-- Timing is not exact evidence: a test's time includes its fixtures. A fixture
-  shared by a class or module runs inside the first test that needs it, so the
-  first test of each `classname` is stored with `first_in_class`. A test run
-  again in one report (a rerun plugin) keeps its first attempt; the rest are
-  counted as `duplicate`.
-- `--commit` is required; the report records none. Captured output,
-  properties and failure messages are not read.
-
-#### Production files
-
-`route_latency` and `statement_stats` are production kinds: every run of them
-is stored as `production`, so `evidence add` takes no `--class` for them (a
-typed class, `production` included, is refused). `--commit` is optional: a
-production window spans deploys. A file that names the window (`window`) and
-the commits deployed in it (`commit_sha` the newest, `base_commit_sha` the
-oldest) keeps them on the run; one that names no commit is stored with a
-"deployed commit unknown" warning, and its rows never rank against code
-changed since. Every run listing names a production run's window and deploy
-as its rows' claim, `window`: "in production over 2026-10-30 to 2026-11-26,
-deployed commit unknown" (`evidence status`, the REST `status`, `runs` and
-`measured` routes, and `get_health`'s measured `runs`). A run of any other
-class has no `window` key.
-
-A route row names the function that handles it. Every index stores the repo's
-routes (`http_routes`: method, path template and handler), and the join reads
-both templates in one form first: every parameter is the same whatever its
-syntax (`{repo_id}`, `{path:path}`, `:id`, `<int:id>`, `[id]`, a whole-segment
-`*` or `*name`), with case and a trailing slash ignored. It then needs the same
-method (a stored route that serves every method answers only when no route
-names the method) and the same template, never a pattern match of one against
-the other. A row names a handler only when every matching route names that one;
-otherwise it names none and `evidence add` counts why in `unlinked`:
-`ambiguous_route` (routes with different handlers match), `no_handler` (the
-route's handler is inline, so the index names none) or `unknown_route` (no
-stored route matches: a prefix the index could not see, a route another
-service serves). A route row is joined once, when it is stored.
-
-A Flask class-based view names the method that serves the verb: a route
-registered with `add_url_rule(..., view_func=View.as_view(...))`, flask-restful
-or flask-restx `api.add_resource(View, "/path")`, or a flask-smorest
-`@blp.route` on a `MethodView` binds `View.get`, `View.post` and so on,
-inherited from a base class in another file when the view does not define it,
-or the `dispatch_request` a class in the repo overrides, which then serves every
-verb. Without `methods=`, the verbs are the ones the class defines. A view whose
-bases include a class the repo does not define (a third-party mixin), or that
-the registration wraps in a call, stores no route, and so does a verb the class
-binds by assignment (`post = get`) or never binds at all. `methods=[HTTPMethod.GET]`
-reads like `methods=["GET"]`.
-
-A statement row names the function that issues it. Every index stores the
-repo's statement sites (`statement_sites`): each PostgREST client call
-(`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
-`client.rpc("search", {...})`), SQLAlchemy model or `Table` use, and literal SQL
-string in its Python code, with the table or database function, the verb, the
-columns or arguments it sends and the columns it filters on. A table name held
-in a constant, passed through a helper (the caller that names it holds the
-site) or read from a constant table a loop walks is followed; a name only known
-at run time is kept as a site with no name. `cron.schedule(...)` jobs in SQL or
-Python files are sites with no function. Test, docs-example, vendored and build
-files issue nothing.
-
-A SQLAlchemy query (Core or ORM, 1.4 or 2.0 style) is often built in one
-function and sent in another, so its site sits where it is sent: `execute`,
-`scalar`, `scalars`, `stream`, `exec`, `session.get(Model, pk)`, a `Query`'s
-`all`, `first`, `one`, `count`, `paginate` or a loop over it. The index follows
-the query through names (`stmt = stmt.where(...)`), branches, a helper that
-returns one and a helper it is passed to (up to six calls deep), and records
-what the statement will say: its first table (the first column's model, the
-join's left side, `select_from`), its column list (a model's mapped columns,
-`Model.col`, `.label()`, `with_only_columns`, `add_columns`, `load_only`,
-`contains_eager`, a subquery's `.c.name`), and its form: how many items, whether
-one is a call (`count(...)`, `CASE`), and whether it reads through a subquery
-(`SELECT count(*) FROM (SELECT ...) AS anon_1`, with that subquery's columns).
-Models are found the way Python finds them: defined in the module or imported
-(at the top or inside the function). A model whose base class comes from
-outside the repo reads its own columns as a floor. Whatever the index cannot
-follow keeps an open site where the query was built (its table only): a query
-stored on an object, handed to a library, returned to a caller it cannot place,
-a union, or a send whose first table it cannot read (then every table its
-function names gets an open site there). SQLAlchemy also sends statements no
-line of code shows: a relationship's own load (lazy, `selectin`, from a
-template or a serializer the index cannot see), an instance's refresh after a
-commit, a deferred column read on access. Each relationship, and each mapped
-model's refresh and deferred-column loads, adds a site with no function, so
-such a statement stays `ambiguous`. A send through a method the repo itself
-defines under a send's name (a wrapper's `execute`) is not read as a send, and
-a site at a send or builder the index could not fully read never names a
-function on its own. A literal SQL site carries the same form (items, a call, `*`)
-when its column list is all there.
-
-The join reads the statement's whole text (the stored text is cut short) and
-keeps a site only when nothing it says contradicts the statement: the same
-channel (PostgREST's `WITH pgrst_source AS (...)` against a client call, plain
-SQL against literal SQL, a model or a schedule), table or function, verb,
-columns and filter columns as far as each side knows them, and for plain SQL
-the column list's form (through a subquery or not, how many items, a call or
-plain columns, `*`) when both sides know it. When sites in more
-than one function still match a PostgREST statement, what the client chain
-says beyond that settles it where it can: the `ORDER BY` columns (one
-`.order("col")` call), `*` against a spelled-out column list, an exact count
-(`count="exact"`), an upsert (`ON CONFLICT`) and `returning="minimal"`. The
-sites whose chain says otherwise drop out, and the statement names a function
-only when every site left sits in that one and says which columns it reads or
-writes (for a delete, its whole filter). A site that agrees only because it
-says nothing (a column list held in a variable) never settles a statement on
-its own, as code outside the index may send it. A clause either side does not
-know rules nothing out. The row's `issuer` says what it found:
-
-| `issuer` | Meaning |
-|---|---|
-| `function` | Every matching site sits in one function; `symbol_id` names it |
-| `ambiguous` | Sites in more than one function could issue it, or one whose table is only known at run time; no function is named |
-| `database_schedule` | Only a `cron.schedule` job runs it, no code does |
-| empty | No site matches (a statement from another language, a tool or the database itself) |
-
-Ceiling: only Python code issues sites so far; a statement another language
-sends stays unjoined, never joined wrong.
-
-Each statement workload's newest run is read back as the `statements` group of
-the measured view (REST `measured` route, `repowise health`, MCP
-`performance_measured`): one row per function the join named, ranked by the
-time its statements took. A row is the same action row as a profile's, with
-`share` the function's part of the window's stored statement time,
-`statements` (`calls`, `total_ms`, `mean_ms` per call, how many distinct
-statements) and `verify` the next production window. Only a statement whose
-`issuer` is `function` counts toward a function; the run's `unattributed`
-counts the rest by `issuer` (`ambiguous`, `database_schedule`, `unjoined`), so
-no statement is ever put on a function the join did not name.
-
-One rule reads a statement row into a next step (`statement_per_item`), an N+1
-the window and the code agree on. It fires when the function's costliest
-statement holds at least half its statement time, was counted at least 100
-times, is sent from the function's one matching site, that site's line sits in
-an open `io_in_loop` or `nested_loop_with_io` finding with a database boundary,
-and one call names one item: no PostgREST row list (`json_to_recordset`), no
-`IN (...)` or `= ANY (...)` filter, no multi-row `VALUES`. The step names the
-statement, its line, its calls and mean, and the batch for its verb: one query
-with an `in_` filter for a read, one insert of the list, one update (kept
-update-only when the values differ), one delete. Both facts (the site's line,
-and whether a call can carry many items) are read from the whole statement text when the run is stored; a run
-stored before them has neither, so its rows get no step, and the next window
-you add does. The line counts only while the index still holds a site of the
-function on it with the statement's verb and table, so code edited since the
-window never moves the step onto another statement. A loop finding that reads
-its loop as already chunked, or as one with no set of keys to send at once,
-is no N+1 either, and a statement with a range or inequality on a parameter
-(`id > $1`, a keyset page) reads as carrying many items.
-
-Everywhere else the row stays silent. A slow statement alone does not say what
-to do: on a labelled production snapshot, statements averaging 20 ms or more
-over 100 or more calls were as often a chunked delete, a page of a large table
-or a background copy as a missing index, and time inside a database function as
-often inherent as fixable. A PostgREST statement's `rows` is its one response
-row per call, so rows per call says nothing about over-fetching there.
-
-A row with that step confirms the database loop cause it found: the open
-`io_in_loop` or `nested_loop_with_io` cause whose intervention is the function
-and whose loop holds the statement's line. The cause carries the row, reads as
-measured by the window's workload (so an unsized loop is no longer held as
-`unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
-from the next `repowise update`, as a measured hotspot does, enters Fix first with the statement's batch as its
-first step, on that line. The item's why is the step's (statement, line,
-calls, mean), its fact and gain are the function's share of the window's
-statement time, and its verify is `compare this row in the next <workload>
-window`. It leads Fix first when no measured hotspot with a step may lead (a
-share of statement time is no share of a profile's self time, so a profile's
-measured item goes first); of several, the largest share leads. A function
-with no such cause, or a loop reached only through a shared helper, keeps its
-row listed. A statement row with no step never leads and mints no measured
-hotspot and no Fix first item. A store with statement
-runs is never `no_runtime_data`; one whose newest windows name no function
-reads `not_ranked`, and each such window still lists its run with no rows, so
-its `unattributed` split shows on the Performance tab, the REST route and MCP.
-
-Route runs read back the same way, as the `routes` group: one row per handler
-the route join named, ranked by the request time of its routes, with `share` of
-the window's stored request time, `routes` (`requests`, `total_ms`, `mean_ms`
-per request, the slowest route's `p95_ms`, `errors`, and its `routes` as
-`METHOD template`, costliest first) and `verify` the next production window.
-The run's `unattributed` counts the routes on no handler as `unjoined`. Route
-rows never lead either, and a store with route runs is never
-`no_runtime_data`. The group is left out of every response when no route run
-names a handler, so those responses are unchanged.
+Scrape right after the load, or from a fresh process, since the counters run
+since the service started. Any other stack writes the same rows as a
+[`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document)
+`route_latency` document. Each route row joins the handler that serves it, read
+from the routes the index stores for Flask, Django and DRF, FastAPI, Express,
+Next.js and Spring ([routes per framework](../architecture/runtime-evidence.md#routes-per-framework)).
+Ask `get_answer` about one route (`what is slow in GET /api/v1/products?`) and
+it answers with the rows that route's handler drives.
+
+### Database statements
 
 A Postgres database's statement statistics are one SELECT away, run by whoever
 may read the database, with no connector:
@@ -821,28 +279,16 @@ psql "$DATABASE_URL" --csv -c "select now() as captured_at, queryid, query, call
 repowise evidence add statements.csv --workload "prod db" --commit <deployed sha>
 ```
 
-Pass `--commit` with the full SHA deployed while the counters ran: the export
-names no commit, so without it the run is stored with "deployed commit unknown"
-and its rows never rank against code changed since.
+Every value in the statement text is masked before it is stored. Each statement
+joins the function that issues it, read from the statement sites the index
+stores for SQLAlchemy, Django, PostgREST clients, Prisma, and literal SQL in
+Python, Go and Java ([statement sites](../architecture/runtime-evidence.md#statement-sites)).
+A statement sent once per item of a loop the code shows gets an N+1 step and
+enters Fix first with its batch as the first step.
 
-| Format | Written by | What a statement carries |
-|---|---|---|
-| `pg-stat-statements` | `psql --csv` over `pg_stat_statements` (any column order, extra columns ignored, `select *` works) | `calls` and `total_exec_time` (`total_time` before PostgreSQL 13), plus `queryid` or `query`; `mean_exec_time` (`mean_time`), `rows`, `stats_since` (PostgreSQL 17) and `captured_at` when present |
-
-- The statement's id is `queryid` as 16 hex digits, or a digest of the text
-  when the export leaves `queryid` out. Rows of one statement for several
-  users or databases add up to one entry; their mean is the summed time over
-  the summed calls. Planning time is not read.
-- The window starts at the earliest `stats_since` and ends at `captured_at`;
-  without them it is unknown, as the counters run since their last reset.
-- The text is stored short (200 characters) with comments dropped and every
-  quoted string (a backslash escapes only in `E'...'`) and number outside a `$n` parameter replaced by `?`, so no
-  value reaches the index, whatever wrote the file.
-
-The counters run since their last reset, so one export covers that whole
-span. To store a window at a time instead, install the
-[`repowise-postgres`](../../plugins/repowise-postgres/) plugin and give it a
-read-only role's URL:
+To store one window at a time instead of everything since the last reset,
+install the [`repowise-postgres`](../../plugins/repowise-postgres/) plugin and
+give it a read-only role's URL:
 
 ```bash
 pip install repowise-postgres
@@ -850,404 +296,17 @@ export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.e
 repowise sources sync --source postgres
 ```
 
-It runs the same read in a read-only transaction and masks the text the same
-way. The first sync stores the counters since their reset as a baseline and
-says so; each later sync (by hand, from cron, or at the end of `repowise
-update`) stores what ran since the one before, at least
-`plugins.postgres.min_window_hours` (12) apart, as a run whose `window` is
-those two reads. Its README has the role to create and every setting.
+Each later sync (by hand, from cron, or at the end of `repowise update`) stores
+what ran since the one before. Its README has the role to create and every
+setting.
 
-### The `repowise-evidence-v1` document
+### Other services
 
-Any tool can write this shape directly; converted formats become it before
-they are joined.
-
-```json
-{ "format": "repowise-evidence-v1", "kind": "profile",
-  "commit_sha": "<40 or 64 hex>", "dirty": false,
-  "tool": { "name": "pyinstrument", "version": "4.6.2" },
-  "value_kind": "wall", "unit": "samples", "total": 5300, "explained": 580,
-  "skipped": { "outside_repo": 812 },
-  "symbols": [ { "path": "src/app/cli.py", "function": "build", "line": 40,
-                 "self": 12, "total": 410 } ] }
-```
-
-| Field | Required | Meaning |
-|---|---|---|
-| `format` | yes | `repowise-evidence-v1` |
-| `kind` | yes | `profile`, `benchmark`, `test_timing`, `query_count`, `route_latency` or `statement_stats` |
-| entry list | yes | `symbols`, `benchmarks`, `tests`, `queries`, `routes` or `statements`, by kind |
-| `value_kind` | profile | `cpu` or `wall` |
-| `unit` | profile | One word naming what every value counts: `samples`, `ns`, `ms`, `s` |
-| `total`, `explained` | no | The whole run's value, and the part with a production frame anywhere on the stack |
-| `repo_self`, `waits`, `libraries` | no | Where the run's value went: production repo code itself, blocked waiting, in libraries: dependencies and the standard library (see below) |
-| `commit_sha` | no | The full commit measured, from `git rev-parse HEAD` at measurement; for a production window, the newest commit deployed in it |
-| `base_commit_sha` | no | The oldest commit deployed in a production window |
-| `window` | no | `{"start", "end"}`, ISO 8601 times with their offset: what a production run's counters cover |
-| `dirty` | no | Uncommitted changes at measurement |
-| `tool` | no | `name` and `version`, one word each |
-| `skipped` | no | Entries the writer dropped, by reason (lowercase words; anything else counts as `other`) |
-
-| Kind | Entry fields |
-|---|---|
-| `profile` | location (`function` `<module>` with no `line` is the file's import time); `self` (what the function costs, waits excluded) and `total` (inclusive) in `unit` (one required); `self_samples`, `total_samples`; `calls` from deterministic tracers only; optional `inside` (up to 3 of `{name, kind, share}`, each with an optional `leaf` of the same shape; a `<module>` entry's `library` item may carry `called: false`) and `drivers` (up to 3 of `{function, share}`, plus `path` and `line` for a repo caller), shares of `total` |
-| `benchmark` | `name` (one per run, parameters included); optional location; `unit`, `lower_is_better`, `median`, `mean`, `min`, `max`, `stddev`, `rounds`, `iterations`, `allocs_per_op`, `bytes_per_op` (one value required) |
-| `test_timing` | `id` (`path::qualname`); optional location; `duration_s` and `outcome` (`passed`, `failed`, `skipped`, `error`; one required); optional `classname` (a dotted name, placed on its file at ingest, when there is no `path`) and `first_in_class` |
-| `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location, or no `site` and the statement's `query` text, which joins to the one function the statement sites name (else the entry is skipped as `ambiguous_statement` or `no_statement_site`); `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
-| `route_latency` | `method` (one word, stored upper case); `route` (the template the framework routes by, starting with `/`; one with a query string, a fragment or a segment that reads as a value (a number, an `@` handle, a long hex id or UUID) is skipped as `not_a_route_template`, so name such a segment `:id`); `count`; optional `p50_ms`, `p95_ms`, `total_ms`, `errors` |
-| `statement_stats` | `statement_fp` (a hex id or digest, 8 to 32 characters); `calls`; optional `query` (stored short and with every value masked, as above), `total_ms`, `mean_ms`, `rows` |
-
-- A **location** is `path` (repo-relative, forward slashes), `function` (the
-  qualified name, or the symbol's id after its file as a test runner names it,
-  `TestCache::test_get`) and `line` (where the function starts). `"exact": true`
-  says `function` is the symbol's own name, so a bare name never links to a
-  method that shares it.
-- **Units.** A test timing is in seconds (`wall`) and a query count in
-  statements, route and statement times in milliseconds (`wall`), whatever the
-  document says. Benchmarks carry a `unit` per entry.
-- **Values** are finite and non-negative. A missing value is unknown, never
-  zero.
-- **Refused whole:** not a JSON object, another `format`, an unknown `kind`, a
-  missing entry list, a malformed `commit_sha`, a profile with no `value_kind`
-  or `unit`. The error says what to fix.
-- **Skipped and counted:** a bad entry (an absolute path or one outside the
-  repository, no value, statement text instead of a digest, a repeat). An
-  optional location that breaks the path rules is dropped and the entry kept.
-- Fields the format does not name are never read.
-
-### How entries join to code
-
-A profile or query-count entry ends as a row for exactly one indexed function,
-or as a count under a reason. Nothing is matched by path suffix.
-
-**v1 entries** name their function. The join is an exact lookup: the qualified
-name or the id after the file first, a bare name only when the file declares
-nothing else under it (never with `"exact": true`), the start line to settle
-two candidates, so overloads that share one name (a JVM profile names every
-overload `JsonWriter.value`) each keep their row. Skip reasons: `unknown_file`, `unknown_symbol`,
-`ambiguous_symbol`, `generated`, `vendored`, `dirty_file` (the file differs
-from the commit measured, checked when that commit is HEAD) and `duplicate`. A
-benchmark or test keeps its row without its function and is counted under
-`unlinked` instead; a test whose dotted name leads to no single indexed file
-is counted there as `unplaced`.
-
-**Profile frames** go through one resolver:
-
-- **Checkout root required.** A frame joins only when its path sits under the
-  checkout root (`--checkout-root`, default the repository). A profile can load
-  the package from another checkout, so a path that only ends like a repo file
-  never joins.
-- **Two signals.** The line must fall in an indexed function, and a second
-  signal from the frame must agree: the qualified name for Python, the start
-  line for Go, the start line and column for JavaScript, the name in any case
-  for Object Pascal, the demangled name and class for C and C++.
-- **Uncommitted edits.** When `--commit` is HEAD and a file differs from it,
-  the file is parsed as it is on disk and at HEAD, and a frame joins only a
-  function whose source reads the same in both, wherever its lines moved. A
-  frame in an edited, new or twice-declared function counts as `edited`; the
-  file's module body, a JavaScript frame (joined by position alone) and a file
-  that cannot be parsed count as `dirty`. The command says to commit, run
-  `repowise update` and add the profile again.
-- **Another commit than the indexed one.** When `--commit` is not the indexed
-  commit, every file whose text differs between the two (the profiled commit
-  read from git, or the files on disk when it is HEAD and the tree is not
-  `--clean`) is parsed as the
-  profiled code had it and at the indexed commit, and a frame joins only a
-  function whose body reads the same at both: the same lines, or the same
-  normalized body (comments and layout aside). The frame's line is read in the
-  profiled code, so a function that moved still joins. Anything else in such
-  a file counts as `changed_since_profile`. Files that read the same at both
-  commits join as usual, their source lines read at the profiled commit. A
-  profile whose commit git cannot read in the checkout, or one with no commit
-  against an index that has one, joins as before and the add result carries
-  the warning `profile_commit_unchecked`; the result says `commit_checked`
-  (true or false) whenever the commits differ. A source map placed from a
-  file git does not hold at the profiled commit (a bundle rebuilt since)
-  leaves the run unchecked too. A v1 profile's entries in a file that differs
-  count as `changed_since_profile` whole. Other kinds (benchmarks, tests,
-  statements) are not checked this way.
-- **Skip reasons, counted:** `outside_root` (stored as `outside_repo`),
-  `unsupported_language`, `bad_line`, `dirty`, `edited`, `changed_since_profile`,
-  `generated`, `vendored`,
-  `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
-  `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
-  its file's end and whose method no name singles out), `nested_def` (below).
-- **Nested code.** Lambdas, generator expressions and nested functions with no
-  symbol of their own are charged to the enclosing function when the frame's
-  qualified name shows it, and a Pascal nested routine when the enclosing
-  function's source declares it above the sampled line. A Python frame that
-  carries only its own name (pyinstrument's Speedscope output writes `_do`, not
-  `load.<locals>._do`) gets no row: it counts as `nested_def` when its line lies
-  in an indexed function's body and that body holds a `def` of that name at or
-  above the line (or below it, when the line is one of the def's decorators),
-  or when it is a bare `<lambda>` or comprehension there. Its time stays
-  unattributed, but a function it calls is driven by the function it is
-  written in, when that function is above it on the stack (`drivers`).
-- **Import time is a row.** Import-time code (Python `<module>`, Go package
-  `init`, a Pascal program, `initialization` or `finalization` block) resolves
-  to its file. A Python module body is ranked with the functions as the row `<path>::<module>` (no lines), shown as "import time":
-  like a function, its self time is its own import (its top-level code, the
-  libraries and standard-library modules it loads, and the machinery finding
-  them) and its `total` is the whole import, the repo modules it imports in
-  turn included. Each of those repo modules is a row of its own, so a module
-  that only imports others never leads on their cost: deferring it saves only
-  the modules nothing else in the run needs, which a profile cannot tell.
-  `inside` names a library or standard-library module by package (`sqlalchemy`,
-  `json`) and a repo module it imports by path (kind `import`). A module a
-  function imports is driven by that function; a library a function imports
-  stays that function's cost. An installed library's item
-  (`site-packages`; never the standard library) of an imported module (not
-  the entry script) carries `called: false` when no sample of the run entered
-  that package from code: the run paid to load it and never ran it. The row's
-  next step says to import that library inside the functions that call it,
-  only when it is the row's heaviest item, holds at least a quarter of the
-  import, every production call site the index proved is in a function or
-  method body, and every production file importing it at its top level holds
-  one of those functions. A package called at import time (a module-level
-  logger, a decorator, a class body, a default value), read by an importer
-  outside its functions (`Client = dep.Client`, `__all__`, a bare
-  decorator), reached from import-time code through a repo function
-  (`setup()` at the top level), imported by a file that never calls it, or
-  with no proven call site stays silent. So does one whose calling function
-  ran in the same run (a C extension's call has no frame of the package's),
-  or whose run was cut by the row cap, a standard-library module whatever the
-  document says, and every other import row. A call too short to take a sample reads as
-  never run. Fix first lists an import row only when it has that step. Go
-  package `init`, the CommonJS wrapper and Pascal blocks have no row yet; their self time is reported under
-  `self_unattributed` as `module_body`, never dropped. An import row measured
-  at another commit than the indexed one reads stale, as a module's top level
-  has no stored body to compare.
-- **Self is the cost.** A function's self time is the stacks where it is the
-  innermost repo frame somebody here maintains. Built-ins, the standard
-  library and dependencies below it (outside the checkout, or vendored and
-  generated files inside it) count as its own, so I/O, a C extension or a
-  library call stays with the code that made it. A **wait** does not: a stack
-  blocked below it in an event loop's select or turn, a thread or process join,
-  a queue get, a future's result, a subprocess wait or a sleep charges it
-  nothing. Functions are ranked by self time.
-- **Inclusive** time (every stack a function is on, once per stack even when
-  it recurses) is kept as context. It never ranks: an entry function or a
-  dispatcher is on every stack and costs nothing itself.
-- A stack whose innermost repo frame was skipped charges no function; its self
-  time is reported under `self_unattributed` by that skip reason.
-- **Inside and drivers.** Each function keeps up to three callees by share of
-  its inclusive time (`inside`), read like `go tool pprof -peek`: the frame
-  directly below its innermost occurrence on each stack, with a `kind`: `own`
-  (its own code), `repo`, `wait` (the frames down to the next repo frame
-  block, an event loop or a subprocess wait included), `import`, `native` (a
-  built-in, the Go runtime, assembly) or `library` (the standard library or a
-  dependency). A callee also names its heaviest `leaf`, the frame its stacks
-  end in, when that is not the callee itself (`existsSync` under a template
-  render, `runtime.cgocall` under an ORM call). It also keeps up to three
-  callers (`drivers`): the nearest repo frame above its outermost occurrence,
-  through any library in between, else the frame directly above. A
-  `nested_def` frame drives as the function it is written in when that
-  function's own frame is above it on the stack (a decorator's wrapper, or a
-  closure the function returned, runs after it returned and keeps its own
-  name). The `functions` route returns both;
-  a run stored before they were recorded has none: add the profile again. A
-  run stored before `nested_def` keeps the nested frame's name as the driver
-  until the profile is added again.
-- **Next step.** For an entry point, load test or production run, the
-  `functions` route also gives each function a `next_step`: what its time is
-  (`why`), what to do (`next`) and how to check a change for that workload
-  (`verify`), read from the callee family holding at least half of its time and
-  that callee's leaf (a stat per entry in a directory walk, a file type check
-  then a stat per path, an import inside the function, templates read and
-  compiled per render, an ETag hash per response, an ORM read per call, and so
-  on). It is null when the profile does not say: no dominant callee, its own
-  code, a wait, the framework spine, a response write (a bare `end` or `write`
-  counts only when its time ends in a socket write, since file and archive
-  writers share the names), a template engine statting template files on
-  disk at each render (an include's path or a cached template's freshness), a database write per request, or
-  `runtime.cgocall` time with no database call above it. A database step says "N+1" only when a static
-  `io_in_loop` finding in production code loops over the function or its main
-  driver and the loop's function has a row in every run the rows come from (a
-  loop that never ran in the window repeats nothing there, and one run never
-  vouches for another), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
-  function itself over model rows and the measured database time matches its
-  access kind (a forward foreign key read for `select_related`, a related
-  manager frame for `prefetch_related`): the step then names
-  that eager load; a lone foreign key read with no such loop stays silent. So
-  does one grouped or `IN` read that no loop repeats: the run sampled its
-  GROUP BY or `IN` builder, or, in Go, the function's source at the indexed
-  commit (read from the checkout's git, so later edits never shift its lines)
-  builds it (a `GROUP BY <column>` or `<column> IN ?` string passed to the
-  function's one query or builder call). A JVM regular expression
-  step whose time is mostly `Pattern.matcher` (a Matcher built per call) says
-  to keep one Matcher with its input, never a shared static, and move it with
-  `region`; every other regex row keeps the matching step. A
-  static finding on the function itself becomes the `why` when its boundary
-  agrees with the callee. In Python, a value built as a `setdefault`
-  default (`d.setdefault(key, Tracker())` builds one on every call, even when
-  the key is there) gets "build it only when the key is missing" when that
-  build holds at least half of the function's time, or, on the constructor's
-  own row, when the function building it drives at least half of its time; the
-  index reads that shape per function, so an index built before 0.63 learns it
-  on its next update.
-- **Where the time went.** Each stack counts once: `waits` (blocked as above),
-  `libraries` (a library frame runs below the innermost repo frame, or on a
-  stack with no repo frame: a dependency, including Go's module cache, or the
-  standard library: GOROOT, CPython's `Lib`, the JDK (by name in a stack with
-  no files), Node's `node:` modules;
-  the frames `inside` calls `library`), `repo_self` (neither, and that frame is
-  a production function by `code_origin`: time in production repo code itself,
-  the built-ins and runtime it called included), or none of them (test or
-  tooling code, module bodies, unjoined frames, stacks with no repo frame that
-  run only the runtime). A run stored by 0.62 or earlier counts the standard
-  library in `repo_self`: add the profile again, or let CI upload the next run.
-  `add` prints the three shares beside the skip rate, the share of repo frame
-  time that did not join, broken down by reason. `explained` (a production
-  frame anywhere on the stack) is still written but says nothing about cost.
-
-A profile or query-count run where more than half the entries did not map is
-refused unless `--allow-partial`; stored that way it is flagged
-`mapping_partial`.
-
-#### Stale evidence
-
-Evidence keeps the commit it measured. A run from another commit than the
-checkout's HEAD is stored with its own commit and reads as `stale`; it is never
-re-mapped onto newer code. Its frames join only functions whose body reads the
-same at the indexed commit (see Another commit than the indexed one above),
-so those rows keep the indexed body digest and read `earlier commit, same
-body` instead of stale. When the run measured HEAD but the index is at an
-older commit, `add` says to run `repowise update` and add the file again. The same
-file added again with the same flags against the same index restamps the stored
-run instead of adding a second one; after `repowise update` it is joined afresh.
-
-A function measured at an earlier commit keeps its rank while its body is
-unchanged since that commit (`earlier commit, same body`). Comments and layout
-may differ; anything that runs may not, including an import inside the
-function, a statement moved out of a block and a string's text. Otherwise the
-row reads `stale`.
-
-### `evidence status`
-
-```bash
-repowise evidence status
-repowise evidence status --format json
-repowise evidence status --compare
-```
-
-One line per workload (kind, name, environment), the newest run of each: its
-kind, class and environment, freshness against the indexed commit (`current`,
-`stale` or `unknown`), the commit, how many entries were stored, how much of
-the run went to production repo code itself, to waits and to libraries, and
-`(partial)` when flagged. The JSON form carries them as `repo_self_share`,
-`wait_share` and `library_share` (`null` for a run stored before they were
-recorded: add the profile again). The JSON form adds
-`runs_stored` per kind and, per run, the tool, value kind, unit, `ingested_at`,
-unit counts (`total`, `matched`, `skipped`, `outside_repo`, `truncated`) and
-skip reasons. An unknown value reads as unknown, never 0. A profile run that
-ranks no function gets a second line, `Ranks no function: ...`, and `unranked`
-in the JSON, with the reason `evidence add` gave (most time outside repo code,
-or too few samples to rank).
-
-`--compare` adds what got slower: each workload's newest run (pooled with other
-runs of the same commit) against a band of up to 5 earlier runs at other commits.
-Against 3 or more earlier runs a benchmark is slower when its median is past the
-band's own spread and at least 25% worse (10% when two or more runs of the new
-commit pool their samples), with no sample overlapping the band's; against fewer
-it only looks slower, to confirm with `repowise perf measure`. Allocations per op
-and statements per query scope are exact: any growth over every band run is
-slower. A CPU profile compares each production function's self seconds, and a
-test run the seconds of the tests every run has (suites of 60 s or more), against 3
-or more earlier runs; a benchmark profile never compares. A slower workload names
-the commits between the band and this run that changed a function it ran (the
-slower benchmark's function and the production functions it calls, up to 6
-calls deep, nearest first; what the newest benchmark profile measured only when
-the call graph knows no production callee of any slower benchmark; a slower
-profile's functions),
-from function-level blame. A commit outside what a slower benchmark calls is
-never named for it, so one noisy benchmark does not blame unrelated work. Without a
-checkout only the range is named. `evidence add` prints the same line for the
-workload it stored, `repowise update` prints one line when a workload is slower,
-and MCP `get_health(include=["performance"])` lists the lines under
-`performance_measured.slower`, only when there are any.
-
-One benchmark run of unchanged code can drift 1.4x on a busy machine, which is
-why a single run needs 25%. For a comparison you can trust at every commit, run
-the benchmark step twice per commit in CI and add both files under the same
-workload and commit: the two runs pool their samples and the floor drops to 10% (the band's own
-spread still applies when it is wider).
-For Go, `-count=10` in the one run also helps: the ten repeats fold into one
-result whose median, minimum and maximum the overlap check reads.
-
-```bash
-for i in 1 2; do
-  go test '-run=^$' -bench . -benchmem -count=5 ./... > bench-$i.txt
-  repowise evidence add bench-$i.txt --workload "go bench" --class benchmark --commit $(git rev-parse HEAD)
-done
-```
-
-### `evidence tests`
-
-```bash
-repowise evidence tests
-repowise evidence tests --limit 50 --format json
-```
-
-Which groups of tests make the suite slow, and the slowest tests, from the
-JUnit XML timings `evidence add` stored: the newest run of each test workload
-as `evidence status` picks it (the newest environment when a workload ran in
-several), each test at its longest duration across them. A test flagged
-`first_in_class` may carry fixture time its whole class or module shares.
-
-The first line says where to start and what it saves. A suite under a minute,
-or one where no group of tests runs 5 s over the rest, gets that one line and
-no list (`cost.verdict` is `small_suite` or `small_excess`). Otherwise the
-output gives how concentrated the time is (the slowest tenth of the tests and
-their share), the duration histogram, and up to 3 groups:
-
-```
-Start with the 29 tests that run persistence/database.py and 3 more files: they take 39.2 s more
-than the rest's pace (55% of the suite), 15 of them through fixture indexed (tests/unit/evidence/test_add.py:48).
-  1. 29 tests at 1.44 s each vs 0.09 s: +39.2 s (55%)
-     inside the 161 tests that run registry/plugins.py
-     fixture: indexed (tests/unit/evidence/test_add.py:48), asked for by 15 of them and no other timed test
-```
-
-A group is the tests that run the same production files, from a stored
-per-test coverage map (`repowise coverage add` with per-test contexts); file
-origin is `code_origin`'s, so test helpers never form one. Its excess is its
-test count times the gap between its mean duration and the other tests' mean,
-over files at least 3 and at most 90% of the timed tests run: a file nearly
-every test runs (one the test setup imports) separates nothing. The file with
-the most excess and every file the same tests run form the group, and its
-tests leave the ranking before the next group is picked, so groups never share
-a test. When a narrower group inside it carries two thirds of that excess, the
-narrower one is reported, with the larger group it sits inside (`within`).
-A group names its fixture when at least a quarter of its tests ask for it by
-name and at least half of the timed tests asking for it are in the group, read
-from the fixture requests the index resolved for pytest. Without a per-test
-map the verdict is `no_test_map`: the concentration only, and `command` says
-how to record one. With nothing stored, `status` is `no_test_timings` and
-`command` is `repowise evidence setup`, which prints how each unit's tests
-write JUnit XML. Timing orders tests and groups; it never gates. The same
-answer is served at `GET /api/repos/{repo_id}/evidence/tests`.
-
-### What is stored
-
-Evidence lives in the local index (`evidence_runs` and one table per kind:
-`evidence_symbol_costs`, `evidence_benchmark_results`, `evidence_test_timings`,
-`evidence_query_counts`, `evidence_route_latency`, `evidence_statement_stats`).
-
-| Stored | Never stored |
-|---|---|
-| Per run: workload name, class, environment, tool name and version, commit, dirty flag, checkout root, entry counts by outcome, skip reasons, up to 10 repo-relative paths that did not map, total and explained value, the repo-self, wait and library values | Raw stacks or samples |
-| Per function: symbol id, start line, self and inclusive value, sample counts, call count when a tracer gave one | Frames outside the checkout, labels, environment variables, command lines |
-| Per benchmark: its name, unit, `lower_is_better` and the statistics the tool gave | Machine details, benchmark parameters, `extra_info` |
-| Per test: test id, test file, duration, outcome | |
-| Per query site: scope, digest of the normalized statement, counts | Statement text |
-| Per route: method, route template, counts, p50, p95, total time | Requested URLs, query strings |
-| Per statement: its id, the text cut short with every value masked, calls, total and mean time, rows | Literal values, comments |
-| Per production run: its window and the commits deployed in it | |
-
-Entry paths are repo-relative; the checkout root is stored as given, and not
-at all for a source batch of entries stored where there is no checkout. Retention is by kind: each workload and environment
-keeps its newest `history_runs` runs, and the kind keeps `max_runs` overall,
-oldest first, though every workload always keeps its newest run.
+A service that already holds measurements (a database's statement statistics,
+a continuous profiler) connects through a plugin instead of a file, as
+[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source)
+describes.
+Its runs are stored exactly as a file of the same entries would be.
 
 ## Tuning
 
@@ -1255,303 +314,77 @@ The `evidence:` block of `.repowise/config.yaml`:
 
 | Key | Default | What it does |
 |---|---|---|
-| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this |
-| `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first; the rest are counted as truncated |
+| `max_file_mb` | `20` | Largest file read. A bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times |
+| `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first. The rest are counted as truncated |
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
+| `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
+| `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked. A run that counts no samples ranks by order alone |
+| `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |
+| `lead_min_lower_bound` | `0.02` | Lower bound of the 95% interval on that share a lead candidate needs from one run |
+| `lead_min_runs` | `2` | Independent leading runs that must rank a function for it to become a lead candidate without the share rule |
 
-Full reference: [CONFIG.md](../reference/CONFIG.md#the-evidence-block).
+The full reference is in [CONFIG.md](../reference/CONFIG.md#the-evidence-block).
 
-## In CI
+### In CI
 
-`repowise evidence setup --write` writes a CI file with one job per unit: its tests
-with coverage and JUnit XML, on pull requests and pushes to the default branch, the
-report and test results kept as artifacts. <!-- repowise-drift-ignore -->
+`repowise evidence setup --write` writes a CI file with one job per unit. Each
+job runs the unit's tests with coverage and JUnit XML on pull requests and pushes
+to the default branch, and keeps the report and test results as artifacts. The
+file is <!-- repowise-drift-ignore -->
 `.github/workflows/repowise-evidence.yml`, or `.gitlab/repowise-evidence.yml`
-(include it from `.gitlab-ci.yml`) for a GitLab repository; `--ci` picks one. A
-different file already at that path is left alone and the command exits `1`.
-`repowise perf check` gates a change on allocations per operation from stored
-benchmark results, and names the commits since the baseline that changed what a
-regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../start/CI.md).
+(include it from `.gitlab-ci.yml`) for a GitLab repository, and `--ci` picks
+one. A different file already at that path is left alone and the command exits
+`1`. `repowise perf check` gates a change on allocations per operation from
+stored benchmark results and names the commits since the baseline that changed
+what a regressed benchmark ran. Time never gates. The other gates are in
+[Repowise in CI](../start/CI.md).
 
-## Accuracy and limits
+## Accuracy
 
-- An entry joins exactly or not at all: a profile frame needs its line inside an
-  indexed function and a second signal that agrees, and nothing is matched by path
-  suffix (a JVM frame, which names a class and no file, is placed on the one
-  indexed file its package and class name spell; a .NET frame on the one
-  indexed `.cs` file whose namespaces and types spell its type). What does not join is counted by reason, and a value that was not
-  measured is unknown, never zero.
-- A profile joins to code for Python, Go, JavaScript, Java, Kotlin, Rust, Object Pascal,
-  C# and C/C++ frames.
-  A JVM frame joins by its line to the method holding it, with the method name
-  and class checked; without a line, by name only when one method fits.
-  Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
-  and charge their caller, and a Kotlin class is found only in a file named
-  after it, under its package directories. Code a Kotlin inline function
-  (`forEach`, `let`) puts in its caller carries a line past the file's end;
-  that frame joins its method by name, as a frame with no line does. Nested
-  lambdas, `internal` members (`check$module`) and companion objects join
-  their source function. TypeScript and bundled code join
-  their original source through a local external source map; a frame that
-  names a TypeScript file directly is refused, and so is a Go binary built
-  with `-trimpath`.
-  A Rust frame (pprof-rs) joins by its line and demangled name, with the
-  type checked for a method or trait impl; closures and async bodies charge
-  the function around them, and code an attribute macro such as
-  `#[instrument]` writes joins the function the attribute sits on.
-  A C or C++ frame (pprof with DWARF lines) joins by its line and demangled
-  name, with the class checked for a method; template instantiations share
-  their template's one symbol, a lambda or a local class's method charges the
-  function around it, and a frame on line 0 (optimised code) is placed by its
-  function's declaration line. A C++ frame that names no file (collapsed
-  stacks from `perf script | stackcollapse-perf.pl`, or a VTune or Visual
-  Studio CSV through FlameGraph's `stackcollapse-vtune.pl` /
-  `stackcollapse-vsprof.pl`, `module!ns::Class::method`) is put on the one
-  indexed definition with its name and class, then checked the same way.
-  The index keeps no namespaces, so a frame is placed only under a
-  namespace the run shows is the repo's (two indexed classes' methods sit in
-  it, or it is nested in one): `std::sort` never lands on the repo's own
-  `sort`. Overloads, one name defined twice (a vendored copy included), a
-  name without a `::` scope, and a repository that also indexes Rust, Ruby
-  or PHP leave the frame outside the checkout. C and C++ rows take no next step
-  yet: the step rules match callee names that mean other things there.
-- A .NET frame from `dotnet-trace` carries no line: it joins by name to the
-  method of its type, an overload only by the parameter types the frame
-  writes. Lambdas, local functions and async or iterator state machines
-  charge the method they are written in. Top-level statements and a
-  constructor the compiler writes (field initializers only) have no symbol
-  and do not join, and neither do property accessors.
-- A profile or query-count run where more than half the entries did not map is
-  refused unless `--allow-partial`.
-- A profile of one process misses the processes it starts; profile each one and
-  add the files together.
-- Test timing includes fixtures, so it orders tests and files and never gates.
-  Benchmark time per operation is not exact; allocations and bytes per operation are.
-- Evidence is never re-mapped onto newer code: a run from another commit joins
-  only functions whose body is the same at the indexed commit, and the rest of
-  it is counted as `changed_since_profile`.
-- Measured, with 0 wrong joins on each gate. Route latency joins its handler
-  on 3,061 of 3,066 routes. Java frames join 100% of innermost repository
-  frames (gson under JFR). C and C++ put 97.7% to 98.4% of repository time on
-  the exact function (3 pprof profiles). 8 of the top 10 production statements
-  by total time join their issuing function (one `pg_stat_statements` export).
-  Profiles added at another commit of the same repository (9 commit pairs, 5
-  repositories, 1 to 1,037 commits apart) join 903 rows with 0 wrong, where a
-  join that ignores the profile's commit gets 190 of 937 wrong. The answer key
-  is the same profile added to an index at its own commit.
-- Next steps are graded blind on 30 profiles in 5 languages, split into
-  development and held-out repositories before any rule changed. Judges rate
-  43 of 43 right, 4 of 4 on the held-out repositories, and every verdict short
-  of fully correct goes to a second judge.
-- `perf measure --base-dir` is gated on a working laptop with other jobs
-  running, 20 sessions per case on a 0.67 s command. Unchanged code reads
-  `noise` 20 of 20, a planted 1.3x slowdown reads `slower` 20 of 20, and
-  `exit 0` reads `too_cheap` 3 of 3, with 0 false verdicts.
-- Fixes on Repowise's own code, each measured with paired `perf measure`
-  rounds and an A/A control: `repowise health` 11.3 s to 6.6 s (8 rounds), and
-  a storage walk in `repowise status` 118-241 ms to 3 ms per walk. On our own
-  production database, the query holding 53% of database time went from 244 ms
-  to 41 ms on the same `EXPLAIN ANALYZE`, with the same rows on every input
-  checked.
+Every join is exact, with 0 wrong joins on each gate.
+
+| Measure | Result |
+|---|---|
+| Route latency to its handler | 3,061 of 3,066 routes |
+| Java frames (gson under JFR) | 100% of innermost repository frames |
+| C and C++ time on the exact function | 97.7% to 98.4% (3 pprof profiles) |
+| Top 10 production statements by total time | 8 join their issuing function |
+| Profiles added at another commit (9 commit pairs, 5 repositories) | 903 rows, 0 wrong |
+| Next steps, graded blind on 30 profiles in 5 languages | 43 of 43 right, 4 of 4 on held-out repositories |
+| `perf measure --base-dir` on a busy laptop | unchanged code `noise` 20 of 20, a planted 1.3x slowdown `slower` 20 of 20 |
+
+Fixes on Repowise's own code, found this way and checked with paired rounds,
+took `repowise health` from 11.3 s to 6.6 s and a storage walk in
+`repowise status` from 118-241 ms to 3 ms. Method and samples are in
+[measured accuracy](../architecture/runtime-evidence.md#measured-accuracy).
 
 ## Where it shows up
 
-- **CLI**: `repowise evidence setup|add|status|tests`, `repowise coverage setup` and
-  `repowise perf check`.
-- **REST**: `GET /api/repos/{repo_id}/evidence/tests`.
-- **Python**: `repowise.core.evidence.add.ingest_evidence` for a server that receives
-  the file, and `render_connect_evidence` for the agent prompt.
-- **Performance findings**: the static findings evidence sits beside, in
-  [PERFORMANCE.md](PERFORMANCE.md).
-- **Measured rows** (`repowise health`, the Performance tab and its REST view): one
-  row per ranked function, built by `repowise.core.evidence.action_row`. It leads
-  with the `next_step` from what the run measured inside the function (the same
-  rule as the `functions` route), then the callers that drove it, the
-  measurement, the function's own owner and last change, its tests and one
-  `verify` command. Each row names where every field it holds came from in
-  `sources`.
-  - **Run note**: an entry-point, load-test or production run with under 10%
-    of its time in repo code itself (`note`) says faster code of its own moves
-    it little and names where the time is instead, when waits or libraries hold
-    at least 25% of it: waits (fewer round-trips and queries, batched or
-    cached) or libraries (call them less); otherwise the time no bucket names
-    (start-up, imports, frames outside indexed code). On fourteen
-    real profiles, runs bound by a database, a framework or imports sat at
-    0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
-  - **No calls recorded**: a run that stored no call inside or into any
-    function it measured (one stored before calls were recorded, or a
-    `repowise-evidence-v1` file without `inside` and `drivers`) says so in
-    `note`: its rows get no next step and no verdict, and a profile taken with
-    the `repowise evidence setup` recipe records them. One function with calls
-    clears it. A run that both notes fit reads them in one `note`, joined by
-    `; `.
-  - **Changed since**: a function a run measured at a cost its ranked rows
-    reach, whose body changed after the run, leaves the ranked rows (its
-    evidence is stale). The run names up to 3 of them in `changed_since`
-    (`symbol_id`, `share`), so they are not dropped without a word, and
-    `repowise health` prints `changed since this run, so not ranked: ...: run
-    the workload again to measure them`. A function another run measured fresh
-    is ranked there instead and not named here. A production run whose waits
-    note fires points at the production statements and routes when they are stored.
-  - **Newer run that ranks nothing**: when a workload's newest run ranks no
-    function and an older run of it still does, the older run's rows are
-    listed and the run names the newer one in `newer_run`: its commit, the day
-    it ran (`measured_on` in `get_health` and `get_answer`, `measured_at` in
-    the REST view), why it ranks nothing (`ahead_of_index`, `not_ranked`,
-    `stale`) and, for `not_ranked`, the run's `note` when one is known (most of
-    its time outside repo code, or too few samples to rank). The rows then read
-    as the older run's, not the program's current state.
-  - **Why nothing ranks**: with no ranked row, the status (`stale`,
-    `ahead_of_index`, `needs_update`, `not_ranked`) is read from the runs of a
-    class that may lead a speed answer (entry point, load test, production)
-    when one is stored (a partly mapped run decides nothing), else from every
-    run, and the `note` beside `not_ranked` comes from the same runs. Stale
-    unit-test rows never read `stale` over a current run of the program, and a
-    workload whose newest run is at the indexed commit but mapped none of the
-    functions an older run left stale reads `not_ranked`, so that run's `note`
-    and the agent's speed line still reach the agent.
-  - **Covering function**: rows rank by self time, so a caller whose time is all
-    in what it calls never gets a row. A run names, in `covering` (`symbol_id`,
-    `share`: its inclusive share, `through`, `reason`), the production function
-    that holds at least 20% of it (under 90%: more is the workload's entry)
-    with at most a quarter of that in its own code, 90% or more of it in one
-    child, and that child a helper other repo functions call too (it drives
-    under 90% of the child's time). It must have a repo caller for at least half
-    its time (a function the runtime, a CLI framework or a console script calls
-    is an entry), a body of at least 60 tokens (not a one-line wrapper), and no
-    ranked row; only the outermost one on a path is named. `repowise health`
-    prints `start at <function>: holds 77% of the run, 0% in its own code and
-    98% through run_async, a helper other callers share: act here before the
-    rows under it, then measure the run again`. A ranked row with no step of its
-    own (`investigate` or `waits`) that it drives at least 90% of, caller by
-    caller, reads `covered` by it. Read from the costs the run already stores, so
-    older runs show it too. On 30 real profiles and 4 repowise runs, 7 functions
-    were named and a blind review judged all 7 a better first move than their
-    leaves; on Repowise's own `repowise health` it names the function that
-    rebuilt the Fix first queue on every run (77% of the run), and the rows under
-    it read `covered`. The walk passes through a nested function the index does
-    not hold (a `_do` coroutine run by `run_async(_do())`) to the function it is
-    written in (see `nested_def`). Ceiling: a coroutine defined on its own and
-    started by a shared helper (`run_async(_read_view())`) is driven by that
-    helper, since a sampled stack does not record where a coroutine was created,
-    so its row is not covered through the helper's other callers.
-  - **Tests**: up to 3. With a stored per-test map that has the function's file,
-    they are tests that ran its lines (`tests_basis: per_test_map`; an empty list
-    means none did); otherwise its nearest tests on the call graph (`call_graph`).
-    A benchmark is never listed as a test.
-  - **Verify**: one command, run before and after a fix. A benchmark that calls
-    the function or ran its lines wins (`verify_basis: benchmark`:
-    `go test -run '^$' -bench ...` or `pytest ... --benchmark-only`): it times the
-    function alone. Otherwise the workload's own rerun (`verify_basis: workload`:
-    `repowise perf measure` for an entry point, the load again for a load test).
-    The entry-point form runs the command stored with the run: the one
-    `evidence add --command` names, the one the `evidence setup` ingest line
-    passes (an entry point of a unit at the repository root), or the script a
-    pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument; a `-m` or
-    PATH program reads the same as a name there, so it gives none). A run with
-    no stored command runs the name only when it reads as a command (an
-    interpreter, a package runner, a build tool, `repowise` or a path first, or
-    it passes a flag); any other name reads `-- <command that runs wiki compile>`
-    for the agent to fill in.
-    When the row's tests run under one command (pytest today), an entry point's
-    `perf measure` names it as `--check`, so a fix that changes behaviour gets
-    no speed verdict; a row without such tests reads as before.
-    A unit-test run has neither.
-  - **Slower**: in `get_health`, a row a slower comparison names says so
-    (`slower`: its own measure that got worse and the commits that changed it).
-  - **Verdict**: whether to act on the row, read over its whole run (so the
-    limit that shows it never changes it), for an entry-point, load-test or
-    production run whose profile recorded what is inside its functions.
-    `act` when a rule names its next step. Otherwise a `reason` in plain words
-    and one of: `covered` (a caller in the run drives at least 90% of it and
-    has its own next step about that call: act there first, then measure this
-    row again; today an import row whose importer has the import step), `waits` (its
-    time is blocked waiting or, in a load-test or production run, finishes and
-    sends the response; a caller whose time is mostly in such a helper
-    inherits it, naming the helper, when its name names that one helper and
-    the caller drives at least 90% of the helper's time), `expected` (the time is the work:
-    the framework's request chain, decoding the run's input once, a matcher's
-    own regular expression, a package metadata scan that finds plugins) or
-    `investigate` (no rule names what the time is: its own code, no callee
-    holding half of it, a callee no rule reads, a database write with no batch
-    rule, a template engine statting its files at each render). `investigate` never claims nothing can be done.
-    `repowise health` prints a row that does not act with its verdict line
-    (`waits: 72% of its time is in end, which finishes and sends the response`),
-    and `get_health` adds it as `verdict`, with `via` naming the other row.
-- **Answers** (`get_answer`): a question with clear speed intent (slow, faster,
-  hot path or loop, bottleneck, latency, throughput, CPU or wall time, takes too
-  long, optimize) leads with a `measured` block of up to 3 rows from the
-  entry-point, load-test, production route and statement runs, each in its
-  `get_health` form in that order (a run's rows by share), the row of a route
-  the question writes (`GET /api/v1/products`, read as the join reads routes)
-  first, then a function it names, and a file it names kept among the 3, with the runs
-  they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share, an HTTP verb
-  written before a path is not read as a symbol name, and a verify step on a
-  file retrieval only guessed points at the top row instead. When the newest
-  entry-point, load-test or production run ranks nothing and says why (most of
-  its time outside repo code, or too few samples), `measured` is
-  `{status: not_ranked, note}` and `answer` opens with the note's first sentence,
-  `Stored runtime evidence for <workload>: <why it ranks nothing>.`, so an I/O- or library-bound program reads "the time
-  is in libraries: calling them less moves it" instead of best-guess files. A `scope` keeps
-  the rows under it. Words that also name other things stay out: `hotspot`
-  (churn), `profile`, `fast`, `performance` on its own, `optimizer`, a
-  hyphenated name (`faster-whisper`), the slow query log, and latency or
-  throughput naming a metric, config or chart. On 914 agent questions with no speed intent, 3 were
-  routed. Read per call, never cached.
-- **Agent files**: the generated `CLAUDE.md` / `AGENTS.md` block adds one
-  speed-work line pointing at `get_answer` while a stored run ranks a function,
-  or the newest run of the program ranks none and says why (outside repo code,
-  too few samples).
-  `repowise evidence add` refreshes the block after it stores a run, in the
-  agent files setup already wrote. It never creates one, so a repository
-  whose setup wrote no agent file gets none from a run.
-- **Change risk** (`get_change_risk`, `repowise risk` table and JSON): a
-  `measured` block, only when the change edits a function an entry-point,
-  load-test or production run ranks, or a benchmark with stored results measures.
-  Each function comes with the same one `verify` command as its measured row.
-  Function level only, and it never moves the score
-  (`repowise.core.evidence.change_measured`).
+| Surface | What it gives |
+|---|---|
+| CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
+| MCP | `get_answer` leads speed questions with up to 3 measured rows. `get_health(include=["performance"])` lists them under `performance_measured`. `get_context` adds a `measured` line to a function. `get_change_risk` adds the `measured` block |
+| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings |
+| Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
+| REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
 
-## Reference
-
-### Adding a format
-
-Input formats register on the `profile-format` seam. A format is a sniffer over
-the file's first bytes plus one reader: `read` returns a profile run (frames
-and weighted stacks) that the shared converter joins, or `to_v1` returns a v1
-document of another kind, such as benchmark results. A plugin registers one
-from its `register()`:
-
-```python
-from repowise.core.evidence.profile_formats import ProfileFormat, profile_formats
-
-profile_formats.register("myprof", ProfileFormat(sniff=my_sniff, read=my_read))
-```
-
-Detection takes the first format that claims the file, built-in formats first,
-and `--input-format myprof` picks it by name. Entry points, testing and
-publishing: [PLUGINS.md](../reference/PLUGINS.md#seams).
-
-A service that holds measurements (a database's statement statistics, a
-continuous profiler) registers on the `evidence-source` seam instead: it
-fetches runs for a window from a cursor, with credentials the host keeps, and
-each run is stored exactly as a file of the same entries would be. See
-[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source).
-
-Every flag: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-evidence).
-
-### Adding a language
-
-A profile joins frames of a language only once the frame resolver has a join
-for it, and a unit gets test timings only once its stack names a JUnit report.
-The recipe for both, with the fixtures and the acceptance bar:
-[runtime-evidence-languages.md](../architecture/runtime-evidence-languages.md).
+Fields of each MCP row:
+[MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md#performance).
+The rules for every surface:
+[where each answer shows up](../architecture/runtime-evidence.md#where-each-answer-shows-up).
 
 ## See also
 
+- [architecture/runtime-evidence.md](../architecture/runtime-evidence.md): every
+  input format, the join rules, the time split, next-step and verdict rules,
+  statement sites, routes, storage and the measured accuracy
+- [architecture/runtime-evidence-languages.md](../architecture/runtime-evidence-languages.md):
+  adding a language to the frame join and the test-timing recipe
+- [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-evidence): every
+  `evidence` flag, and [`perf profile`](../reference/CLI_REFERENCE.md#repowise-perf-profile----command)
+  and [`perf measure`](../reference/CLI_REFERENCE.md#repowise-perf-measure----command)
 - [INTELLIGENCE_LAYERS.md](INTELLIGENCE_LAYERS.md): every layer at a glance
 - [PERFORMANCE.md](PERFORMANCE.md): the static performance findings
 - [TEST_INTELLIGENCE.md](TEST_INTELLIGENCE.md): coverage reports and the per-test map

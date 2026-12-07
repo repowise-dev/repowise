@@ -53,12 +53,16 @@ _QUOTES = "'\"`"
 
 
 def _clean_resource_url(url: str | None) -> str | None:
-    if url and (url.startswith("this.") or (url.isidentifier() and not url.startswith(("'", '"', "`")))):
+    if url and (
+        url.startswith("this.") or (url.isidentifier() and not url.startswith(("'", '"', "`")))
+    ):
         return f"`${{{url}}}`"
     return url
 
 
-def _scan_quote(text: str, i: int, end: int, quote: str, depth: int, tmpl: list[int]) -> tuple[int, str | None, int]:
+def _scan_quote(
+    text: str, i: int, end: int, quote: str, depth: int, tmpl: list[int]
+) -> tuple[int, str | None, int]:
     ch = text[i]
     if ch == "\\":
         return i + 2, quote, depth
@@ -144,6 +148,7 @@ def http_resource_calls(content: str) -> Iterator[ClientCallMatch]:
             method=method,
         )
 
+
 # Wrapper call: IDENT("<url>" | `<url>`, ...) where the URL literal is concrete,
 # i.e. starts with `/`, a `${...}` base placeholder, or a scheme. The scan is
 # led by the `(` and reads the identifier back from it: led by the identifier,
@@ -161,7 +166,9 @@ _CALLEE_WINDOW = 200
 _HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
-_WRAPPER_SKIP = frozenset({"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"})
+_WRAPPER_SKIP = frozenset(
+    {"fetch", "ofetch", "httpResource", "if", "for", "while", "switch", "catch", "return"}
+)
 
 
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
@@ -465,7 +472,11 @@ class JsClientsDialect:
         content = ctx.content
         from_clients, clients = client_calls(ctx)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
-        fetches = [m for m in fetch_calls(content) if _callee(content, m.offset, m.offset + 5) not in clients]
+        fetches = [
+            m
+            for m in fetch_calls(content)
+            if _callee(content, m.offset, m.offset + 5) not in clients
+        ]
         matches = factory_bases(
             ctx,
             with_bases(
@@ -474,5 +485,7 @@ class JsClientsDialect:
             ),
         )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.
-        constants = string_constants(content, JS_SYNTAX) if any("${" in m.url for m in matches) else {}
+        constants = (
+            string_constants(content, JS_SYNTAX) if any("${" in m.url for m in matches) else {}
+        )
         return from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)

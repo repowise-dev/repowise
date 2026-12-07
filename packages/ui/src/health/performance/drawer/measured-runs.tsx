@@ -36,7 +36,7 @@ function basisLine(fn: MeasuredFunction): string {
         : plural(fn.samples, "sample"),
     );
   }
-  parts.push("self time");
+  parts.push("self with libraries");
   const commit = fn.evidence_commit_sha?.slice(0, 7);
   if (commit) parts.push(commit);
   if (fn.freshness) parts.push(FRESHNESS[fn.freshness]);
@@ -116,7 +116,7 @@ export function MeasuredRunsSection({
     fn.total_share != null && fn.workload_name
       ? `Inclusive share in ${fn.workload_name}: ${shareText(fn.total_share)}, for context.`
       : null,
-    ranked ? "The rank is by self time." : "The run orders functions within itself only.",
+    ranked ? "The rank is by self time, with the libraries it calls." : "The run orders functions within itself only.",
     others > 0
       ? `${plural(others, "other run")} also measured it; this is the run its figures come from.`
       : null,

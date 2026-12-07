@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, cast
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
 
 from repowise.core.ingestion.languages.registry import REGISTRY
 
@@ -13,6 +14,47 @@ if TYPE_CHECKING:
 
 #: How much of the file a sniffer sees.
 SNIFF_BYTES = 4096
+#: A recorded time before this is no wall-clock time (a zero, a clock counting from boot).
+_EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+#: How far past now a recorded time may lie (another machine's clock skew); later is no run's.
+_SKEW = timedelta(days=1)
+
+
+def _plausible(at: datetime) -> datetime | None:
+    return at if _EARLIEST <= at <= datetime.now(UTC) + _SKEW else None
+
+
+def wall_time(value: Any, *, naive_is_utc: bool = False) -> datetime | None:
+    """*value*, an ISO 8601 time a tool wrote into its file, in UTC; None unless it names an instant.
+
+    A time without its UTC offset names none (pytest before 8 and Ant write
+    local time, jest-junit and Gradle UTC, all without one), so it is None
+    unless *naive_is_utc* says this tool always writes UTC.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        if not naive_is_utc:
+            return None
+        at = at.replace(tzinfo=UTC)
+    try:
+        return _plausible(at.astimezone(UTC))
+    except OverflowError:  # 9999-12-31T23:59:59-01:00 lies past datetime.max in UTC
+        return None
+
+
+def epoch_time(nanoseconds: int) -> datetime | None:
+    """Unix-epoch *nanoseconds* as a UTC time; None for a zero or a clock that is not the wall's."""
+    seconds, nanos = divmod(nanoseconds, 1_000_000_000)
+    try:
+        at = datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanos // 1000)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return _plausible(at)
 
 
 @dataclass(frozen=True)
@@ -46,6 +88,11 @@ class ProfileRun:
     #: The command line that ran, when the profile says (pyinstrument's own speedscope file).
     command: str | None = None
     ordering_only: bool = False
+    #: When the run started, when the file records it as a wall-clock time (pprof ``time_nanos``).
+    measured_at: datetime | None = None
+    #: How many processes the file sampled, when it names them (py-spy's speedscope
+    #: ``Process <pid> Thread <tid>``); None when it does not say.
+    processes: int | None = None
 
 
 class StackTally:
@@ -106,4 +153,12 @@ def frame_language(path: str, function: str = "") -> FrameLanguage:
     return cast("FrameLanguage", tag)
 
 
-__all__ = ["SNIFF_BYTES", "ProfileRun", "Stack", "StackTally", "frame_language"]
+__all__ = [
+    "SNIFF_BYTES",
+    "ProfileRun",
+    "Stack",
+    "StackTally",
+    "epoch_time",
+    "frame_language",
+    "wall_time",
+]

@@ -84,6 +84,14 @@ def test_silent_families_say_whether_the_time_waits_or_is_the_work() -> None:
     # A database write with no rule: never "nothing to do", only no rule.
     assert v["m.go::SaveOne"].kind == "investigate"
     assert "no rule names a batch" in v["m.go::SaveOne"].reason
+    # A read nothing shows repeating: investigate, never a cache guess (F-HO-3).
+    read = _row(f"{APP}::page", [{"name": "QuerySet.__iter__", "kind": "library", "share": 0.96}])
+    got = run_verdicts([read], "load_test")[f"{APP}::page"]
+    assert got.kind == "investigate"
+    assert got.reason == (
+        "96% of its time is database work (QuerySet.__iter__ leads), and no rule reads "
+        "whether it repeats per item or per request"
+    )
     # Outside a run that serves requests, ``end`` may close a file: no wait claimed.
     cli = run_verdicts([write], "entry_point")["lib/response.js::send"]
     assert cli.kind == "investigate" and "a write no rule reads here" in cli.reason
@@ -192,7 +200,7 @@ def test_mutual_recursion_settles_without_a_wait_to_inherit() -> None:
     assert v[a].kind == v[b].kind == "investigate"
 
 
-def test_an_import_is_covered_by_the_caller_whose_step_moves_it() -> None:
+def test_an_import_inside_a_function_and_the_module_it_loads_are_investigated() -> None:
     caller = "pkg/state.py::read_synced_at"
     module = "pkg/database.py::<module>"
     rows = [
@@ -204,33 +212,12 @@ def test_an_import_is_covered_by_the_caller_whose_step_moves_it() -> None:
         ),
     ]
     v = run_verdicts(rows)
-    assert v[caller].kind == "act"
-    assert (v[module].kind, v[module].symbol) == ("covered", caller)
-    assert v[module].reason.startswith("read_synced_at drives 100% of it")
-
-
-def test_a_caller_below_the_bar_or_without_an_import_step_covers_nothing() -> None:
-    walker = f"{APP}::walk"
-    module = "pkg/database.py::<module>"
-    importer = "pkg/state.py::read_synced_at"
-    below = [
-        _row(importer, [{"name": "_find_and_load", "kind": "import", "share": 0.83}]),
-        _row(
-            module,
-            [{"name": "sqlalchemy", "kind": "library", "share": 0.7}],
-            [_driver(importer, 0.85)],
-        ),
-    ]
-    other_step = [
-        _row(walker, STAT_WALK),
-        _row(
-            module,
-            [{"name": "sqlalchemy", "kind": "library", "share": 0.7}],
-            [_driver(walker, 1.0)],
-        ),
-    ]
-    assert run_verdicts(below)[module].kind == "investigate"
-    assert run_verdicts(other_step)[module].kind == "investigate"
+    assert v[caller].kind == "investigate"
+    assert v[caller].reason == (
+        "83% of its time imports modules (_find_and_load): moving the import saves time only if "
+        "nothing later in the run loads the same modules, which a profile cannot show"
+    )
+    assert v[module].kind == "investigate" and v[module].symbol is None
 
 
 def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> None:
@@ -243,3 +230,15 @@ def test_rows_that_do_not_lead_or_recorded_nothing_inside_take_no_verdict() -> N
         ]
     )
     assert v == {}
+
+
+def test_a_django_middleware_passing_the_request_on_is_the_request_chain() -> None:
+    # paperless-ngx (F-HO-PL-5): every middleware's ``get_response`` is
+    # Django's ``inner`` wrapper, and the views run below it.
+    mw = "src/paperless/middleware.py::ApiVersionMiddleware::__call__"
+    inner = "convert_exception_to_response.<locals>.inner"
+    v = run_verdicts([_row(mw, [{"name": inner, "kind": "library", "share": 1.0}])])
+    assert v[mw].kind == "expected"
+    assert v[mw].reason == (
+        f"100% of its time is the framework's request chain ({inner}), not work of its own"
+    )

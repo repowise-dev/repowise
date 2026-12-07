@@ -16,6 +16,8 @@ caller names.
 
 from __future__ import annotations
 
+import ast
+import functools
 import posixpath
 import re
 from collections import Counter
@@ -26,6 +28,9 @@ from urllib.parse import unquote
 
 from repowise.core.callable_spans import body_span
 from repowise.core.code_origin import path_origin
+from repowise.core.fs_walk import PYTHON_ENV_DIRS
+from repowise.core.jinja_setup import ALL_LAYOUTS, JinjaSetup, Layout, run_layouts
+from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 if TYPE_CHECKING:
@@ -46,7 +51,9 @@ JVM_SOURCE_SUFFIXES = (".java", ".kt")
 
 #: Why a frame was not joined. A frame is counted under exactly one.
 SkipReason = Literal[
-    "outside_root",  # not under the checkout root: runtime, dependency, other checkout
+    # not under the checkout root (runtime, dependency, other checkout), or in an
+    # installed Python environment inside it (a ``.venv``)
+    "outside_root",
     "unsupported_language",
     "bad_line",  # no 1-based line
     "dirty",  # the file differs from the indexed commit and was not parsed as it is on disk
@@ -64,15 +71,55 @@ SkipReason = Literal[
     # Python: a def nested in an indexed function, named only by its own name
     # (``co_name``), that the index holds no symbol for (:attr:`FrameResolution.nested`)
     "nested_def",
+    # A Jinja template's frame whose compiled line maps to no one template line:
+    # the template does not compile here, or the frame's function is not the
+    # compiled function holding its line (:func:`jinja_template_line`)
+    "unmapped_template",
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
+#: A shared library's file name: ``libz.so.1.2.13``, ``libfoo.dylib``, ``foo.dll``.
+SHARED_LIBRARY_RE = re.compile(r"\.so(?:\.\d+)*$|\.dylib$|\.dll$", re.IGNORECASE)
 _DRIVE_RE = re.compile(r"^[A-Za-z]:/")
 # What may stand on a JavaScript line before the function that line declares:
 # keywords, a binding or property name, ``=`` and ``:``. A bracket, a call, a
 # string, a separator or an arrow before the frame's column means some other
 # function could start there, so the column does not single out the symbol.
 _JS_HEAD_RE = re.compile(r"[\w$.\s=:*#\[\]\ufeff]*")
+#: What follows a parameter list that opens a function: an arrow (after an
+#: optional return type) for an arrow function, a body for a ``function``.
+_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
+_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
+#: An arrow function's start at the frame's column: ``async``, generic
+#: parameters, then a parameter list or one bare parameter.
+_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
+_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
+#: ``const``, ``let`` or ``var`` binding a name, under an optional type
+#: annotation, up to its ``=``; ``{name}`` is the escaped name.
+_JS_BINDING = r"\s*(?:export\s+)?(?:const|let|var)\s+{name}(?:\s*:[^=;]*)?\s*=\s*"
+#: ``function`` (or ``async function``) before the parameter list V8 starts it at.
+_JS_FUNCTION_KEYWORD = r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?"
+#: One or more arrow heads in a row, each returning the next function: the
+#: ``(fn) => `` of ``const catchAsync = (fn) => (req, res, next) => ...``.
+_JS_CURRIED = (
+    # ``async`` is a keyword only before a space or a bracket, so ``asyncx =>``
+    # reads one way and the match never backtracks between the two.
+    r"(?:(?:async(?:\s+|(?=[(<]))|(?=[(<A-Za-z_$]))(?:<[^()]*>\s*)?"
+    r"(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
+)
+#: One or more calls opened in a row, each by a plain name, up to its first
+#: argument: the ``catchAsync(`` of ``const createUser = catchAsync(async (req,
+#: res) => ...)``. A method call (``users.map(``, ``store.subscribe(``) passes
+#: a callback, not the binding's own function, and a timer's callback runs
+#: with the binding holding the timer, so neither is read. Ceiling: a wrapper
+#: reached through a member (``api.wrap(``) is not read either.
+_JS_WRAPPER_CALLS = (
+    r"(?:(?!(?:async|await|new|function|typeof|void|yield|delete|class|setTimeout|setInterval"
+    r"|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)\b)"
+    r"[A-Za-z_$][\w$]*\s*(?:<[^()]*>\s*)?\(\s*)+"
+)
+#: Index kinds of a ``const``/``let``/``var`` whose value is not itself a function.
+_JS_BINDING_KINDS = frozenset({"variable", "constant"})
 
 
 @dataclass(frozen=True)
@@ -111,6 +158,9 @@ class ResolvedFrame:
     #: The frame was a closure, lambda, generator expression or nested function
     #: with no symbol of its own, charged to the symbol (or file) around it.
     folded: bool = False
+    #: A Jinja template's frame: the template line it ran, *path* the template
+    #: (*symbol* None). A template has no symbols; its row is the line.
+    template_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +191,13 @@ class _Nested:
 
 
 @dataclass(frozen=True)
+class _Template:
+    """A Jinja template's frame, at *line* of its template."""
+
+    line: int
+
+
+@dataclass(frozen=True)
 class WorkingTreeFile:
     """A file that differs from the indexed commit, parsed as the profiled code had it.
 
@@ -168,6 +225,7 @@ def resolve_frames(
     read_lines: Callable[[str], Sequence[str] | None] | None = None,
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
     changed_reason: SkipReason | None = None,
+    jinja_setup: JinjaSetup | None = None,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -185,13 +243,20 @@ def resolve_frames(
     is skipped whole. *changed_reason*, when given, counts those skips (a
     ``dirty`` file, an ``edited`` function) under itself: a profile of
     another commit than the indexed one (``changed_since_profile``).
+    *jinja_setup* is the repo's Jinja whitespace settings
+    (:func:`~repowise.core.jinja_setup.read_jinja_setup`): a template frame
+    then maps under the settings of the environments the run shows rendering,
+    instead of under all four.
 
     Second signals, after the span lookup: Go needs the index start line to
     equal the frame's ``start_line``; Python needs the frame's qualified name
     to be a dotted tail of the symbol's; JavaScript joins by position only:
     exactly one indexed function starts on the frame's line, and nothing but
     names, keywords, ``=`` and ``:`` stands before the frame's column, so it is
-    the first function the line can start; Pascal needs the frame's name, in any
+    the first function the line can start, or, outside every indexed function,
+    the frame starts at the first argument of the wrapper call a ``const``
+    binds (``const h = catchAsync(async (req, res) => ...)``, a handler the
+    index holds as a variable), and joins that binding; Pascal needs the frame's name, in any
     case, to be a dotted tail of the symbol's. A JVM frame (Java, Kotlin) needs
     the method name and class to agree with the innermost method at its line;
     with no line it joins by name (:func:`_name_join`): the one method of that
@@ -215,7 +280,8 @@ def resolve_frames(
     whose qualified name runs through ``<locals>`` or ends in ``<lambda>``,
     ``<genexpr>`` or a comprehension, charged to the symbol its enclosing name
     matches; a JavaScript function that starts on a body line of an indexed
-    function; a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
+    function, or that its arrow returns on its first line
+    (``const wrap = (fn) => (req, res) => ...``); a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
     ``{async_block#0}``) whose enclosing name matches, or one outside any
     function into the file; a C++ lambda or a method of a class local to a
     function (``Outer::run()::Visitor::visit``) whose enclosing function is
@@ -241,18 +307,40 @@ def resolve_frames(
     """
     paths = _PathMap(root, symbols_by_file, dirty_paths)
     reader = _read_once(read_lines) if read_lines is not None else None
+    run_frames = tuple(frames)
+    jinja_modes = _jinja_modes(run_frames)
+    layouts = (
+        run_layouts(
+            jinja_setup,
+            (frame.path.replace("\\", "/") for frame in run_frames),
+            (rel for frame in run_frames if (rel := paths.relative(frame.path)) is not None),
+        )
+        if jinja_modes
+        else ALL_LAYOUTS
+    )
     resolved: list[ResolvedFrame] = []
     reasons: list[SkipReason | None] = []
     nested: dict[int, ResolvedFrame] = {}
-    for i, frame in enumerate(frames):
-        outcome = _resolve(frame, paths, symbols_by_file, origins, reader, working_tree or {})
+    for i, frame in enumerate(run_frames):
+        outcome = _resolve(
+            frame,
+            paths,
+            symbols_by_file,
+            origins,
+            reader,
+            working_tree or {},
+            (jinja_modes, layouts),
+        )
         if changed_reason is not None and outcome in ("dirty", "edited"):
             outcome = changed_reason
         if not isinstance(outcome, tuple):
             reasons.append(outcome)
             continue
         path, hit = outcome
-        if isinstance(hit, _Nested):
+        if isinstance(hit, _Template):
+            resolved.append(ResolvedFrame(i, path, None, template_line=hit.line))
+            reasons.append(None)
+        elif isinstance(hit, _Nested):
             nested[i] = ResolvedFrame(i, path, hit.symbol, True)
             reasons.append("nested_def")
         else:
@@ -324,11 +412,16 @@ def _relative_path(frame: ProfileFrame) -> str | None:
 
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
+    from repowise.core.analysis.security.masking import source_lines
+
     base = Path(root)
 
     def read_lines(rel: str) -> list[str] | None:
+        # Split where git and compilers do: ``str.splitlines`` also breaks on a
+        # form feed, which C sources hold between sections, and shifts every
+        # later line off the profile's.
         try:
-            return (base / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            return source_lines((base / rel).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             return None
 
@@ -422,8 +515,9 @@ def _resolve(
     origins: Mapping[str, str] | None,
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
-) -> tuple[str, _Hit | _Nested] | SkipReason:
-    rel = paths.relative(frame.path)
+    jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
+) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
+    rel = _source_path(frame, paths)
     if rel is None:
         return "outside_root"
     if frame.language not in (
@@ -436,6 +530,8 @@ def _resolve(
         "cpp",
         *_BY_NAME,
     ):
+        if jinja[0] and _is_jinja_frame(frame):
+            return _template(frame, rel, paths, origins, read_lines, *jinja)
         return "unsupported_language"
     # A JVM or .NET frame without a line still has its type, method and parameters;
     # a Rust one its demangled path (:func:`_rust_by_name`); a C or C++ one
@@ -479,12 +575,21 @@ def _resolve(
     elif frame.language == "pascal":
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
-        outcome = _cpp(frame, symbols)
+        outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
     if isinstance(outcome, str):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
+    """The frame's repo-relative path, or None when it names no source of the
+    checkout: a file outside the root, or an unsymbolized address in a shared
+    library (pprof names only the library's file), even one the repo built."""
+    if not frame.function and SHARED_LIBRARY_RE.search(frame.path):
+        return None
+    return paths.relative(frame.path)
 
 
 def _on_disk(
@@ -513,6 +618,231 @@ def _unchanged_hit(
         return "dirty"
     indexed = on_disk.unchanged.get(symbol.symbol_id)
     return "edited" if indexed is None else (rel, (indexed, folded))
+
+
+# -- Jinja templates -----------------------------------------------------------
+
+#: The functions Jinja compiles a template into: the template body, a block, a
+#: macro or call block, a recursive loop. Only these are read as template frames.
+_JINJA_FUNCTIONS = frozenset({"root", "macro", "loop"})
+_JINJA_DEBUG_RE = re.compile(r"^debug_info = '([0-9=&]*)'$", re.MULTILINE)
+#: ``Template`` methods that render sync and async (``jinja2/environment.py``).
+_JINJA_SYNC_RENDER = frozenset({"render", "generate", "stream"})
+_JINJA_ASYNC_RENDER = frozenset({"render_async", "generate_async", "make_module_async"})
+#: The extensions Jinja ships that add tags, so a template using one compiles.
+_JINJA_EXTENSIONS = ("jinja2.ext.do", "jinja2.ext.loopcontrols", "jinja2.ext.i18n")
+
+
+def _is_jinja_frame(frame: ProfileFrame) -> bool:
+    """A frame that may be a Jinja template's: a Python profiler names a compiled
+    template's code by the template's file and the compiled function's name. A
+    V8 frame (a script in an HTML page) carries a column and is never one."""
+    name = frame.function.rsplit(".", 1)[-1]
+    return frame.column is None and (name in _JINJA_FUNCTIONS or name.startswith("block_"))
+
+
+def _template(
+    frame: ProfileFrame,
+    rel: str,
+    paths: _PathMap,
+    origins: Mapping[str, str] | None,
+    read_lines: Callable[[str], list[str] | None] | None,
+    jinja_modes: tuple[bool, ...],
+    layouts: tuple[Layout, ...],
+) -> tuple[str, _Template] | SkipReason:
+    """A Jinja frame joined to the template line it ran, in the one checkout file
+    its path names. A template has no indexed symbols, so the file is read
+    from the checkout (or the commit that ran) instead of looked up."""
+    if frame.line < 1:
+        return "bad_line"
+    if paths.is_dirty(rel):
+        return "dirty"
+    origin = (origins or {}).get(rel) or path_origin(rel)
+    if origin == "generated":
+        return "generated"
+    if origin == "vendored":
+        return "vendored"
+    lines = read_lines(rel) if read_lines is not None else None
+    if lines is None:
+        return "no_source"
+    source = "\n".join(lines)
+    found = {
+        jinja_template_line(source, frame.function, frame.line, enable_async=m, layouts=layouts)
+        for m in jinja_modes
+    }
+    # A run that does not show how Jinja rendered joins only where both ways agree.
+    line = found.pop() if len(found) == 1 else None
+    return "unmapped_template" if line is None else (rel, _Template(line))
+
+
+def _jinja_modes(frames: Sequence[ProfileFrame]) -> tuple[bool, ...]:
+    """How the run's Jinja rendered, from Jinja's own frames, as the
+    ``enable_async`` values to compile a template with: ``(False,)`` for the
+    sync API, ``(True,)`` for the async one (``render_async``,
+    ``jinja2/async_utils.py``), both when the run shows neither or both (the
+    two compile to different lines), and none when no Jinja frame is in the
+    run at all: then no frame is read as a template's."""
+    seen: set[bool] = set()
+    jinja = False
+    for frame in frames:
+        path = frame.path.replace("\\", "/")
+        if "jinja2/" not in path:
+            continue
+        jinja = True
+        if path.endswith("jinja2/async_utils.py"):
+            seen.add(True)
+        elif path.endswith("jinja2/environment.py"):
+            name = frame.function.rsplit(".", 1)[-1]
+            if name in _JINJA_SYNC_RENDER:
+                seen.add(False)
+            elif name in _JINJA_ASYNC_RENDER:
+                seen.add(True)
+    if not jinja:
+        return ()
+    return tuple(seen) if len(seen) == 1 else (False, True)
+
+
+def jinja_template_line(
+    source: str,
+    function: str,
+    line: int,
+    *,
+    enable_async: bool = False,
+    layouts: tuple[Layout, ...] = ALL_LAYOUTS,
+) -> int | None:
+    """The line of the Jinja template *source* that compiled line *line* ran, or None.
+
+    A profiler reads a compiled template's code object: the template's file,
+    but the line of the Python Jinja generated, and the compiled function's
+    name (``root``, ``block_content``, ``macro``). The template is compiled
+    here (*enable_async* as the app's environment rendered: the async API
+    compiles to other lines) and the line mapped back through the
+    ``debug_info`` Jinja writes for its own tracebacks. Two checks first: the
+    innermost compiled function holding *line* must be *function* (its
+    qualified name, when the profiler wrote one), and the template line must
+    be written in that function. ``trim_blocks`` and ``lstrip_blocks`` move
+    compiled lines, so the line must map the same under every one of
+    *layouts* (:data:`~repowise.core.jinja_setup.Layout`): the app's own
+    settings where its code says them (:func:`~repowise.core.jinja_setup.run_layouts`),
+    else all four, where a line near a block tag often does not agree and is
+    left out.
+
+    Ceiling: the template is compiled by the Jinja installed here with its
+    built-in extensions. An app whose Jinja version lays out compiled code
+    differently, whose environment changes the syntax, or whose own filter
+    Jinja folds into a constant (called with constant arguments) maps to
+    another line; so does a template holding a form feed or a Unicode line
+    separator, which the checkout reader splits on and Jinja does not. The
+    function check catches a shift across functions, not one inside a
+    function. Upgrade path: record the Jinja version with the profile, then
+    compile with exactly that version.
+    """
+    found = {
+        _mapped_line(_jinja_compiled(source, enable_async, whitespace), function, line)
+        for whitespace in layouts
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def _mapped_line(compiled: _JinjaLayout | None, function: str, line: int) -> int | None:
+    """:func:`jinja_template_line` against one compiled layout. The line that
+    renders the parent template (``{% extends %}``) is written after the
+    template's last node, so it maps to the ``extends`` line instead."""
+    if compiled is None:
+        return None
+    functions, debug, parents = compiled
+    holding = [f for f in functions if f[0] <= line <= f[1]]
+    if not holding:
+        return None
+    start, end, name, qualified = max(holding, key=lambda f: f[0])
+    if function not in (name, qualified):
+        return None
+    line = parents.get(line, line)
+    mapped = [(t, c) for t, c in debug if start <= c <= line]
+    if not mapped:
+        return None
+    if mapped[-1][1] == start and any(start < c <= end for _t, c in debug):
+        # Only the function's own tag maps here: its setup code (resolving
+        # the names it reads), which no line of its body ran. A body all on
+        # the tag's line has no entry of its own, so that line is the body's.
+        return None
+    return mapped[-1][0]
+
+
+class _AnyName(dict[str, Any]):
+    """Filters or tests by any name: a template's own filters are the app's, and
+    compiling needs only that one exists (its call is written the same way)."""
+
+    def __contains__(self, key: object) -> bool:
+        return True
+
+    def __getitem__(self, key: Any) -> Any:
+        return super().get(key, _app_filter)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return super().get(key, _app_filter)
+
+
+def _app_filter(*args: Any, **kwargs: Any) -> None:
+    """An app's own filter or test: it raises, so Jinja never folds a call to it
+    into a constant (the app's real one may not fold either)."""
+    raise RuntimeError("an app filter is not called at compile time")
+
+
+#: A compiled template: its functions, its ``debug_info`` pairs, and its
+#: parent-render lines (:func:`_jinja_compiled`).
+_JinjaLayout = tuple[list[tuple[int, int, str, str]], list[tuple[int, int]], dict[int, int]]
+
+
+@functools.lru_cache(maxsize=128)
+def _jinja_compiled(
+    source: str, enable_async: bool, whitespace: tuple[bool, bool]
+) -> _JinjaLayout | None:
+    """The compiled functions (start, end, name, qualified name) of a Jinja
+    template, its ``debug_info`` pairs (template line, compiled line) in
+    compiled-line order, and per compiled line that renders the parent
+    template the line that loaded it; None when it does not compile here."""
+    try:
+        import jinja2
+
+        trim, lstrip = whitespace
+        env = jinja2.Environment(
+            extensions=list(_JINJA_EXTENSIONS),
+            enable_async=enable_async,
+            trim_blocks=trim,
+            lstrip_blocks=lstrip,
+        )
+        env.filters = _AnyName(env.filters)
+        env.tests = _AnyName(env.tests)
+        code = env.compile(source, raw=True)
+        tree = parse_python(code)
+    except Exception:  # a template this Jinja cannot compile names no line
+        return None
+    found = _JINJA_DEBUG_RE.search(code)
+    if found is None:
+        return None
+    pairs = (pair.split("=") for pair in found.group(1).split("&") if pair)
+    debug = sorted(((int(t), int(c)) for t, c in pairs), key=lambda tc: tc[1])
+    functions: list[tuple[int, int, str, str]] = []
+
+    def walk(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qualified = f"{scope}.<locals>.{child.name}" if scope else child.name
+                functions.append((child.lineno, child.end_lineno or child.lineno, child.name, qualified))
+                walk(child, qualified)
+            else:
+                walk(child, scope)
+
+    walk(tree, "")
+    parents: dict[int, int] = {}
+    loaded: int | None = None
+    for number, text in enumerate(code.splitlines(), start=1):
+        if "parent_template = environment.get_template(" in text:
+            loaded = number
+        elif "parent_template.root_render_func(" in text and loaded is not None:
+            parents[number] = loaded
+    return functions, debug, parents
 
 
 # -- Go ------------------------------------------------------------------------
@@ -863,7 +1193,9 @@ _JVM_PRIMITIVES = {
     "B": "byte", "C": "char", "D": "double", "F": "float",
     "I": "int", "J": "long", "S": "short", "Z": "boolean", "V": "void",
 }
-_JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;]+;)")
+# async-profiler's collapsed output writes a descriptor's ``;`` as ``|``, since ``;``
+# separates its frames: ``(Ljava/lang/String|I)V``.
+_JVM_DESCRIPTOR_TYPE_RE = re.compile(r"\[*(?:[BCDFIJSZ]|L[^;|]+[;|])")
 # javac's ``lambda$name$0`` and Kotlin's ``name$lambda$0`` (or ``name$lambda-0``).
 _JVM_LAMBDA_RE = re.compile(r"lambda\$(?P<a>\w+?)\$\d+|(?P<b>\w+?)\$lambda[$-]\d+")
 # In a Kotlin file also a lambda nested in a lambda, ``name$lambda$2$0``.
@@ -1725,12 +2057,53 @@ _CPP_OPERATOR_RE = re.compile(
     r"operator\s*(?:\(\)|\[\]|->\*?|<=>|<<=?|>>=?|<=?|>=?|new\b|delete\b|[^\w\s(]{1,3})"
 )
 _CPP_OPEN, _CPP_CLOSE = "(<[{", ")>]}"
+# What GCC and Clang append to a function they clone, split or outline: an
+# IPA clone (``f.isra.0``, ``f.constprop.0``, ``f.part.0``), its cold half
+# (``f.cold``), an LTO-local or local alias copy, an LLVM-renamed local
+# (``f.llvm.1234``), and an OpenMP region's body (``f._omp_fn.1``). The
+# demangler writes a C++ clone as ``ns::f(int) [clone .isra.0]``. Every one
+# runs lines of the function it is named after.
+_CPP_CLONE_RE = re.compile(
+    r"(?:\s*\[clone\s+\.[\w.]+\])+$"
+    r"|(?:\.(?:(?:isra|constprop|part|lto_priv|llvm|_omp_fn)\.\d+|cold(?:\.\d+)?|localalias))+$"
+)
+# A lambda's introducer and declarator before the ``{`` that opens its body:
+# ``[captures]``, then optional ``<T>`` and ``(params)``, then specifiers and
+# a trailing return type.
+_CPP_LAMBDA_HEAD_RE = re.compile(
+    r"(?<!operator)\[[^\[\];{}]*\]\s*(?:<[^;{}]*>\s*)?(?:\([^;{}]*\)\s*)?"
+    r"(?:(?:mutable|constexpr|consteval|static|noexcept(?:\([^;{}]*\))?)\s*|->[^;{}]*)*$"
+)
+# What may stand right before a lambda's ``[``: anything but a name, ``]`` or
+# ``)``, which make it a subscript or an array (``a[3]{1, 2}``,
+# ``new int[n]{}``), unless the name is a keyword that starts an expression.
+_CPP_SUBSCRIPTED_RE = re.compile(r"[\w\])]$")
+_CPP_EXPRESSION_KEYWORD_RE = re.compile(r"\b(?:return|co_return|co_yield|throw|else|do|case)$")
+# Source the brace count cannot read: a raw string (``R"(``, ``u8R"x(``), ``#if``
+# arms that may each open a brace, or a line continued with a backslash (a
+# ``//`` comment that runs on into the next line).
+_CPP_UNSCANNABLE_RE = re.compile(
+    r'R"[^\s()\\"]{0,16}\(|^[ \t]*#[ \t]*(?:if|el)|\\[ \t]*$', re.MULTILINE
+)
+# A preprocessor line, blanked with the comments (``#error don't`` holds a quote).
+_CPP_DIRECTIVE_RE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
+# A comment or a string/character literal, blanked before braces are counted.
+_CPP_NOISE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
+# The members a compiler writes for a class that declares none: constructors,
+# the destructor and assignment, all named at the class's own line.
+_CPP_IMPLICIT_RE = re.compile(r"~?(?P<cls>\w+)|operator=")
+
+
+def _cpp_clone_base(name: str) -> tuple[str, bool]:
+    """*name* without a compiler clone suffix, and whether it was an OpenMP region's body."""
+    base = _CPP_CLONE_RE.sub("", name)
+    return base, "._omp_fn" in name[len(base) :]
 
 
 def _cpp_scopes(name: str) -> list[list[str]]:
     """``ns::Class::method`` split at its top-level ``::`` into bare names.
 
-    Template arguments, parameters and qualifiers are cut, and a leading
+    Template arguments, parameters and qualifiers are cut, a leading
     return type dropped. A scope that held a parameter list is a function
     with a lambda or local class inside it, so the names start a new group
     there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
@@ -1778,30 +2151,135 @@ def _cpp_bracket(c: str, depth: int, called: bool) -> tuple[int, bool, bool]:
     return depth, called, depth == 0 and not called
 
 
-def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+def _cpp(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
     """A C or C++ frame by line and demangled name (pprof with DWARF lines).
 
     The innermost function at the line must carry the frame's last name, and
     a method its class as the name before it; operators compare without
     spaces. Instantiations of one template share its source span, so they
-    join to the one symbol. A lambda, or a local class's method the index
+    join to the one symbol. A compiler clone (``f.isra.0``, ``f.cold``) is
+    its function; an OpenMP region's body (``f._omp_fn.1``) folds into it.
+    A lambda, or a local class's method the index
     has no symbol for, folds into the function at its line when that is the
-    function the frame names around it. A frame on line 0 (code the
+    function the frame names around it. An inlined lambda named only
+    ``operator()`` folds into the function at its line when the source puts
+    the line inside a lambda's body written in that function. A member the
+    compiler wrote for a class (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``), named at the line the class itself starts on, folds
+    into that class. A frame on line 0 (code the
     optimiser made) is placed by its function's declaration line, which lies
     inside the function's span.
     """
     if not frame.function:
         return "no_second_signal"
-    groups = _cpp_scopes(frame.function)
+    groups = _cpp_scopes(_cpp_clone_base(frame.function)[0])
     line = frame.line if frame.line >= 1 else frame.start_line or 0
     symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
     if symbol is None:
-        return "no_span"
+        owner = _cpp_implicit_owner(groups[-1], frame.line, symbols, lines)
+        return (owner, True) if owner is not None else "no_span"
     if _cpp_agrees(symbol, groups[-1]):
-        return (symbol, False)
-    if any(_cpp_agrees(symbol, names) for names in groups[:-1]):
-        return (symbol, True)
-    return "second_signal_mismatch"
+        return (symbol, _cpp_clone_base(frame.function)[1])
+    folds = any(_cpp_agrees(symbol, names) for names in groups[:-1]) or _cpp_bare_lambda(
+        groups, frame.line, symbol, lines
+    )
+    return (symbol, True) if folds else "second_signal_mismatch"
+
+
+def _cpp_bare_lambda(
+    groups: list[list[str]], line: int, symbol: IndexedSymbol, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a frame named only ``operator()`` is a lambda written in *symbol* (:func:`_cpp_in_lambda`)."""
+    return groups == [["operator()"]] and line >= 1 and _cpp_in_lambda(lines(), symbol, line)
+
+
+def _cpp_implicit_owner(
+    names: list[str],
+    line: int,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> IndexedSymbol | None:
+    """The class a compiler-written member *names* (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``) belongs to: the innermost class or struct named ``Cls``
+    holding *line*, where DWARF places the members nobody wrote, when *line* is
+    that class's own head: its first line, or (after a ``template <...>`` line)
+    the line whose source declares ``class Cls``."""
+    cls = _cpp_member_class(names)
+    if line < 1 or cls is None:
+        return None
+    owner = symbol_at((s for s in symbols if s.kind in ("class", "struct") and s.name == cls), line)
+    if owner is None or owner.start_line == line:
+        return owner
+    return owner if _cpp_declares_class(lines(), line, cls) else None
+
+
+def _cpp_member_class(names: list[str]) -> str | None:
+    """``Cls`` when *names* is a member a compiler writes for it (``Cls::Cls``,
+    ``Cls::~Cls``, ``Cls::operator=``), else None."""
+    member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
+    if len(names) < 2 or member is None:
+        return None
+    return names[-2] if member["cls"] in (None, names[-2]) else None
+
+
+def _cpp_declares_class(text: list[str] | None, line: int, cls: str) -> bool:
+    """Whether *line* of *text* opens the definition of class or struct *cls*
+    (``class EXPORT Cls : Base {``), not a forward declaration or a pointer."""
+    head = text[line - 1] if text is not None and line <= len(text) else ""
+    return bool(re.match(
+        rf"\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:\w+\s+)*{re.escape(cls)}\b(?!\s*[;*&])",
+        head,
+    ))
+
+
+def _cpp_opens_lambda(source: str, start: int, brace: int) -> bool:
+    """Whether the ``{`` at *brace* opens a lambda's body: a lambda head
+    (:data:`_CPP_LAMBDA_HEAD_RE`) runs from after the last ``; { }`` up to it, and
+    its ``[`` follows no name, ``]`` or ``)`` (:data:`_CPP_SUBSCRIPTED_RE`)."""
+    head = _CPP_LAMBDA_HEAD_RE.search(source, start, brace)
+    if head is None:
+        return False
+    before = source[start : head.start()].rstrip()
+    return not _CPP_SUBSCRIPTED_RE.search(before) or bool(_CPP_EXPRESSION_KEYWORD_RE.search(before))
+
+
+def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> bool:
+    """Whether *line* of *symbol* lies in the body of a lambda written in it: a
+    lambda's ``{`` is open on that line, by the braces from the symbol's first
+    line through *line*, comments, literals and directives blanked. A span with a
+    raw string or ``#if`` arms is not read: no."""
+    if text is None or not symbol.start_line <= line <= min(symbol.end_line, len(text)):
+        return False
+    before = "\n".join(text[symbol.start_line - 1 : line - 1])
+    source = f"{before}\n{text[line - 1]}"
+    if _CPP_UNSCANNABLE_RE.search(source):
+        return False
+    source = _CPP_DIRECTIVE_RE.sub(lambda m: " " * len(m[0]), source)
+    source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
+    return _cpp_lambda_open_from(source, len(before) + 1)
+
+
+def _cpp_lambda_open_from(source: str, on_line: int) -> bool:
+    """Whether a lambda's body is open at any point from *on_line* (an offset in
+    *source*, already blanked) to its end, counting braces from the start."""
+    open_lambdas: list[bool] = []
+    start = 0
+    for i, c in enumerate(source):
+        if c == "{":
+            open_lambdas.append(_cpp_opens_lambda(source, start, i))
+        elif c == "}" and open_lambdas:
+            if i >= on_line and open_lambdas[-1]:
+                return True
+            open_lambdas.pop()
+        if c in ";{}":
+            start = i + 1
+        if i >= on_line and any(open_lambdas):
+            return True
+    return any(open_lambdas)
 
 
 def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:
@@ -2046,8 +2524,12 @@ def _javascript(
     if text is None or frame.line > len(text):
         return "no_source"
     if starting:
-        return _js_starting(frame.line, frame.column, starting[0], callables, text)
-    return _js_fold(frame.line, callables, text, "no_span")
+        outcome = _js_starting(frame.line, frame.column, starting[0], callables, text)
+    else:
+        outcome = _js_fold(frame.line, callables, text, "no_span")
+    if isinstance(outcome, str) and symbol_at(callables, frame.line) is None:
+        return _js_wrapped(frame.line, frame.column, symbols, text) or outcome
+    return outcome
 
 
 def _js_module_body(frame: ProfileFrame) -> bool:
@@ -2070,7 +2552,85 @@ def _js_starting(
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     if _JS_HEAD_RE.fullmatch(head):
         return (symbol, False)
+    if _js_curried(head, units[(column - 1) * 2 :].decode("utf-16-le", errors="replace"), symbol):
+        return (symbol, True)
     return _js_fold(line, callables, text, "second_signal_mismatch")
+
+
+def _js_curried(head: str, tail: str, symbol: IndexedSymbol) -> bool:
+    """Whether the function at the frame's column is the one *symbol*'s arrow
+    returns on its first line: *head* is ``const name = (fn) => `` (one or more
+    arrow heads, nothing else) and *tail* starts a function. Such a function
+    (``catchAsync``'s ``(req, res, next) => ...``) is a closure of *symbol*, so
+    it folds into it."""
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(symbol.name)) + _JS_CURRIED + _JS_FUNCTION_KEYWORD, head
+    )
+    return bound is not None and js_starts_function(tail, keyword=bound.group("fn") is not None)
+
+
+def _js_wrapped(
+    line: int, column: int, symbols: Sequence[IndexedSymbol], text: list[str]
+) -> _Hit | None:
+    """The ``const`` whose value is a call wrapping the function at *line*:*column*.
+
+    ``const createUser = catchAsync(async (req, res) => ...)`` and
+    ``export const GET = withWorkspace(async (...) => ...)`` bind the wrapper's
+    result, so the index holds a variable, not a function, and the handler's
+    own frames had no symbol. The frame joins that binding when its position
+    is the first argument of the call that opens the binding's value (or of
+    calls nested there, each the first argument of the one before) and a
+    function starts there: nothing but the binding, the callees' names and
+    opening parentheses stands between the declaration and the frame's
+    column, so no other function can start at that position. Only a binding
+    outside every indexed function is read (inside one, the frame folds into
+    that function as before), and only when it is the one binding whose span
+    holds the line. A function written in the handler's body (a callback it
+    passes on) still has no symbol: its start is not that position.
+    """
+    held = [
+        s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line
+    ]
+    if len(held) != 1 or held[0].end_line > len(text):
+        return None
+    (binding,) = held
+    # V8 and Bun count columns in UTF-16 code units.
+    units = text[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return None
+    above = text[binding.start_line - 1 : line - 1]
+    head = "\n".join([*above, units[: (column - 1) * 2].decode("utf-16-le", errors="replace")])
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(binding.name)) + _JS_WRAPPER_CALLS + _JS_FUNCTION_KEYWORD,
+        head,
+    )
+    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
+        return None
+    return (binding, False)
+
+
+def js_starts_function(tail: str, *, keyword: bool) -> bool:
+    """Whether *tail* (a line from a frame's column on) starts a function: a
+    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    if keyword:
+        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
+    if _BARE_ARROW_RE.match(tail):
+        return True
+    at = _ARROW_HEAD_RE.match(tail).end()
+    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
+
+
+def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
+    """Whether the parameter list opening at *text[at]* closes on the line and
+    *rest* follows it. Ceiling: a string holding a parenthesis in a default
+    value miscounts, which only ever refuses."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return rest.match(text, i + 1) is not None
+    return False
 
 
 def _js_fold(
@@ -2154,7 +2714,15 @@ class _PathMap:
         prefix = self._root if self._root.endswith("/") else self._root + "/"
         if not self._key(path).startswith(self._key(prefix)):
             return None
-        return path[len(prefix) :] or None
+        rel = path[len(prefix) :]
+        # An installed Python environment inside the checkout (the app's
+        # ``.venv``: :data:`~repowise.core.fs_walk.PYTHON_ENV_DIRS`) holds
+        # installed dependencies, outside the repo's code as anywhere else.
+        # Ceiling: ``node_modules`` stays vendored, so a Node run's no-repo-code
+        # advice (written for a Python server's master) does not reach it.
+        if any(self._key(part) in PYTHON_ENV_DIRS for part in rel.split("/")[:-1]):
+            return None
+        return rel or None
 
     def indexed(self, rel: str) -> str | None:
         if rel in self._files:

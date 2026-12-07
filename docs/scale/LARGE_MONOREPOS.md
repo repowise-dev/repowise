@@ -54,6 +54,20 @@ clone of ClickHouse kept 9,715 of them, each a 6 s full-tree diff, which
 added about an hour to the history pass. If you already have a shallow
 clone, run `git fetch --unshallow` before the first index.
 
+**Commit graph.** Blame, which gives owners and line ages, reads a
+changed-path commit graph that `repowise init` writes into the repository's
+own `.git/objects/info/commit-graphs` (`git commit-graph write --split
+--changed-paths`). With it each blame skips the commits that did not touch its
+file: on a 97,847-commit repository 400 blames took 14.5 s instead of 102.5 s,
+after a 14 s write that added 7.1 MB. Git reads the same graph for the
+`git log -- <path>` and `git blame` you run yourself, and `repowise update`
+appends only its new commits. A graph the repository already has is extended,
+and one written by `git gc` without filters is replaced. An index with fewer
+than 100 code files to blame writes none, and neither does a shallow clone,
+where git ignores commit graphs. Set `commit_graph: false` in
+`.repowise/config.yaml` to keep `.git` untouched: init then writes the graph to
+a temporary directory and deletes it after the history pass.
+
 **C and C++ include paths.** repowise resolves `#include` lines through
 `compile_commands.json` when it finds one at the repo root or in `build/`,
 alongside the CMake and Bazel target files it reads on its own. A CMake

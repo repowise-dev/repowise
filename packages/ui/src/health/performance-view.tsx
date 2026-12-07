@@ -266,6 +266,7 @@ export function PerformanceView({
     now: data.scopes?.now ?? summary.default_queue?.total ?? 0,
     production: data.scopes?.production ?? summary.context?.production ?? 0,
     all: data.scopes?.all ?? repositoryTotal,
+    investigate: data.scopes?.investigate ?? 0,
   };
   const reviews = excludedReviews(summary.default_queue?.excluded);
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));

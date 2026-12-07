@@ -7,6 +7,7 @@ import gzip
 import json
 import shutil
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,79 @@ def test_add_stores_the_run_with_its_provenance(indexed) -> None:
     )
     assert _json(again)["restamped"] is True
     assert len(_stored(root)[0]) == 1
+
+
+def test_add_stores_the_time_measured_at_names(indexed) -> None:
+    root, head = indexed
+    base = [str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+            "--commit", head]
+
+    refused = _add(*base, "--measured-at", "2026-11-20T10:00:00")
+    assert refused.exit_code == 2
+    assert "UTC offset" in refused.stderr
+
+    result = _add(*base, "--measured-at", "2026-11-20T10:00:00+05:30")
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 20, 4, 30)
+
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    assert _add(*base, "--environment", "ci", "--measured-at", "now").exit_code == 0
+    latest = max(_stored(root)[0], key=lambda run: run.ingested_at)
+    assert latest.measured_at >= before
+
+
+def test_add_stores_the_window_a_profile_covers(indexed) -> None:
+    root, head = indexed
+    base = [str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+            "--commit", head]
+
+    for bad in ("2026-12-05T09:00:00Z", "2026-12-05T09:02:00Z/2026-12-05T09:00:00Z",
+                "2026-12-05T09:00:00/2026-12-05T09:02:00Z"):
+        refused = _add(*base, "--window", bad)
+        assert refused.exit_code == 2 and "START/END" in refused.stderr, bad
+
+    result = _add(*base, "--window", "2026-12-05T09:00:00Z/2026-12-05T14:32:00+05:30")
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert (run.window_start, run.window_end) == (
+        datetime(2026, 12, 5, 9, 0), datetime(2026, 12, 5, 9, 2),
+    )
+    # A file that records no time is dated by the window's end, as a v1 window is.
+    assert run.measured_at == datetime(2026, 12, 5, 9, 2)
+    # Added again (the same run) under a corrected window: the stored run takes it.
+    again = _add(*base, "--window", "2026-12-05T08:59:00Z/2026-12-05T09:02:00Z")
+    assert again.exit_code == 0, again.output
+    (run,), _ = _stored(root)
+    assert run.window_start == datetime(2026, 12, 5, 8, 59)
+
+
+def test_a_file_that_states_its_window_refuses_another(indexed) -> None:
+    root, head = indexed
+    stated = _write(root, window={"start": "2026-12-05T09:00:00Z", "end": "2026-12-05T09:02:00Z"})
+
+    result = _add(str(stated), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--window", "2026-12-05T09:00:00Z/2026-12-05T09:05:00Z")
+
+    assert result.exit_code == 2
+    assert "states its own window" in result.stderr
+    assert _stored(root)[0] == []
+
+
+def test_measured_at_now_gives_way_to_the_time_the_file_records(indexed) -> None:
+    root, head = indexed
+    report = root / "junit.xml"
+    report.write_bytes(
+        b'<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00Z">'
+        b'<testcase classname="t" name="test_a" time="1.0" /></testsuite></testsuites>'
+    )
+
+    result = _add(str(report), "--workload", "tests", "--class", "unit_test", "--commit", head,
+                  "--measured-at", "now")
+
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 20, 10)
 
 
 def test_add_stores_the_command_that_ran_the_workload(indexed) -> None:
@@ -990,27 +1064,36 @@ def test_a_red_suites_profile_is_stored_with_its_failed_count(indexed) -> None:
     assert "2 tests failed" in _status().stdout
 
 
-def _speedscope(root: Path, seconds: float) -> Path:
+def _speedscope(root: Path, seconds: float, samples: int = 2) -> Path:
     path = root / "app.speedscope.json"
     path.write_text(json.dumps({
         "$schema": "https://www.speedscope.app/file-format-schema.json",
         "exporter": "pyinstrument@5.1.3",
         "shared": {"frames": [{"name": "build", "file": str(root / "src" / "app.py"), "line": 1}]},
-        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0], [0]],
-                      "weights": [seconds / 2, seconds / 2]}],
+        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0]] * samples,
+                      "weights": [seconds / samples] * samples}],
     }))
     return path
 
 
-@pytest.mark.parametrize(("seconds", "warned"), [(0.4, True), (12.0, False)])
-def test_a_short_entry_point_run_is_stored_with_a_warning(indexed, seconds, warned) -> None:
+@pytest.mark.parametrize(
+    ("seconds", "samples", "warned"),
+    [(0.4, 2, "holds 2 samples, fewer than one function needs to rank (30)"),
+     (12.0, 2, "holds 2 samples"),
+     # A cold start of a second or so is the workload when it holds enough samples.
+     (0.9, 300, None)],
+)
+def test_a_short_entry_point_run_is_stored_with_a_warning(indexed, seconds, samples, warned) -> None:
     root, head = indexed
 
-    result = _add(str(_speedscope(root, seconds)), "--workload", "app update", "--class",
+    result = _add(str(_speedscope(root, seconds, samples)), "--workload", "app update", "--class",
                   "entry_point", "--commit", head)
 
     assert result.exit_code == 0, result.output
-    assert ("profile covers 0.4 s" in result.output) is warned
+    if warned:
+        assert warned in result.output
+    else:
+        assert "deferred its work" not in result.output
     assert len(_stored(root)[0]) == 1
 
 
@@ -1033,6 +1116,22 @@ def test_a_directory_of_junit_reports_is_one_run(indexed) -> None:
     assert result.exit_code == 0, result.output
     payload = _json(result)
     assert (payload["input_format"], payload["kind"], payload["entries"]) == ("junit", "test_timing", 2)
+
+
+def test_a_junit_report_is_unit_test_unless_a_class_is_named(indexed) -> None:
+    root, head = indexed
+    report = root / "junit.xml"
+    report.write_text('<testsuite><testcase classname="tests.test_x" name="test_a" time="0.5"/></testsuite>')
+
+    result = _add(str(report), "--workload", "tests", "--commit", head, "--format", "json")
+
+    assert result.exit_code == 0, result.output
+    assert _json(result)["class"] == "unit_test"
+    named = _add(str(report), "--workload", "load", "--class", "load_test", "--commit", head,
+                 "--format", "json")
+    assert _json(named)["class"] == "load_test"
+    text = _add(str(report), "--workload", "more tests", "--commit", head)
+    assert "repowise evidence tests" in text.stdout + text.stderr
 
 
 def test_several_profiles_and_a_directory_merge_into_one_tagged_run(
@@ -1375,7 +1474,8 @@ def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(index
                      skipped={"outside_repo": 12}, symbols=[])
     added = _add(str(library), "--workload", "client", *args)
     assert added.exit_code == 0, added.output
-    assert "Ranks no function: most time is outside repo code (repo code itself 0%, waits 0%, " \
+    # Every entry outside the checkout: no repo code called the libraries.
+    assert "Ranks no function: no sampled frame is in repo code (repo code itself 0%, waits 0%, " \
         "libraries 90%), so no function ranks." in " ".join(added.output.split())
     # Too short: the one function holds 12 samples, under the floor of 30.
     short = _write(root, symbols=[{"path": "src/app.py", "function": "build", "line": 1,
@@ -1383,7 +1483,8 @@ def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(index
     assert _add(str(short), "--workload", "short", *args).exit_code == 0
 
     workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
-    assert workloads["client"]["unranked"].startswith("most time is outside repo code")
+    assert workloads["client"]["unranked"].startswith("no sampled frame is in repo code")
+    assert "py-spy record --subprocesses" in workloads["client"]["unranked"]
     assert workloads["short"]["unranked"] == (
         "100 samples, too few to rank any function (the costliest holds 12, ranking needs "
         ">= 30): profile a longer run or repeat the workload"
@@ -1395,3 +1496,98 @@ def test_a_run_that_ranks_nothing_is_stored_and_says_why_in_add_and_status(index
     _add(str(_write(root)), "--workload", "cli build", *args)
     workloads = {w["workload"]: w for w in _json(_status("--format", "json"))["workloads"]}
     assert "unranked" not in workloads["cli build"]
+
+
+class _Printed:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def print(self, text: str) -> None:
+        self.lines.append(text)
+
+
+def _short_run_warning(cls="entry_point", kind="wall", ranks=False, **summary) -> list[str]:
+    out = _Printed()
+    evidence_cmd._warn_short_run(
+        out, cls, kind, {"unit": "s", "total": 1.8, **summary}, min_samples=30, ranks=ranks
+    )
+    return out.lines
+
+
+def test_a_cold_start_run_with_enough_samples_gets_no_short_run_warning() -> None:
+    # `hermes status`: 1.6 s and 149 samples is the workload, not a run that did nothing.
+    assert _short_run_warning(samples=149) == []
+    # Fewer samples than one function needs to rank: no share in it can be trusted.
+    (line,) = _short_run_warning(samples=12)
+    assert "holds 12 samples, fewer than one function needs to rank (30)" in line
+    assert "printed its usage" in line
+    # `hermes --version`: 22 timed samples, most of them long waits, and the
+    # function owning the waits ranks: the run measured something.
+    assert _short_run_warning(samples=22, ranks=True) == []
+    # A wall-clock run that counted no samples falls back to its length.
+    (line,) = _short_run_warning(samples=None)
+    assert "covers 1.8 s" in line
+    assert _short_run_warning(samples=None, total=4.0) == []
+    assert _short_run_warning(samples=None, kind="cpu") == []
+    assert _short_run_warning("unit_test", samples=3) == []
+
+
+def test_the_conversion_line_names_idle_threads_only_when_some_idled() -> None:
+    from rich.console import Console
+
+    from repowise.cli.commands.evidence_cmd import _report_conversion
+
+    base = {"total": 10.0, "unit": "s", "skip_rate": 0.0, "skipped_share_by_reason": {},
+            "repo_self_share": 0.01, "wait_share": 0.0, "library_share": 0.23}
+    for summary, shown in (({**base, "idle_share": 0.75}, True), (base, False)):
+        console = Console(record=True, width=200)
+        _report_conversion(console, "speedscope", summary, 1)
+        assert ("idle threads left out: 75% of the time recorded" in console.export_text()) is shown
+    # dotnet-trace's thread time says how much of it ran managed code.
+    console = Console(record=True, width=200)
+    _report_conversion(console, "speedscope", {**base, "managed_share": 0.4}, 1)
+    assert "libraries 23%, managed code running 40% of 10 s;" in console.export_text()
+
+
+def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_out() -> None:
+    from rich.console import Console
+
+    from repowise.cli.commands.evidence_cmd import _report_conversion
+
+    def line(**summary) -> str:
+        base = {"total": 4_872_021.0, "unit": "us", "repo_self_share": 0.17,
+                "wait_share": 0.0, "library_share": 0.73}
+        console = Console(record=True, width=400)
+        _report_conversion(console, "cpuprofile", {**base, **summary}, 1)
+        return console.export_text().strip()
+
+    # Prisma's `contract emit`: prettier resumed after an await, node_modules in the checkout.
+    assert line(
+        skip_rate=0.96,
+        skipped_share_by_reason={"vendored": 0.95, "not_indexed": 0.006, "no_span": 0.004},
+        unowned_libraries={"prettier": 0.48},
+    ) == (
+        "Converted cpuprofile: repo code itself 17%, waits 0%, libraries 73% of 4,872,021 us; "
+        "prettier 48% of the run, with no repo function on its stacks; 20% of repo frame time "
+        "skipped (not_indexed 12%, no_span 8%), vendored files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(
+        skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9, "generated": 0.1},
+        unowned_libraries={"prettier": 0.48, "typescript": 0.12},
+    ).endswith(
+        "prettier 48%, typescript 12% of the run, with no repo function on their stacks; almost all "
+        "frame time under the checkout is in vendored and generated files (charged to their callers)."
+    )
+    # Generated files alone, and a remainder under the shares' rounding.
+    assert line(skip_rate=0.6, skipped_share_by_reason={"generated": 0.5, "no_span": 0.1}).endswith(
+        "20% of repo frame time skipped (no_span 20%), generated files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9999, "no_span": 0.0001}).endswith(
+        "almost all frame time under the checkout is in vendored files (charged to their callers)."
+    )
+    # A run with neither reads as before.
+    assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(
+        "libraries 73% of 4,872,021 us; 25% of repo frame time skipped (no_span 25%)."
+    )

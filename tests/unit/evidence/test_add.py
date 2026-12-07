@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -158,6 +160,12 @@ def test_a_run_without_a_command_reads_as_before(indexed) -> None:
         # Shell syntax: a second program, a pipe, a redirect, a substitution, an unfilled <args>.
         "black src; rm -rf ~", "black src && curl x", "black src | sh", "black src > out",
         "black $(id)", "black `id`", "app <args>",
+        # Double quotes still expand $ and backticks; an open quote is no argument.
+        'jq ".[] | $x" f', "jq '.a f", "app it\\",
+        # A backslash never makes $ safe: PowerShell expands it after the backslash.
+        'app "\\$env:PATH"', "app \\$HOME", "app \\;",
+        # PowerShell ends a double-quoted word at \", so what follows runs.
+        'app "a\\" ; rm -rf ~"', 'app "x\\" | sh"',
     ],
 )
 def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
@@ -173,8 +181,32 @@ def test_a_command_that_is_not_one_program_is_refused(indexed, command) -> None:
     assert _stored(root) == ([], [])
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "jq -c '.[] | select(.type == \"push\") | {id, n: (.payload.size // 0)}' events.json",
+        "awk '{ s += $3 } END { print s }' data.txt",
+        'jq ".[] | select(.a)" f',
+        "grep -E 'a\\|b' f",
+    ],
+)
+def test_a_quoted_argument_may_hold_shell_characters(indexed, command) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _speedscope(root), workload="app", workload_class="entry_point", commit=head,
+        command=command,
+    )
+
+    assert payload["command"] == command
+
+
 _JFR_HEAD = b"jdk.ExecutionSample {\n  stackTrace = [\n"
 _MB = 1024 * 1024
+_DOTNET_TRACE_HEAD = (
+    b'{"exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0", "name": "run", '
+    b'"$schema": "https://www.speedscope.app/file-format-schema.json", "shared": {'
+)
 
 
 @pytest.mark.parametrize(
@@ -184,8 +216,18 @@ _MB = 1024 * 1024
         (_JFR_HEAD, 4 * _MB, None),
         ("﻿".encode("utf-16-le") + _JFR_HEAD.decode().encode("utf-16-le"), 4 * _MB, None),
         (_JFR_HEAD, 4 * _MB + 1, "evidence.max_file_mb 2`"),
+        (_DOTNET_TRACE_HEAD, 10 * _MB, None),
+        (_DOTNET_TRACE_HEAD, 10 * _MB + 1, "evidence.max_file_mb 2`"),
+        # Another tool's speedscope file keeps the plain cap.
+        (_DOTNET_TRACE_HEAD.replace(b"Microsoft.Diagnostics.Tracing.TraceEvent", b"py-spy"), 2 * _MB, "evidence.max_file_mb 2`"),
+        # ... and so does one that names the TraceEvent exporter only inside another object.
+        (b'{"exporter": "pyinstrument", "metadata": ' + _DOTNET_TRACE_HEAD, 2 * _MB, "evidence.max_file_mb 2`"),
     ],
-    ids=["other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor"],
+    ids=[
+        "other_format_over", "jfr_text_at_factor", "utf16_jfr_text_at_factor", "jfr_text_over_factor",
+        "dotnet_trace_at_factor", "dotnet_trace_over_factor", "other_speedscope_over",
+        "nested_exporter_over",
+    ],
 )
 def test_jfr_print_text_may_be_a_multiple_of_the_cap(head, size, refused_with) -> None:
     if refused_with is None:
@@ -264,6 +306,53 @@ def test_a_junit_report_is_stored_as_test_timings_on_its_test_functions(indexed)
     ]
 
 
+def test_a_run_is_dated_by_the_time_its_file_records_unless_the_sender_says(indexed) -> None:
+    root, head = indexed
+    _index_test_file(root)
+    stamped = b"""<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00+05:30">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds" time="2.5" />
+    </testsuite></testsuites>"""
+    options = {"workload_class": "unit_test", "commit": head}
+
+    _ingest(root, stamped, workload="read", **options)
+    _ingest(root, stamped, workload="said", measured_at=datetime(2026, 11, 21, tzinfo=UTC),
+            **options)
+    _ingest(root, stamped.replace(b"+05:30", b""), workload="naive", **options)
+
+    by_workload = {run.workload_name: run.measured_at for run in _stored(root)[0]}
+    assert [by_workload[name] for name in ("read", "said", "naive")] == [
+        datetime(2026, 11, 20, 4, 30),  # stored as UTC, without its zone
+        datetime(2026, 11, 21),  # the sender's time wins over the file's
+        None,  # a timestamp without its offset names no instant
+    ]
+
+
+def test_re_adding_a_run_stored_without_a_date_dates_it_from_its_file(indexed) -> None:
+    root, head = indexed
+    _index_test_file(root)
+    report = b"""<testsuites><testsuite name="pytest" timestamp="2026-11-20T10:00:00Z">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds" time="2.5" />
+    </testsuite></testsuites>"""
+    options = {"workload": "pytest tests", "workload_class": "unit_test", "commit": head}
+    _ingest(root, report, **options)
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    with db:
+        db.execute("update evidence_runs set measured_at = null")  # as stored before the read
+    db.close()
+
+    payload = _ingest(root, report, **options)
+
+    (run,), _ = _stored(root)
+    assert payload["restamped"] is True
+    assert run.measured_at == datetime(2026, 11, 20, 10)
+
+    # A time the sender gave is never replaced by the file's on a plain re-add.
+    _ingest(root, report, measured_at=datetime(2026, 11, 22, tzinfo=UTC), **options)
+    _ingest(root, report, **options)
+    (run,), _ = _stored(root)
+    assert run.measured_at == datetime(2026, 11, 22)
+
+
 # ---------------------------------------------------------------------------
 # Several profiles of one run, the environment tag, unprofiled workers
 # ---------------------------------------------------------------------------
@@ -323,6 +412,82 @@ def test_a_worker_profile_idle_in_its_pool_gets_no_warning(indexed) -> None:
     assert "warnings" not in payload
 
 
+def test_a_profile_of_a_server_master_alone_says_to_profile_its_workers(indexed) -> None:
+    root, head = indexed
+    # gunicorn's arbiter: it forks its workers with no frame a profiler shows, then
+    # sleeps, so no frame starts or waits on a child and none is in repo code.
+    arbiter = "/usr/lib/python3.12/site-packages/gunicorn/arbiter.py"
+    master = json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "py-spy@0.4.0",
+        "shared": {"frames": [{"name": "Arbiter.run", "file": arbiter, "line": 201},
+                              {"name": "Arbiter.sleep", "file": arbiter, "line": 359}]},
+        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0, 1], [0]],
+                      "weights": [9.0, 1.0]}],
+    }).encode()
+
+    payload = _ingest(
+        root, master, workload="app", workload_class="load_test", commit=head, value_kind="wall"
+    )
+
+    assert payload["stored"] is True and payload["conversion"]["child_process_share"] == 0.0
+    (warning,) = payload["warnings"]
+    assert warning["code"] == "unprofiled_child_processes"
+    assert "No sampled frame is in repo code" in warning["message"]
+    assert "py-spy record --subprocesses" in warning["remedy"]
+    assert payload["unranked"].startswith("no sampled frame is in repo code")
+    assert "calling them less" not in payload["unranked"]
+
+
+def test_a_run_of_the_repos_own_code_from_an_installed_copy_says_to_install_it_editable(
+    indexed,
+) -> None:
+    root, head = indexed
+    # The package installed non-editable: its frames are site-packages copies of src/*.py.
+    copy = "/venv/lib/python3.12/site-packages/src/app.py"
+    other = "/venv/lib/python3.12/site-packages/src/edited.py"
+    lone = "/venv/lib/python3.12/site-packages/app.py"  # a lone module names no package
+    payload = _ingest(
+        root, _sampled(root, [[copy], [other], [lone]], [2.0, 1.0, 1.0]), workload="app",
+        workload_class="entry_point", commit=head,
+    )
+    # One remedy: the copy, not the server-master reading of a run with no repo frame.
+    (warning,) = payload["warnings"]
+    assert (warning["code"], warning["installed_copy_share"]) == ("installed_copy", 0.75)
+    assert "site-packages/src" in warning["message"] and "editable" in warning["remedy"]
+    # Under a quarter of the run, one module alone (a name collision as often as a
+    # copy), or a run whose time is in the checkout's own code: no warning.
+    for stacks, weights in (
+        ([[copy], [other], [lone]], [0.5, 0.5, 4.0]),
+        ([[copy], [lone]], [3.0, 1.0]),
+        ([["build"], [copy], [other]], [3.0, 0.5, 0.5]),
+    ):
+        quiet = _ingest(root, _sampled(root, stacks, weights), workload="app",
+                        workload_class="entry_point", commit=head)
+        assert not any(w["code"] == "installed_copy" for w in quiet.get("warnings", ()))
+
+
+def test_an_installed_library_the_repo_vendors_is_no_copy_of_the_repo(indexed) -> None:
+    root, head = indexed
+    # The index holds a vendored copy of the library the run spent its time in.
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    with db:
+        row = db.execute("select * from wiki_symbols limit 1").fetchone()
+        cols = [c[1] for c in db.execute("pragma table_info(wiki_symbols)")]
+        values = dict(zip(cols, row, strict=True))
+        for name in ("parse", "app"):
+            values.update(id=f"vendored-{name}", file_path=f"third_party/qs/{name}.py",
+                          symbol_id=f"third_party/qs/{name}.py::{name}")
+            db.execute(f"insert into wiki_symbols ({','.join(values)}) values "
+                       f"({','.join('?' * len(values))})", list(values.values()))
+    db.close()
+    copy = "/venv/lib/python3.12/site-packages/qs/parse.py"
+    payload = _ingest(root, _sampled(root, [[copy], [copy.replace("parse", "app")]], [4.0, 1.0]),
+                      workload="app",
+                      workload_class="entry_point", commit=head)
+    assert not any(w["code"] == "installed_copy" for w in payload.get("warnings", ()))
+
+
 def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     root, head = indexed
     files = [("parent.json", _parent(root)), ("w1.json", _worker(root)), ("w2.json", _worker(root, 2.0))]
@@ -332,6 +497,8 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     assert payload["stored"] is True
     assert (payload["profiles"], payload["conversion"]["total"]) == (3, 12.0)
     assert "warnings" not in payload
+    # The parent's wait on its pool is the workers' work, which the run holds: no wait.
+    assert payload["conversion"]["wait_share"] == 0.0
     (run,), (cost,) = _stored(root)
     assert run.total_value == 12.0
     # The pool wait is the parent's; build's own time is every process's.
@@ -341,6 +508,44 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     again = _ingest(root, files[::-1], workload="app", workload_class="entry_point", commit=head)
     assert again["restamped"] is True
     assert len(_stored(root)[0]) == 1
+
+
+def test_one_file_of_several_processes_holds_its_workers(indexed) -> None:
+    root, head = indexed
+    # py-spy --subprocesses: the parent waiting on its pool and a worker, named by process.
+    doc = json.loads(_sampled(root, [["build", _POOL], ["build"]], [3.0, 6.0]))
+    doc["exporter"] = "py-spy@0.4.4"
+    main, worker = ({**doc["profiles"][0], "samples": [s], "weights": [w], "name": name}
+                    for s, w, name in zip(doc["profiles"][0]["samples"], doc["profiles"][0]["weights"],
+                                          ('Process 10 Thread 10 "a"', 'Process 11 Thread 11 "b"'),
+                                          strict=True))
+    doc["profiles"] = [main, worker]
+
+    payload = _ingest(root, json.dumps(doc).encode(), workload="app", workload_class="entry_point",
+                      commit=head, value_kind="wall")
+
+    assert payload["stored"] is True and payload["profiles"] == 1
+    assert payload["conversion"]["child_process_share"] > 0
+    assert "warnings" not in payload
+    assert payload["conversion"]["wait_share"] == 0.0
+
+
+def test_re_adding_a_run_after_a_join_change_rebuilds_its_rows(indexed, monkeypatch) -> None:
+    from repowise.core.evidence import ingest
+
+    root, head = indexed
+    first = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert first["restamped"] is False
+
+    # Same file, same index, joined by other logic: new rows, not a restamp of the old ones.
+    monkeypatch.setattr(ingest, "JOIN_VERSION", ingest.JOIN_VERSION + 1)
+    again = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert again["restamped"] is False
+    runs, costs = _stored(root)
+    assert len(runs) == 2 and len(costs) == 2
+    # Under the same logic it is one measurement again.
+    third = _ingest(root, _worker(root), workload="app", workload_class="entry_point", commit=head)
+    assert third["restamped"] is True
 
 
 def test_a_merged_run_is_one_run_for_hotness(indexed) -> None:
@@ -582,8 +787,10 @@ def test_a_profile_with_no_frame_in_repo_code_is_stored_with_where_its_time_went
     )
 
     assert (payload["stored"], payload["rows_written"], payload["matched"]) == (True, 0, 0)
+    # No frame in the checkout: no repo code called the library, so the step is
+    # to profile the process that runs repo code, not to call the library less.
     assert payload["unranked"].startswith(
-        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
+        "no sampled frame is in repo code (repo code itself 0%, waits 0%, libraries 100%)"
     )
     (run,), costs = _stored(root)
     assert costs == []
@@ -617,6 +824,8 @@ def test_a_profile_of_another_checkout_is_still_refused(indexed) -> None:
     # Every frame is outside the checkout, yet it is this repository's code: not library time.
     assert payload["conversion"]["library_share"] == 1.0
     assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    # It ran the app under other paths: no worker warning.
+    assert "warnings" not in payload
     assert "remedy" not in payload
     assert _stored(root) == ([], [])
 
@@ -735,3 +944,29 @@ def test_one_function_listed_at_several_lines_is_stored_not_partial(indexed) -> 
 
     assert (payload["stored"], payload["rows_written"]) == (True, 1)
     assert payload["skipped"] == {"duplicate": 2}
+
+
+def test_a_stored_profile_rebuilds_the_performance_causes_at_once(
+    indexed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-L7b-1: a measured hotspot is a cause from the add itself, not from the
+    # next update that analyses a file. A test report feeds no cause.
+    import repowise.core.persistence.crud as crud
+
+    calls: list[tuple[str, str | None, bool]] = []
+
+    async def finalize(session, repo_id, *, analyzed_commit=None, plan_policy=None, **_):
+        calls.append((repo_id, analyzed_commit, plan_policy.enabled))
+        return 0
+
+    monkeypatch.setattr(crud, "finalize_performance_opportunities", finalize)
+    root, head = indexed
+    _ingest(root, _speedscope(root), workload="app", workload_class="entry_point", commit=head)
+    assert [c[0] for c in calls] == ["r1"] and calls[0][2] is True
+
+    _index_test_file(root)
+    report = b"""<testsuites><testsuite name="pytest">
+    <testcase classname="tests.test_app.TestBuild" name="test_builds[x]" time="2.5" />
+    </testsuite></testsuites>"""
+    _ingest(root, report, workload="pytest tests", workload_class="unit_test", commit=head)
+    assert len(calls) == 1

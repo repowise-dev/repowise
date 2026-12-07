@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex and C++."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C and C++."""
 
 from __future__ import annotations
 
@@ -416,20 +416,142 @@ def _ctor_macro_spans(source: bytes) -> list[tuple[int, int]]:
 
 def _function_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """Function-head macro runs, outside ``#define`` bodies and comments."""
+    return [
+        m.span(1)
+        for m in _CPP_FUNCTION_HEAD_MACRO_RE.finditer(source)
+        if _is_code_line(source, m.start(1), m.end(1))
+    ]
+
+
+def _is_code_line(source: bytes, start: int, end: int) -> bool:
+    """Whether the line holding ``source[start:end]`` is code: not a directive, a
+    comment, a ``#define`` body (continued from the line above or onto the next)
+    or inside a block comment still open."""
+    line_start = source.rfind(b"\n", 0, start) + 1
+    line_end = source.find(b"\n", end)
+    line = source[line_start : len(source) if line_end < 0 else line_end].rstrip()
+    if line.lstrip().startswith((b"#", b"*", b"/")) or line.endswith(b"\\"):
+        return False
+    above = line_start - 2
+    if above >= 0 and source[above] == ord("\r"):
+        above -= 1
+    if above >= 0 and source[above] == ord("\\"):
+        return False
+    return source.rfind(b"/*", 0, line_start) <= source.rfind(b"*/", 0, line_start)
+
+
+# -- C -------------------------------------------------------------------------
+
+# A C function definition's head at column 0: words (and ``*``) up to the
+# function's name and ``(``, across at most one line break (a head that puts
+# the return type on a line of its own). Group 1 is the head before the name.
+_C_DEFINITION_HEAD_RE = re.compile(
+    rb"^([A-Za-z_][\w \t*]*?(?:\r?\n[\w \t*]*?)?)\b([A-Za-z_]\w*)[ \t]*\(", re.MULTILINE
+)
+_C_WORD_RE = re.compile(rb"[A-Za-z_]\w*")
+# Words C itself puts in a function head: storage, qualifiers and the built-in
+# types, with the compilers' spellings of ``inline`` and ``restrict``.
+_C_HEAD_KEYWORDS = frozenset(
+    b"static extern inline const volatile restrict register auto signed unsigned short long "
+    b"int char void float double _Bool _Complex _Noreturn _Thread_local __inline __inline__ "
+    b"__restrict __restrict__ __extension__".split()
+)
+_C_TAG_KEYWORDS = frozenset({b"struct", b"union", b"enum"})
+# A name that reads as a calling convention or attribute macro, not a type.
+# Matched by name, not by shape: an all-capital name is as often a type
+# (``BOOL``, ``UINT``, ``DWORD``) as a convention.
+_C_CALLING_CONVENTION_RE = re.compile(
+    rb"__(?:stdcall|cdecl|fastcall|thiscall|vectorcall|pascal)|WINAPI|APIENTRY|CALLBACK|PASCAL|CDECL|STDCALL|FASTCALL|NTAPI|WSAAPI|STDMETHODCALLTYPE"
+    rb"|ZEXPORT|ZEXPORTVA|PNGAPI|PNGCBAPI|XMLCALL|SQLITE_STDCALL"
+)
+# A restrict macro after a pointer's ``*`` in a parameter (``b2Vec2* B2_RESTRICT v``,
+# ``CacheView *magick_restrict view``): the grammar reads it as the parameter's
+# name and loses the definition.
+_C_RESTRICT_MACRO_RE = re.compile(
+    rb"\*[ \t]*([A-Z][A-Z0-9_]*RESTRICT|[A-Za-z]\w*_restrict)(?=[ \t]+[A-Za-z_])"
+)
+# How far a definition's ``(`` looks for its ``)`` and ``{``.
+_C_PARAMS_SCAN_LIMIT = 4096
+
+
+def _c_head_macro_spans(source: bytes) -> list[tuple[int, int]]:
+    """The export or attribute macros ahead of a C function definition's type.
+
+    ``MagickExport MagickBooleanType GetImageStatistics(...) {``, ``PNG_EXPORT
+    png_uint_32 png_get_x(...) {``: two names ahead of the function's where C
+    allows one type, so every name but the last is a macro the grammar cannot
+    see expanded. The grammar takes the first for the type, fails on the
+    second and loses the definition. A struct, union or enum tag belongs to its
+    keyword, so ``struct node *f()`` has one type name. A head whose last name
+    is a known calling convention (``png_voidp PNGAPI f(``,
+    ``HRESULT __stdcall f(``) is the type then that macro, which the grammar
+    reads already, so it is left alone. Only a definition (its parameters
+    close and ``{`` follows) is touched, at column 0 and in code.
+    """
+    spans: list[tuple[int, int]] = []
+    for m in _C_DEFINITION_HEAD_RE.finditer(source):
+        names = _c_head_names(m.group(1))
+        if len(names) < 2 or _C_CALLING_CONVENTION_RE.fullmatch(names[-1].group()):
+            continue
+        if _opens_definition(source, m.end() - 1) and _is_code_line(source, m.start(), m.end()):
+            spans += [(m.start(1) + w.start(), m.start(1) + w.end()) for w in names[:-1]]
+    return spans
+
+
+def _c_head_names(head: bytes) -> list[re.Match[bytes]]:
+    """The names in a definition's *head* that are neither C keywords nor a
+    ``struct``/``union``/``enum`` tag; none for a ``typedef``."""
+    names: list[re.Match[bytes]] = []
+    tagged = False
+    for word in _C_WORD_RE.finditer(head):
+        text = word.group()
+        if text == b"typedef":
+            return []
+        if text in _C_TAG_KEYWORDS:
+            tagged = True
+        elif text not in _C_HEAD_KEYWORDS:
+            if not tagged:
+                names.append(word)
+            tagged = False
+    return names
+
+
+def _opens_definition(source: bytes, paren: int) -> bool:
+    """Whether the ``(`` at *paren* closes and a ``{`` follows: a definition, not a prototype."""
+    depth = 0
+    for i in range(paren, min(len(source), paren + _C_PARAMS_SCAN_LIMIT)):
+        c = source[i]
+        if c == ord("("):
+            depth += 1
+        elif c == ord(")"):
+            depth -= 1
+            if depth == 0:
+                rest = source[i + 1 : i + 1 + 256].lstrip()
+                return rest.startswith(b"{")
+        elif c in b";{}":
+            return False
+    return False
+
+
+def prepare_c_source(source: bytes) -> bytes:
+    """Blank what C's grammar cannot read past without the preprocessor: the
+    losing arms of brace-unbalanced ``#if`` groups (:mod:`.preproc_arms`),
+    export macros ahead of a definition's type (:func:`_c_head_macro_spans`)
+    and restrict macros in its parameters. Spans are blanked in place, so
+    offsets and line numbers are unchanged."""
+    source = blank_unbalanced_preproc_arms(source)
+    return _blank_spans(source, _c_head_macro_spans(source) + _restrict_macro_spans(source))
+
+
+def _restrict_macro_spans(source: bytes) -> list[tuple[int, int]]:
+    """Restrict macros after a pointer's ``*`` (:data:`_C_RESTRICT_MACRO_RE`), in
+    code and outside a string literal or a line comment on their line."""
     spans = []
-    for m in _CPP_FUNCTION_HEAD_MACRO_RE.finditer(source):
-        line_start = source.rfind(b"\n", 0, m.start(1)) + 1
-        line_end = source.find(b"\n", m.end(1))
-        line = source[line_start : len(source) if line_end < 0 else line_end].rstrip()
-        if line.lstrip().startswith((b"#", b"*", b"/")) or line.endswith(b"\\"):
+    for m in _C_RESTRICT_MACRO_RE.finditer(source):
+        if not _is_code_line(source, m.start(1), m.end(1)):
             continue
-        # A ``#define`` continued from the line above, or a block comment still open.
-        above = line_start - 2
-        if above >= 0 and source[above] == ord("\r"):
-            above -= 1
-        if above >= 0 and source[above] == ord("\\"):
-            continue
-        if source.rfind(b"/*", 0, line_start) > source.rfind(b"*/", 0, line_start):
+        before = source[source.rfind(b"\n", 0, m.start()) + 1 : m.start()]
+        if b"//" in before or (before.count(b'"') - before.count(b'\\"')) % 2:
             continue
         spans.append(m.span(1))
     return spans
@@ -592,4 +714,5 @@ def prepare_cpp_source(source: bytes) -> bytes:
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)
         if _ends_declarator(source, m.start())
     ]
+    spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)

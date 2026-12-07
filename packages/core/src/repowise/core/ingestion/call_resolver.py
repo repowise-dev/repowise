@@ -91,7 +91,7 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .call_rust_paths import RustPathCallsMixin
-from .decorator_names import is_property_accessor, property_mutator_role
+from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .language_data import (
@@ -182,12 +182,26 @@ _CSHARP_METHOD_TYPE_PARAMETERS = r"\b{name}\s*<(?P<params>[^<>()]*)>\s*\("
 
 # VB.NET's own-instance receivers, lowercased: the language is case-insensitive.
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
+# ``def m(cls, ...)``: a Python method whose first parameter is ``cls``.
+_PY_CLS_FIRST_PARAM = re.compile(r"\s*(?:async\s+)?def\s+\w+\s*(?:\[[^\]]*\])?\s*\(\s*cls\s*[,:)]")
+# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
+_PY_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
+# Where a metaclass's ``cls`` is the metaclass itself, not a class it makes.
+_PY_METACLASS_OWN_CLS = frozenset({"__new__", "__prepare__"})
+# One base naming a metaclass: ``type``, ``abc.ABCMeta``, ``EnumMeta``.
+_PY_METACLASS_BASE = re.compile(r"(?:[\w.]*\.)?(?:type|\w*Meta(?:class)?)(?:\[.*)?")
+# A class header's base list: ``class M[T](...)``.
+_PY_CLASS_BASES = re.compile(r"\s*class\s+\w+\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)")
 
 # Languages where a bare name is scoped lexically: it can only mean the
 # caller's own module, an explicit ``import`` or ``open``, or the prelude, so
 # repo-wide uniqueness is no evidence and only wildcard imports may merge names.
 # An Apex bare name is never another class's method, however unique.
 _LEXICAL_BARE_NAME_LANGUAGES = frozenset({"elixir", "fsharp", "apex"})
+
+# Origins shipped code never calls into: a production caller's repo-wide name
+# match landing in one of these is a namesake, not the callee.
+_NOT_CALLED_BY_SHIPPED_CODE = frozenset({"test", "tooling", "docs_example"})
 
 # Languages whose imports name what they bring into scope, so only wildcard
 # imports may merge an imported file's names: ``use a::{B, C}`` binds B and C,
@@ -581,8 +595,10 @@ class CallResolver(
         self._callable_ids: set[str] = set()
         # {Kotlin file: names it imports from a library namespace}
         self._library_names: dict[str, frozenset[str]] = {}
-        # The lines of the file whose declarations are being read; see ``_lines_of``.
-        self._indexed_lines: tuple[str, list[str]] = ("", [])
+        # {file: its lines}, the files read most recently; see ``_lines_of``.
+        self._file_lines: dict[str, list[str]] = {}
+        # {Python def id: whether it sits under ``if TYPE_CHECKING:``}.
+        self._type_checking_defs: dict[str, bool] = {}
         # C/C++ symbols with internal linkage; see ``_reachable_by_name``.
         self._tu_local_ids: set[str] = set()
         self._property_accessor_ids: set[str] = set()
@@ -641,6 +657,10 @@ class CallResolver(
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
+        # Answers keyed on (caller, name) for the file being resolved: one
+        # function calls through the same receiver many times, and each answer
+        # reads the whole caller body. Cleared per file, like the chain memo.
+        self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
@@ -883,10 +903,16 @@ class CallResolver(
         return holds_function("\n".join(lines), sym.name, sym.language)
 
     def _lines_of(self, path: str) -> list[str]:
-        """*path*'s lines, split once while its symbols are read one by one."""
-        if self._indexed_lines[0] != path:
-            self._indexed_lines = (path, self._text_of(path).splitlines())
-        return self._indexed_lines[1]
+        """*path*'s lines, split once per file while it stays among the recent ones.
+
+        A call site's checks read its own file and its callees' files in turn,
+        so holding one file re-split it on every switch.
+        """
+        lines = self._file_lines.get(path)
+        if lines is None:
+            lines = self._text_of(path).splitlines()
+            _store_capped(self._file_lines, path, lines, _SOURCE_CACHE_FILES)
+        return lines
 
     def _index_extension_methods(
         self, candidates: dict[tuple[str, str], set[tuple[str, str]]]
@@ -1234,6 +1260,7 @@ class CallResolver(
         """
         results: list[ResolvedCall] = []
         self._chain_inner_resolved.clear()
+        self._site_memo.clear()
 
         for call in calls:
             if not call.caller_symbol_id:
@@ -2461,9 +2488,25 @@ class CallResolver(
             return None
         # A std-library name is in scope everywhere without an import, so a
         # repo symbol that merely shares it is not what the call site named.
-        if target_name in get_builtin_methods(self._language_of(file_path) or ""):
+        language = self._language_of(file_path) or ""
+        # Except a name a Python ``from m import *`` binds, which is m's own
+        # function. Python is asked here alone because its parser drops a
+        # literal receiver (``"".join(x).encode()`` reads as a bare
+        # ``encode()``), so only the star import tells the two apart.
+        if target_name in get_builtin_methods(language) and (
+            language != "python" or not self._star_imported(file_path, sym_id)
+        ):
             return None
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
+
+    def _star_imported(self, file_path: str, sym_id: str) -> bool:
+        """Does a module-level ``from m import *`` of *file_path* bring in *sym_id*'s file?"""
+        source = self._symbol_paths_by_id.get(sym_id)
+        parsed = self._parsed_files.get(file_path)
+        return any(
+            imp.scopes is None and "*" in imp.imported_names and imp.resolved_file == source
+            for imp in (parsed.imports if parsed else ())
+        )
 
     def _library_imported_names(self, file_path: str) -> frozenset[str]:
         """The names a Kotlin file binds by importing a JVM library namespace.
@@ -2603,7 +2646,12 @@ class CallResolver(
             return None
         if target_name in get_builtin_methods(language):
             return None
-        if candidate in self._non_callable_ids:
+        # C and C++ reach this tier through a translation unit's includes, which
+        # may be a header under ``tools/``, so the origin gate is not theirs.
+        if candidate in self._non_callable_ids or (
+            language not in C_LINKAGE_LANGUAGES
+            and self._ships_into_unshipped(file_path, candidate)
+        ):
             # Refused rather than falling through, so this tier can lose an
             # edge but never gain one.
             return None
@@ -2620,6 +2668,19 @@ class CallResolver(
         ):
             return None  # reject cross-language Tier 3 match
         return ResolvedCall(caller_id, candidate, 0.50, call.line, "global_unique")
+
+    def _ships_into_unshipped(self, file_path: str, candidate: str) -> bool:
+        """Is *candidate* test, tooling or docs-example code a production caller names?
+
+        Shipped code does not call into those, so a repo-wide name match there
+        is some other declaration's namesake (``rows.map(f)`` meeting an e2e
+        spec's ``map``). Origins come from the path, as ``path_origin`` gives
+        them, plus the traverser's test flag.
+        """
+        if self._is_test_code(file_path) or path_origin(file_path) != "production":
+            return False
+        target = self._symbol_paths_by_id.get(candidate, "")
+        return self._is_test_code(target) or path_origin(target) in _NOT_CALLED_BY_SHIPPED_CODE
 
     def _c_included_header_answers(self, file_path: str, name: str, candidate: str) -> bool:
         """Does *candidate*, in a header the C file *file_path* includes, answer *name*?
@@ -2830,9 +2891,59 @@ class CallResolver(
         # Strategy 1b: receiver in import names (non-alias fallback for backward compat)
         if name_file is None:
             return None
-        published = self._published_by(name_file, receiver_name, call.target_name)
-        hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+        handled, hit = self._python_imported_name_call(file_path, call, caller_id)
+        if not handled:
+            published = self._published_by(name_file, receiver_name, call.target_name)
+            hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
         return _guessed(hit) if guessed else hit
+
+    def _python_imported_name_call(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """Strategy 1b in Python before its flat lookup, as ``(handled, edge)``.
+
+        A parameter of the import's name holds what its caller passes, so it
+        is refused. An imported module-level instance is no module: its
+        method is its class's, read through the type, ahead of the file's
+        flat last-declared one of that name; a type that does not declare it
+        (an inherited library method) leaves the call with no edge. An
+        imported class (``from redash.models import User``, re-exported by the
+        package) is its own method's owner, read through the re-export: the
+        package file's flat last-declared ``all`` is another class's.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return False, None
+        if self._python_parameter_at(file_path, call.line, receiver_name):
+            return True, None
+        method = self._python_imported_class_method(file_path, call, caller_id)
+        if method is not None:
+            return True, ResolvedCall(caller_id, method, 0.88, call.line, "receiver_import")
+        if not self._imports_a_module_value(file_path, receiver_name or ""):
+            return False, None
+        return self._imported_value_call(file_path, call, caller_id, receiver_name or "")
+
+    def _imported_value_call(
+        self, file_path: str, call: CallSite, caller_id: str, name: str
+    ) -> tuple[bool, ResolvedCall | None]:
+        """``(handled, edge)`` for a method called on a module-level value *name*
+        imports: its class's, or none, never another class's. Its type unread,
+        the flat lookup answers as it always did only when its file declares
+        the method once (of two, last-wins is a guess), and never for a name
+        imported twice or rebound through ``global``, which may hold anything."""
+        imported = self._imported_instance_type(file_path, caller_id, name, call.line)
+        if imported is not None:
+            typed = self._resolve_typed_receiver(file_path, call, caller_id)
+            return True, typed or self._imported_class_member(imported, call, caller_id)
+        if self._imported_name_ambiguous(file_path, name):
+            return True, None
+        source = self._import_names.get(file_path, {}).get(name, "")
+        return self._declared_more_than_once(source, call.target_name), None
+
+    def _declared_more_than_once(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* declares more than one symbol named *name*."""
+        parsed = self._parsed_files.get(file_path)
+        return parsed is not None and sum(s.name == name for s in parsed.symbols) > 1
 
     def _python_parameter_at(self, file_path: str, line: int, name: str | None) -> bool:
         """Is *name* a parameter of a Python function whose span holds *line*?
@@ -2860,14 +2971,27 @@ class CallResolver(
             return None
         # Typing the body resolves every call it assigns, so ask only where
         # the receiver is one of those names.
+        # The answer itself is not memoised: it is asked again while the
+        # body's types are still being filled in, and must see the full map.
         span = self._spans_for(file_path).get(caller_id)
         if span is None or not any(
-            a.name == receiver_name and span[0] <= a.line <= span[1]
-            for a in self._call_assignments_for(file_path, "python")
+            span[0] <= line <= span[1]
+            for line in self._assignment_lines(file_path).get(receiver_name, ())
         ):
             return None
         held = self._declared_types_in(file_path, caller_id, "python").get(receiver_name)
         return held if held in self._parsed_files else None
+
+    def _assignment_lines(self, file_path: str) -> dict[str, list[int]]:
+        """``{name: lines}`` of the Python call assignments in the file being resolved."""
+        key = ("assignment_lines", file_path, "")
+        lines = self._site_memo.get(key)
+        if lines is None:
+            lines = defaultdict(list)
+            for a in self._call_assignments_for(file_path, "python"):
+                lines[a.name].append(a.line)
+            self._site_memo[key] = lines
+        return lines
 
     def _module_alias_call(
         self,
@@ -2928,6 +3052,10 @@ class CallResolver(
         """
         receiver_name = call.receiver_name
         match = self._receiver_pair_match(file_path, (receiver_name, call.target_name))
+        if match is None or match[1] == "global":
+            imported = self._python_imported_class_method(file_path, call, caller_id)
+            if imported is not None:
+                return True, ResolvedCall(caller_id, imported, 0.88, call.line, "receiver_import")
         if match is None:
             return False, None
         sym_id, tier = match
@@ -2938,6 +3066,71 @@ class CallResolver(
         if self._answers_for_a_foreign_type(file_path, receiver_name):
             return True, None
         return True, ResolvedCall(caller_id, sym_id, 0.75, call.line, "receiver_global")
+
+    def _python_imported_class_method(
+        self, file_path: str, call: CallSite, caller_id: str
+    ) -> str | None:
+        """The method ``Class.method()`` reaches on the class a Python import binds.
+
+        The bare ``Class(...)`` follows the import through package re-exports
+        (``from pkg import Ref`` where ``pkg/__init__.py`` re-exports it), and
+        so does this: the merged-import view holds only the imported file's own
+        methods, so without it the call fell to the repo-wide pair match. The
+        class must declare or inherit the method. A name only function-body
+        imports bind is not bound here.
+        """
+        receiver_name = call.receiver_name
+        if self._language_of(file_path) != "python":
+            return None
+        local = self._import_maps.local_binding(file_path, receiver_name, call.line)
+        if local is not None and local[1]:
+            return None
+        binding = (
+            local[0]
+            if local is not None
+            else self._import_bindings.get(file_path, {}).get(receiver_name)
+        )
+        # ``import pkg.mod as Ref`` names a module, never the class ``Ref`` in it.
+        if binding is None or binding.member_of or binding.is_module_alias:
+            return None
+        if self._python_name_rebound(file_path, caller_id, receiver_name):
+            return None
+        class_id = self._imported_symbol(binding, receiver_name)
+        symbol = self._symbols_by_id.get(class_id) if class_id else None
+        if symbol is None or symbol.kind != "class":
+            return None
+        class_file = self._symbol_paths_by_id.get(class_id, "")
+        method = self._static_import_member(class_file, symbol.name, call.target_name, caller_id)
+        return self._callable_or_none(method)
+
+    def _python_name_rebound(self, file_path: str, caller_id: str, name: str) -> bool:
+        """Does the caller's own body make *name* a parameter or a local?
+
+        Then the import does not bind it there. Read off the signature and the
+        body text (``name =``, ``name: T =``, ``for name in``, ``as name``).
+        Ceiling: a nested function's own binding of the name counts too, which
+        only declines an edge.
+        """
+        key = ("name_rebound", caller_id, name)
+        found = self._site_memo.get(key)
+        if found is None:
+            found = self._site_memo[key] = self._reads_name_rebound(file_path, caller_id, name)
+        return found
+
+    def _reads_name_rebound(self, file_path: str, caller_id: str, name: str) -> bool:
+        """``_python_name_rebound`` read off the caller's signature and body."""
+        symbol = self._symbols_by_id.get(caller_id)
+        span = self._spans_for(file_path).get(caller_id)
+        if symbol is None or span is None:
+            return False
+        word = re.escape(name)
+        # A parameter: the name inside the signature's parentheses, not as a
+        # dotted annotation (``x: Ref.Kind``).
+        if re.search(rf"\([^)]*(?<![\w.]){word}\b(?!\s*\.)", symbol.signature):
+            return True
+        lines = self._lines_of(file_path)[span[0] : span[1]]
+        bound = re.compile(rf"^\s*{word}\s*(?::[^=]+)?=(?!=)|\bfor\s+{word}\b|\bas\s+{word}\b")
+        return any(bound.search(line) for line in lines)
 
     def _self_scope_call(
         self,
@@ -2951,7 +3144,10 @@ class CallResolver(
         can hold the match, so index straight into those instead of scanning
         every file's method dict.
         """
-        if not self._is_self_receiver(file_path, call.receiver_name):
+        if not (
+            self._is_self_receiver(file_path, call.receiver_name)
+            or self._is_python_cls_receiver(file_path, call.receiver_name, caller_id)
+        ):
             return None
         caller_class = _extract_class_from_symbol_id(caller_id)
         if not caller_class:
@@ -2979,6 +3175,55 @@ class CallResolver(
             and self._language_of(file_path) == "vbnet"
         )
 
+    def _is_python_cls_receiver(
+        self, file_path: str, receiver_name: str | None, caller_id: str
+    ) -> bool:
+        """Whether ``cls`` names the caller's own class, as ``self`` names its instance.
+
+        Only when ``cls`` is the first parameter of a method that is not a
+        ``@staticmethod``: a classmethod, ``__new__``, ``__init_subclass__``.
+        A ``cls`` written later (``def register(self, cls)``) is another class,
+        and so is a metaclass method's ``cls`` (a class the metaclass made),
+        except in its ``__new__`` and ``__prepare__``.
+        """
+        if receiver_name != "cls" or self._language_of(file_path) != "python":
+            return False
+        caller = self._symbols_by_id.get(caller_id)
+        if caller is None or caller.parent_name is None:
+            return False
+        if any(decorator_base(d) == "staticmethod" for d in caller.decorators):
+            return False
+        if _PY_CLS_FIRST_PARAM.match(caller.signature) is None:
+            return False
+        if self._python_body_binds(file_path, caller_id, _PY_CLS_REBOUND):
+            return False
+        return caller.name in _PY_METACLASS_OWN_CLS or not self._python_metaclass(
+            self._caller_class_id(caller_id)
+        )
+
+    def _python_body_binds(self, file_path: str, caller_id: str, bound: re.Pattern[str]) -> bool:
+        """Whether a line of the caller's body after its ``def`` line matches *bound*."""
+        span = self._spans_for(file_path).get(caller_id)
+        if span is None:
+            return False
+        return any(bound.search(line) for line in self._lines_of(file_path)[span[0] : span[1]])
+
+    def _python_metaclass(self, class_id: str) -> bool:
+        """Whether *class_id* or an ancestor names ``type`` or a ``...Meta`` class as a base.
+
+        Read off each class's header line: heritage leaves the builtin ``type``
+        out. Ceiling: a metaclass whose bases name neither is missed.
+        """
+        for node in (class_id, *self._ancestors_of(class_id)):
+            symbol = self._symbols_by_id.get(node)
+            path = self._symbol_paths_by_id.get(node)
+            lines = self._lines_of(path) if symbol is not None and path else []
+            if 0 < getattr(symbol, "start_line", 0) <= len(lines) and _names_metaclass_base(
+                lines[symbol.start_line - 1]
+            ):
+                return True
+        return False
+
     def _self_inherited_call(
         self,
         file_path: str,
@@ -2990,7 +3235,9 @@ class CallResolver(
         Strategy 3 can only see the caller's own class in the caller's own
         file. Asked last so it can add an edge and never displace one.
         """
-        if call.receiver_name not in ("self", "this"):
+        if call.receiver_name not in ("self", "this") and not self._is_python_cls_receiver(
+            file_path, call.receiver_name, caller_id
+        ):
             return None
         if self._language_of(file_path) == "cpp":
             if call.receiver_name != "this":
@@ -2998,7 +3245,11 @@ class CallResolver(
             return self._cpp_class_member_call(file_path, call, caller_id, bare=False)
         if self._language_of(file_path) not in _INHERITED_LANGUAGES:
             return None
-        sym_id = self._inherited_method(caller_id, call.target_name)
+        sym_id = (
+            self._python_inherited_method(caller_id, call.target_name)
+            if self._language_of(file_path) == "python"
+            else self._inherited_method(caller_id, call.target_name)
+        )
         if sym_id is None:
             return None
         return ResolvedCall(caller_id, sym_id, 0.90, call.line, "self_inherited")
@@ -3290,6 +3541,17 @@ def _rivals_a_class_method(symbol_id: str) -> bool:
     """
     parts = symbol_id.split("::")
     return len(parts) >= 3 and id_segment_name(parts[-1]) != id_segment_name(parts[-2])
+
+
+def _names_metaclass_base(header: str) -> bool:
+    """Whether a one-line class header lists a metaclass among its bases.
+
+    A ``metaclass=`` keyword names the class's metaclass, not a base. Ceiling:
+    a base list spanning lines is not read.
+    """
+    found = _PY_CLASS_BASES.match(header)
+    bases = found.group(1).split(",") if found else []
+    return any("=" not in b and _PY_METACLASS_BASE.fullmatch(b.strip()) for b in bases)
 
 
 def _extract_class_from_symbol_id(symbol_id: str) -> str | None:

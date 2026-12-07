@@ -305,6 +305,24 @@ def test_the_performance_line_leads_with_the_causes_worth_fixing_now() -> None:
         "4 causes worth fixing now · 415 open in production code · 926 overall · "
         "9.03/10K covered LOC · avg score 9.7/10" in out
     )
+    assert "to investigate" not in out
+
+
+def test_the_performance_line_names_the_causes_to_investigate() -> None:
+    """Measured hotspots with no next step are not counted as worth fixing now."""
+    from repowise.cli.commands.health_cmd.summary import _render_performance_section
+    from repowise.core.analysis.health.perf.coverage import PerfCoverage
+    from repowise.core.persistence.crud.analysis.performance import PerformanceHeadline
+
+    coverage = PerfCoverage(analyzed_files=10, covered_files=9, covered_nloc=9000, total_nloc=10000)
+    report = SimpleNamespace(kpis={"performance_average": 10.0})
+    console = Console(file=io.StringIO(), width=400, force_terminal=False)
+    with patch("repowise.cli.commands.health_cmd.summary.console", console):
+        _render_performance_section(report, coverage, PerformanceHeadline(0, 7, 7, 3.02, 3))
+    assert (
+        "0 causes worth fixing now · 3 to investigate · 7 open in production code · 7 overall"
+        in console.file.getvalue()
+    )
 
 
 def test_the_report_names_the_measured_hotspots_get_health_leaves_out() -> None:

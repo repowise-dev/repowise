@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -50,6 +52,44 @@ from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES, run_class
 from repowise.core.evidence.profile_formats import profile_formats
+from repowise.core.evidence.profile_formats.model import wall_time
+
+
+def _measured_at(_ctx: Any, _param: Any, value: str | None) -> datetime | str | None:
+    """``--measured-at``: an ISO 8601 time with its UTC offset, or ``now``
+    (kept as the word: the file's own time, when it records one, is closer)."""
+    if value is None:
+        return None
+    if value.strip().lower() == "now":
+        return "now"
+    at = wall_time(value)
+    if at is None:
+        raise click.BadParameter(
+            f"{value!r} is not an ISO 8601 time with its UTC offset: write it like "
+            "2026-12-05T09:00:00Z, or now for a run that just finished"
+        )
+    return at
+
+
+def _window(_ctx: Any, _param: Any, value: str | None) -> tuple[datetime, datetime] | None:
+    """``--window START/END``: two ISO 8601 times with their UTC offsets, START first."""
+    if value is None:
+        return None
+    start, _, end = value.partition("/")
+    first, last = wall_time(start.strip()), wall_time(end.strip())
+    if first is None or last is None or first >= last:
+        raise click.BadParameter(
+            f"{value!r} is not START/END: two ISO 8601 times with their UTC offsets, "
+            "START first, like 2026-12-05T09:00:00Z/2026-12-05T09:02:00Z"
+        )
+    return first, last
+
+
+def _said_or_ran(value: datetime | str | None) -> tuple[datetime | None, datetime | None]:
+    """``--measured-at`` as ``add_run``'s *measured_at* (a time given) or *ran_at* (``now``)."""
+    if isinstance(value, datetime) or value is None:
+        return value, None
+    return None, datetime.now(UTC)
 
 
 def _resolve_repo(path: str | None, notices: Any, command: str = "evidence") -> Path:
@@ -72,7 +112,7 @@ def evidence_group() -> None:
     "command",
     default=None,
     help="The command line that ran it, e.g. 'black src': one program and its arguments, "
-    "no shell syntax. An entry point's verify line "
+    "no shell syntax outside single quotes. An entry point's verify line "
     "reruns it under perf measure; without it, a name that does not read as a command "
     "gets a placeholder. Defaults to the one a pyinstrument speedscope file names.",
 )
@@ -81,7 +121,8 @@ def evidence_group() -> None:
     "workload_class",
     default=None,
     help="Workload class: " + ", ".join(FLAG_WORKLOAD_CLASSES) + ". Required, except for "
-    "a route_latency or statement_stats file, which is production by its kind.",
+    "a route_latency or statement_stats file, which is production by its kind, and a test "
+    "report (JUnit XML, go test -json), which is unit_test unless named.",
 )
 @click.option(
     "--commit",
@@ -127,6 +168,25 @@ def evidence_group() -> None:
     help="Store the run even when more than half its entries did not map (flagged partial).",
 )
 @click.option(
+    "--measured-at",
+    default=None,
+    callback=_measured_at,
+    help="When the run was measured: an ISO 8601 time with its UTC offset, which wins over the "
+    "file's, or now for a run that just finished, used when the file records no time. "
+    "Defaults to the time the file records (pprof, go test -json, JUnit with an offset, "
+    "pytest-benchmark, Google Benchmark, a v1 window's end); without one the run's age "
+    "reads as unknown.",
+)
+@click.option(
+    "--window",
+    default=None,
+    callback=_window,
+    help="START/END: the wall-clock window the run covers, two ISO 8601 times with their "
+    "UTC offsets, for a file that states none (a profile recorded while a production "
+    "window ran). Stored with the run as a file's own window is; its end dates a run "
+    "whose file records no time.",
+)
+@click.option(
     "--path", "repo", default=None, help="Repo path (defaults to cwd / workspace primary)."
 )
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show debug logs.")
@@ -143,6 +203,8 @@ def evidence_add(
     input_format: str | None,
     value_kind: str | None,
     allow_partial: bool,
+    measured_at: datetime | str | None,
+    window: tuple[datetime, datetime] | None,
     repo: str | None,
     verbose: bool,
     fmt: str,
@@ -155,7 +217,7 @@ def evidence_add(
     hyperfine or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
-    psql --csv), detected from its content. Several
+    psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
     profiles (a parent process and its workers, or a directory holding one file
     per process) merge into one run; they must share a format, unit, tool and
     clock.
@@ -199,6 +261,7 @@ def evidence_add(
         _refuse(exc, fmt)
 
     repo_path = _resolve_repo(repo, notices)
+    said, ran_at = _said_or_ran(measured_at)
     try:
         payload = add_run(
             files,
@@ -214,6 +277,9 @@ def evidence_add(
             value_kind=value_kind,
             allow_partial=allow_partial,
             notices=notices,
+            measured_at=said,
+            ran_at=ran_at,
+            window=window,
         )
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt)
@@ -240,12 +306,18 @@ def add_run(
     value_kind: str | None,
     allow_partial: bool,
     notices: Any,
+    measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
     :class:`EvidenceRefusedError` for a file it will not take, and
     ``click.BadParameter`` for an unreadable file or a class the kind refuses.
-    *environment* is the one named, None for the detected one."""
+    *environment* is the one named, None for the detected one. *measured_at*
+    is the run's time as said; else the time the file records, else *ran_at*
+    (:func:`~repowise.core.evidence.add.store_evidence`). *window* is the
+    wall-clock window the run covers, for a file that states none."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -281,6 +353,9 @@ def add_run(
             allow_partial=allow_partial,
             caps=caps,
             notices=notices,
+            measured_at=measured_at,
+            ran_at=ran_at,
+            window=window,
         )
     )
 
@@ -334,17 +409,12 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
         from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
         from repowise.cli.editor_integrations.codex import CodexSetup
         from repowise.cli.editor_setup import refresh_editor_project_files
-        from repowise.core.generation.editor_files import AgentsMdGenerator, ClaudeMdGenerator
 
-        written = (
-            (ClaudeCodeSetup(), ClaudeMdGenerator().has_managed_section(repo_path / ".claude")),
-            (CodexSetup(), AgentsMdGenerator().has_managed_section(repo_path)),
+        # The agent instruction files only: no editor config, no hooks. Each
+        # refresh skips a file that has no repowise section.
+        refresh_editor_project_files(
+            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
         )
-        integrations = tuple(integration for integration, there in written if there)
-        if not integrations:
-            return
-        # The agent instruction files only: no editor config, no hooks.
-        refresh_editor_project_files(notices, repo_path, integrations=integrations, heal_hooks=False)
     except Exception:  # the run is stored; a stale agent file never fails the add
         logging.getLogger(__name__).debug(
             "evidence add: agent file refresh skipped", exc_info=True
@@ -393,9 +463,13 @@ async def _store(
     allow_partial: bool,
     caps: Any,
     notices: Any,
+    measured_at: datetime | None = None,
+    ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Store the run (:func:`~repowise.core.evidence.add.store_evidence`) and say what happened."""
     from repowise.core.evidence.add import store_evidence
+    from repowise.core.evidence.hotness import rank_floor
 
     target = await open_ingest_target(session, repo_path, what="evidence", out=notices)
     if target is None:
@@ -411,6 +485,9 @@ async def _store(
         allow_partial=allow_partial,
         caps=caps,
         command=command,
+        measured_at=measured_at,
+        ran_at=ran_at,
+        window=window,
     )
     payload = stored.payload
     conversion = payload.get("conversion")
@@ -421,6 +498,11 @@ async def _store(
             workload_class,
             prepared.value_kind or prepared.run.value_kind,
             conversion,
+            min_samples=rank_floor(repo_path),
+            # A partly mapped run never ranks, and says so by its mark, not a note.
+            ranks=payload["stored"]
+            and not payload.get("mapping_partial")
+            and not payload.get("unranked"),
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
@@ -436,6 +518,8 @@ async def _store(
         )
         if payload.get("unranked"):
             notices.print(f"[yellow]Ranks no function: {escape(payload['unranked'])}.[/yellow]")
+        if payload["kind"] == "test_timing" and not payload["restamped"]:
+            notices.print("Where the suite's time goes: [cyan]repowise evidence tests[/cyan]")
         compared = await _compare_stored(session, target.repo.id, repo_path, payload)
         if compared is not None:
             payload["compare"] = compared
@@ -514,40 +598,111 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
         return
     rate = summary["skip_rate"]
     split = split_words(summary) or "repo code itself unknown"
-    skipped = "no repo frames" if rate is None else f"{rate:.0%} of repo frame time skipped"
-    reasons = ", ".join(
-        f"{reason} {part:.0%}" for reason, part in summary["skipped_share_by_reason"].items()
-    )
+    managed = summary.get("managed_share")
+    if managed is not None:
+        # dotnet-trace's thread time: the share running managed code (native
+        # code, computing or blocked, is the rest).
+        split += f", managed code running {managed:.0%}"
+    idle = summary.get("idle_share")
+    of_run = f"{_total(summary['total'])} {escape(summary['unit'])}"
+    if idle and round(idle, 2) > 0:
+        # Threads parked waiting for work, no repo frame on them: out of the run's total.
+        of_run += f" (idle threads left out: {idle:.0%} of the time recorded)"
+    unowned = summary.get("unowned_libraries") or {}
+    if unowned:
+        # Library time no row holds: no repo frame is on its stacks.
+        named = ", ".join(f"{name} {share:.0%}" for name, share in unowned.items())
+        their = "its stacks" if len(unowned) == 1 else "their stacks"
+        of_run += escape(f"; {named} of the run, with no repo function on {their}")
     merged = f" ({profiles} profiles merged into one run)" if profiles > 1 else ""
     notices.print(
-        f"Converted {escape(name)}{merged}: {split} of "
-        f"{_total(summary['total'])} {escape(summary['unit'])}; {skipped}"
-        + (f" ({escape(reasons)})." if reasons else ".")
+        f"Converted {escape(name)}{merged}: {split} of {of_run}; "
+        f"{escape(_skipped_words(rate, summary['skipped_share_by_reason']))}."
+    )
+
+
+#: Skip reasons of files under the checkout that nobody here maintains: their
+#: frames are charged to the repo function that called them, never repo frames.
+_LEFT_OUT = ("vendored", "generated")
+
+
+def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
+    """How much repo frame time did not join, by reason. Vendored and generated
+    files under the checkout (a ``node_modules`` beside the code) are no repo
+    frames, so the share is over the rest and they are named apart."""
+    if rate is None:
+        return "no repo frames"
+    left_out = [r for r in _LEFT_OUT if r in by_reason]
+    if not left_out:
+        reasons = ", ".join(f"{reason} {part:.0%}" for reason, part in by_reason.items())
+        return f"{rate:.0%} of repo frame time skipped" + (f" ({reasons})" if reasons else "")
+    files = f"{' and '.join(left_out)} files"
+    own = 1.0 - sum(by_reason[r] for r in left_out)
+    if own < 0.005:  # under the rounding of the shares: nothing left to read over
+        return f"almost all frame time under the checkout is in {files} (charged to their callers)"
+    reasons = ", ".join(
+        f"{reason} {part / own:.0%}"
+        for reason, part in by_reason.items()
+        if reason not in _LEFT_OUT
+    )
+    skipped = max(rate - (1.0 - own), 0.0) / own
+    return (
+        f"{skipped:.0%} of repo frame time skipped"
+        + (f" ({reasons})" if reasons else "")
+        + f", {files} under the checkout left out (charged to their callers)"
     )
 
 
 #: Seconds in one unit of a timed profile; a ``samples`` unit says nothing of time.
 _SECONDS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9}
-#: An entry point measured for less than this most likely did no real work.
+#: An entry point measured for less than this most likely did no real work,
+#: when its profile counted no samples to say so.
 _SHORT_RUN_S = 3.0
 
 
 def _warn_short_run(
-    notices: Any, workload_class: str | None, value_kind: str | None, summary: dict[str, Any]
+    notices: Any,
+    workload_class: str | None,
+    value_kind: str | None,
+    summary: dict[str, Any],
+    *,
+    min_samples: int,
+    ranks: bool = False,
 ) -> None:
-    """Warn (never refuse) when an entry point's wall-clock profile covers only a few seconds.
+    """Warn (never refuse) when an entry point's profile is too short to rank anything.
 
     A program that deferred to another process or printed its usage exits 0
-    having measured nothing representative, and its run would still rank.
+    having measured nothing representative. A run that counted its samples is
+    too short when the whole run holds fewer than one function needs to rank
+    (*min_samples*, ``evidence.rank_min_samples``) and it ranks none (*ranks*:
+    a timed sampler puts a long wait in a few samples, and the function owning
+    it still ranks, ``evidence.hotness``). A run of a second or two that holds
+    more is a real workload (a CLI's cold start), and when its functions fall
+    under the floor the stored run says so itself (``Ranks no function: N
+    samples, too few ...``). A wall-clock profile that counted none falls back
+    to its length.
     """
-    per = _SECONDS.get(summary["unit"])
-    if workload_class != "entry_point" or value_kind != "wall" or per is None:
+    if workload_class != "entry_point":
         return
-    seconds = summary["total"] * per if summary.get("total") is not None else None
-    if seconds is None or seconds >= _SHORT_RUN_S:
-        return
+    samples = summary.get("samples")
+    if samples is not None:
+        if samples >= min_samples or ranks:
+            return
+        plural = "s" if samples != 1 else ""
+        held = (
+            f"holds {samples:,} sample{plural}, fewer than one function needs to rank "
+            f"({min_samples})"
+        )
+    else:
+        per = _SECONDS.get(summary["unit"])
+        if value_kind != "wall" or per is None or summary.get("total") is None:
+            return
+        seconds = summary["total"] * per
+        if seconds >= _SHORT_RUN_S:
+            return
+        held = f"covers {seconds:.1f} s"
     notices.print(
-        f"[yellow]This entry point's profile covers {seconds:.1f} s: a run "
+        f"[yellow]This entry point's profile {held}: a run "
         "that deferred its work or printed its usage measures little. Check its output, and "
         "if it did no real work, run it again with arguments that do.[/yellow]"
     )
@@ -842,11 +997,27 @@ def _setup_lines(unit: dict[str, Any]) -> list[str]:
     if cov["ingest"]:
         lines.append(f"  ingest (from the repository root): [cyan]{escape(cov['ingest'])}[/cyan]")
     lines += _timings_lines(unit.get("test_timings"))
-    for target in unit.get("runtime", ()):
+    return lines + _runtime_lines(unit.get("runtime", ()), set(cov["prerequisites"] if cov["command"] else ()))
+
+
+def _runtime_lines(targets: Iterable[dict[str, Any]], shown: set[str]) -> list[str]:
+    """Each runtime target in words, after the install steps it needs that *shown* does not hold.
+
+    A target with a reason never reaches ``next_call``, whose steps carry the installs, so
+    its own (``dotnet tool install --global dotnet-trace``) would otherwise go unprinted.
+    Each step prints once per unit; removing an older profile is ``perf profile``'s own step.
+    """
+    from repowise.core.evidence.setup import CLEAN_STEP
+
+    lines: list[str] = []
+    for target in targets:
         head = f"  {target['class']} [bold]{escape(target['workload'])}[/bold]"
         if not target["command"]:
             lines.append(f"{head}: [yellow]{escape(target['reason'])}[/yellow]")
             continue
+        needs = [p for p in target.get("prerequisites") or () if p not in shown and not p.startswith(CLEAN_STEP)]
+        shown.update(needs)
+        lines += [f"  needs: [cyan]{escape(p)}[/cyan]" for p in needs]
         lines.append(f"{head}: [cyan]{escape(target['command'])}[/cyan]")
         if target["reason"]:
             lines.append(f"    [yellow]{escape(target['reason'])}[/yellow]")

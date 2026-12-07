@@ -28,7 +28,7 @@ import structlog
 from ..index_persistence import IndexWrite, apply_index_persistence
 from ..persist import persist_analysis, persist_git, persist_ingestion, persist_symbol_analysis
 from ..phase_timing import timed
-from ..progress import emit_phase_failed, emit_warning
+from ..progress import emit_phase_failed, emit_warning, substep
 from .ledger import ResumeLedger
 from .phases import RESUME_PHASE_ORDER, ResumePhase
 from .rehydrate import (
@@ -79,6 +79,10 @@ class ResumeController:
         # it must NEVER be True unless the index really was persisted (a
         # best-effort checkpoint failure leaves it False → full persist).
         self._index_persisted = False
+        # True once this run's ANALYSIS checkpoint landed. The final persist
+        # then skips re-writing the same analysis rows; a failed checkpoint
+        # leaves it False, and the final persist writes them as before.
+        self._analysis_persisted = False
 
     @property
     def repo_id(self) -> str:
@@ -87,6 +91,10 @@ class ResumeController:
     @property
     def index_persisted(self) -> bool:
         return self._index_persisted
+
+    @property
+    def analysis_persisted(self) -> bool:
+        return self._analysis_persisted
 
     # -- skip decisions --------------------------------------------------------
 
@@ -196,8 +204,10 @@ class ResumeController:
                     # The scan and the change rebuild inside these writes time
                     # themselves (persist.security_scan, persist.changes) so
                     # the checkpoint total is not mistaken for pure writes.
-                    await persist_ingestion(view, session, self._repo_id, timings=timings)
-                    await persist_git(view, session, self._repo_id, timings=timings)
+                    with substep(progress, "checkpoint.graph"):
+                        await persist_ingestion(view, session, self._repo_id, timings=timings)
+                    with substep(progress, "checkpoint.git"):
+                        await persist_git(view, session, self._repo_id, timings=timings)
                     await apply_index_persistence(
                         session,
                         self._repo_id,
@@ -231,6 +241,7 @@ class ResumeController:
         git_metadata_list: list[dict],
         doc_drift_report: Any | None = None,
         vector_store: Any | None = None,
+        repo_path: str | None = None,
         progress: Any | None = None,
     ) -> None:
         """Persist the ANALYSIS phase (dead code + health + decisions) and record it.
@@ -241,6 +252,10 @@ class ResumeController:
         it (decision extraction in particular can run for minutes). Best-effort:
         a persistence hiccup is logged and swallowed, leaving ANALYSIS unmarked
         so the resumed run simply recomputes it.
+
+        *repo_path* is the run's working tree, as the final persist passes it,
+        so these rows are the ones that write would produce and it can skip
+        writing them a second time (see :attr:`analysis_persisted`).
         """
         from repowise.core.persistence import get_session
 
@@ -252,13 +267,16 @@ class ResumeController:
             git_metadata_list=git_metadata_list,
             generated_pages=None,
             vector_store=vector_store,
+            repo_path=repo_path,
         )
         await self._ledger.mark_started(ResumePhase.ANALYSIS)
         _show_start(progress, "checkpoint.analysis")
         try:
             async with get_session(self._sf) as session:
-                await persist_symbol_analysis(session, self._repo_id, parsed_files)
-                await persist_analysis(view, session, self._repo_id)
+                with substep(progress, "checkpoint.symbols"):
+                    await persist_symbol_analysis(session, self._repo_id, parsed_files)
+                with substep(progress, "checkpoint.analysis_rows"):
+                    complete = await persist_analysis(view, session, self._repo_id)
         except Exception as exc:
             logger.warning("resume_checkpoint_analysis_failed", error=str(exc))
             emit_warning(
@@ -269,6 +287,9 @@ class ResumeController:
             emit_phase_failed(progress, "checkpoint.analysis")
             return
         _show_done(progress, "checkpoint.analysis")
+        # A best-effort step the write logged and skipped is retried by the
+        # final persist, which writes the analysis rows again only then.
+        self._analysis_persisted = complete is not False
         extraction_completed = decision_report is not None
         decisions_count = (
             len(getattr(decision_report, "decisions", []) or []) if extraction_completed else 0

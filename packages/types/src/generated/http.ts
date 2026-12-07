@@ -2591,7 +2591,7 @@ export interface FixHistoryResponse {
 export interface FixItem {
   id: string;
   rank: number;
-  tier: "now" | "next" | "later";
+  tier: "now" | "next" | "later" | "investigate";
   kind: "refactor" | "perf_fix" | "finding";
   improves: "defect" | "maintainability" | "performance";
   title: string;
@@ -3310,6 +3310,14 @@ export interface MeasuredChangedIn {
   pr: number | null;
 }
 
+/** Most of a measured function's time ran in closures it defines, outside its own run. */
+export interface MeasuredClosure {
+  share: number;
+  line?: number | null;
+  name?: string | null;
+  several?: boolean | null;
+}
+
 /**
  * A function that holds a run's time through one helper other callers
  * share while ranking for none of it (``evidence.covering``).
@@ -3319,6 +3327,23 @@ export interface MeasuredCovering {
   share: number;
   through: string;
   reason: string;
+}
+
+/** A profile row's database time (``evidence.measured_fold.database_time``). */
+export interface MeasuredDatabase {
+  run_id: string;
+  workload_name: string;
+  share: number | null;
+  calls: number;
+  total_ms: number;
+  mean_ms: number | null;
+  statements: number;
+}
+
+/** The callers driving a caller on one path with a measured function. */
+export interface MeasuredDrivenThrough {
+  drivers: Record<string, number>;
+  via?: Record<string, string[]> | null;
 }
 
 /** A caller that drove part of a measured function's time. */
@@ -3431,6 +3456,8 @@ export interface MeasuredRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -3441,7 +3468,9 @@ export interface MeasuredRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
 }
 
@@ -4820,6 +4849,8 @@ export interface RouteRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -4830,7 +4861,9 @@ export interface RouteRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
   routes: RouteFacts;
 }
@@ -5391,6 +5424,14 @@ export interface StatementGroup {
   total: number;
 }
 
+/** The ORM relationship whose own load sent a statement row's statements. */
+export interface StatementRelationship {
+  name: string;
+  defined: string | null;
+  read_from: string[] | null;
+  read_from_total?: number | null;
+}
+
 /**
  * One function's production statements in one run, as a measured row.
  *
@@ -5416,6 +5457,8 @@ export interface StatementRow {
   callers_total: number | null;
   callers: string[];
   caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5426,9 +5469,12 @@ export interface StatementRow {
   on_static_findings?: string[];
   slower?: MeasuredRowSlower | null;
   label?: string | null;
+  closure?: MeasuredClosure | null;
   verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
   sources?: Record<string, string>;
   statements: StatementFacts;
+  relationship?: StatementRelationship | null;
 }
 
 /** A production statement workload's newest run. */

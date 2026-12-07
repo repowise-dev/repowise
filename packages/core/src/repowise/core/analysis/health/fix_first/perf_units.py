@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from repowise.core.analysis.health.perf.actionability import to_investigate
+from repowise.core.analysis.health.perf.opportunities import PROFILE_IT
 from repowise.core.analysis.health.queue.eligibility import perf_low_priority
 from repowise.core.analysis.health.queue.value import (
     perf_confidence,
@@ -16,14 +18,16 @@ from repowise.core.analysis.health.queue.value import (
 )
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.worth import execution_role
-from repowise.core.evidence.format_v1 import is_import_row
+from repowise.core.evidence.format_v1 import is_import_row, template_row_line
 from repowise.core.evidence.function_tests import PER_TEST_MAP
+from repowise.core.evidence.verdict import ACT
 
 from . import text
 from ._files import _action, _Files, _finish, _opportunity_call
 from ._parts import MAX_FACTS, MAX_TESTS, _one_of, _risk, _step_command, _Unit, _verify
 from .model import (
     FIX_EFFORTS,
+    FixAction,
     FixConfidence,
     FixEffortEstimate,
     FixFact,
@@ -64,7 +68,7 @@ def _perf_unit(
 ) -> _Unit:
     cause = _PerfCause.read(rows, files, symbol_lines)
     lead, path = cause.lead, cause.path
-    may_lead = cause.details.get("may_lead") is not False
+    may_lead = cause.may_lead
     row = cause.details.get("measured_row") or {}
     share = float(row["share"]) if row.get("share") is not None else None
     window = _window_row(row)
@@ -77,6 +81,7 @@ def _perf_unit(
         # (``opportunities._statement_led``).
         measured_share=None if window else share,
         window_share=share if window and may_lead else None,
+        investigate=cause.investigate,
         source_id=f"{path}::{cause.symbol or path}",
         value=perf_value(lead, cause.facets),
         ready=perf_ready(lead, cause.plan),
@@ -131,6 +136,19 @@ class _PerfCause:
     def plan_steps(self) -> list[Mapping[str, Any]]:
         return self.plan.get("steps") or []
 
+    @property
+    def may_lead(self) -> bool:
+        return self.details.get("may_lead") is not False
+
+    @property
+    def investigate(self) -> bool:
+        """A measured hotspot with no step to lead with (``perf.actionability.to_investigate``)."""
+        return to_investigate(
+            field(self.lead, "biomarker_type"),
+            field(self.lead, "actionability_state"),
+            self.details,
+        )
+
 
 def _window_row(row: Mapping[str, Any]) -> bool:
     """Whether a measured row is a production statement row (its numbers are
@@ -149,7 +167,7 @@ def _perf_rank_facts(cause: _PerfCause) -> list[FixRankFact]:
     row = cause.details.get("measured_row") or {}
     share = row.get("share")
     window = _window_row(row)
-    label = "statement time share" if window else "measured self share"
+    label = "statement time share" if window else "measured self share with libraries"
     measured = [FixRankFact(label, _share_text(share, window))] if share is not None else []
     return [
         *measured,
@@ -182,7 +200,9 @@ def _perf_fields(cause: _PerfCause) -> dict[str, Any]:
         "target": _perf_target(cause, symbol, steps),
         "why": f"{what}; {_perf_reach(cause, files_n)}.",
         "facts": _perf_facts(cause, files_n),
-        "action": _action(
+        "action": _investigate_action(cause, row, steps)
+        if cause.investigate
+        else _action(
             text.FIX_STRATEGY.get(strategy, text.humanize(strategy).capitalize()),
             steps,
             _all_mechanical(cause.plan_steps),
@@ -240,6 +260,21 @@ def _verify_and_steps(
     return verify, steps
 
 
+def _investigate_action(
+    cause: _PerfCause, row: Mapping[str, Any] | None, steps: tuple[FixStep, ...]
+) -> FixAction:
+    """An ``investigate`` item's one step: what its run says the time is
+    (the reason of the row's verdict, as the measured table prints it), else
+    to profile it. No rule names a fix, so the plan's generic step is not
+    offered as one."""
+    verdict = (row or {}).get("verdict") or {}
+    said = (verdict.get("kind") != ACT and verdict.get("reason")) or PROFILE_IT
+    said = said[:1].upper() + said[1:]
+    # Where the plan's first step points, and the command that checks it.
+    at = steps[0] if steps else FixStep(1, said, cause.path)
+    return _action(said, (FixStep(1, said, at.file_path, at.line, command=at.command),), False)
+
+
 def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
     """A measured hotspot's why, saving and facts, read off its stored
     ``evidence.action_row`` row (JSON form): the run's measurement, the next
@@ -249,8 +284,11 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
     share = row.get("share")
     cost = f"{share:.0%} of {run}" if share is not None else run
     step = row.get("next_step")
-    why = f"{cost} is self time here"
-    facts = [FixFact("self time", cost)]
+    why = f"{cost} is self time here, with the libraries it calls"
+    facts = [FixFact("self time with libraries", cost)]
+    database = _database_time(row.get("database"))
+    if database:
+        facts.append(FixFact("database time", database))
     drivers = row.get("caller_shares") or {}
     if drivers:
         facts.append(
@@ -261,12 +299,37 @@ def _row_fields(row: Mapping[str, Any], workload: str | None) -> dict[str, Any]:
         )
     # The share is the gain's and a fact's; the why is what the time is.
     out: dict[str, Any] = {
-        "why": f"{step['why']}." if step else f"{why}; no rule names what it repeats.",
+        "why": _row_why(step["why"] if step else None, why, database),
         "facts": tuple(facts[:MAX_FACTS]),
     }
     if share is not None:
         out["gain"] = FixGain("performance", None, f"up to {cost}")
     return out
+
+
+def _row_why(step_why: str | None, self_time: str, database: str | None) -> str:
+    """The step's reason, else the self time with no rule naming the cost; the
+    database time between, when the function's statements carry one."""
+    said = [step_why or self_time]
+    if database:
+        said.append(f"its statements took {database}")
+    if step_why is None:
+        said.append("no rule names what it repeats")
+    return "; ".join(said) + "."
+
+
+def _database_time(database: Mapping[str, Any] | None) -> str | None:
+    """``67% of the "db" window's statement time``: what the statements the
+    join put on a measured hotspot took in the newest production window
+    naming it (``evidence.measured_fold.database_time``). A fact beside the
+    self share: the gain and the order stay the profile's, since a share of
+    statement time is no share of the run."""
+    if not database or database.get("share") is None:
+        return None
+    return (
+        f'{_share_text(database["share"], True)} of the "{database["workload_name"]}" '
+        "window's statement time"
+    )
 
 
 def _statement_fields(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -315,6 +378,8 @@ def _perf_name(cause: _PerfCause) -> tuple[str, str | None]:
     ``None`` at module scope or when no symbol is stored."""
     if cause.symbol and is_import_row(cause.symbol):  # a measured import: the file's top level
         return f"the import of {text.basename(cause.path)}", None
+    if cause.symbol and (line := template_row_line(cause.symbol)) is not None:
+        return f"line {line} of {text.basename(cause.path)}", None  # a measured template line
     # A cause with no intervention symbol is named by the function its plan edits.
     first = cause.plan_steps[0] if cause.plan_steps else {}
     name = (

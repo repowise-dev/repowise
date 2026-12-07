@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from repowise.core.evidence.runtime_setup import RuntimeInputs
 from repowise.core.evidence.setup import (
@@ -48,7 +51,8 @@ def test_an_indexed_repository_runs_then_ingests(tmp_path: Path) -> None:
     # One run gives coverage and test timings, and both are ingested.
     assert [s["run"] for s in steps][-3:] == [
         "repowise coverage add coverage.xml .coverage",
-        f'repowise evidence add junit.xml --workload "pytest tests" --class unit_test --commit {"a" * 40}',
+        f'repowise evidence add junit.xml --workload "pytest tests" --class unit_test --commit {"a" * 40}'
+        " --measured-at now",
         "repowise coverage status",
     ]
     # The tests import the project, so it is installed with the test tools.
@@ -226,7 +230,8 @@ def test_each_unit_says_how_its_tests_write_junit_timings(tmp_path: Path) -> Non
     assert timings["svc"]["command"] == plan["units"][1]["coverage"]["command"]
     # The loop's test step is that command: one run, coverage and timings.
     steps = [s["run"] for s in plan["next_call"]["steps"]]
-    assert timings[""]["command"] in steps and timings[""]["ingest"] in steps
+    assert timings[""]["command"] in steps
+    assert timings[""]["ingest"] + " --measured-at now" in steps
 
 
 def test_a_jest_unit_says_how_jest_junit_writes_its_timings(tmp_path: Path) -> None:
@@ -302,7 +307,8 @@ def test_ruby_and_php_units_say_how_their_tests_write_junit_timings(tmp_path: Pa
     # The loop's test step is that command: one run, coverage and timings, for the
     # first unit; the PHP unit's turn comes once the Ruby one is covered.
     steps = [s["run"] for s in plan["next_call"]["steps"]]
-    assert timings[""]["command"] in steps and timings[""]["ingest"] in steps
+    assert timings[""]["command"] in steps
+    assert timings[""]["ingest"] + " --measured-at now" in steps
 
 
 def test_coverage_setup_leaves_test_timings_out(tmp_path: Path) -> None:
@@ -446,3 +452,37 @@ def test_rust_unit_with_nextest_config_says_how_tests_write_timings(tmp_path: Pa
         + "a" * 40,
     }
 
+
+@pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+def test_a_wsgi_app_leads_with_one_perf_profile_step_that_stores_the_run(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "wsgi.py").write_text("from app import create_app\napp = create_app()\n")
+
+    plan = evidence_setup(
+        tmp_path, indexed=True, head="a" * 40, runtime=RuntimeInputs(entry_files=("wsgi.py",))
+    )
+
+    steps = [s["run"] for s in plan["next_call"]["steps"]]
+    # perf profile stores the run: the lead call has no evidence add step after it.
+    assert steps[-2:] == [
+        'repowise perf profile --duration 60 --profiler py-spy --workload "serve wsgi:app" '
+        "-- gunicorn wsgi:app",
+        "repowise evidence status",
+    ]
+    assert "stores the run itself" in plan["next_call"]["purpose"]
+    # The server it leads with is its steps, not named again under optional.
+    assert "optional" not in plan["next_call"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+def test_a_waiting_wsgi_app_is_named_once_beside_the_lead(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "app" / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    (tmp_path / "wsgi.py").write_text("from app import create_app\napp = create_app()\n")
+    runtime = RuntimeInputs(entry_files=("app/main.py", "wsgi.py"))
+
+    call = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)["next_call"]
+
+    assert "Profile a real run of serve app.main:app" in call["purpose"]
+    assert call["optional"]["workloads"] == ["serve wsgi:app"]
+    assert call["optional"]["purpose"].endswith("its ingest line, where it has one.")

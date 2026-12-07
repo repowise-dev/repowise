@@ -1992,3 +1992,232 @@ def test_objective_c_surface_changes_still_rebuild(
 
     assert patched.patch_plan.reason == reason
     _assert_equals_full(tree, patched, tmp_path / "objcxx-oracle")
+
+
+# HTML: a page's ``<script src>``/``<link href>`` resolve against the path set,
+# and the only steps reading its text (LWC framework edges) draw edges out of
+# the page itself. A Django template's ``{% extends %}`` is plain text to the
+# parser, so even rewriting it leaves every other file's edges alone.
+_HTML_TREE = {
+    "web/index.html": (
+        "<!doctype html>\n<html><head><link rel=\"stylesheet\" href=\"./app.css\"></head>\n"
+        "<body><div id=\"root\"></div><script type=\"module\" src=\"./main.js\"></script></body></html>\n"
+    ),
+    "web/main.js": "import { greet } from './greet.js';\ngreet();\n",
+    "web/greet.js": "export function greet() { return 'hi'; }\n",
+    "web/app.css": "body { margin: 0; }\n",
+    "app/templates/base.html": "<html><body>{% block content %}{% endblock %}</body></html>\n",
+    "app/templates/page.html": (
+        '{% extends "base.html" %}\n{% block content %}<p>Hello</p>\n'
+        '<script src="/static/app/page.js"></script>{% endblock %}\n'
+    ),
+    "app/static/app/page.js": "export const page = 1;\n",
+    "force-app/main/default/lwc/card/card.js": (
+        "import { LightningElement } from 'lwc';\n"
+        "export default class Card extends LightningElement {\n"
+        "    handleClick() { return 1; }\n    get title() { return 't'; }\n}\n"
+    ),
+    "force-app/main/default/lwc/card/card.html": "<template><p>{title}</p></template>\n",
+    "force-app/main/default/lwc/badge/badge.js": (
+        "import { LightningElement } from 'lwc';\nexport default class Badge extends LightningElement {}\n"
+    ),
+    "force-app/main/default/lwc/badge/badge.html": "<template><span>b</span></template>\n",
+}
+_LWC_CARD = "force-app/main/default/lwc/card/card.html"
+
+
+def _html_replace(rel: str, old: str, new: str) -> Any:
+    def apply(t: Path) -> None:
+        text = _HTML_TREE[rel]
+        assert old in text
+        (t / rel).write_text(text.replace(old, new))
+
+    return apply
+
+
+@pytest.fixture
+def html_indexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
+    tree = tmp_path / "html"
+    _write(tree, _HTML_TREE)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    return tree, _seed_rows(first)
+
+
+@pytest.mark.parametrize(
+    ("edit", "scope"),
+    [
+        pytest.param(
+            _html_replace("web/index.html", '<div id="root"></div>', '<main><h1>App</h1><div id="root"></div></main>'),
+            ("web/index.html",),
+            id="page-body",
+        ),
+        pytest.param(
+            _html_replace("app/templates/page.html", '{% extends "base.html" %}', '{% extends "other.html" %}\n<p>x</p>'),
+            ("app/templates/page.html",),
+            id="django-extends",
+        ),
+        pytest.param(
+            _html_replace(_LWC_CARD, "<p>{title}</p>", '<p>{title}</p><c-badge onclick={handleClick}></c-badge>'),
+            (_LWC_CARD,),
+            id="lwc-template-tags-and-bindings",
+        ),
+    ],
+)
+def test_an_html_body_edit_is_patched(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, scope: tuple[str, ...]
+) -> None:
+    tree, seed = html_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert not patched.patch_plan.refresh
+    assert patched.patch_plan.scope == scope
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+def test_an_lwc_template_edit_that_drops_a_tag_drops_its_edge(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, _seed = html_indexed
+    tagged = _HTML_TREE[_LWC_CARD].replace("<p>{title}</p>", "<p>{title}</p><c-badge></c-badge>")
+    (tree / _LWC_CARD).write_text(tagged)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    assert any(u == _LWC_CARD and v.endswith("badge/badge.js") for u, v, _d in seed["edges"])
+    (tree / _LWC_CARD).write_text(_HTML_TREE[_LWC_CARD])
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        pytest.param(
+            _html_replace("web/index.html", 'src="./main.js"', 'src="./greet.js"'),
+            "web/index.html: its dependency surface changed",
+            id="script-src-changed",
+        ),
+        pytest.param(
+            _add("web/about.html", '<script src="./main.js"></script>\n'),
+            "web/about.html: file added",
+            id="page-added",
+        ),
+    ],
+)
+def test_an_html_edit_other_files_can_see_still_rebuilds(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+) -> None:
+    tree, seed = html_indexed
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+def test_a_script_added_under_a_page_re_resolves_the_page(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, seed = html_indexed
+    (tree / "web/index.html").write_text(
+        _HTML_TREE["web/index.html"].replace("</body>", '<script src="./extra.js"></script></body>')
+    )
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    _write(tree, {"web/extra.js": "export const extra = 1;\n"})
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "web/index.html" in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["web/greet.js"]}}}\n'
+
+
+@pytest.mark.parametrize(
+    ("extra", "rel", "text", "reason"),
+    [
+        # tsconfig ``extends`` follows an explicit suffix, whatever it is.
+        pytest.param(
+            {"tsconfig.json": '{"extends": "./base.html"}\n', "base.html": _PAGE_AS_CONFIG},
+            "base.html",
+            _PAGE_AS_CONFIG.replace("greet.js", "main.js"),
+            "base.html: a graph step reads this html file as config",
+            id="tsconfig-extends",
+        ),
+        # The SPI reader opens every file under META-INF/services.
+        pytest.param(
+            {"src/main/resources/META-INF/services/com.acme.html": "com.acme.First\n"},
+            "src/main/resources/META-INF/services/com.acme.html",
+            "com.acme.Second\n",
+            "src/main/resources/META-INF/services/com.acme.html: a graph step reads this html file as config",
+            id="service-descriptor",
+        ),
+        # A compile database can pass any file with ``@``.
+        pytest.param(
+            {"compile_commands.json": "[]\n"},
+            "web/index.html",
+            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
+            "web/index.html: a compile database may pass it as a response file",
+            id="compile-database",
+        ),
+    ],
+)
+def test_an_html_file_a_step_reads_as_config_still_rebuilds(
+    tmp_path: Path, extra: dict[str, str], rel: str, text: str, reason: str
+) -> None:
+    tree = tmp_path / "html"
+    _write(tree, {**_HTML_TREE, **extra})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / rel).write_text(text)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_ORDER_TREE = {
+    "pkg/__init__.py": "VERSION = (1, 0)\nfrom pkg.query import Query\n",
+    "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
+    "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
+    "pkg/query.py": "class Query:\n    pass\n",
+    # An unresolved reference: a file added anywhere could become its target,
+    # so a refreshing patch re-resolves the page.
+    "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
+}
+
+
+def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path) -> None:
+    """A patch re-adds re-resolved files' edges after the seeded ones, so a
+    node's in-edge order is not a full build's; the file page must not show it."""
+    from repowise.core.generation.context.assembler import ContextAssembler
+    from repowise.core.generation.models import GenerationConfig
+
+    tree = tmp_path / "order"
+    _write(tree, _ORDER_TREE)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "pkg/__init__.py").write_text(_ORDER_TREE["pkg/__init__.py"].replace("(1, 0)", "(1, 1, 0)"))
+
+    patched = _patched(tree, seed)
+    full = _full(tree, tmp_path / "order-oracle")
+
+    assert patched.patch_plan.refresh, patched.patch_plan.reason
+    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    target = "pkg/query.py"
+    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
+
+    def dependents(builder: Any) -> list[str]:
+        parsed = builder._parsed_files[target]
+        return ContextAssembler(GenerationConfig(token_budget=2000)).assemble_file_page(
+            parsed, builder.graph(), {}, {}, {}, (tree / target).read_bytes()
+        ).dependents
+
+    assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]

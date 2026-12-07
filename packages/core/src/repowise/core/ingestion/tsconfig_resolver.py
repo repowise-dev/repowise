@@ -196,7 +196,9 @@ class TsconfigResolver:
         self._dir_prefixes: dict[str, str | None] = {}
 
         # Every config file read, including ``extends`` and ``references``
-        # targets of any name: a graph patch must not treat their edits as inert.
+        # targets of any name, and every relative ``extends`` target looked
+        # for: a graph patch must not treat their edits, or their adding and
+        # removal, as inert.
         self.read_paths: set[Path] = set()
 
         self._discover_configs()
@@ -543,6 +545,7 @@ class TsconfigResolver:
             candidate = (config_dir / extends_val).resolve()
             if not candidate.suffix:
                 candidate = candidate.with_suffix(".json")
+            self.read_paths.add(candidate)
             if candidate.exists():
                 return self._load_and_resolve(candidate, visited)
             return None

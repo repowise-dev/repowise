@@ -44,12 +44,18 @@ the function costs: its own time and the built-ins and libraries it called,
 never time spent waiting; ``total`` adds its callees in the repo. A profile
 entry whose ``function`` is ``<module>`` (no ``line``) is the file's module
 body: its time is the file's import time, stored as the row
-``<path>::<module>``.
+``<path>::<module>``. One whose ``function`` is ``<template>`` is a line of a
+template (``line`` is the template's line, as a Jinja frame maps to it),
+stored as the row ``<path>::<template>:<line>``.
 Optional on a profile entry, as shares of ``total``: ``inside``, up to three
 callees by ``name`` and ``kind`` (``own``, ``repo``, ``wait``, ``import``,
 ``native``, ``library``) with an optional ``leaf`` of the same shape (the
 frame the callee's stacks end in) and, on a ``<module>`` entry's ``library``
-item, ``"called": false`` when the run loaded that package and never ran it,
+item, ``"called": false`` when the run loaded that package and never ran it;
+an item may carry ``closure`` (``share``, optional ``line`` and ``name``, or
+``several``):
+the share of ``total`` that reached the callee from a closure the function
+defines, running while the function itself is not;
 and ``drivers``, up to three callers by
 ``function`` (with ``path`` and ``line`` when the caller is repo code). A bad
 item is dropped; the entry stays.
@@ -98,6 +104,21 @@ IMPORT_TIME = "import time"
 def is_import_row(symbol_id: str) -> bool:
     """Whether *symbol_id* is a module body's row (``<path>::<module>``): import time."""
     return symbol_id.endswith("::" + MODULE_FUNCTION)
+
+
+#: A profile entry's ``function`` for a line of a template (``line`` is the template's).
+TEMPLATE_FUNCTION = "<template>"
+
+
+def template_row_id(path: str, line: int) -> str:
+    """The row of *line* of the template at *path*: ``<path>::<template>:<line>``."""
+    return f"{path}::{TEMPLATE_FUNCTION}:{line}"
+
+
+def template_row_line(symbol_id: str) -> int | None:
+    """The template line a template row (:func:`template_row_id`) names; None for any other row."""
+    _, sep, line = symbol_id.rpartition(f"::{TEMPLATE_FUNCTION}:")
+    return int(line) if sep and line.isdigit() else None
 
 
 #: Items of ``inside`` and of ``drivers`` read per entry; more are dropped, lightest first.
@@ -439,8 +460,28 @@ def _inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:
     leaf = raw.get("leaf")
     # One level only: a leaf names no leaf of its own.
     if isinstance(leaf, dict) and "leaf" not in leaf and (read := _inside_item(leaf)):
+        read.pop("closure", None)
         item["leaf"] = read
+    if (closure := _closure_item(raw.get("closure"), share)) is not None:
+        item["closure"] = closure
     return item
+
+
+def _closure_item(raw: Any, item_share: float) -> dict[str, Any] | None:
+    """An ``inside`` item's ``closure``: its ``share`` (at most the item's), and
+    ``several`` or else ``line`` and ``name`` when valid."""
+    share = _share_value(raw.get("share")) if isinstance(raw, dict) else None
+    if share is None or share <= 0 or share > item_share:
+        return None
+    closure: dict[str, Any] = {"share": share}
+    if raw.get("several") is True:
+        closure["several"] = True
+        return closure
+    if (line := _line(raw.get("line"))) is not None:
+        closure["line"] = line
+    if (name := _name(raw.get("name"))[0]) is not None:
+        closure["name"] = name
+    return closure
 
 
 def _module_inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -582,9 +623,12 @@ _METHOD_RE = re.compile(r"[A-Z]{1,16}")
 #: literal numeric segment (``/v2/2024/report``) is refused too; name it
 #: ``:year`` in the file.
 _VALUE_SEGMENT_RE = re.compile(r"\d+|[^/]*@[^/]*|[0-9a-fA-F-]{16,}")
-#: Longest statement text kept: enough to name its tables and functions for
-#: the statement-site join, never a whole statement.
-STATEMENT_TEXT_MAX = 200
+#: Longest statement text kept, values masked: enough to read its shape at
+#: request time (an ORM's select lists its columns first, so a subquery-eager
+#: load's subquery, which names the load that set it off, sits past the first
+#: thousand characters); longer text is cut, its identity being the
+#: ``statement_fp``. No surface prints the text.
+STATEMENT_TEXT_MAX = 4096
 # One left-to-right pass of PostgreSQL's lexical rules, so a quote inside a
 # comment, a name or another string is read as what it sits in. Quoted text
 # and numbers outside a parameter (``$1``) are values, never kept; a
@@ -628,7 +672,7 @@ def statement_text(value: Any) -> str | None:
 
 def masked_statement(value: Any) -> str | None:
     """:func:`statement_text` before the cut, for the statement-site join only
-    (a PostgREST call names its function past the first 200 characters).
+    (a statement may name what it does past :data:`STATEMENT_TEXT_MAX`).
     Never stored."""
     if not isinstance(value, str):
         return None
@@ -697,6 +741,7 @@ __all__ = [
     "MODULE_FUNCTION",
     "QUERY_SCOPES",
     "STATEMENT_TEXT_MAX",
+    "TEMPLATE_FUNCTION",
     "TEST_OUTCOMES",
     "VALUE_KINDS",
     "EvidenceDocument",
@@ -710,5 +755,7 @@ __all__ = [
     "route_entry",
     "statement_entry",
     "statement_text",
+    "template_row_id",
+    "template_row_line",
     "test_entry",
 ]

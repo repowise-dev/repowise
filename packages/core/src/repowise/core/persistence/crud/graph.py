@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import constructed_class, file_of_symbol
 
 from ..models import (
     GraphEdge,
@@ -823,6 +823,57 @@ async def get_graph_nodes_by_ids(
         for node in result.scalars().all():
             out[node.node_id] = node
     return out
+
+
+#: Below this a call into a class is a name-only guess, never listed as constructing it.
+CONSTRUCTION_MIN_CONFIDENCE = 0.7
+
+
+async def construction_edges(
+    session: AsyncSession, repository_id: str, symbol_ids: Sequence[str]
+) -> dict[str, list[GraphEdge]]:
+    """``{constructor id: its class's call in-edges}`` for the Python ``__init__`` ids in *symbol_ids*.
+
+    ``Foo(...)`` binds its edge to the class node by design, the way jedi
+    names it, so a constructor's own in-edges hold only ``super().__init__``.
+    The calls into the class are the ones that run it. Most confident first;
+    a constructor constructing its own class is left out. Ceilings: a
+    subclass without its own ``__init__`` runs this one too, and its
+    constructions are not folded in; a call that never runs ``__init__``
+    (an Enum value lookup ``Color("red")``, a ``__new__`` or metaclass
+    returning a cached instance) is folded in all the same.
+    """
+    owners = {init: cls for init in symbol_ids if (cls := constructed_class(init))}
+    if not owners:
+        return {}
+    by_class: dict[str, list[GraphEdge]] = {}
+    classes = sorted(set(owners.values()))
+    for i in range(0, len(classes), _BATCH_SIZE):
+        result = await session.execute(
+            select(GraphEdge)
+            .join(
+                GraphNode,
+                and_(
+                    GraphNode.repository_id == GraphEdge.repository_id,
+                    GraphNode.node_id == GraphEdge.target_node_id,
+                ),
+            )
+            .where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.target_node_id.in_(classes[i : i + _BATCH_SIZE]),
+                GraphEdge.edge_type == "calls",
+                GraphEdge.confidence >= CONSTRUCTION_MIN_CONFIDENCE,
+                GraphNode.kind == "class",
+            )
+            .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id)
+        )
+        for edge in result.scalars().all():
+            by_class.setdefault(edge.target_node_id, []).append(edge)
+    out = {
+        init: [e for e in by_class.get(cls, ()) if e.source_node_id != init]
+        for init, cls in owners.items()
+    }
+    return {init: edges for init, edges in out.items() if edges}
 
 
 async def get_test_file_paths(

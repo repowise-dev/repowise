@@ -17,12 +17,23 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import local_symbol_id
+from repowise.core.ingestion.symbol_identity import (
+    MODULE_SYMBOL_NAME,
+    local_symbol_id,
+    module_symbol_id,
+)
 from repowise.core.test_paths import dotted_name_file, files_by_stem, nodeid_function
 
-from .format_v1 import EVIDENCE_FORMAT, MODULE_FUNCTION, EvidenceDocument
+from .format_v1 import (
+    EVIDENCE_FORMAT,
+    MODULE_FUNCTION,
+    TEMPLATE_FUNCTION,
+    EvidenceDocument,
+    template_row_id,
+)
 from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, WORKLOAD_CLASSES, evidence_kinds
 from .route_join import RouteIndex, match_route, route_index
 from .statement_join import StatementSite, batched_statement, match_statement, statement_shape
@@ -150,6 +161,11 @@ def _normalized_function_name(path: str, function: str) -> str:
     return function
 
 
+#: What ``by_file`` holds for a template a converted profile's frames joined
+#: (``add._template_files``): no symbols, and only template rows join to it.
+TEMPLATE_FILE: Mapping[str, list[IndexedSymbol]] = MappingProxyType({})
+
+
 def resolve_location(
     location: Mapping[str, Any],
     by_file: Mapping[str, Mapping[str, list[IndexedSymbol]]],
@@ -250,7 +266,9 @@ def _join(
     with no call site takes the one function the join finds, else it is
     skipped. A route entry's row is kept and names the handler of the one
     stored route it matches (:func:`.route_join.match_route`), else none,
-    with *reason* saying why.
+    with *reason* saying why. A test entry whose function is the file's module
+    (``__module__``: a JavaScript case, ``profile_formats.junit``) links to
+    its test file (:func:`_test_file_case`).
     """
     spec = evidence_kinds[kind]
     optional = spec.keeps_unlinked
@@ -273,10 +291,19 @@ def _join(
         symbol_id = None
     elif path in changed:
         reason, symbol_id = "dirty_file", None
+    elif kind == "test_timing" and location["function"] == MODULE_SYMBOL_NAME:
+        symbol_id, reason = _test_file_case(path, by_file)
     elif kind == "profile" and location["function"] == MODULE_FUNCTION:
         # A module body's row: the reserved id, no symbol to look up.
         if path in by_file:
             symbol_id, reason = f"{path}::{MODULE_FUNCTION}", None
+        else:
+            symbol_id, reason = None, "unknown_file"
+    elif kind == "profile" and location["function"] == TEMPLATE_FUNCTION:
+        # A template line's row: only a template a profile's frame joined
+        # (``add._template_files``), never an indexed file.
+        if by_file.get(path) is TEMPLATE_FILE and location["line"] is not None:
+            symbol_id, reason = template_row_id(path, location["line"]), None
         else:
             symbol_id, reason = None, "unknown_file"
     else:
@@ -289,6 +316,20 @@ def _join(
             "drivers": _joined_drivers(entry["drivers"], by_file, origins, changed),
         }
     return spec.row(entry, symbol_id), reason, path
+
+
+def _test_file_case(
+    path: str, by_file: Mapping[str, Mapping[str, list[IndexedSymbol]]]
+) -> tuple[str | None, str | None]:
+    """The test file's module symbol for a case of *path*, a file of callback cases.
+
+    The case is an anonymous function the index holds no symbol for: the graph
+    files the callback's calls under the module, and the test file is the case
+    a runner takes (``analysis.function_test_map``).
+    """
+    if path not in by_file:
+        return None, "unknown_file"
+    return module_symbol_id(path), None
 
 
 def _join_by_statement(
@@ -358,7 +399,8 @@ def run_class(
     production by what it measures, so it takes no class. Any other kind is production only when
     *verified* (a source on the evidence-source seam, or an upload the host
     verified, such as CI with OIDC) and the kind allows it. Every other class
-    must be named and allowed for the kind.
+    must be named and allowed for the kind, unless the kind has a default
+    (a test report is ``unit_test``).
     """
     spec = evidence_kinds[kind]
     if given == "production" and not verified:
@@ -367,6 +409,8 @@ def run_class(
         if given in (None, "production"):
             return "production", None
         return None, f"a {kind} run is production by what it measures; leave --class out."
+    if given is None and spec.default_class is not None:
+        return spec.default_class, None
     if given is None:
         return None, "name the workload class: one of " + ", ".join(FLAG_WORKLOAD_CLASSES) + "."
     if given not in spec.classes:
@@ -459,20 +503,30 @@ def cap_rows(
     return rows[:limit], max(len(rows) - limit, 0)
 
 
+#: How entries join the index. Bump it with any change that makes the same file,
+#: joined against the same index, store other rows (a join fix), so re-adding a
+#: run rebuilds its rows instead of restamping the old ones (``save_evidence_run``).
+JOIN_VERSION = 1
+
+
 def run_key(
     text: str,
     provenance: RunProvenance,
     kind: str,
     index_commit: str | None = None,
     report_dir: str = "",
+    join_stamp: str = "",
 ) -> str:
     """One measurement's identity: its content, everything the run row records,
-    the index it was joined against (a later index joins it afresh), and the
-    directory its test paths were read from (:func:`rebase_test_entries`)."""
+    the index it was joined against and how (a later index, join logic or
+    *join_stamp*, the fingerprints of the stored statement sites or routes the
+    join read, joins it afresh), and the directory its test paths were read
+    from (:func:`rebase_test_entries`)."""
     digest = hashlib.blake2b(digest_size=16)
     for part in (
         kind,
         str(index_commit),
+        f"join={JOIN_VERSION};{join_stamp}",
         provenance.workload_name,
         provenance.workload_class,
         provenance.environment,

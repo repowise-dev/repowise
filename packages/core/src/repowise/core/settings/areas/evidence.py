@@ -20,7 +20,8 @@ SETTINGS = (
         "float",
         20.0,
         "Largest evidence file read, in MB; a bigger one is refused before it is read. "
-        "jfr print text, which repeats every frame of every sample, may be four times this.",
+        "jfr print text, which repeats every frame of every sample, may be four times this, "
+        "and a dotnet-trace speedscope export ten times.",
         minimum=0,
         exclusive_minimum=True,
     ),
