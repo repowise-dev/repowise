@@ -50,7 +50,7 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
-async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
+async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
     One writer for the full index and the incremental update. A partial report
@@ -59,7 +59,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
     holds exactly that, on both paths.
 
     Best-effort: a snapshot that fails to write is logged and never fails the
-    run that produced the rows it describes.
+    run that produced the rows it describes. Returns False only for that failure.
     """
     from sqlalchemy import select
 
@@ -80,7 +80,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             .all()
         )
         if not metrics:
-            return
+            return True
         findings = list(
             (
                 await session.execute(
@@ -103,6 +103,8 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             await save_health_snapshot(session, repo_id, **fields)
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
+        return False
+    return True
 
 
 async def save_full_health_report(
