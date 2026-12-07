@@ -2599,16 +2599,17 @@ async def run_cost_shares(
     fresh = await _fresh_bodies(session, repository_id, run, [cost, *driven])
     if symbol_id not in fresh:
         return None
-    total = run.total_value
+    shares = {c.symbol_id: (_run_share(c.self_value, run), s) for c, s in driven.items()}
     return (
-        min(cost.self_value / total, 1.0),
-        min(cost.total_value / total, 1.0),
-        {
-            c.symbol_id: (min((c.self_value or 0.0) / total, 1.0), s)
-            for c, s in driven.items()
-            if c.symbol_id in fresh
-        },
+        _run_share(cost.self_value, run),
+        _run_share(cost.total_value, run),
+        {sid: share for sid, share in shares.items() if sid in fresh},
     )
+
+
+def _run_share(value: float | None, run: Any) -> float:
+    """*value* as a share of *run*'s total, as ``evidence.hotness`` gives it."""
+    return min((value or 0.0) / run.total_value, 1.0)
 
 
 async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
