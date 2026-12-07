@@ -1308,6 +1308,19 @@ def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
                                 MEASURED_PAYLOAD).stdout)
     assert parsed["measured"] == MEASURED_PAYLOAD["measured"]
     table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, MEASURED_PAYLOAD).stdout
-    assert "a.py::slow" in table and "61% of the run" in table
+    assert "a.py::slow" in table and "61%" in table
     assert "investigate: 100% in Cache.get" in table
     assert "verify: repowise perf measure --save before -- app" in table
+    # An older run says its age and which measured functions changed since.
+    stale = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "age_days": 9, "changed_since": [{"symbol_id": "a.py::slow"}]}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, stale).stdout
+    assert "(9 days old)" in table and "1 measured function(s) changed since this run" in table
+    newer = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "newer_run": {"commit": "abc", "measured_on": "2026-12-06",
+                                            "reason": "not_ranked", "note": "most time outside repo code"}}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, newer).stdout
+    assert "a newer run (2026-12-06) ranks nothing: most time outside repo code" in table
+    # A block with nothing ranked still says why.
+    empty = {**ANSWER_PAYLOAD, "measured": {"status": "not_ranked", "note": "too few samples"}}
+    assert "too few samples" in _invoke(monkeypatch, ask_command, ["why slow?"], repo, empty).stdout

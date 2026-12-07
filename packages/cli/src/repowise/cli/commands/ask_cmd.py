@@ -286,14 +286,16 @@ def _render_measured(block: dict | None) -> None:
 
 
 def _measured_row_lines(block: dict) -> list[str]:
-    """Each row: the function, its share of the run, and its next step or verdict."""
+    """Each row: the function, its share (of its own group's time: the run, the statements,
+    the route), its run beside other runs' rows, and its next step or verdict."""
     from rich.markup import escape
 
     lines: list[str] = []
     for i, row in enumerate(block.get("rows") or [], 1):
         share = row.get("share")
-        cost = f" [dim]{share:.0%} of the run[/dim]" if isinstance(share, (int, float)) else ""
-        lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}")
+        cost = f" [dim]{share:.0%}[/dim]" if isinstance(share, (int, float)) else ""
+        run = f" [dim]run {escape(str(row['run_id']))}[/dim]" if row.get("run_id") else ""
+        lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}{run}")
         step = row.get("next") or row.get("verdict")
         if step:
             lines.append(f"     {escape(str(step))}")
@@ -301,17 +303,37 @@ def _measured_row_lines(block: dict) -> list[str]:
 
 
 def _measured_run_lines(block: dict) -> list[str]:
-    """The runs behind the rows (note and verify line), or, with no rows, why and what fixes it."""
+    """The runs behind the rows, or, with no rows, why and what fixes it."""
     from rich.markup import escape
 
-    lines: list[str] = []
-    for run in block.get("runs") or []:
-        lines.append(f"  run [bold]{escape(str(run.get('workload', '')))}[/bold]")
-        lines += [f"     {key}: {escape(str(run[key]))}" for key in ("note", "verify") if run.get(key)]
-    if block.get("note") and not block.get("rows"):
-        lines.append(f"  {escape(str(block['note']))}")
+    lines = [line for run in block.get("runs") or [] for line in _run_lines(run)]
+    if not block.get("rows") and (block.get("note") or not block.get("command")):
+        lines.append(f"  {escape(str(block.get('note') or block.get('status') or ''))}")
     if block.get("command"):
         lines.append(f"  run: [cyan]{escape(str(block['command']))}[/cyan]")
     if block.get("more"):
         lines.append("  [dim]More rows: repowise health[/dim]")
+    return lines
+
+
+def _run_lines(run: dict) -> list[str]:
+    """One run: its workload and age, its note, a newer run that ranks nothing (so these
+    rows read as an older run's), what changed since, and the line that verifies a fix."""
+    from rich.markup import escape
+
+    age = run.get("age_days")
+    old = f" ({age} days old)" if isinstance(age, int) and age > 0 else ""
+    tag = f" {run['run_id']}" if run.get("run_id") else ""
+    lines = [f"  run [bold]{escape(str(run.get('workload', '')))}[/bold][dim]{escape(tag + old)}[/dim]"]
+    if run.get("note"):
+        lines.append(f"     note: {escape(str(run['note']))}")
+    newer = run.get("newer_run")
+    if isinstance(newer, dict):
+        why = newer.get("note") or newer.get("reason") or ""
+        lines.append(f"     a newer run ({escape(str(newer.get('measured_on') or newer.get('commit') or ''))}) ranks nothing: {escape(str(why))}")
+    if run.get("changed_since"):
+        # The functions it measured whose code changed since: their shares may be stale.
+        lines.append(f"     {len(run['changed_since'])} measured function(s) changed since this run")
+    if run.get("verify"):
+        lines.append(f"     verify: {escape(str(run['verify']))}")
     return lines
