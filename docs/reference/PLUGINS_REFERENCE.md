@@ -524,7 +524,7 @@ cursor the first one saved, or skips the source as `busy` and writes nothing,
 so a source that stores the difference since its cursor never stores one
 window twice. A host calling `run_fetch` itself keeps its own cursors and
 serialises its own syncs. With no configured source the
-update does exactly what it did before.
+update syncs nothing.
 
 A source can also define `not_applicable(repo_path)`, returning
 `(why, next_command)` when it has nothing to read in that repository, or

@@ -15,7 +15,11 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   or a console script the repository's ``pyproject.toml`` declares; py-spy for
   any other Python command (``pytest``, an installed tool), or with
   ``profiler="py-spy"``. The choice follows the command's shape, never what
-  happens to be installed, so one workload's runs keep one clock.
+  happens to be installed, so one workload's runs keep one clock. pyinstrument
+  samples the main thread alone, so a run it shows mostly waiting on an event
+  loop or on work in flight (``asyncio.to_thread``, an executor) runs again
+  under py-spy sampling every thread (:attr:`ProfilePlan.threads`), on the
+  same wall clock.
 - Go: ``go test`` with ``-cpuprofile``. ``go run`` and a built binary take no
   profiler flag.
 - JavaScript: ``node --cpu-prof``.
@@ -26,10 +30,18 @@ The recipes are ``evidence setup``'s (:mod:`.runtime_setup`):
   checkout's ``target`` directory holds, under Linux ``perf record``; its
   ``perf script`` is folded into collapsed stacks whose frames name their
   file and line (:mod:`.perf_script_fold`).
+- C and C++: a binary the checkout built (ELF, Linux), under gperftools'
+  ``libprofiler`` (``LD_PRELOAD``, SIGPROF), symbolised by ``pprof -proto
+  -symbolize=local`` into a pprof profile whose frames carry file, line and
+  inlined functions. It needs no ``perf_event_open``, so it samples in a
+  container or sandbox that blocks perf.
+- .NET: ``dotnet <app>.dll`` (or ``dotnet exec``) launched by ``dotnet-trace
+  collect``, which writes a speedscope export beside its trace.
 
 Anything else is refused with the reason: a build tool's JVM (``mvn``,
-``gradle``) or a .NET program has a recipe in ``evidence setup`` that the
-agent finishes, and a launcher (``npm``, ``npx``) would profile itself too.
+``gradle``) has a recipe in ``evidence setup`` that the agent finishes,
+``dotnet run`` and ``dotnet test`` start the program in a child process the
+trace misses, and a launcher (``npm``, ``npx``) would profile itself too.
 """
 
 from __future__ import annotations
@@ -46,10 +58,12 @@ from typing import Any
 from .runtime_setup import (
     _LAUNCHERS,
     _MODULE,
+    DOTNET_TRACE_INSTALL,
     FINE_INTERVAL_S,
     PROFILE_DIR,
     _slug,
     console_script_run,
+    dotnet_trace_output,
     module_run,
     pyinstrument_code,
 )
@@ -67,6 +81,15 @@ EXIT_WRAPPER = (
     "import subprocess,sys;r=subprocess.call(sys.argv[2:]);"
     "open(sys.argv[1],'w').write(str(r));sys.exit(r)"
 )
+#: The wrapper of a py-spy run of every thread (``--idle``), where it is sampled at
+#: every tick too: it writes its own process id after the exit code, so its samples
+#: are dropped (:func:`fold_threads`).
+THREADS_WRAPPER = (
+    "import os,subprocess,sys;r=subprocess.call(sys.argv[2:]);"
+    "open(sys.argv[1],'w').write(f'{r} {os.getpid()}');sys.exit(r)"
+)
+#: py-spy's name for a thread's profile in its speedscope output.
+_SPY_THREAD = re.compile(r"Process (\d+) Thread (\d+)(?!\d)")
 #: Shell words that make a single quoted command more than one program.
 _SHELL_WORDS = re.compile(r"[|&;<>`]|\$\(")
 _PYTHON = re.compile(r"python(\d+(\.\d+)*)?w?|py")
@@ -123,11 +146,25 @@ _LAUNCHER_VALUES = frozenset(
 #: Interpreter options whose value is the next word (``python -X importtime``).
 _PYTHON_VALUES = frozenset({"-X", "-W", "--check-hash-based-pycs"})
 _JS_LAUNCHERS = frozenset({"npm", "npx", "pnpm", "yarn", "deno", "tsx", "ts-node"})
-#: Programs that start a JVM (or .NET) of their own before the program's: refused.
-_JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt", "dotnet"})
+#: Programs that start a JVM of their own before the program's: refused.
+_JVM_LAUNCHERS = frozenset({"mvn", "mvnw", "gradle", "gradlew", "kotlin", "sbt"})
+DOTNET_TRACE = "dotnet-trace"
 ASPROF = "asprof"
 JFR = "jfr"
 PERF = "perf"
+PPROF = "pprof"
+#: gperftools' CPU profiler, preloaded into the program.
+LIBPROFILER = "libprofiler.so"
+#: Where distributions install ``libprofiler.so`` (Debian/Ubuntu multiarch, Fedora, source builds).
+_LIB_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+    "/usr/local/lib",
+)
+#: SIGPROF rate: gperftools' default, and the ceiling a gVisor sandbox allows.
+_GPERF_HZ = 100
 
 
 @dataclass(frozen=True)
@@ -163,6 +200,12 @@ class ProfilePlan:
     #: what ``perf profile`` repeats when a run is too short to rank at the
     #: default interval. pyinstrument only; empty otherwise.
     fine_run: tuple[str, ...] = ()
+    #: The same command under py-spy sampling every thread, idle ones included
+    #: (wall clock): what ``perf profile`` runs when the pyinstrument run, which
+    #: samples the main thread alone, spent most of it waiting on an event loop
+    #: or on work in flight elsewhere (:func:`~.profile_convert.handed_off_share`).
+    #: A refusal when py-spy cannot run here; None when ``--profiler`` named one.
+    threads: ProfilePlan | ProfileRefusal | None = None
 
 
 @dataclass(frozen=True)
@@ -282,6 +325,10 @@ def plan_profile(
         plan = _jvm_plan(rest, repo_root, which, platform)
     elif language == "rust":
         plan = _rust_plan(rest, name, repo_root, which, platform)
+    elif language == "native":
+        plan = _native_plan(rest, name, repo_root, which, platform)
+    elif language == "dotnet":
+        plan = _dotnet_plan(rest, repo_root, which)
     elif language == "python":
         plan = _python_plan(
             prefix,
@@ -312,8 +359,8 @@ def _language(
     which: Callable[[str], str | None],
     repo_root: Path,
 ) -> str | None:
-    """``python``, ``go``, ``node``, ``bun``, ``jvm`` or ``rust`` for the program *rest* starts,
-    or None when unknown."""
+    """``python``, ``go``, ``node``, ``bun``, ``jvm``, ``rust``, ``native`` (C or C++) or
+    ``dotnet`` for the program *rest* starts, or None when unknown."""
     if prefix or _PYTHON.fullmatch(name) or name in _TEST_RUNNERS or name in console_scripts:
         return "python"
     if name in ("go", "node", "bun"):
@@ -322,6 +369,8 @@ def _language(
         return "jvm"
     if name == "cargo":
         return "rust"
+    if name == "dotnet":
+        return "dotnet"
     if name.endswith(".py"):
         return "python"
     return _resolved_language(rest[0], which, repo_root)
@@ -331,7 +380,9 @@ def _resolved_language(
     program: str, which: Callable[[str], str | None], repo_root: Path
 ) -> str | None:
     """``python`` for an installed Python tool: a venv launcher on Windows, a ``python``
-    shebang elsewhere; ``rust`` for a binary cargo built in the checkout's ``target``."""
+    shebang elsewhere; ``rust`` for a binary cargo built in the checkout's ``target``;
+    ``native`` for another ELF binary the checkout holds that no Go or Rust
+    toolchain built (:func:`_native_built`)."""
     found = which(program)
     if not found:
         return None
@@ -345,7 +396,9 @@ def _resolved_language(
     if first.startswith(b"#!"):
         return "python" if b"python" in first else None
     # A compiled binary (no shebang) under the checkout's cargo ``target`` directory.
-    return "rust" if _cargo_built(path, repo_root) else None
+    if _cargo_built(path, repo_root):
+        return "rust"
+    return "native" if first.startswith(b"\x7fELF") and _native_built(path, repo_root) else None
 
 
 def _first_line(path: Path) -> bytes | None:
@@ -394,13 +447,6 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
             "node 22.18 or later and bun run a TypeScript script as it is",
             language="node",
         )
-    if name == "dotnet":
-        return ProfileRefusal(
-            "unsupported",
-            "a .NET program is not profiled by this command yet: `repowise evidence setup` "
-            "prints its recipe (dotnet-trace), then `repowise evidence add` stores the profile",
-            language="dotnet",
-        )
     if name in _JVM_LAUNCHERS:
         return ProfileRefusal(
             "unsupported",
@@ -413,9 +459,9 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
     return ProfileRefusal(
         "unsupported",
         f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test), "
-        "node, java, and Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
-        "target directory) commands; for another program, record a profile with its own "
-        "profiler and store it with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
+        "node, java, Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
+        "target directory) and C or C++ (a Linux binary built in the checkout) commands; for another program, record a profile with its own "
+        "profiler and store it with `repowise evidence add` (formats: docs/architecture/runtime-evidence.md)",
     )
 
 
@@ -549,10 +595,29 @@ def _python_plan(
         notes=notes,
     )
     if chosen == PYINSTRUMENT:
-        return _pyinstrument_plan(
+        plan = _pyinstrument_plan(
             base, prefix, rest, name, run_code, repo_root, imports, which, interpreter
         )
+        return _with_threads(plan, base, profiler, repo_root, which, platform, is_root)
     return _pyspy_plan(base, repo_root, which, platform, is_root)
+
+
+def _with_threads(
+    plan: ProfilePlan | ProfileRefusal,
+    base: ProfilePlan,
+    profiler: str | None,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+    is_root: bool,
+) -> ProfilePlan | ProfileRefusal:
+    """*plan* (pyinstrument's) with py-spy's plan of every thread (:attr:`ProfilePlan.threads`),
+    unless ``--profiler`` named one."""
+    if profiler is not None or isinstance(plan, ProfileRefusal):
+        return plan
+    spy = replace(base, profiler=PYSPY)
+    threads = _pyspy_plan(spy, repo_root, which, platform, is_root, idle=True)
+    return replace(plan, threads=threads)
 
 
 @dataclass(frozen=True)
@@ -788,7 +853,11 @@ def _pyspy_plan(
     which: Callable[[str], str | None],
     platform: str,
     is_root: bool,
+    *,
+    idle: bool = False,
 ) -> ProfilePlan | ProfileRefusal:
+    """py-spy's plan; *idle* samples every thread, waiting ones included (``--idle``),
+    so the profile times the wall clock."""
     if not which(PYSPY):
         return ProfileRefusal(
             "profiler_missing",
@@ -812,6 +881,7 @@ def _pyspy_plan(
         "speedscope",
         "--full-filenames",
         "--subprocesses",
+        *(("--idle",) if idle else ()),
         "--rate",
         "100",
         "-o",
@@ -821,13 +891,15 @@ def _pyspy_plan(
         "-I",
         "-S",
         "-c",
-        EXIT_WRAPPER,
+        THREADS_WRAPPER if idle else EXIT_WRAPPER,
         exit_file,
         which(base.timed[0]) or base.timed[0],
         *base.timed[1:],
     )
-    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python example).
-    return replace(base, run=run, profile=profile, value_kind="cpu", exit_file=exit_file)
+    # py-spy samples threads it judges busy: on-CPU time (architecture/runtime-evidence.md, Python
+    # example); with --idle every thread at every tick: wall-clock time.
+    value_kind = "wall" if idle else "cpu"
+    return replace(base, run=run, profile=profile, value_kind=value_kind, exit_file=exit_file)
 
 
 # ---------------------------------------------------------------------------
@@ -842,7 +914,8 @@ def _go_plan(rest: tuple[str, ...], repo_root: Path) -> ProfilePlan | ProfileRef
             "unsupported",
             f"`go {sub}` takes no profiler flag. Profile the program through a test or benchmark "
             "that runs its real work (repowise perf profile --class entry_point -- go test -run "
-            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile",
+            "TestX ./pkg), or have the program call runtime/pprof.StartCPUProfile. A server: "
+            "repowise evidence setup gives the line that records it under load through net/http/pprof",
             language="go",
         )
     args = rest[2:]
@@ -1362,15 +1435,213 @@ def _rust_plan(
     )
 
 
+_LIBPROFILER_INSTALL = (
+    "sudo apt-get install libgoogle-perftools-dev  # Debian, Ubuntu: libprofiler.so",
+    "sudo dnf install gperftools-devel  # Fedora",
+)
+_PPROF_INSTALL = (
+    "go install github.com/google/pprof@latest  # pprof, which symbolises the profile (Go 1.22+)",
+)
+#: ``PT_INTERP``: the program header a dynamically linked ELF names its loader in.
+_PT_INTERP = 3
+# Markers a Go or Rust toolchain leaves in every binary it links: the Go build
+# info header and the Rust standard library's source path.
+_OTHER_TOOLCHAINS = (b"\xff Go buildinf:", b"/rustc/")
+
+
+def _native_built(path: Path, repo_root: Path) -> bool:
+    """Whether the ELF binary at *path* lies in the checkout and no Go or Rust
+    toolchain built it: a C or C++ build's output (``build/app``, ``src/app``).
+
+    Ceiling: read whole once per plan; a multi-GB binary is read too."""
+    try:
+        path.resolve().relative_to(repo_root.resolve())
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return False
+    return not any(mark in data for mark in _OTHER_TOOLCHAINS)
+
+
+def _elf_dynamic(path: Path) -> bool:
+    """Whether the ELF at *path* is dynamically linked (has a ``PT_INTERP`` program
+    header), so the loader honours ``LD_PRELOAD``. A static binary never loads
+    gperftools that way."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(64)
+            wide, order = head[4] == 2, "little" if head[5] == 1 else "big"
+            at, size, count = (0x20, 0x36, 0x38) if wide else (0x1C, 0x2A, 0x2C)
+            offset = int.from_bytes(head[at : at + (8 if wide else 4)], order)
+            entry = int.from_bytes(head[size : size + 2], order)
+            entries = int.from_bytes(head[count : count + 2], order)
+            f.seek(offset)
+            table = f.read(entry * entries)
+    except (OSError, IndexError):
+        return False
+    return any(
+        int.from_bytes(table[i : i + 4], order) == _PT_INTERP
+        for i in range(0, len(table) - 3, max(entry, 1))
+    )
+
+
+def _libprofiler(platform: str) -> Path | None:
+    """gperftools' ``libprofiler.so`` where the distribution installs it, or None."""
+    if not platform.startswith("linux"):
+        return None
+    for directory in _LIB_DIRS:
+        for candidate in sorted(Path(directory).glob(f"{LIBPROFILER}*")):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _native_plan(
+    rest: tuple[str, ...],
+    name: str,
+    repo_root: Path,
+    which: Callable[[str], str | None],
+    platform: str,
+) -> ProfilePlan | ProfileRefusal:
+    """A C or C++ binary under gperftools, symbolised to pprof (file, line, inlined frames).
+
+    The library is preloaded into the program only (``env`` sets it), never
+    into a launcher before it. The binary must keep its debug line tables
+    (``-g``) and is best built with frame pointers (``-fno-omit-frame-pointer``),
+    which gperftools walks.
+    """
+    if not platform.startswith("linux"):
+        return ProfileRefusal(
+            "unsupported",
+            "a C or C++ binary is profiled with gperftools, which preloads into a Linux "
+            "process: profile it on Linux, or record a profile with this platform's profiler "
+            "and store it with `repowise evidence add`",
+            language="native",
+        )
+    lib = _libprofiler(platform)
+    pprof = which(PPROF)
+    if lib is None or not pprof:
+        missing = " and ".join(
+            what
+            for what, gone in ((LIBPROFILER, lib is None), (PPROF, not pprof))
+            if gone
+        )
+        return ProfileRefusal(
+            "profiler_missing",
+            f"{missing} not found: a C or C++ binary is profiled with gperftools' "
+            f"{LIBPROFILER} and symbolised with pprof; install them, then run this again",
+            install=(_LIBPROFILER_INSTALL if lib is None else ()) + (() if pprof else _PPROF_INSTALL),
+            language="native",
+        )
+    # Absolute, so pprof finds the binary whatever directory it converts from.
+    binary = os.path.abspath(which(rest[0]) or rest[0])
+    if not _elf_dynamic(Path(binary)):
+        return ProfileRefusal(
+            "unsupported",
+            f"`{rest[0]}` is statically linked, so gperftools cannot be preloaded into it: "
+            "link it dynamically, or link it with -lprofiler and run it with "
+            "CPUPROFILE=<file>, then store the pprof profile with `repowise evidence add`",
+            language="native",
+        )
+    workload = " ".join([name, *_name_words(rest[1:])])
+    recording = f"{PROFILE_DIR}/{_slug(workload)}.gperf.prof"
+    data = str(repo_root / recording)
+    return ProfilePlan(
+        language="native",
+        profiler="gperftools",
+        run=(
+            "env",
+            f"LD_PRELOAD={lib.as_posix()}",
+            f"CPUPROFILE={data}",
+            f"CPUPROFILE_FREQUENCY={_GPERF_HZ}",
+            *rest,
+        ),
+        profile=f"{PROFILE_DIR}/{_slug(workload)}.pb.gz",
+        input_format="pprof",
+        value_kind="cpu",
+        workload=workload,
+        workload_class="entry_point",
+        timed=rest,
+        scratch=(recording,),
+        convert=(pprof, "-proto", "-symbolize=local", binary, data),
+    )
+
+
+# ---------------------------------------------------------------------------
+# .NET
+# ---------------------------------------------------------------------------
+
+
+def _dotnet_plan(
+    rest: tuple[str, ...], repo_root: Path, which: Callable[[str], str | None]
+) -> ProfilePlan | ProfileRefusal:
+    """``dotnet <app>.dll`` launched under ``dotnet-trace collect``.
+
+    The trace's thread-time samples are exported as speedscope beside the
+    trace (:func:`~.runtime_setup.dotnet_trace_output`); ``--show-child-io``
+    keeps the program's own output on the console.
+    """
+    args = rest[1:]
+    words = args[1:] if args[:1] == ("exec",) else args
+    if not words or not words[0].lower().endswith(".dll"):
+        sub = args[0] if args else ""
+        return ProfileRefusal(
+            "unsupported",
+            f"`dotnet {sub}` is not a program dotnet-trace can launch here: dotnet run, dotnet "
+            "test and dotnet build start your code in a child process (or not at all), which the "
+            "trace would miss. Build it, then profile the dll it built: repowise perf profile -- "
+            "dotnet bin/Release/<tfm>/<app>.dll <args>. For a server, `repowise evidence setup` "
+            "prints the dotnet-trace line that attaches to it while it serves",
+            language="dotnet",
+        )
+    trace = which(DOTNET_TRACE)
+    if not trace:
+        return ProfileRefusal(
+            "profiler_missing",
+            "dotnet-trace is not on PATH; install it (a .NET global tool: put ~/.dotnet/tools "
+            "on PATH), then run this again",
+            install=(DOTNET_TRACE_INSTALL,),
+            language="dotnet",
+        )
+    head = " ".join(["dotnet", _posix(words[0]), *_name_words(words[1:])])
+    profile = f"{PROFILE_DIR}/{_slug(head)}.speedscope.json"
+    output = dotnet_trace_output(profile)
+    return ProfilePlan(
+        language="dotnet",
+        profiler="dotnet-trace",
+        run=(
+            trace,
+            "collect",
+            "--format",
+            "Speedscope",
+            "--show-child-io",
+            "-o",
+            str(repo_root / output),
+            "--",
+            *rest,
+        ),
+        profile=profile,
+        input_format="speedscope",
+        value_kind=None,
+        workload=head,
+        workload_class="entry_point",
+        timed=rest,
+        scratch=(output,),
+    )
+
+
 # ---------------------------------------------------------------------------
 
 
 def _named(plan: ProfilePlan, workload: str | None, workload_class: str | None) -> ProfilePlan:
-    """*plan* under the typed workload and class, when given."""
+    """*plan* (and its plan of every thread) under the typed workload and class, when given."""
+    threads = plan.threads
+    if isinstance(threads, ProfilePlan):
+        threads = _named(threads, workload, workload_class)
     return replace(
         plan,
         workload=(workload or plan.workload).strip(),
         workload_class=workload_class or plan.workload_class,
+        threads=threads,
     )
 
 
@@ -1400,6 +1671,68 @@ def profile_samples(doc: Mapping[str, Any]) -> int:
         for p in doc.get("profiles") or ()
         if isinstance(p, Mapping) and p.get("type") == "sampled"
     )
+
+
+def _idle_leaves(frames: Sequence[Mapping[str, Any]]) -> list[bool]:
+    """Per speedscope frame, whether as a stack's leaf it parks a Python thread
+    waiting for work (:func:`~.profile_convert.is_idle_leaf`)."""
+    from repowise.core.frame_resolver import ProfileFrame
+
+    from .profile_convert import is_idle_leaf
+
+    return [
+        is_idle_leaf(
+            ProfileFrame(
+                path=str(f.get("file") or ""),
+                line=0,
+                language="python",
+                function=str(f.get("name") or ""),
+            )
+        )
+        for f in frames
+    ]
+
+
+def fold_threads(doc: Mapping[str, Any], wrapper: int) -> tuple[dict[str, Any], int, bool] | None:
+    """A py-spy ``--idle`` speedscope document without the wrapper process *wrapper*:
+    ``(document, threads, worked)``, *worked* whether any thread but a process's main
+    one, or a second process, ends a sample anywhere but parked waiting for work
+    (:func:`~.profile_convert.is_idle_leaf`). None when a profile's name does not say
+    its process and thread, so the wrapper cannot be told apart.
+    """
+    idle = _idle_leaves(doc["shared"]["frames"])
+    kept: list[Mapping[str, Any]] = []
+    pids: set[str] = set()
+    worked = False
+    for profile in doc["profiles"]:
+        named = _SPY_THREAD.match(str(profile.get("name") or ""))
+        if named is None:
+            return None
+        pid, tid = named.groups()
+        if int(pid) == wrapper:
+            continue
+        kept.append(profile)
+        pids.add(pid)
+        busy = any(stack and not idle[stack[-1]] for stack in profile.get("samples") or ())
+        worked = worked or (busy and tid != pid)
+    return {**doc, "profiles": kept}, len(kept), worked or len(pids) > 1
+
+
+def sampled_finely(plan: ProfilePlan) -> ProfilePlan:
+    """*plan* (py-spy's) sampling every 1 ms (:data:`~.runtime_setup.FINE_INTERVAL_S`)
+    instead of every 10 ms: a run too short to rank at the default rate holds ten
+    times the samples, as the pyinstrument recipe's 1 ms re-sample does.
+
+    Without pausing the program for each sample (``--nonblocking``): paused 1,000
+    times a second, a langgraph benchmark ran 4.7 times slower and its imports
+    took 17 times their share; unpaused it ran at its own speed, its rows as at
+    10 ms. Ceiling: a sample read while the program runs can tear a stack."""
+    run = list(plan.run)
+    if "--rate" not in run:
+        return plan
+    at = run.index("--rate") + 1
+    run[at : at + 1] = [str(round(1 / FINE_INTERVAL_S)), "--nonblocking"]
+    return replace(plan, run=tuple(run))
 
 
 def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1443,16 +1776,20 @@ __all__ = [
     "EXIT_WRAPPER",
     "JFR",
     "PERF",
+    "PPROF",
     "PYINSTRUMENT",
     "PYSPY",
     "PYTHON_PROFILERS",
+    "THREADS_WRAPPER",
     "ProfilePlan",
     "ProfileRefusal",
     "command_tokens",
+    "fold_threads",
     "is_root_user",
     "merge_repeated_runs",
     "plan_profile",
     "profile_samples",
     "program_name",
+    "sampled_finely",
     "stored_command",
 ]

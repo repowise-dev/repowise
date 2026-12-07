@@ -19,6 +19,7 @@ curious; you don't need them to *use* repowise (start with
 | [version-stamps.md](version-stamps.md) | Every `*_VERSION` constant, grouped by what a bump does (recompute on upgrade, drop a local cache, mark a format), with when to bump and the one-bump-per-release rule |
 | [build-units.md](build-units.md) | The build-unit model: units, file ownership and in-repo deps per ecosystem, storage, how precision is measured, and the recipe for adding an adapter |
 | [language-support.md](language-support.md) | The language pipeline internals and the step-by-step recipe for adding a new language |
+| [runtime-evidence.md](runtime-evidence.md) | Runtime evidence internals: every input format, how entries join to functions, the time split, next-step and verdict rules, statement sites, routes, storage and measured accuracy |
 | [runtime-evidence-languages.md](runtime-evidence-languages.md) | Adding a language to runtime evidence: the profile frame join and the test-timing recipe in `evidence setup` |
 | [workspace.md](workspace.md) | The multi-repo workspace layer: per-repo contract extraction, matching, the system graph and its evidence state, artifacts and incremental rules, and the recipes for adding a contract dialect or a service-name source |
 | [forges.md](forges.md) | Git host support: the forges package, its invariants, and the recipes for adding a host or a CI system |

@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    sampled_finely,
     stored_command,
 )
 
@@ -330,6 +331,15 @@ def test_a_printed_word_holding_shell_characters_is_quoted() -> None:
     )
     assert stored_command(("node", "x.js", "*.json")) == "node x.js '*.json'"
     assert stored_command(("app", r"C:\work\in.csv", "--n=3")) == r"app C:\work\in.csv --n=3"
+
+
+def test_a_quoted_shell_character_keeps_the_command_stored() -> None:
+    from repowise.core.evidence.add import check_options
+
+    # ansible (F-HO-AN-4): an inventory pattern holds ``&``; quoted, it is one argument.
+    line = stored_command(("ansible-playbook", "-i", "inv", "--limit", "region_0:&prod", "play.yml"))
+    assert line == "ansible-playbook -i inv --limit 'region_0:&prod' play.yml"
+    check_options("ansible-playbook local", "entry_point", "local", None, command=line)
 
 
 def test_one_quoted_command_keeps_windows_paths() -> None:
@@ -666,3 +676,186 @@ def test_a_pytest_ini_comes_before_pyproject_as_pytest_reads_them(tmp_path: Path
     _config(tmp_path, "pyproject.toml", _AUTO)
     plan = _pyplan(tmp_path, "tests")
     assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
+
+
+def _elf(p_type: int = 3, tail: bytes = b"") -> bytes:
+    """A little-endian ELF64 with one program header of *p_type* (3: PT_INTERP, dynamically linked)."""
+    head = bytearray(64)
+    head[:6] = b"\x7fELF\x02\x01"
+    head[0x20:0x28] = (64).to_bytes(8, "little")
+    head[0x36:0x38] = (56).to_bytes(2, "little")
+    head[0x38:0x3A] = (1).to_bytes(2, "little")
+    return bytes(head) + p_type.to_bytes(4, "little") + bytes(52) + tail
+
+
+def _native(tmp_path: Path, content: bytes, on_path: tuple[str, ...], monkeypatch, lib: bool = True):
+    import repowise.core.evidence.profile_command as pc
+
+    binary = tmp_path / "build" / "magick"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(content)
+    monkeypatch.setattr(pc, "_libprofiler", lambda _p: Path("/usr/lib/libprofiler.so.0") if lib else None)
+    return plan_profile(
+        ("./build/magick", "convert", "in.png", "-blur", "0x3", "out.png"),
+        repo_root=tmp_path,
+        which=lambda name: str(binary) if name.endswith("magick") else (f"/usr/bin/{name}" if name in on_path else None),
+        imports=lambda *_: True,
+        platform="linux",
+    )
+
+
+def test_a_c_or_cpp_binary_built_in_the_checkout_runs_under_gperftools(tmp_path: Path, monkeypatch) -> None:
+    plan = _native(tmp_path, _elf(), ("pprof",), monkeypatch)
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format, plan.value_kind) == (
+        "native", "gperftools", "pprof", "cpu",
+    )
+    assert plan.workload == "magick convert" and plan.workload_class == "entry_point"
+    data = str(tmp_path / plan.scratch[0])
+    # Preloaded into the program only, through env.
+    assert plan.run[:4] == ("env", "LD_PRELOAD=/usr/lib/libprofiler.so.0", f"CPUPROFILE={data}", "CPUPROFILE_FREQUENCY=100")
+    assert plan.run[4:] == plan.timed
+    assert plan.convert == ("/usr/bin/pprof", "-proto", "-symbolize=local", str(tmp_path / "build" / "magick"), data)
+    assert plan.profile.endswith(".pb.gz") and not plan.fold_perf_script
+
+
+@pytest.mark.parametrize("marker", [b"\xff Go buildinf:", b"/rustc/1.80/library/std"])
+def test_a_go_or_rust_binary_is_not_read_as_c(tmp_path: Path, monkeypatch, marker: bytes) -> None:
+    plan = _native(tmp_path, _elf(tail=marker), ("pprof",), monkeypatch)
+    assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
+
+
+def test_a_statically_linked_c_binary_is_refused_with_the_link_line(tmp_path: Path, monkeypatch) -> None:
+    plan = _native(tmp_path, _elf(p_type=1), ("pprof",), monkeypatch)
+    assert isinstance(plan, ProfileRefusal) and plan.status == "unsupported"
+    assert "statically linked" in plan.message and "-lprofiler" in plan.message
+
+
+def test_a_c_binary_without_gperftools_or_pprof_names_the_install_lines(tmp_path: Path, monkeypatch) -> None:
+    no_pprof = _native(tmp_path, _elf(), (), monkeypatch)
+    no_lib = _native(tmp_path, _elf(), ("pprof",), monkeypatch, lib=False)
+
+    assert isinstance(no_pprof, ProfileRefusal) and no_pprof.status == "profiler_missing"
+    assert no_pprof.message.startswith("pprof not found")
+    # Only what is missing gets an install line.
+    assert [line.split("#")[0].strip() for line in no_pprof.install] == [
+        "go install github.com/google/pprof@latest"
+    ]
+    assert isinstance(no_lib, ProfileRefusal) and no_lib.message.startswith("libprofiler.so not found")
+    assert any("libgoogle-perftools-dev" in line for line in no_lib.install)
+    assert not any("google/pprof" in line for line in no_lib.install)
+
+
+def test_pyinstrument_carries_a_py_spy_plan_of_every_thread_for_handed_off_work() -> None:
+    plan = _plan("python", "-m", "app.tool", "sync")
+
+    threads = plan.threads
+    assert isinstance(threads, ProfilePlan)
+    # Every thread, idle ones included, on the wall clock pyinstrument samples too.
+    assert threads.profiler == "py-spy" and threads.value_kind == "wall"
+    assert threads.run[:2] == ("py-spy", "record") and "--idle" in threads.run
+    assert (threads.timed, threads.workload, threads.workload_class, threads.profile) == (
+        plan.timed,
+        plan.workload,
+        plan.workload_class,
+        plan.profile,
+    )
+    # A plain py-spy plan samples busy threads only: on-CPU time.
+    assert "--idle" not in _plan("pytest", "-q").run
+
+
+def test_a_short_runs_thread_plan_samples_every_millisecond() -> None:
+    threads = _plan("python", "-m", "app.tool", "sync").threads
+    assert isinstance(threads, ProfilePlan)
+    fine = sampled_finely(threads)
+
+    rate = threads.run.index("--rate")
+    assert (threads.run[rate + 1], fine.run[rate + 1]) == ("100", "1000")
+    # Unpaused: paused every 1 ms the program runs several times slower.
+    assert "--nonblocking" not in threads.run and fine.run[rate + 2] == "--nonblocking"
+    assert fine.run[:rate] == threads.run[:rate] and fine.run[rate + 3 :] == threads.run[rate + 2 :]
+    # A plan with no rate to set is left as it is.
+    bare = ProfilePlan("python", "py-spy", ("x",), "p", "speedscope", None, "w", "entry_point", ())
+    assert sampled_finely(bare) is bare
+
+
+def test_no_thread_plan_when_the_profiler_was_named_and_a_refusal_without_py_spy() -> None:
+    assert _plan("app", "build", profiler="pyinstrument").threads is None
+    missing = _plan("app", "build", on_path=()).threads
+    assert isinstance(missing, ProfileRefusal) and missing.install
+    darwin = _plan("app", "build", platform="darwin").threads
+    assert isinstance(darwin, ProfileRefusal) and "root" in darwin.message
+
+
+def test_the_thread_plan_times_the_same_one_process_pytest_run(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -n auto\n", encoding="utf-8")
+    plan = plan_profile(
+        ("python", "-m", "pytest", "tests"),
+        repo_root=tmp_path,
+        which=lambda name: f"/usr/bin/{name}",
+        imports=lambda _launcher, _module: True,
+        platform="linux",
+    )
+
+    assert plan.threads.timed == plan.timed and "-n0" in " ".join(plan.timed)
+
+
+def test_a_thread_profile_that_names_no_process_cannot_be_folded() -> None:
+    from repowise.core.evidence.profile_command import THREADS_WRAPPER, fold_threads
+
+    assert "--idle" in _plan("app", "build").threads.run
+    assert THREADS_WRAPPER in _plan("app", "build").threads.run
+    doc = _speedscope(["main"], [[0]], 0.01)
+    assert fold_threads(doc, 9) is None
+    doc["profiles"][0]["name"] = "Process 12 Thread 12"
+    assert fold_threads(doc, 9) == (doc, 1, False)
+
+
+def test_the_thread_plan_takes_the_typed_workload_and_class() -> None:
+    plan = _plan("app", "build", workload="nightly build", workload_class="load_test")
+
+    assert (plan.threads.workload, plan.threads.workload_class) == ("nightly build", "load_test")
+
+
+def test_a_dotnet_dll_is_launched_under_dotnet_trace() -> None:
+    plan = _plan(
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast", on_path=("dotnet-trace",)
+    )
+
+    assert isinstance(plan, ProfilePlan)
+    assert (plan.language, plan.profiler, plan.input_format) == (
+        "dotnet",
+        "dotnet-trace",
+        "speedscope",
+    )
+    assert plan.workload == "dotnet bin/Release/net10.0/Calc.dll report"
+    # dotnet-trace writes the speedscope export beside the trace it names.
+    assert plan.profile == ".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.speedscope.json"
+    assert plan.scratch == (".repowise/dotnet-bin-Release-net10-0-Calc-dll-report.nettrace",)
+    assert plan.run == (
+        "/usr/bin/dotnet-trace", "collect", "--format", "Speedscope", "--show-child-io",
+        "-o", str(ROOT / plan.scratch[0]), "--",
+        "dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast",
+    )  # fmt: skip
+    # The export says its clock (wall); the baseline times the program alone.
+    assert plan.value_kind is None
+    assert plan.timed == ("dotnet", "bin/Release/net10.0/Calc.dll", "report", "--fast")
+    assert isinstance(_plan("dotnet", "exec", "app.dll", on_path=("dotnet-trace",)), ProfilePlan)
+
+
+@pytest.mark.parametrize("tokens", [("dotnet", "run"), ("dotnet", "test"), ("dotnet",)])
+def test_a_dotnet_command_that_starts_a_child_names_the_dll_to_profile(
+    tokens: tuple[str, ...],
+) -> None:
+    refused = _plan(*tokens, on_path=("dotnet-trace",))
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "unsupported"
+    assert "repowise perf profile -- dotnet bin/Release/<tfm>/<app>.dll" in refused.message
+
+
+def test_a_missing_dotnet_trace_prints_its_install_line() -> None:
+    refused = _plan("dotnet", "app.dll", on_path=())
+
+    assert isinstance(refused, ProfileRefusal) and refused.status == "profiler_missing"
+    assert refused.install == ("dotnet tool install --global dotnet-trace",)

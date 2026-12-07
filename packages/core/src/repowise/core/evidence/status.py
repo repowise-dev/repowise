@@ -101,6 +101,15 @@ def split_words(shares: Mapping[str, float | None]) -> str | None:
 REPO_BOUND = 0.10
 #: The share waits or libraries must hold for the note to name them as where the time is.
 HOLDS = 0.25
+#: Run classes that sample a server, whose threads idle between requests: the
+#: run stores no idle share, so the time no bucket names may be theirs.
+_SERVER_CLASSES = frozenset({"load_test", "production"})
+
+
+def _unbucketed(workload_class: Any) -> str:
+    """What the time no bucket names may be: idle threads too for a server run."""
+    idle = "idle threads, " if workload_class in _SERVER_CLASSES else ""
+    return f"{idle}start-up, imports, frames outside indexed code"
 
 
 def run_note(shares: Mapping[str, float | None], *, window_evidence: bool = False) -> str | None:
@@ -109,13 +118,14 @@ def run_note(shares: Mapping[str, float | None], *, window_evidence: bool = Fals
     the run did not record its split. The share itself is on the run already,
     so the note does not repeat it. Waits or libraries are named only when they
     hold :data:`HOLDS` of the run; otherwise the time is in what no bucket
-    names (start-up, imports, frames outside indexed code). *window_evidence*:
+    names (start-up, imports, frames outside indexed code, and idle threads in
+    a server run: ``workload_class`` load_test or production). *window_evidence*:
     production statement or route rows are listed beside this production run."""
     if not outside_repo_code(shares):
         return None
     where = _where(shares, window_evidence) or (
-        "most of its time is outside repo code and its libraries (start-up, imports, "
-        "frames outside indexed code)"
+        "most of its time is outside repo code and its libraries "
+        f"({_unbucketed(shares.get('workload_class'))})"
     )
     return f"faster code of its own moves this run little: {where}"
 

@@ -352,7 +352,7 @@ ran them, and `repowise perf measure` checks the fix.
 | Repowise's own `repowise health` | **1.7x** faster, 11.3 s to 6.6 s | 8 paired rounds with an A/A control |
 | Our own production database | the query holding **53%** of database time runs **about 6x** faster | same `EXPLAIN ANALYZE` before and after |
 
-Method and samples: [Runtime evidence](layers/RUNTIME_EVIDENCE.md#accuracy-and-limits).
+Method and samples: [Runtime evidence](architecture/runtime-evidence.md#measured-accuracy).
 
 ---
 

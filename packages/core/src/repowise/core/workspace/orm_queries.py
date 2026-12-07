@@ -69,6 +69,7 @@ from repowise.core.evidence.statement_join import (
 )
 from repowise.core.pyparse import parse_python
 
+from .instance_models import InstanceModels, _rebinds_self
 from .sqlalchemy_models import (
     _RELATIONSHIP_CALLS,
     Model,
@@ -859,6 +860,7 @@ class _Reader:
         self.repo = repo
         self.calls = calls
         self.models = Models(repo)
+        self.instances = InstanceModels(repo, self.models)
         #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
         self._built_tables: dict[str, bool] = {}
         #: Attribute names a ``subqueryload`` option names (:meth:`_subquery_loaded`).
@@ -932,9 +934,14 @@ class _Reader:
             self.functions[id(fn.node)] = fn
         for fn in mod.functions:
             holes = {p: _Value("hole", holes=frozenset({(id(fn.node), p)})) for p in _params(fn)}
-            returned = self.run(fn, holes, depth=0)
-            if returned is not None:
-                self.returned.append((id(fn.node), returned))
+            # A method on a model its constructor took: read once per model.
+            held = self.instances.bindings(fn) or [{}]
+            for models in held:
+                binding: dict[str, _Value | None] = dict(holes)
+                binding.update({k: _Value("model", model=key) for k, key in models.items()})
+                returned = self.run(fn, binding, depth=0)
+                if returned is not None:
+                    self.returned.append((id(fn.node), returned))
 
     def _callers_read(self, fid: int) -> bool:
         """Whether every call of the function is placed and was read in a function."""
@@ -1615,7 +1622,16 @@ class _Walker:
         return _expression([base])  # ``sub.c.x``: an expression over it
 
     def model_of(self, expr: ast.expr) -> Model | None:
-        """The model *expr* spells, or a caller passed in the parameter it names."""
+        """The model *expr* spells, a caller passed in the parameter it names, or
+        ``self.<attr>`` holds in this read (:mod:`.instance_models`)."""
+        held = _held_key(expr)
+        if held is not None:
+            value = self.env.get(held)
+            return (
+                self.r.models.get(value.model)
+                if value is not None and value.kind == "model"
+                else None
+            )
         value = self.env.get(expr.id) if isinstance(expr, ast.Name) and expr.id != "cls" else None
         if value is not None:
             # A local or a parameter: a model only when a caller passed one.
@@ -1624,7 +1640,12 @@ class _Walker:
 
     def build(self, node: ast.AST, kind: str, variant: _Variant, acc: _Acc | None = None) -> _Value:
         value = _Value(kind, frozenset({variant}), frozenset({node}))
-        self.r.built[node] = (self.mod, value)
+        earlier = self.r.built.get(node)
+        if earlier is not None and any(k.startswith("self.") for k in self.env):
+            # A read per held model: the builder may hold any of them.
+            self.r.built[node] = (self.mod, _merge(earlier[1], value) or value)
+        else:
+            self.r.built[node] = (self.mod, value)
         return value.absorb(acc) if acc is not None else value
 
     # --- calls -------------------------------------------------------------
@@ -1643,6 +1664,9 @@ class _Walker:
         if self.model_query(node, func.attr):
             self.expr(func.value)
             return self.select(node, "query")
+        own = self.r.instances.own_method(self.fn, func.attr) if _held_key(func) else None
+        if own is not None:
+            return self.repo_call(node, own)  # ``self.helper(q)``: the one method it runs
         receiver = self.value(func.value)
         if self.session_get(node, func.attr, receiver):
             # ``session.get(Model, pk)``; ``repo.get(Model, pk)`` on an object may
@@ -1724,6 +1748,8 @@ class _Walker:
         operator of a model's column (``Offer.id.in_``): it sends nothing."""
         node = func
         while isinstance(node, (ast.Attribute, ast.Call)):
+            if node is not func and _held_key(node) is not None and self.model_of(node) is not None:
+                return True  # ``self.model.id.in_``: an operator of a held model's column
             node = node.value if isinstance(node, ast.Attribute) else node.func
         if not isinstance(node, ast.Name):
             return False
@@ -2394,24 +2420,49 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
-        from .statement_sites import _calls
+        from .statement_sites import _calls, _partial_of
 
         func = node.func
+        if isinstance(func, ast.Name):
+            # ``order = partial(order_results, ...)``: a call of what it wraps.
+            func = _partial_of(self.mod, func.id, func) or func
         name = _last(func)
         if name is None:
             return None
-        candidates: list[_Function] = []
-        if isinstance(func, ast.Name):
-            candidates = self.named_functions(node, name)
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            candidates = self.member_functions(func, func.value.id, name)
+        through = self.class_methods(func, name)
+        candidates = through if through is not None else self.candidates(func, name)
         placed = [f for f in candidates if _calls(self.r.repo, self.mod, node, f)]
-        if not candidates:
+        if through is None and not candidates:
             # A package re-export: the stored code graph says where it goes.
             return self.r.repo.graph_target(self.mod, node)
         return placed[0] if len(placed) == 1 else None
 
-    def named_functions(self, node: ast.Call, name: str) -> list[_Function]:
+    def class_methods(self, func: ast.expr, name: str) -> list[_Function] | None:
+        """``Model.name`` / ``module.Model.name`` on a repo class: the method of
+        that name the class defines (none when it defines none); None when
+        *func* is not called through a class."""
+        from .statement_sites import _named_class
+
+        if not isinstance(func, ast.Attribute) or (
+            isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")
+        ):
+            return None
+        through = _named_class(self.r.repo, self.mod, func.value, func)
+        if through is None:
+            return None
+        if self.r.instances.stores(name) != 0:
+            return []  # ``Model.m = ...`` somewhere: the method may be replaced
+        return [f for f in through[0].functions if f.qualname == f"{through[1]}.{name}"]
+
+    def candidates(self, func: ast.expr, name: str) -> list[_Function]:
+        """The functions a bare name or ``owner.name`` may be."""
+        if isinstance(func, ast.Name):
+            return self.named_functions(func, name)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            return self.member_functions(func, func.value.id, name)
+        return []
+
+    def named_functions(self, node: ast.AST, name: str) -> list[_Function]:
         """The functions a bare callee name may be: this module's, or the one it imports."""
         from .statement_sites import _import_of
 
@@ -2440,10 +2491,28 @@ class _Walker:
             if model is not None:
                 read[inner] = _Value("model", model=model.key)  # ``run(db, Offer)``
         binding, placed = _bind_arguments(node, target, read)
+        if _self_call(node) and not _rebinds_self(target):
+            # ``self.helper()``: the same instance, so the same held models.
+            binding.update({k: v for k, v in self.env.items() if k.startswith("self.")})
         for arg, value in read.items():
             if value is not None and id(arg) not in placed:
                 self.r.escape(value)  # handed to a parameter the reader cannot place
         return self.r.run(target, binding, self.depth + 1)
+
+
+def _held_key(expr: ast.expr) -> str | None:
+    """``self.<attr>``: the key its held model has in a read's bindings."""
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+    ):
+        return f"self.{expr.attr}"
+    return None
+
+
+def _self_call(node: ast.Call) -> bool:
+    return _held_key(node.func) is not None
 
 
 def _bind_arguments(

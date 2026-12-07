@@ -19,7 +19,7 @@ Stale evidence (the body changed since the run) is flagged, never ranked: the
 line says the measurement predates the body, so the agent knows to measure
 again rather than trust an old rank. The line reads each workload's newest run:
 a function that run no longer measures reads ``dropped: the newest run in
-entry_point "cli build" does not measure it; an earlier one did (12% self,
+entry_point "cli build" does not measure it; an earlier one did (12% self+libraries,
 9-15%), 8d old``, never the earlier run's rank.
 
 A function's line then adds what its action row (``evidence.action_row``)
@@ -32,7 +32,7 @@ and never on a file's line or a stale one.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -147,12 +147,19 @@ async def _why_and_drivers(
             repository_id,
             [r for r in fresh if r.inside_json and r.workload_class in STEP_CLASSES],
         )
-        callers = await measured_callers(session, repository_id, fresh)
+        constructs: dict[str, set[str]] = {}
+        callers = await measured_callers(session, repository_id, fresh, constructs)
         through = await driven_through(
             session, repository_id, {(r.run_id, r.symbol_id) for r in fresh if r.run_id}
         )
         held = {
-            r.symbol_id: _why_drivers_of(r, findings, callers, through.get((r.run_id, r.symbol_id)))
+            r.symbol_id: _why_drivers_of(
+                r,
+                findings,
+                callers,
+                through.get((r.run_id, r.symbol_id)),
+                constructs.get(r.symbol_id, ()),
+            )
             for r in fresh
         }
     except Exception:  # Optional parts: the measured line stands without them.
@@ -183,6 +190,7 @@ def _why_drivers_of(
     findings: list[dict[str, Any]],
     callers: dict[str, list[str]],
     through: dict[str, dict[str, Any]] | None = None,
+    constructors: Collection[str] = (),
 ) -> list[str]:
     step = row_step(
         r.symbol_id,
@@ -191,6 +199,7 @@ def _why_drivers_of(
         r.workload_name,
         r.workload_class,
         findings,
+        run_id=r.run_id,
     )
     row = action_row(
         r,
@@ -200,6 +209,8 @@ def _why_drivers_of(
         callers=callers.get(r.symbol_id, ()),
         drivers_json=r.drivers_json,
         driven_through=through,
+        constructors=constructors,
+        inside_json=r.inside_json,
     )
     return row_why_drivers(row.as_dict())
 
@@ -221,7 +232,7 @@ def symbol_line(
     row: Any, now: datetime, extra: Sequence[str] = (), windows: Mapping[str, str] = _NO_WINDOWS
 ) -> str:
     """One symbol's line, e.g. ``rank 3 of repo code in entry_point "cli build"
-    (12% self, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
+    (12% self+libraries, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
     ``why:`` and ``driven by:``), each after ``; ``. *windows* holds the
     production runs' window claims (:func:`_basis`)."""
     if row.freshness == SUPERSEDED:
@@ -324,9 +335,9 @@ def _share(row: Any) -> str | None:
     if row.ordering_only:
         return "ordering only"
     if row.self_share is not None and row.share_low is not None and row.share_high is not None:
-        return f"{_pct(row.self_share)} self, {_low(row.share_low)}-{_pct(row.share_high)}"
+        return f"{_pct(row.self_share)} self+libraries, {_low(row.share_low)}-{_pct(row.share_high)}"
     if row.self_share is not None:
-        return f"{_pct(row.self_share)} self"
+        return f"{_pct(row.self_share)} self+libraries"
     return None
 
 

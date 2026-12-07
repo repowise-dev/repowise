@@ -124,11 +124,12 @@ async def list_statement_sites(session: AsyncSession, repository_id: str) -> lis
 
 
 async def relationship_loads(
-    session: AsyncSession, repository_id: str, keys: Collection[str]
+    session: AsyncSession, repository_id: str, keys: Collection[str] | None
 ) -> dict[str, StatementSite]:
-    """The stored site of each relationship in *keys* (``SiteRelationship.key``):
-    where it is declared and who reads it. One read, none without *keys*."""
-    if not keys:
+    """The stored site of each relationship in *keys* (``SiteRelationship.key``),
+    every relationship's with None: where it is declared and who reads it. One
+    read, none with no *keys*."""
+    if keys is not None and not keys:
         return {}
     result = await session.execute(
         select(StatementSiteRow)
@@ -141,7 +142,7 @@ async def relationship_loads(
     out: dict[str, StatementSite] = {}
     for row in result.scalars():
         rel = SiteRelationship.from_json(json.loads(row.relationship_json))
-        if rel is not None and rel.key in keys and rel.key not in out:
+        if rel is not None and (keys is None or rel.key in keys) and rel.key not in out:
             out[rel.key] = StatementSite(
                 row.file_path, row.line, row.channel, row.target, row.name, row.verb, row.via,
                 relationship=rel,

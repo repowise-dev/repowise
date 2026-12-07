@@ -488,3 +488,32 @@ def test_a_positional_secondary_is_an_unread_join() -> None:
         '"Link", incident_links, lazy="subquery"',
     )
     assert _match(LINKS, models).issuer != "relationship"
+
+
+def test_a_subquery_eager_load_names_the_lazy_load_that_set_it_off() -> None:
+    from repowise.core.evidence.template_loads import one_to_many_loads, set_off_loads
+
+    texts = {"app/models.py": MODELS, "app/views.py": VIEWS, "app/db.py": "db = SQLAlchemy()\n"}
+    sites = read_python_sites(texts)
+    parents = one_to_many_loads((s.name, s.relationship) for s in sites if s.relationship)
+    assert parents[("incidents", "department_id")] == f"{M}::Department::incidents"
+    for text in (OFFICERS, LINKS, NOTES):
+        assert statement_shape(text).eager_parent == ("incidents", "department_id")
+    # The subquery a query the code builds (column first) names no lazy load.
+    assert statement_shape(OFFICER_INCIDENTS).eager_parent is None
+    assert statement_shape(NESTED_LINKS).eager_parent is None
+    assert statement_shape(DEPARTMENT_INCIDENTS).eager_parent is None
+
+    rows = [
+        ("db", f"{M}::Incident::officers", OFFICERS, 0.18),
+        ("db", f"{M}::Incident::links", LINKS, 0.08),
+        ("db", f"{M}::Incident::notes", NOTES, None),  # a window with no time says nothing
+        ("db", f"{M}::Officer::incidents", OFFICER_INCIDENTS, 0.3),
+        ("db", f"{M}::Department::incidents", DEPARTMENT_INCIDENTS, 0.07),
+        # The same subquery in a statement cut short is not read.
+        ("db", f"{M}::Incident::links", LINKS[:900] + "...", 0.5),
+    ]
+    found = set_off_loads(rows, parents)
+    assert found.keys() == {("db", f"{M}::Department::incidents")}
+    names, share = found[("db", f"{M}::Department::incidents")]
+    assert names == ("Incident.officers", "Incident.links") and round(share, 2) == 0.26

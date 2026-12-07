@@ -8,7 +8,8 @@ works for coverage reports. A format is a :class:`ProfileFormat`: a
 turns the whole file into a :class:`ProfileRun` (frames and weighted
 stacks, nothing joined); joining frames to code and writing the
 ``repowise-evidence-v1`` document is shared (:mod:`..profile_convert`). Any
-other kind (benchmark results, test reports, a pg_stat_statements export) has ``to_v1`` instead, which writes the v1
+other kind (benchmark results, test reports, a pg_stat_statements export, a
+Micrometer Prometheus scrape) has ``to_v1`` instead, which writes the v1
 document directly: its entries name their functions, and ingest joins
 them. A format whose tool names a package rather than a file (Go) sets
 ``needs_checkout`` and gets the checkout the run used as a second argument;
@@ -48,6 +49,7 @@ from . import (
     hyperfine,
     jfr,
     junit,
+    micrometer,
     pg_stat_statements,
     pprof,
     pstats,
@@ -136,6 +138,9 @@ profile_formats.register(
 profile_formats.register(
     "pg-stat-statements",
     ProfileFormat(pg_stat_statements.sniff, to_v1=pg_stat_statements.to_v1),
+)
+profile_formats.register(
+    "micrometer-prometheus", ProfileFormat(micrometer.sniff, to_v1=micrometer.to_v1)
 )
 profile_formats.register("jfr", ProfileFormat(jfr.sniff, jfr.read))
 profile_formats.register("collapsed", ProfileFormat(collapsed.sniff, collapsed.read))

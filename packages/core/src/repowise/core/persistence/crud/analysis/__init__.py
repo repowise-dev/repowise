@@ -87,6 +87,7 @@ from .evidence import (
     replace_symbol_hotness,
     replace_workload_hotness,
     route_costs,
+    route_join_status,
     save_evidence_run,
     statement_costs,
     step_findings,
@@ -153,6 +154,7 @@ from .performance import (
     performance_file_rollups,
     performance_headline,
     rows_driven_by,
+    run_cost_shares,
 )
 from .refactoring import (
     count_refactoring_suggestions,
@@ -278,7 +280,9 @@ __all__ = [
     "replace_symbol_hotness",
     "replace_workload_hotness",
     "route_costs",
+    "route_join_status",
     "rows_driven_by",
+    "run_cost_shares",
     "save_coverage_files",
     "save_dead_code_findings",
     "save_evidence_run",

@@ -114,6 +114,18 @@ _PLATFORM_SCHEMAS = _SYSTEM_SCHEMAS | frozenset(
 _KEYWORDS = frozenset(
     {"and", "or", "not", "select", "case", "when", "then", "else", "end", "null", "true", "false"}
 )
+#: PostgreSQL's own functions that drivers and libraries call by themselves
+#: (psycopg's connection setup runs ``SELECT set_config(...)``, migration and
+#: lock libraries take advisory locks): a ``SELECT f(...)`` of one may come
+#: from code outside the repo, so it is read as no statement.
+_DRIVER_CALLS = frozenset(
+    {
+        "set_config", "current_setting", "version", "current_schema", "pg_backend_pid",
+        "pg_is_in_recovery", "txid_current", "pg_advisory_lock", "pg_advisory_unlock",
+        "pg_advisory_unlock_all", "pg_try_advisory_lock", "pg_advisory_xact_lock",
+        "pg_try_advisory_xact_lock",
+    }
+)  # fmt: skip
 
 
 def _unquote(name: str) -> str:
@@ -314,6 +326,13 @@ class StatementShape:
     #: A many-to-many's lazy load (:func:`lazy_through`): ``(target,
     #: association table, its owner column, its target column)``.
     lazy_through: tuple[str, str, str, str] | None = None
+    #: A select from one table whose whole ``WHERE`` is ``t.col = $n``
+    #: (:func:`column_key`, Django's per-row load): ``col``.
+    column_key: str | None = None
+    #: A subquery-eager load (:attr:`eager`) whose subquery is a one-to-many's
+    #: own lazy load (:func:`parent_load`): ``(table, col)`` of that load, the
+    #: one that set it off.
+    eager_parent: tuple[str, str] | None = None
 
 
 def statement_shape(text: str | None) -> StatementShape | None:
@@ -481,6 +500,13 @@ def _set_columns(text: str, at: int) -> frozenset[str] | None:
     return frozenset(_unquote(c) for c in _SET_COLUMN_RE.findall(set_clause.group(1))) or None
 
 
+def _call_shape(channel: str, name: str, schema: str | None) -> StatementShape | None:
+    """A statement that calls *name*; None for one drivers call by themselves."""
+    if schema is None and name.lower() in _DRIVER_CALLS:
+        return None
+    return StatementShape(channel, "call", name, schema)
+
+
 def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> StatementShape | None:
     """A ``SELECT``: the table its own ``FROM`` names, or the function it calls."""
     source = next((m for m in _FROM_RE.finditer(text) if _depth(text, m.start()) == 0), None)
@@ -489,26 +515,35 @@ def _select_shape(text: str, channel: str, filters: frozenset[str] | None) -> St
         schema, name = _split_qualified(call.group(1)) if call else (None, "")
         if call is None or schema in _SYSTEM_SCHEMAS or name in _KEYWORDS:
             return None
-        return StatementShape(channel, "call", name, schema)
+        return _call_shape(channel, name, schema)
     if source.group(1) is None:
         return _derived_shape(text, source, channel, filters)
     schema, name = _split_qualified(source.group(1))
     if source.group(2):
         # ``FROM f(...)``: the statement reads what a function returns.
-        return StatementShape(channel, "call", name, schema)
+        return _call_shape(channel, name, schema)
     columns = _selected(text, source.start())
     clauses = Clauses()
     if channel == "sql":
         clauses = _form(text, source.start(), columns, derived=False)
     if channel != "sql":
         return StatementShape(channel, "select", name, schema, columns, filters, clauses)
-    order = lazy_order(text)
-    key = lazy_key(text) if order is not None else None
-    through = lazy_through(text) if order is not None else None
+    order, key, through, key_column = _lazy_reads(text)
     return StatementShape(
         channel, "select", name, schema, columns, filters, clauses, key,
-        lazy_order=order or (), lazy_through=through,
+        lazy_order=order or (), lazy_through=through, column_key=key_column,
     )  # fmt: skip
+
+
+def _lazy_reads(
+    text: str,
+) -> tuple[tuple[str, ...] | None, str | None, tuple[str, str, str, str] | None, str | None]:
+    """What a SQL select says as a lazy load: its ``ORDER BY``, and only when
+    it ends with one its key, its many-to-many join and its column-first key."""
+    order = lazy_order(text)
+    if order is None:
+        return None, None, None, None
+    return order, lazy_key(text), lazy_through(text), column_key(text)
 
 
 def select_list(text: str) -> str | None:
@@ -566,6 +601,7 @@ def _derived_shape(
     form = _form(text, source.start(), _selected(text, source.start()), derived=True)
     inner_columns = tuple(sorted(shape.columns)) if shape.columns is not None else None
     tail = text[source.end() + len(inner) + 1 :]
+    eager = eager_join(tail) if outer == frozenset() else None
     return StatementShape(
         channel,
         "select",
@@ -574,8 +610,22 @@ def _derived_shape(
         _selected(text, source.start()),
         shape.filters if outer == frozenset() else None,
         replace(form, inner=inner_columns),
-        eager=eager_join(tail) if outer == frozenset() else None,
+        eager=eager,
+        eager_parent=parent_load(inner) if eager is not None else None,
     )
+
+
+def parent_load(inner: str) -> tuple[str, str] | None:
+    """``(table, col)`` when a subquery-eager load's subquery *inner* is a
+    one-to-many's own lazy load (:data:`_PARENT_LOAD_RE`), lower case; None for
+    any other subquery (a query the code builds, a many-to-many's load).
+    Ceiling: a parent that is a many-to-many's lazy load is not read."""
+    text = " ".join(inner.split()).strip("( ")
+    found = _PARENT_LOAD_RE.search(text)
+    if found is None or _depth(text, found.start()) != 0 or not text.lower().startswith("select "):
+        return None
+    table, owner, column = (_unquote(g).lower() for g in found.groups())
+    return (table, column) if owner == table else None
 
 
 def _depth(text: str, at: int) -> int:
@@ -714,11 +764,29 @@ _ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.I)
 #: A parameter, written first, as a lazy load's ``WHERE`` compares it.
 _PARAM = r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*=\s*"
 
+#: A one-to-many's own lazy load as a subquery-eager load wraps it: one table,
+#: its whole ``WHERE`` the parameter first (``FROM t WHERE $1 = t.col``), as
+#: only SQLAlchemy's lazy loader writes it (a query the code builds compares
+#: the column first).
+_PARENT_LOAD_RE = re.compile(
+    rf"\bFROM\s+({_NAME})\s+WHERE\s+{_PARAM}({_NAME})\s*\.\s*({_NAME})\s*$", re.I
+)
+
 #: The whole ``WHERE`` of a lazy load SQLAlchemy writes for a one-to-many
 #: relationship: one parameter, first, equal to one column, and nothing after
 #: but its ``order_by=`` (``WHERE $1::INTEGER = versions.project_id``).
 _LAZY_KEY_RE = re.compile(
     rf"\bWHERE\s+{_PARAM}({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*$",
+    re.I,
+)
+
+#: A select from one table (no join, no alias) whose whole ``WHERE`` is one
+#: column, written first, equal to one parameter, with nothing after but an
+#: ``ORDER BY``: a reverse foreign key's per-row load as Django writes it
+#: (``FROM "pings" WHERE "pings"."owner_id" = $1``).
+_COLUMN_KEY_RE = re.compile(
+    rf"\bFROM\s+{_NAME}\s+WHERE\s+({_NAME}(?:\s*\.\s*{_NAME}){{0,2}})\s*=\s*"
+    r"\$\d+(?:::\w+(?:\s*\([\d\s,]*\))?)?\s*$",
     re.I,
 )
 
@@ -770,6 +838,17 @@ def lazy_key(text: str) -> str | None:
     follow); None for any other ``WHERE``."""
     found = _LAZY_KEY_RE.search(_without_order(text))
     return _split_qualified(found.group(1))[1] if found else None
+
+
+def column_key(text: str) -> str | None:
+    """The column a select from one table compares with one parameter as its
+    whole ``WHERE`` (column first, as Django writes a reverse foreign key's
+    per-row load; an ``ORDER BY`` may follow); None for any other text."""
+    text = _without_order(text)
+    found = _COLUMN_KEY_RE.search(text)
+    if found is None or _depth(text, found.start()) != 0:
+        return None
+    return _split_qualified(found.group(1))[1]
 
 
 def lazy_through(text: str) -> tuple[str, str, str, str] | None:
@@ -940,6 +1019,10 @@ class SiteRelationship:
     #: ``subqueryload`` option in production code names it): never a
     #: subquery-eager load that its parent's query sends.
     on_access: bool = False
+    #: Its load writes the key filter column first (``WHERE t.fk = $1``, as
+    #: Django does), read by :func:`column_key`; else parameter first
+    #: (SQLAlchemy, :func:`lazy_key`).
+    column_first: bool = False
 
     @property
     def name(self) -> str:
@@ -969,6 +1052,8 @@ class SiteRelationship:
             out["order"] = list(self.order) if self.order is not None else None
         if self.on_access:
             out["on_access"] = True
+        if self.column_first:
+            out["column_first"] = True
         return out
 
     @classmethod
@@ -989,6 +1074,7 @@ class SiteRelationship:
             raw.get("to_one") is True,
             tuple(str(c) for c in order) if isinstance(order, list) else None,
             raw.get("on_access") is True,
+            raw.get("column_first") is True,
         )
 
 
@@ -1146,7 +1232,7 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
     (a function's site, an open builder, a model's refresh, a schedule) or a
     relationship whose load the reader could not read leaves the statement to
     the function rules, as it was."""
-    if not found or shape.columns is None or shape.lazy_key is None:
+    if not found or shape.columns is None or (shape.lazy_key or shape.column_key) is None:
         return None
     keys = set()
     for site in found:
@@ -1164,9 +1250,13 @@ def _one_relationship(found: Sequence[StatementSite], shape: StatementShape) -> 
 
 def _loads_it(rel: SiteRelationship, shape: StatementShape) -> bool:
     """Whether *rel*'s own load says what *shape* says: its key filter (the whole
-    ``WHERE``) and its target's columns. Its ``order_by=`` is compared apart."""
+    ``WHERE``, written as its ORM writes it) and its target's columns. Its
+    ``order_by=`` is compared apart."""
     assert rel.key_filter is not None and shape.columns is not None
-    return rel.key_filter.agrees(frozenset({shape.lazy_key})) and rel.loads <= shape.columns
+    key = shape.column_key if rel.column_first else shape.lazy_key
+    if key is None:
+        return False
+    return rel.key_filter.agrees(frozenset({key})) and rel.loads <= shape.columns
 
 
 def _through_relationship(
@@ -1340,9 +1430,11 @@ __all__ = [
     "StatementShape",
     "StatementSite",
     "batched_statement",
+    "column_key",
     "eager_join",
     "match_statement",
     "match_statements",
+    "parent_load",
     "select_list",
     "statement_shape",
 ]

@@ -35,6 +35,9 @@ _log = logging.getLogger(__name__)
 #: Rows an answer leads with. ``get_health`` pages the rest.
 MEASURED_ANSWER_ROWS = 3
 
+#: Where the rest of the rows are: ``measured.more``.
+_MORE = 'get_health(include=["performance"])'
+
 #: Rows per run read before the scope cut and the question's own names pick
 #: three. The reader ranks ten per run by default (``evidence.rank_top_n``); a
 #: row ranked below what it read is not seen here, and ``more`` reaches it.
@@ -87,6 +90,26 @@ _ROUTE_ASKED = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s?
 #: so each counts only where it profiles code: the verb with its object (``how
 #: do I profile the indexer``, ``when profiling the export``, ``code paths
 #: for profiling.``), ``the profiled run``, or a profiler's output (``CPU profile``).
+#: ``expensive`` and ``costly`` also price things (an LLM call, a cloud bill),
+#: so each counts only of statements, queries, loops or functions: ``expensive
+#: queries``, ``statements are expensive``, ``queries take the most time``
+#: (``query parameters`` or a ``search query`` alone is not a speed word).
+_WORK = r"(?:statements?|quer(?:y|ies)|sql|loops?|functions?)"
+#: What else ``expensive`` prices: work on the code, not its run.
+_NOT_RUN_COST = r"(?!\s+to\s+(?:maintain|build|write|change|test|read|review|own|fix|port)\b)"
+#: A person ``profile``/``profiling`` names: next, or after one modifier when
+#: it ends the clause (``the logged-in user``; ``the admin user page`` is code).
+#: Only the nouns that never name code take a modifier: ``the http client``
+#: and ``the billing account`` are code to profile.
+_PERSON = r"(?:user|customer|account|member|visitor|client|audience)s?\b"
+_NOT_PERSON = rf"(?!\s+{_PERSON}|\s+[\w-]+\s+(?:user|customer|visitor)s?\b\s*(?:[.?!,;:]|$))"
+#: A setting ``for profiling`` names (``the flag for profiling?``), not profiling code.
+_NOT_SETTING = "".join(
+    rf"(?<!{w}\s)"
+    for w in ("flag", "flags", "option", "options", "setting", "settings", "switch", "switches")
+)
+#: Code that handles a profile's file (``wall-clock profile parser``), not a profile of code.
+_TOOLING = r"(?:parser|format|reader|writer|loader|schema|type)s?\b"
 _SPEED_INTENT = re.compile(
     r"""\b(?:
         (?<![-\w])slow(?:er|est|ness|ly|s|ing|down|downs)?(?!-|\s+(?:query\s+)?logs?\b)
@@ -97,22 +120,30 @@ _SPEED_INTENT = re.compile(
       | (?:latenc(?:y|ies)|throughput)(?!\s+(?:metric|histogram|percentile|counter|gauge|
           config|setting|field|header|log|budget|slo|sla|test|chart|graph|dashboard)s?\b)
       | where\s+(?:does|did|do)\s+(?:the|its|their|all\s+the)\s+time\s+go
-      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)
+      | (?:cpu|wall)[\s-]+(?:time|clock|bound|usage|cost)(?!\s+profiles?\s+_TOOLING)
       | tak(?:es?|ing)\s+(?:so\s+|too\s+|very\s+)?long
       | time\s+(?:is\s+)?spent | spends?\s+(?:\w+\s+){0,4}?time
       | (?:reduce|cut|lower|dominat\w*)\s+(?:the\s+)?(?:runtime|run\s+time)
       | (?:improve|boost|better|poor|bad)\s+(?:the\s+)?performance
       | performance\s+(?:problem|issue|bottleneck|regression|hit|cost)s?
       | optimi[sz](?:e|es|ing)
-      | (?:when|while|after|before|for)\s+profiling(?=\s*(?:[.?!,;:]|$))
-      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
+      | (?:when|while|after|before|_NOT_SETTING\bfor)\s+profiling(?=\s*(?:[.?!,;:]|$))
+      | (?<![-\w])(?<!user\s)(?<!data\s)profiling\s+(?:the|it|this|that|my|our|its)\b_NOT_PERSON
       | (?:the|a|this|that|my|our|its)\s+profiled\s+(?:run|workload|command|build|request|job)s?
-      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?
-          (?!\s+(?:parser|format|reader|writer|loader|schema|type)s?\b)
+      | (?:cpu|wall[\s-]clock|py-?spy|flame\s?graph|speedscope)\s+profiles?(?!\s+_TOOLING)
       | (?:i|we|you|should|could|would|let's|help\s+me)\s+profile\s+(?:the|it|this|that|my|our|its)\b
-          (?!\s+(?:user|customer|account|member|visitor|client|audience)s?\b)
-    )\b""",
+          _NOT_PERSON
+      | (?<!least\s)(?:expensive|costly|costliest|heaviest)\s+(?:\w+\s+)?_WORK
+      | _WORK\s+(?:are|is|were|was)\s+(?:the\s+|so\s+|too\s+)?(?:most\s+|more\s+)?
+          (?:expensive|costly)_NOT_RUN_COST
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took|spends?|eats?|uses?|used)
+          \s+(?:the\s+)?most\s+(?:time|cpu|wall)
+      | (?:statements?|quer(?:y|ies)|sql)\s+(?:\w+\s+)?(?:takes?|took)\s+(?:the\s+)?longest
+    )\b""".replace("_WORK", _WORK)
+    .replace("_NOT_RUN_COST", _NOT_RUN_COST)
+    .replace("_NOT_PERSON", _NOT_PERSON)
+    .replace("_NOT_SETTING", _NOT_SETTING)
+    .replace("_TOOLING", _TOOLING),
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -154,8 +185,10 @@ def _route_key(label: str) -> str:
     return f"{method.upper()} {route_template(path)}"
 
 
-def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> frozenset[str]:
-    """The stored workloads *question* names, from ``{name: commands}``.
+def _asked_workloads(
+    question: str, workloads: Mapping[str, Collection[str]]
+) -> dict[str, Collection[str]]:
+    """The stored workloads *question* names, from ``{name: commands}``, with their commands.
 
     By its whole name or command (``hermes status``, ``pytest -q tests/x.py``),
     or as an installed program runs it (``openclaw config get`` for ``node
@@ -177,12 +210,14 @@ def _asked_workloads(question: str, workloads: Mapping[str, Collection[str]]) ->
         )
     }
     if whole:
-        return frozenset(n for n in whole if not any(n != m and _mentions(m, n) for m in whole))
-    return frozenset(
-        name
+        return {
+            n: workloads[n] for n in whole if not any(n != m and _mentions(m, n) for m in whole)
+        }
+    return {
+        name: commands
         for name, commands in workloads.items()
         if any(_mentions(question, k) for k in _test_paths((name, *commands)))
-    )
+    }
 
 
 def _as_program(commands: Collection[str]) -> set[str]:
@@ -219,8 +254,24 @@ def _test_paths(commands: Collection[str]) -> set[str]:
 def _mentions(text: str, key: str) -> bool:
     """Whether *text* writes *key* whole, any case: not inside a longer name,
     path or file name (``cli`` in ``cli.js``); a sentence's full stop may follow."""
-    pattern = rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)"
-    return bool(re.search(pattern, text, re.IGNORECASE))
+    return bool(_mention(key).search(text))
+
+
+def _mention(key: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w./-]){re.escape(key)}(?![\w/-]|\.\w)", re.IGNORECASE)
+
+
+def _without_workloads(question: str, workloads: Mapping[str, Collection[str]]) -> str:
+    """*question* with each mention of a named workload cut out (its name or
+    command, as its program runs it, or a test path it runs): those words name
+    the workload, not a function or file of it (``openclaw`` of ``openclaw
+    config get`` is not ``openclaw.mjs``). A name written apart stays
+    (``get`` in "why is get slow in claw config get")."""
+    for name, commands in workloads.items():
+        keys = _as_program((name, *commands)) | _test_paths((name, *commands))
+        for key in sorted(keys, key=len, reverse=True):
+            question = _mention(key).sub(" ", question)
+    return question
 
 
 def _names_route(row: dict[str, Any], asked: set[str]) -> bool:
@@ -242,23 +293,43 @@ async def attach_measured(
     if payload.get("grounding") in _OWN_ANSWER:
         return
     try:
-        view, prefixes, hint, in_scope, driven, workloads = await _measured_view(
+        view, prefixes, hint, in_scope, driven, workloads, unjoined = await _measured_view(
             repo, scope, question
         )
     except Exception:
         _log.debug("get_answer: measured rows skipped", exc_info=True)
         return
-    block = measured_block(view, prefixes, question, driven, workloads)
+    picked = _picked_rows(view, prefixes, question, driven, workloads)
+    block = _block(picked, tests_lead=bool(workloads)) if picked else None
     if block is not None:
         _short_run_ids(block, _listed_run_ids(view))
-        _lead_with(payload, block)
+        if unjoined:
+            block = {"asked_route": f"{unjoined}, so the rows are the scope's", **block}
+        _lead_with(payload, block, await _explained_clause(picked, view, question, block, repo))
     elif hint is not None:
+        # No row leads at all: why, and what changes it, says more than the route.
         _place_hint(payload, hint, lead=in_scope)
+    elif unjoined and in_scope:
+        # No row is the asked route's: the run's other rows are not its, so
+        # none stands in for it and the clause is the measured answer.
+        clause = f"{unjoined}, so no measured row is known to be under it"
+        _lead_answer(payload, f"{clause}.")
+        _place_after_answer(payload, {"asked_route": clause, "more": _MORE})
 
 
-def _lead_with(payload: dict[str, Any], block: dict[str, Any]) -> None:
-    """Open ``answer`` with the rows and place the block right after it."""
-    _lead_answer(payload, _lead_sentence(block))
+def _lead_with(
+    payload: dict[str, Any], block: dict[str, Any], explained: str | None = None
+) -> None:
+    """Open ``answer`` with the rows and place the block right after it; a
+    route the question asks that no row is for says so first (``asked_route``),
+    and how much of an asked route's time the rows explain follows them
+    (*explained*, :func:`_explained_clause`)."""
+    lead = _lead_sentence(block)
+    if block.get("asked_route"):
+        lead = f"{block['asked_route']}. {lead}"
+    if explained:
+        lead = f"{lead} {explained}"
+    _lead_answer(payload, lead)
     _verify_the_lead(payload, block["rows"][0]["symbol_id"])
     _place_after_answer(payload, block)
 
@@ -373,15 +444,17 @@ async def _measured_view(
     dict[str, Any] | None,
     bool,
     set[tuple[str, str]],
-    frozenset[str],
+    dict[str, Collection[str]],
+    str | None,
 ]:
     """The ranked rows, the path prefixes *scope* names as ``get_answer`` reads
     it, when the repository has no row a speed answer may lead with
     (whatever the scope) why (:func:`_no_lead_hint`), whether the index
     holds the scope (one it does not hold answers nothing), the profile
-    rows a route *question* writes drives (:func:`_driven_rows`) and the
+    rows a route *question* writes drives (:func:`_driven_rows`), the
     stored workloads it names (:func:`_asked_workloads`; none beside a
-    route, which names its own rows). With workloads named, the hint is why
+    route, which names its own rows) and why no row is for a route it
+    writes (:func:`_unjoined_routes`). With workloads named, the hint is why
     they rank nothing (:func:`_workload_hint`) and no other workload's."""
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
@@ -396,20 +469,60 @@ async def _measured_view(
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         workloads, hint = await _asked_and_hint(session, repo_id, view, question)
         driven = await _driven_rows(session, view, question)
+        unjoined = await _unjoined_routes(session, repo_id, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.
         if not scope or (view is None and not (hint or {}).get("note")):
-            return view, (), hint, True, driven, workloads
+            return view, (), hint, True, driven, workloads, unjoined
         scoped = await resolve_scope(session, repo_id, scope, _repo_root(ctx))
     if scoped.scope:
-        return view, tuple(scoped.scope.split(SCOPE_SEPARATOR)), hint, True, driven, workloads
+        prefixes = tuple(scoped.scope.split(SCOPE_SEPARATOR))
+        return view, prefixes, hint, True, driven, workloads, unjoined
     # "." or "," is unscoped, as get_answer reads it; a scope the index does
     # not hold leads with nothing, as it searches nothing.
-    return (None if scoped.missing else view), (), hint, not scoped.missing, driven, workloads
+    view = None if scoped.missing else view
+    return view, (), hint, not scoped.missing, driven, workloads, unjoined
+
+
+#: Why a route the question writes is on no row, by ``crud.route_join_status``.
+_UNJOINED_WHY = {
+    "unknown_route": "joined no handler (no route the index read matches it)",
+    "ambiguous_route": "joined no handler (several handlers serve it)",
+    "no_handler": "joined no handler (its handler is inline, with no function to name)",
+    "not_joined": "joined no handler when its window was stored",
+    "not_stored": "is in no stored route window",
+    "ranked_below": "joined a handler whose row is not among the rows read",
+}
+
+
+async def _unjoined_routes(
+    session: Any, repo_id: str, view: dict[str, Any] | None, question: str
+) -> str | None:
+    """One clause saying why no ranked row is for the routes the question
+    writes, when none is for any of them: each joined no handler, and why, or
+    its handler's row is not among the rows read. None otherwise, with no read."""
+    asked = _asked_routes(question)
+    if (
+        not asked
+        or not view
+        or any(_names_route(row, asked) for row, _ in _rows_in_scope(view, ()))
+    ):
+        return None
+    from repowise.core.persistence.crud import route_join_status
+
+    # A route the join status leaves out joined a handler in its window.
+    status = {
+        **dict.fromkeys(asked, "ranked_below"),
+        **await route_join_status(session, repo_id, asked),
+    }
+    # Two routes at most: the clause says why no row is the route's, no more.
+    parts = [f"`{route}` {_UNJOINED_WHY[why]}" for route, why in sorted(status.items())[:2]]
+    more = f" (and {len(status) - 2} more routes)" if len(status) > 2 else ""
+    return f"{'; '.join(parts)}{more}"
 
 
 async def _asked_and_hint(
     session: Any, repo_id: str, view: dict[str, Any] | None, question: str
-) -> tuple[frozenset[str], dict[str, Any] | None]:
+) -> tuple[dict[str, Collection[str]], dict[str, Any] | None]:
     """The stored workloads *question* names (none beside a route) and the hint
     when nothing in *view* answers it: why the named workloads rank nothing, or
     without a named workload why the repository has no row to lead with."""
@@ -417,7 +530,7 @@ async def _asked_and_hint(
     from repowise.core.persistence.crud import profile_workloads
 
     if _asked_routes(question):
-        workloads: frozenset[str] = frozenset()
+        workloads: dict[str, Collection[str]] = {}
     else:
         workloads = _asked_workloads(question, await profile_workloads(session, repo_id))
     if not workloads:
@@ -536,28 +649,46 @@ def measured_block(
     prefixes: tuple[str, ...] = (),
     question: str = "",
     driven: Collection[tuple[str, str]] = (),
-    workloads: Collection[str] = (),
+    workloads: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Any] | None:
     """The ``measured`` block from a ``measured_costs`` *view*: up to
     :data:`MEASURED_ANSWER_ROWS` rows, each run they come from once with how
     to verify a fix. ``None`` when no row is in scope.
 
-    With *workloads* (the stored workloads the question names) only their
-    runs' rows count, ``unit_test`` runs included: the question is about that
+    With *workloads* (the stored workloads the question names, ``{name:
+    commands}``) only their runs' rows count, ``unit_test`` runs included: the question is about that
     workload, so another workload's row never leads it.
 
     A route the question writes leads, then the profile rows that route's
     handler drives (*driven*, ``(run id, symbol id)``: where its time goes,
-    which other routes' rows do not say). Otherwise a function or file the
+    which other routes' rows do not say), and no other row but a function the
+    question names: the run's other rows are not the route's. With no row for
+    the route, unscoped, there is no block (``asked_route`` says why); a scope
+    that leaves its handler out keeps the scope's rows. Otherwise a function or file the
     question names is never cut from the rows. They are listed in the
     reader's order (within a run, by share, largest first) after a function
     the question names: a file stem is often a plain word ("CLI",
     "Z-machine"), so it keeps its row in but never moves the measured order.
     Shares of different runs or groups have different wholes, so rows are
     never sorted by share across them."""
+    picked = _picked_rows(view, prefixes, question, driven, workloads)
+    return _block(picked, tests_lead=bool(workloads)) if picked else None
+
+
+def _picked_rows(
+    view: dict[str, Any] | None,
+    prefixes: tuple[str, ...] = (),
+    question: str = "",
+    driven: Collection[tuple[str, str]] = (),
+    workloads: Mapping[str, Collection[str]] | None = None,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The rows :func:`measured_block` lists, each with its run, in its order."""
     # A route the question writes names no function: read as names, the verb
     # and path of ``GET /api/projects`` named every ``get`` and ``projects`` row.
-    words = {w.lower() for w in _NAME.findall(_ROUTE_ASKED.sub(" ", question))}
+    # Nor does a named workload's mention (:func:`_without_workloads`).
+    workloads = workloads or {}
+    text = _without_workloads(_ROUTE_ASKED.sub(" ", question), workloads)
+    words = {w.lower() for w in _NAME.findall(text)}
     asked = _asked_routes(question)
     groups = _PROFILE_GROUPS if workloads else _GROUPS
     candidates = list(
@@ -567,10 +698,10 @@ def measured_block(
             if not workloads or run.get("workload_name") in workloads
         )
     )
-    # Rows sit under a route only beside its row: a scope that leaves the
-    # handler out keeps the reader's order.
-    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
-        driven = ()
+    route_rows = _route_rows(candidates, asked, driven, words, prefixes)
+    if route_rows is None:
+        return []
+    candidates, driven = route_rows
 
     def under(row: dict[str, Any]) -> bool:
         return (row["run_id"], row["symbol_id"]) in driven
@@ -587,8 +718,6 @@ def measured_block(
         )
     )
     kept = candidates[:MEASURED_ANSWER_ROWS]
-    if not kept:
-        return None
     kept.sort(
         key=lambda item: (
             not _names_route(item[1][0], asked),
@@ -597,8 +726,15 @@ def measured_block(
             item[0],
         )
     )
-    picked = [pair for _, pair in kept]
-    runs = {run["run_id"]: _run(run) for _, run in picked if run}
+    return [pair for _, pair in kept]
+
+
+def _block(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]], *, tests_lead: bool = False
+) -> dict[str, Any]:
+    """The ``measured`` block of the *picked* rows: each row, each run once
+    (*tests_lead*: a named workload's, :func:`_run`)."""
+    runs = {run["run_id"]: _run(run, tests_lead=tests_lead) for _, run in picked if run}
     # One run is named once, on the run; several keep each row's run id.
     several = len(runs) > 1
     if several:
@@ -607,8 +743,210 @@ def measured_block(
     return {
         "rows": [_row(row, keep_run=several) for row, _ in picked],
         "runs": list(runs.values()),
-        "more": 'get_health(include=["performance"])',
+        "more": _MORE,
     }
+
+
+def _route_rows(
+    candidates: list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]],
+    asked: set[str],
+    driven: Collection[tuple[str, str]],
+    words: set[str],
+    prefixes: tuple[str, ...],
+) -> (
+    tuple[list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]], Collection[tuple[str, str]]]
+    | None
+):
+    """The *candidates* that may answer a route the question writes, and the
+    rows under it: with its row, that row, the rows its handler drives
+    (*driven*) and a function the question names, never another route's.
+    Without its row, None unscoped (the run's other rows are not the route's:
+    none stands in for it); a scope that leaves the handler out keeps the
+    scope's rows in the reader's order, none under it. No route: unchanged."""
+    if not asked:
+        return candidates, driven
+    if not any(_names_route(row, asked) for _, (row, _run) in candidates):
+        return (candidates, ()) if prefixes else None
+    kept = [
+        item
+        for item in candidates
+        if _names_route(item[1][0], asked)
+        or (item[1][0]["run_id"], item[1][0]["symbol_id"]) in driven
+        # Another route's handler is that route's row, whatever the question names.
+        or (not item[1][0].get("routes") and _names_function(item[1][0]["symbol_id"], words))
+    ]
+    return kept, driven
+
+
+#: Least unexplained share of a route's time the clause names as the rest.
+_REST_SHOWN = 0.05
+
+#: A driver share that reads as the whole of a row's time (stored rounded),
+#: as ``evidence.covering`` reads it.
+_WHOLE_DRIVER = 0.999
+
+
+async def _explained_clause(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]],
+    view: dict[str, Any] | None,
+    question: str,
+    block: dict[str, Any],
+    repo: str | None = None,
+) -> str | None:
+    """How much of an asked route's handler time, in the profile run it names,
+    the listed rows explain, and how much more the functions it drives whole
+    that are not listed hold, so an agent that fixes one row knows whether the
+    route holds more. ``None`` when the share is not known soundly
+    (:func:`_explained_target`, :func:`_explained_share`). The run is named as
+    *block* names it (a route window's share is of another whole). The
+    handler's shares are read from that run's stored costs
+    (:func:`_handler_cost`), ranked or not."""
+    target = _explained_target(picked, view, _asked_routes(question))
+    if target is None:
+        return None
+    handler, run_id, listed = target
+    shares = _explained_share(await _handler_cost(repo, run_id, handler), handler, listed)
+    if shares is None:
+        return None
+    named, other = shares
+    clause = (
+        f"In profile run `{_shown_run_id(run_id, block, view)}`, named rows explain "
+        f"about {named:.0%} of this route's handler time"
+    )
+    if other >= _REST_SHOWN:
+        clause += f"; other functions under it hold about {other:.0%} more"
+    elif 1 - named - other >= _REST_SHOWN:
+        clause += "; the rest is not attributed to a function named here"
+    return f"{clause}."
+
+
+def _shown_run_id(run_id: str, block: dict[str, Any], view: dict[str, Any] | None) -> str:
+    """*run_id* as *block* shows it (:func:`_short_run_ids`); a run the block
+    does not list is cut the same way against every run *view* lists."""
+    shown = [r["run_id"] for r in block["runs"] if run_id.startswith(r.get("run_id") or "-")]
+    if shown:
+        return shown[0]
+    others = _listed_run_ids(view) - {run_id}
+    width = max([_RUN_ID_CHARS] + [len(os.path.commonprefix([run_id, o])) + 1 for o in others])
+    return run_id[:width]
+
+
+def _explained_target(
+    picked: list[tuple[dict[str, Any], dict[str, Any]]],
+    view: dict[str, Any] | None,
+    asked: set[str],
+) -> tuple[str, str, list[dict[str, Any]]] | None:
+    """The asked route's handler, the one profile run its share is read in,
+    and the listed profile rows.
+
+    ``None`` when no share is sound: not one handler, or its route row not
+    listed, a handler whose route windows served other routes than the one
+    asked (its time is not that route's alone), listed rows from several runs
+    or from a statement window, or a profile run of another workload than the
+    route window's (another load); with no profile row listed, not exactly
+    one profile run of that workload."""
+    pairs = list(_rows_in_scope(view or {}, ()))
+    found = _route_handler(pairs, asked)
+    # A scope that leaves the route's row out names no handler: its self time is not named.
+    if found is None or not any(_names_route(row, asked) for row, _ in picked):
+        return None
+    handler, workloads = found
+    listed = [row for row, _ in picked if not row.get("routes")]
+    run_id = _target_run(view, workloads, listed)
+    if run_id is None:
+        return None
+    return handler, run_id, listed
+
+
+def _target_run(
+    view: dict[str, Any] | None, workloads: set[Any], listed: list[dict[str, Any]]
+) -> str | None:
+    """The one profile run of the route window's *workloads* the *listed*
+    rows come from (with none listed, the one such run the view lists); None
+    when there is not exactly one, or a listed row is a statement window's."""
+    if not all(_profile_row(row) and not row.get("relationship") for row in listed):
+        return None
+    profile_runs = _profile_runs(view, workloads)
+    runs = {row["run_id"] for row in listed} or profile_runs
+    return next(iter(runs)) if len(runs) == 1 and runs <= profile_runs else None
+
+
+def _profile_runs(view: dict[str, Any] | None, workloads: set[Any]) -> set[str]:
+    """The profile runs *view* lists of *workloads* (``measured``, the profile group)."""
+    runs = ((view or {}).get("measured") or {}).get("runs") or ()
+    return {r["run_id"] for r in runs if r.get("run_id") and {r.get("workload_name")} == workloads}
+
+
+async def _handler_cost(repo: str | None, run_id: str, handler: str) -> dict[str, Any] | None:
+    """The handler's shares of profile run *run_id* from its stored costs
+    (``crud.run_cost_shares``): ``share`` (self) and ``inclusive``, the same
+    shares of the run a ranked row carries, and ``driven``, the functions it
+    drives whole there, ranked or not (``{symbol id: self share}``). ``None``
+    when the run stores none for it, or the read fails (the answer stands
+    without it)."""
+    from repowise.core.persistence.crud import run_cost_shares
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+
+    try:
+        ctx = await _resolve_repo_context(repo)
+        async with get_session(ctx.session_factory) as session:
+            repo_id = (await _get_repo(session)).id
+            shares = await run_cost_shares(session, repo_id, run_id, handler, whole=_WHOLE_DRIVER)
+    except Exception:
+        _log.debug("get_answer: the route handler's cost row skipped", exc_info=True)
+        return None
+    if shares is None:
+        return None
+    return {"share": shares[0], "inclusive": shares[1], "driven": shares[2]}
+
+
+def _explained_share(
+    own: dict[str, Any] | None, handler: str, listed: list[dict[str, Any]]
+) -> tuple[float, float] | None:
+    """The share of the handler's time in its profile run (*own*,
+    :func:`_handler_cost`) that the listed rows hold, and that the other
+    functions it drives whole hold: the handler's own self time (the route
+    row names it) plus the self time of each listed row, then of each other
+    function it drives whole, over its inclusive time in that run. Every
+    share is of the one run, so no denominator mixes windows. ``None``
+    without *own*, or when a listed row is not one the handler drives whole."""
+    if own is None or own["inclusive"] <= 0:
+        return None
+    driven = own["driven"]
+    shown = {row["symbol_id"] for row in listed} - {handler}
+    if not shown <= driven.keys():
+        return None
+    named = (own["share"] + sum(driven[sid] for sid in shown)) / own["inclusive"]
+    other = sum(share for sid, share in driven.items() if sid not in shown) / own["inclusive"]
+    # Self times under the handler stay within its whole; past it (a rounded
+    # stored driver share), nothing is said.
+    if named + other > 1.01:
+        return None
+    return min(named, 1.0), min(other, 1.0 - min(named, 1.0))
+
+
+def _profile_row(row: dict[str, Any]) -> bool:
+    """Whether *row* is a profile run's (not a route's or statements' window)."""
+    return not row.get("routes") and not row.get("statements")
+
+
+def _route_handler(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]], asked: set[str]
+) -> tuple[str, set[Any]] | None:
+    """The one handler of the one *asked* route and the workload of its route
+    windows, when its windows served that route alone; None otherwise.
+    Ceiling: read over the rows read (ten per run), so a second handler a
+    window joined the route to below them is not seen, and runs are matched
+    by workload name (the reader keys workloads by name, not environment)."""
+    rows = [(row, run) for row, run in pairs if _names_route(row, asked)]
+    handlers = {row["symbol_id"] for row, _ in rows}
+    served = {_route_key(r) for row, _ in rows for r in row["routes"].get("routes") or ()}
+    workloads = {run.get("workload_name") for _, run in rows}
+    # One route asked: a handler serving two asked routes has no one route's time.
+    if len(asked) != 1 or len(handlers) != 1 or served != asked or len(workloads) != 1:
+        return None
+    return next(iter(handlers)), workloads
 
 
 def _short_run_ids(block: dict[str, Any], listed: Collection[str] = ()) -> None:
@@ -682,17 +1020,18 @@ def _row(row: dict[str, Any], *, keep_run: bool) -> dict[str, Any]:
     return out
 
 
-def _run(run: dict[str, Any]) -> dict[str, Any]:
+def _run(run: dict[str, Any], *, tests_lead: bool = False) -> dict[str, Any]:
     """The run a row came from: its workload, age, how to check a fix and,
     when repo code barely explains its time, the run's note saying so. A run
     listed in place of its workload's newer run, which ranks nothing, names
     that run (``newer_run``: when, why and its note), so the rows read as an
-    older run's."""
+    older run's. With *tests_lead* (the question names the workload) a
+    unit-test run's tests are how to check it (``run_verify``)."""
     from repowise.core.evidence.action_row import run_verify
     from repowise.core.evidence.payloads import newer_run_brief
 
     out = {"workload": run.get("workload_name"), "age_days": run.get("age_days")}
-    verify = run_verify(run)
+    verify = run_verify(run, tests_lead=tests_lead)
     if verify:
         out["verify"] = verify
     for key in ("note", "changed_since"):

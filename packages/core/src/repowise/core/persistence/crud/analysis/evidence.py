@@ -64,6 +64,23 @@ class EvidenceWrite:
     runs_pruned: int
 
 
+def _restamp(
+    same: EvidenceRun, run: Mapping[str, Any], inferred_measured_at: datetime | None
+) -> None:
+    """What a run ingested again corrects on the stored one."""
+    # A sender that says when the run was measured corrects the time (a source re-fetch).
+    if run.get("measured_at") is not None:
+        same.measured_at = run["measured_at"]
+    elif same.measured_at is None and inferred_measured_at is not None:
+        same.measured_at = inferred_measured_at
+    # So does a window (``evidence add --window`` on a file that states none).
+    if run.get("window_start") is not None:
+        same.window_start, same.window_end = run["window_start"], run.get("window_end")
+    # A run stored before the fold existed gets it from the same file.
+    if same.timing_summary_json is None and run.get("timing_summary_json"):
+        same.timing_summary_json = run["timing_summary_json"]
+
+
 async def save_evidence_run(
     session: AsyncSession,
     repository_id: str,
@@ -122,14 +139,7 @@ async def save_evidence_run(
     ).scalar_one_or_none()
     if same is not None:
         same.ingested_at = at
-        # A sender that says when the run was measured corrects the time (a source re-fetch).
-        if run.get("measured_at") is not None:
-            same.measured_at = run["measured_at"]
-        elif same.measured_at is None and inferred_measured_at is not None:
-            same.measured_at = inferred_measured_at
-        # A run stored before the fold existed gets it from the same file.
-        if same.timing_summary_json is None and run.get("timing_summary_json"):
-            same.timing_summary_json = run["timing_summary_json"]
+        _restamp(same, run, inferred_measured_at)
         await session.flush()
         return EvidenceWrite(same.id, restamped=True, rows_written=0, runs_pruned=0)
 
@@ -512,7 +522,10 @@ async def production_window_claims(
 
 
 async def measured_callers(
-    session: AsyncSession, repository_id: str, rows: Iterable[SymbolHotness]
+    session: AsyncSession,
+    repository_id: str,
+    rows: Iterable[SymbolHotness],
+    constructs: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Each row's production callers that its run measured calling it
     (``drivers``), best first by the call graph: the *callers* that
@@ -522,7 +535,9 @@ async def measured_callers(
     production code (``code_origin``), as on the measured rows. The graph read
     is ``_callers_of``'s (every caller edge of each function); only the callers
     a run measured have their files judged. A row with no such caller is left
-    out; rows that stored no ``drivers`` cost no read.
+    out; rows that stored no ``drivers`` cost no read. *constructs*, when
+    given, gets the callers that reach a Python ``__init__`` by constructing
+    its class (``_callers_of``).
     """
     from ....evidence.ingest import load_origins
     from ....evidence.payloads import json_list
@@ -540,7 +555,7 @@ async def measured_callers(
             measured[row.symbol_id] = named
     if not measured:
         return {}
-    sources = await _callers_of(session, repository_id, sorted(measured))
+    sources = await _callers_of(session, repository_id, sorted(measured), constructs)
     graph = {
         sid: [s for s in sources.get(sid, ()) if s in named] for sid, named in measured.items()
     }
@@ -640,7 +655,10 @@ async def step_findings(
     run never ran adds that package's production call sites
     (:func:`_package_calls`); a Go row whose source builds a grouped read adds
     that fact (:func:`_grouped_reads`); a template line that counts a query's
-    rows per item of its loop adds that one (:func:`_template_counts`)."""
+    rows per item of its loop adds that one (:func:`_template_counts`). A row
+    whose callers are driven, past them, mostly by one function adds that
+    fact (:func:`_driven_above`) and the loop findings whose call path names
+    that function."""
     import json
 
     from ....evidence.ingest import load_origins
@@ -683,6 +701,24 @@ async def step_findings(
             )
         )
         found.update({f.id: f for f in result.scalars()})
+    above = await _driven_above(session, repository_id, rows)
+    past = sorted({s for fact in above for s in fact["drivers"]} - targets)
+    for i in range(0, len(past), _BATCH_SIZE):
+        result = await session.execute(
+            select(HealthFinding).where(
+                HealthFinding.repository_id == repository_id,
+                HealthFinding.dimension == "performance",
+                HealthFinding.status == "open",
+                HealthFinding.biomarker_type == "io_in_loop",
+                or_(
+                    *(
+                        HealthFinding.details_json.contains(json.dumps(t), autoescape=True)
+                        for t in past[i : i + _BATCH_SIZE]
+                    )
+                ),
+            )
+        )
+        found.update({f.id: f for f in result.scalars()})
     eager = await _eager_defaults(session, repository_id, named)
     paths = {f.file_path for f in found.values()} | {f["file_path"] for f in eager}
     origins = await load_origins(session, repository_id, paths)
@@ -700,11 +736,79 @@ async def step_findings(
     out = await _loops_that_ran(session, repository_id, rows, out)
     return (
         out
+        + above
         + [f for f in eager if origins.get(f["file_path"]) == "production"]
         + await _package_calls(session, repository_id, rows)
         + await _grouped_reads(session, repository_id, rows)
         + await _template_counts(session, repository_id, rows)
     )
+
+
+async def _driven_above(
+    session: AsyncSession, repository_id: str, rows: list[SymbolHotness]
+) -> list[dict[str, Any]]:
+    """A :data:`~repowise.core.evidence.next_step.DRIVEN_ABOVE` fact per row of
+    *rows* whose measured callers are driven, in the row's own run, by a
+    function past them holding ``DOMINANT`` of the row's time
+    (:func:`~repowise.core.evidence.covering.driven_from_above`). One read of
+    the rows' and their callers' stored costs; a row with no run or no
+    stored callers costs nothing."""
+    from ....evidence.covering import driven_from_above, drivers_through
+    from ....evidence.next_step import DOMINANT, DRIVEN_ABOVE
+    from .performance import _read_cost_rows
+
+    pairs = {pair for row in rows for pair in _row_and_driver_pairs(row)}
+    if not pairs:
+        return []
+    known: dict[tuple[str, str], Any] = {}
+    await _read_cost_rows(session, repository_id, pairs, known)
+    by_run: dict[str, dict[str, Any]] = {}
+    for (run, sid), cost in known.items():
+        by_run.setdefault(run, {})[sid] = cost
+    found = {}
+    for run, sid in sorted(
+        {(r.run_id, r.symbol_id) for r in rows if (r.run_id, r.symbol_id) in known}
+    ):
+        held = driven_from_above(sid, by_run[run], DOMINANT)
+        if held:
+            found[(run, sid)] = held
+    # Who drove each caller above: a loop must own most of the row's time through it.
+    await _read_cost_rows(
+        session, repository_id, {(run, s) for (run, _), held in found.items() for s in held}, known
+    )
+    for (run, s), cost in known.items():
+        by_run.setdefault(run, {})[s] = cost
+    out = []
+    for (run, sid), held in found.items():
+        by = {s: drivers_through(sid, s, share, by_run[run], DOMINANT) for s, share in held.items()}
+        by = {s: owners for s, owners in by.items() if owners}
+        if by:
+            drivers = {s: held[s] for s in by}
+            out.append(
+                {
+                    "kind": DRIVEN_ABOVE,
+                    "symbol": sid,
+                    "run_id": run,
+                    "drivers": drivers,
+                    "driven_by": by,
+                }
+            )
+    return out
+
+
+def _row_and_driver_pairs(row: SymbolHotness) -> set[tuple[str, str]]:
+    """``(run id, symbol id)`` of *row* and each caller its run measured; none
+    for a row with no run or no measured caller."""
+    from ....evidence.payloads import json_list
+
+    run = getattr(row, "run_id", None)
+    drivers = json_list(getattr(row, "drivers_json", None)) or ()
+    named = [
+        d["symbol"] for d in drivers if isinstance(d, dict) and isinstance(d.get("symbol"), str)
+    ]
+    if not run or not named:
+        return set()
+    return {(run, row.symbol_id), *((run, sid) for sid in named)}
 
 
 #: A Go file larger than this (generated code) is not read for grouped reads.
@@ -1357,6 +1461,47 @@ async def route_costs(session: AsyncSession, repository_id: str) -> list[RouteRu
         ).where(EvidenceRouteLatency.run_id.in_(keep))
     )
     return fold_routes(runs, [tuple(p) for p in points])
+
+
+async def route_join_status(
+    session: AsyncSession, repository_id: str, keys: Collection[str]
+) -> dict[str, str]:
+    """Why each route of *keys* (``METHOD template``, ``route_join.route_template``
+    form) is on no handler's row in the newest production route windows: the
+    route join's reason against the routes the index holds now
+    (``unknown_route``, ``ambiguous_route``, ``no_handler``), ``not_stored``
+    when no window holds the route, ``not_joined`` when the index now joins
+    it but its window was stored before. A route a window put on a handler is
+    left out. Two reads, a third for the stored routes when one did not join."""
+    from ....evidence.measured_fold import query_runs_to_read
+    from ....evidence.route_join import match_route, route_index, route_template
+    from ..http_routes import list_http_routes
+
+    def key(method: str, route: str) -> str:
+        return f"{method.upper()} {route_template(route)}"
+
+    wanted = set(keys)
+    keep = query_runs_to_read(await _production_runs(session, repository_id, "route_latency"))
+    stored: dict[str, list[tuple[str, str, str | None]]] = {}
+    if keep:
+        rows = await session.execute(
+            select(
+                EvidenceRouteLatency.method,
+                EvidenceRouteLatency.route,
+                EvidenceRouteLatency.handler_symbol_id,
+            ).where(EvidenceRouteLatency.run_id.in_(keep))
+        )
+        for method, route, handler in rows:
+            if key(method, route) in wanted:
+                stored.setdefault(key(method, route), []).append((method, route, handler))
+    out = {k: "not_stored" for k in wanted if k not in stored}
+    unjoined = {k: v for k, v in stored.items() if not any(h for _, _, h in v)}
+    if unjoined:
+        index = route_index(await list_http_routes(session, repository_id))
+        for k, found in unjoined.items():
+            method, route, _ = found[0]
+            out[k] = match_route(method, route, index).reason or "not_joined"
+    return out
 
 
 async def _production_runs(

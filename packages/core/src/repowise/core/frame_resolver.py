@@ -78,12 +78,48 @@ SkipReason = Literal[
 ]
 
 _CALLABLE_KINDS = frozenset({"function", "method", "constructor"})
+#: A shared library's file name: ``libz.so.1.2.13``, ``libfoo.dylib``, ``foo.dll``.
+SHARED_LIBRARY_RE = re.compile(r"\.so(?:\.\d+)*$|\.dylib$|\.dll$", re.IGNORECASE)
 _DRIVE_RE = re.compile(r"^[A-Za-z]:/")
 # What may stand on a JavaScript line before the function that line declares:
 # keywords, a binding or property name, ``=`` and ``:``. A bracket, a call, a
 # string, a separator or an arrow before the frame's column means some other
 # function could start there, so the column does not single out the symbol.
 _JS_HEAD_RE = re.compile(r"[\w$.\s=:*#\[\]\ufeff]*")
+#: What follows a parameter list that opens a function: an arrow (after an
+#: optional return type) for an arrow function, a body for a ``function``.
+_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
+_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
+#: An arrow function's start at the frame's column: ``async``, generic
+#: parameters, then a parameter list or one bare parameter.
+_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
+_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
+#: ``const``, ``let`` or ``var`` binding a name, under an optional type
+#: annotation, up to its ``=``; ``{name}`` is the escaped name.
+_JS_BINDING = r"\s*(?:export\s+)?(?:const|let|var)\s+{name}(?:\s*:[^=;]*)?\s*=\s*"
+#: ``function`` (or ``async function``) before the parameter list V8 starts it at.
+_JS_FUNCTION_KEYWORD = r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?"
+#: One or more arrow heads in a row, each returning the next function: the
+#: ``(fn) => `` of ``const catchAsync = (fn) => (req, res, next) => ...``.
+_JS_CURRIED = (
+    # ``async`` is a keyword only before a space or a bracket, so ``asyncx =>``
+    # reads one way and the match never backtracks between the two.
+    r"(?:(?:async(?:\s+|(?=[(<]))|(?=[(<A-Za-z_$]))(?:<[^()]*>\s*)?"
+    r"(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
+)
+#: One or more calls opened in a row, each by a plain name, up to its first
+#: argument: the ``catchAsync(`` of ``const createUser = catchAsync(async (req,
+#: res) => ...)``. A method call (``users.map(``, ``store.subscribe(``) passes
+#: a callback, not the binding's own function, and a timer's callback runs
+#: with the binding holding the timer, so neither is read. Ceiling: a wrapper
+#: reached through a member (``api.wrap(``) is not read either.
+_JS_WRAPPER_CALLS = (
+    r"(?:(?!(?:async|await|new|function|typeof|void|yield|delete|class|setTimeout|setInterval"
+    r"|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)\b)"
+    r"[A-Za-z_$][\w$]*\s*(?:<[^()]*>\s*)?\(\s*)+"
+)
+#: Index kinds of a ``const``/``let``/``var`` whose value is not itself a function.
+_JS_BINDING_KINDS = frozenset({"variable", "constant"})
 
 
 @dataclass(frozen=True)
@@ -217,7 +253,10 @@ def resolve_frames(
     to be a dotted tail of the symbol's; JavaScript joins by position only:
     exactly one indexed function starts on the frame's line, and nothing but
     names, keywords, ``=`` and ``:`` stands before the frame's column, so it is
-    the first function the line can start; Pascal needs the frame's name, in any
+    the first function the line can start, or, outside every indexed function,
+    the frame starts at the first argument of the wrapper call a ``const``
+    binds (``const h = catchAsync(async (req, res) => ...)``, a handler the
+    index holds as a variable), and joins that binding; Pascal needs the frame's name, in any
     case, to be a dotted tail of the symbol's. A JVM frame (Java, Kotlin) needs
     the method name and class to agree with the innermost method at its line;
     with no line it joins by name (:func:`_name_join`): the one method of that
@@ -241,7 +280,8 @@ def resolve_frames(
     whose qualified name runs through ``<locals>`` or ends in ``<lambda>``,
     ``<genexpr>`` or a comprehension, charged to the symbol its enclosing name
     matches; a JavaScript function that starts on a body line of an indexed
-    function; a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
+    function, or that its arrow returns on its first line
+    (``const wrap = (fn) => (req, res) => ...``); a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
     ``{async_block#0}``) whose enclosing name matches, or one outside any
     function into the file; a C++ lambda or a method of a class local to a
     function (``Outer::run()::Visitor::visit``) whose enclosing function is
@@ -372,11 +412,16 @@ def _relative_path(frame: ProfileFrame) -> str | None:
 
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
+    from repowise.core.analysis.security.masking import source_lines
+
     base = Path(root)
 
     def read_lines(rel: str) -> list[str] | None:
+        # Split where git and compilers do: ``str.splitlines`` also breaks on a
+        # form feed, which C sources hold between sections, and shifts every
+        # later line off the profile's.
         try:
-            return (base / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            return source_lines((base / rel).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             return None
 
@@ -472,7 +517,7 @@ def _resolve(
     working_tree: Mapping[str, WorkingTreeFile],
     jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
 ) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
-    rel = paths.relative(frame.path)
+    rel = _source_path(frame, paths)
     if rel is None:
         return "outside_root"
     if frame.language not in (
@@ -530,12 +575,21 @@ def _resolve(
     elif frame.language == "pascal":
         outcome = _pascal(frame, symbols, lines)
     elif frame.language in ("c", "cpp"):
-        outcome = _cpp(frame, symbols)
+        outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
     if isinstance(outcome, str):
         return outcome
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
+    """The frame's repo-relative path, or None when it names no source of the
+    checkout: a file outside the root, or an unsymbolized address in a shared
+    library (pprof names only the library's file), even one the repo built."""
+    if not frame.function and SHARED_LIBRARY_RE.search(frame.path):
+        return None
+    return paths.relative(frame.path)
 
 
 def _on_disk(
@@ -2003,12 +2057,53 @@ _CPP_OPERATOR_RE = re.compile(
     r"operator\s*(?:\(\)|\[\]|->\*?|<=>|<<=?|>>=?|<=?|>=?|new\b|delete\b|[^\w\s(]{1,3})"
 )
 _CPP_OPEN, _CPP_CLOSE = "(<[{", ")>]}"
+# What GCC and Clang append to a function they clone, split or outline: an
+# IPA clone (``f.isra.0``, ``f.constprop.0``, ``f.part.0``), its cold half
+# (``f.cold``), an LTO-local or local alias copy, an LLVM-renamed local
+# (``f.llvm.1234``), and an OpenMP region's body (``f._omp_fn.1``). The
+# demangler writes a C++ clone as ``ns::f(int) [clone .isra.0]``. Every one
+# runs lines of the function it is named after.
+_CPP_CLONE_RE = re.compile(
+    r"(?:\s*\[clone\s+\.[\w.]+\])+$"
+    r"|(?:\.(?:(?:isra|constprop|part|lto_priv|llvm|_omp_fn)\.\d+|cold(?:\.\d+)?|localalias))+$"
+)
+# A lambda's introducer and declarator before the ``{`` that opens its body:
+# ``[captures]``, then optional ``<T>`` and ``(params)``, then specifiers and
+# a trailing return type.
+_CPP_LAMBDA_HEAD_RE = re.compile(
+    r"(?<!operator)\[[^\[\];{}]*\]\s*(?:<[^;{}]*>\s*)?(?:\([^;{}]*\)\s*)?"
+    r"(?:(?:mutable|constexpr|consteval|static|noexcept(?:\([^;{}]*\))?)\s*|->[^;{}]*)*$"
+)
+# What may stand right before a lambda's ``[``: anything but a name, ``]`` or
+# ``)``, which make it a subscript or an array (``a[3]{1, 2}``,
+# ``new int[n]{}``), unless the name is a keyword that starts an expression.
+_CPP_SUBSCRIPTED_RE = re.compile(r"[\w\])]$")
+_CPP_EXPRESSION_KEYWORD_RE = re.compile(r"\b(?:return|co_return|co_yield|throw|else|do|case)$")
+# Source the brace count cannot read: a raw string (``R"(``, ``u8R"x(``), ``#if``
+# arms that may each open a brace, or a line continued with a backslash (a
+# ``//`` comment that runs on into the next line).
+_CPP_UNSCANNABLE_RE = re.compile(
+    r'R"[^\s()\\"]{0,16}\(|^[ \t]*#[ \t]*(?:if|el)|\\[ \t]*$', re.MULTILINE
+)
+# A preprocessor line, blanked with the comments (``#error don't`` holds a quote).
+_CPP_DIRECTIVE_RE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
+# A comment or a string/character literal, blanked before braces are counted.
+_CPP_NOISE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
+# The members a compiler writes for a class that declares none: constructors,
+# the destructor and assignment, all named at the class's own line.
+_CPP_IMPLICIT_RE = re.compile(r"~?(?P<cls>\w+)|operator=")
+
+
+def _cpp_clone_base(name: str) -> tuple[str, bool]:
+    """*name* without a compiler clone suffix, and whether it was an OpenMP region's body."""
+    base = _CPP_CLONE_RE.sub("", name)
+    return base, "._omp_fn" in name[len(base) :]
 
 
 def _cpp_scopes(name: str) -> list[list[str]]:
     """``ns::Class::method`` split at its top-level ``::`` into bare names.
 
-    Template arguments, parameters and qualifiers are cut, and a leading
+    Template arguments, parameters and qualifiers are cut, a leading
     return type dropped. A scope that held a parameter list is a function
     with a lambda or local class inside it, so the names start a new group
     there: ``A::f()::Local::m`` is ``[["A", "f"], ["Local", "m"]]``.
@@ -2056,30 +2151,135 @@ def _cpp_bracket(c: str, depth: int, called: bool) -> tuple[int, bool, bool]:
     return depth, called, depth == 0 and not called
 
 
-def _cpp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+def _cpp(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
     """A C or C++ frame by line and demangled name (pprof with DWARF lines).
 
     The innermost function at the line must carry the frame's last name, and
     a method its class as the name before it; operators compare without
     spaces. Instantiations of one template share its source span, so they
-    join to the one symbol. A lambda, or a local class's method the index
+    join to the one symbol. A compiler clone (``f.isra.0``, ``f.cold``) is
+    its function; an OpenMP region's body (``f._omp_fn.1``) folds into it.
+    A lambda, or a local class's method the index
     has no symbol for, folds into the function at its line when that is the
-    function the frame names around it. A frame on line 0 (code the
+    function the frame names around it. An inlined lambda named only
+    ``operator()`` folds into the function at its line when the source puts
+    the line inside a lambda's body written in that function. A member the
+    compiler wrote for a class (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``), named at the line the class itself starts on, folds
+    into that class. A frame on line 0 (code the
     optimiser made) is placed by its function's declaration line, which lies
     inside the function's span.
     """
     if not frame.function:
         return "no_second_signal"
-    groups = _cpp_scopes(frame.function)
+    groups = _cpp_scopes(_cpp_clone_base(frame.function)[0])
     line = frame.line if frame.line >= 1 else frame.start_line or 0
     symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), line)
     if symbol is None:
-        return "no_span"
+        owner = _cpp_implicit_owner(groups[-1], frame.line, symbols, lines)
+        return (owner, True) if owner is not None else "no_span"
     if _cpp_agrees(symbol, groups[-1]):
-        return (symbol, False)
-    if any(_cpp_agrees(symbol, names) for names in groups[:-1]):
-        return (symbol, True)
-    return "second_signal_mismatch"
+        return (symbol, _cpp_clone_base(frame.function)[1])
+    folds = any(_cpp_agrees(symbol, names) for names in groups[:-1]) or _cpp_bare_lambda(
+        groups, frame.line, symbol, lines
+    )
+    return (symbol, True) if folds else "second_signal_mismatch"
+
+
+def _cpp_bare_lambda(
+    groups: list[list[str]], line: int, symbol: IndexedSymbol, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a frame named only ``operator()`` is a lambda written in *symbol* (:func:`_cpp_in_lambda`)."""
+    return groups == [["operator()"]] and line >= 1 and _cpp_in_lambda(lines(), symbol, line)
+
+
+def _cpp_implicit_owner(
+    names: list[str],
+    line: int,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> IndexedSymbol | None:
+    """The class a compiler-written member *names* (``Cls::Cls``, ``Cls::~Cls``,
+    ``Cls::operator=``) belongs to: the innermost class or struct named ``Cls``
+    holding *line*, where DWARF places the members nobody wrote, when *line* is
+    that class's own head: its first line, or (after a ``template <...>`` line)
+    the line whose source declares ``class Cls``."""
+    cls = _cpp_member_class(names)
+    if line < 1 or cls is None:
+        return None
+    owner = symbol_at((s for s in symbols if s.kind in ("class", "struct") and s.name == cls), line)
+    if owner is None or owner.start_line == line:
+        return owner
+    return owner if _cpp_declares_class(lines(), line, cls) else None
+
+
+def _cpp_member_class(names: list[str]) -> str | None:
+    """``Cls`` when *names* is a member a compiler writes for it (``Cls::Cls``,
+    ``Cls::~Cls``, ``Cls::operator=``), else None."""
+    member = _CPP_IMPLICIT_RE.fullmatch(names[-1])
+    if len(names) < 2 or member is None:
+        return None
+    return names[-2] if member["cls"] in (None, names[-2]) else None
+
+
+def _cpp_declares_class(text: list[str] | None, line: int, cls: str) -> bool:
+    """Whether *line* of *text* opens the definition of class or struct *cls*
+    (``class EXPORT Cls : Base {``), not a forward declaration or a pointer."""
+    head = text[line - 1] if text is not None and line <= len(text) else ""
+    return bool(re.match(
+        rf"\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:\w+\s+)*{re.escape(cls)}\b(?!\s*[;*&])",
+        head,
+    ))
+
+
+def _cpp_opens_lambda(source: str, start: int, brace: int) -> bool:
+    """Whether the ``{`` at *brace* opens a lambda's body: a lambda head
+    (:data:`_CPP_LAMBDA_HEAD_RE`) runs from after the last ``; { }`` up to it, and
+    its ``[`` follows no name, ``]`` or ``)`` (:data:`_CPP_SUBSCRIPTED_RE`)."""
+    head = _CPP_LAMBDA_HEAD_RE.search(source, start, brace)
+    if head is None:
+        return False
+    before = source[start : head.start()].rstrip()
+    return not _CPP_SUBSCRIPTED_RE.search(before) or bool(_CPP_EXPRESSION_KEYWORD_RE.search(before))
+
+
+def _cpp_in_lambda(text: list[str] | None, symbol: IndexedSymbol, line: int) -> bool:
+    """Whether *line* of *symbol* lies in the body of a lambda written in it: a
+    lambda's ``{`` is open on that line, by the braces from the symbol's first
+    line through *line*, comments, literals and directives blanked. A span with a
+    raw string or ``#if`` arms is not read: no."""
+    if text is None or not symbol.start_line <= line <= min(symbol.end_line, len(text)):
+        return False
+    before = "\n".join(text[symbol.start_line - 1 : line - 1])
+    source = f"{before}\n{text[line - 1]}"
+    if _CPP_UNSCANNABLE_RE.search(source):
+        return False
+    source = _CPP_DIRECTIVE_RE.sub(lambda m: " " * len(m[0]), source)
+    source = _CPP_NOISE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
+    return _cpp_lambda_open_from(source, len(before) + 1)
+
+
+def _cpp_lambda_open_from(source: str, on_line: int) -> bool:
+    """Whether a lambda's body is open at any point from *on_line* (an offset in
+    *source*, already blanked) to its end, counting braces from the start."""
+    open_lambdas: list[bool] = []
+    start = 0
+    for i, c in enumerate(source):
+        if c == "{":
+            open_lambdas.append(_cpp_opens_lambda(source, start, i))
+        elif c == "}" and open_lambdas:
+            if i >= on_line and open_lambdas[-1]:
+                return True
+            open_lambdas.pop()
+        if c in ";{}":
+            start = i + 1
+        if i >= on_line and any(open_lambdas):
+            return True
+    return any(open_lambdas)
 
 
 def _cpp_agrees(symbol: IndexedSymbol, names: list[str]) -> bool:
@@ -2324,8 +2524,12 @@ def _javascript(
     if text is None or frame.line > len(text):
         return "no_source"
     if starting:
-        return _js_starting(frame.line, frame.column, starting[0], callables, text)
-    return _js_fold(frame.line, callables, text, "no_span")
+        outcome = _js_starting(frame.line, frame.column, starting[0], callables, text)
+    else:
+        outcome = _js_fold(frame.line, callables, text, "no_span")
+    if isinstance(outcome, str) and symbol_at(callables, frame.line) is None:
+        return _js_wrapped(frame.line, frame.column, symbols, text) or outcome
+    return outcome
 
 
 def _js_module_body(frame: ProfileFrame) -> bool:
@@ -2348,7 +2552,85 @@ def _js_starting(
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     if _JS_HEAD_RE.fullmatch(head):
         return (symbol, False)
+    if _js_curried(head, units[(column - 1) * 2 :].decode("utf-16-le", errors="replace"), symbol):
+        return (symbol, True)
     return _js_fold(line, callables, text, "second_signal_mismatch")
+
+
+def _js_curried(head: str, tail: str, symbol: IndexedSymbol) -> bool:
+    """Whether the function at the frame's column is the one *symbol*'s arrow
+    returns on its first line: *head* is ``const name = (fn) => `` (one or more
+    arrow heads, nothing else) and *tail* starts a function. Such a function
+    (``catchAsync``'s ``(req, res, next) => ...``) is a closure of *symbol*, so
+    it folds into it."""
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(symbol.name)) + _JS_CURRIED + _JS_FUNCTION_KEYWORD, head
+    )
+    return bound is not None and js_starts_function(tail, keyword=bound.group("fn") is not None)
+
+
+def _js_wrapped(
+    line: int, column: int, symbols: Sequence[IndexedSymbol], text: list[str]
+) -> _Hit | None:
+    """The ``const`` whose value is a call wrapping the function at *line*:*column*.
+
+    ``const createUser = catchAsync(async (req, res) => ...)`` and
+    ``export const GET = withWorkspace(async (...) => ...)`` bind the wrapper's
+    result, so the index holds a variable, not a function, and the handler's
+    own frames had no symbol. The frame joins that binding when its position
+    is the first argument of the call that opens the binding's value (or of
+    calls nested there, each the first argument of the one before) and a
+    function starts there: nothing but the binding, the callees' names and
+    opening parentheses stands between the declaration and the frame's
+    column, so no other function can start at that position. Only a binding
+    outside every indexed function is read (inside one, the frame folds into
+    that function as before), and only when it is the one binding whose span
+    holds the line. A function written in the handler's body (a callback it
+    passes on) still has no symbol: its start is not that position.
+    """
+    held = [
+        s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line
+    ]
+    if len(held) != 1 or held[0].end_line > len(text):
+        return None
+    (binding,) = held
+    # V8 and Bun count columns in UTF-16 code units.
+    units = text[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return None
+    above = text[binding.start_line - 1 : line - 1]
+    head = "\n".join([*above, units[: (column - 1) * 2].decode("utf-16-le", errors="replace")])
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(binding.name)) + _JS_WRAPPER_CALLS + _JS_FUNCTION_KEYWORD,
+        head,
+    )
+    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
+        return None
+    return (binding, False)
+
+
+def js_starts_function(tail: str, *, keyword: bool) -> bool:
+    """Whether *tail* (a line from a frame's column on) starts a function: a
+    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    if keyword:
+        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
+    if _BARE_ARROW_RE.match(tail):
+        return True
+    at = _ARROW_HEAD_RE.match(tail).end()
+    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
+
+
+def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
+    """Whether the parameter list opening at *text[at]* closes on the line and
+    *rest* follows it. Ceiling: a string holding a parenthesis in a default
+    value miscounts, which only ever refuses."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return rest.match(text, i + 1) is not None
+    return False
 
 
 def _js_fold(

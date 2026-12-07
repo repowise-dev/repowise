@@ -6,8 +6,11 @@ arguments and the filter columns it sends, and the function holding it. A
 production statement (``statement_stats``) joins to these rows through
 :func:`repowise.core.evidence.statement_join.match_statement`.
 
-What is read (Python, the first language; ceiling: other languages issue no
-sites yet, so their statements stay unjoined, never wrong):
+What is read (Python; TypeScript and JavaScript in a repo with a Prisma
+schema, :mod:`.prisma_queries`; Go literal SQL, :mod:`.go_queries`; Java
+literal SQL and native queries, :mod:`.java_queries`; ceiling:
+other languages issue no sites yet, so their statements stay unjoined, never
+wrong):
 
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
@@ -17,13 +20,23 @@ sites yet, so their statements stay unjoined, never wrong):
   (:mod:`.orm_queries`); ``insert(M)``, ``update(M)``, ``delete(M)``,
   ``session.add(M(...))`` and a select written some other way (``db.select``)
   by their model (``__tablename__``) or ``Table("x", ...)``;
+* Django QuerySets, placed where they are evaluated, with their table, columns
+  and filter columns, and the loads and writes Django sends with no code line
+  (:mod:`.django_queries`);
 * literal SQL strings inside functions;
 * a table or function name held in a constant (in the file, or imported by
   name from another module of the repo), passed through a helper (the
   helper's caller passing it as a literal holds the site, up to three hops),
   or read from a constant table a loop walks (the helper holds the site);
 * database schedules: ``cron.schedule(...)`` in SQL or Python files, each
-  statement of the job as a site with no function.
+  statement of the job as a site with no function;
+* Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
+  TypeScript and JavaScript, against the repo's ``schema.prisma``;
+* literal SQL in Go functions that send it themselves (``db.Query(q, ...)``),
+  and in a Go module's ``.sql`` files (with no function);
+* literal SQL in Java methods that send it themselves (``JdbcTemplate``,
+  ``JdbcClient``, JDBC) and Spring Data JPA native ``@Query`` methods, with
+  the tables JPA maps kept open.
 
 A name the index cannot read (only known at run time) is kept as a site with
 no name, so it can make a join ambiguous but never wrong. Test, docs-example,
@@ -60,13 +73,30 @@ from repowise.core.evidence.statement_join import (
 from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
+from .django_queries import read_django_sites
+from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
+from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
+from .go_queries import SENDS as _GO_SENDS
+from .go_queries import SUFFIX as _GO_SUFFIX
+from .go_queries import read_go_sites
+from .java_queries import CLASS_RE as _JAVA_CLASS_RE
+from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
+from .java_queries import MANIFESTS as _JAVA_MANIFESTS
+from .java_queries import MAPS_RE as _JAVA_MAPS_RE
+from .java_queries import OTHER_JVM as _OTHER_JVM
+from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
+from .java_queries import SUFFIX as _JAVA_SUFFIX
+from .java_queries import read_java_sites
 from .orm_queries import _string, read_orm_sites
+from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
+from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
+from .prisma_queries import read_prisma_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 8
+STATEMENT_SITES_VERSION = 11
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -78,6 +108,9 @@ _PREFILTER_RE = re.compile(
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
+_IMPORTS_DJANGO_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 _CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
@@ -157,6 +190,12 @@ class _Function:
             names = names[1:]
         return names
 
+    def node_params(self) -> set[str]:
+        """Every name the function's signature binds (``self`` and ``*args`` included)."""
+        a = self.node.args
+        found = [*a.posonlyargs, *a.args, *a.kwonlyargs, *filter(None, (a.vararg, a.kwarg))]
+        return {p.arg for p in found}
+
     def kwonly(self) -> list[str]:
         return [p.arg for p in self.node.args.kwonlyargs]
 
@@ -182,8 +221,34 @@ class _Module:
     #: Every node of a kind the scan reads, gathered in the one walk.
     nodes: list[ast.AST] = field(default_factory=list)
     classes: list[ast.ClassDef] = field(default_factory=list)
+    #: Module-level ``name = functools.partial(f, key=...)``: name -> that call.
+    partials: dict[str, ast.Call] = field(default_factory=dict)
     #: Per function node, the names its own ``from x import y`` binds (read once).
     local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Per function node, the names it binds itself (:func:`_local_names`).
+    local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
+    _import_aliases: list[tuple[str, str]] | None = None
+    _top_classes: Counter[str] | None = None
+
+    def top_classes(self) -> Counter[str]:
+        """How many top-level classes of each name the module defines."""
+        if self._top_classes is None:
+            self._top_classes = Counter(
+                c.name for c in self.tree.body if isinstance(c, ast.ClassDef)
+            )
+        return self._top_classes
+
+    def import_aliases(self) -> list[tuple[str, str]]:
+        """Every ``from x import name as other`` in the module, anywhere: (other, name)."""
+        if self._import_aliases is None:
+            self._import_aliases = [
+                (alias.asname, alias.name)
+                for node in ast.walk(self.tree)
+                if isinstance(node, ast.ImportFrom)
+                for alias in node.names
+                if alias.asname and alias.asname != alias.name
+            ]
+        return self._import_aliases
 
     def enclosing(self, node: ast.AST) -> _Function | None:
         cur = self.parents.get(node)
@@ -218,6 +283,7 @@ def _parse(path: str, text: str) -> _Module | None:
     for name in mod.rebound:
         mod.constants.pop(name, None)
         mod.tables.pop(name, None)
+    _drop_bound_heads(mod)
     _collect_functions(mod, tree, (), False)
     return mod
 
@@ -237,6 +303,7 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
                     mod.bound.add(name.id)
             if not isinstance(target, ast.Name) or value is None:
                 continue
+            _read_partial(mod, target.id, value)
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 mod.constants[target.id] = value.value
             else:
@@ -261,6 +328,56 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
         # ``if TYPE_CHECKING:`` and ``try: import`` blocks still bind names.
         for inner in [*stmt.body, *getattr(stmt, "orelse", [])]:
             _read_module_statement(mod, inner, package)
+
+
+#: ``partial`` callables whose calls are ``functools.partial``'s: funcy's is a
+#: re-export of it (``from functools import partial`` in ``funcy/funcs.py``, and
+#: documented as "A re-export of functools.partial()"). Any other library's
+#: ``partial`` may do anything with the query it is handed: never followed.
+_PARTIALS = frozenset({("functools", "partial"), ("funcy", "partial")})
+
+
+def _read_partial(mod: _Module, name: str, value: ast.expr) -> None:
+    """``name = partial(f, ...)``: kept until the module is read (see
+    :func:`_drop_bound_heads`)."""
+    wrapped = _partial_call(mod, value)
+    if wrapped is not None:
+        mod.partials[name] = wrapped
+
+
+def _drop_bound_heads(mod: _Module) -> None:
+    """A partial whose function name the module also assigns (another
+    partial, wherever it sits, or any value) wraps who knows what: dropped."""
+    for name in [n for n, w in mod.partials.items() if w.args[0].id in mod.bound]:  # type: ignore[attr-defined]
+        del mod.partials[name]
+
+
+def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
+    """*value* when it is ``partial(f, key=...)`` on a bare function name *f*,
+    adding keywords only: its calls pass their positional arguments to *f*
+    unchanged, and a keyword it sets is not *f*'s default."""
+    if not (isinstance(value, ast.Call) and len(value.args) == 1) or any(
+        kw.arg is None for kw in value.keywords
+    ):
+        return None
+    func = value.func
+    owner = func.value if isinstance(func, ast.Attribute) else func
+    if isinstance(owner, ast.Name) and (owner.id in mod.bound or _defines_top_name(mod, owner.id)):
+        return None  # ``partial`` / ``ft`` bound again in the module: not functools'
+    named = (isinstance(func, ast.Name) and mod.imports.get(func.id) in _PARTIALS) or (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and (mod.module_aliases.get(func.value.id), func.attr) in _PARTIALS
+    )
+    return value if named and isinstance(value.args[0], ast.Name) else None
+
+
+def _defines_top_name(mod: _Module, name: str) -> bool:
+    """A ``def`` or ``class`` of *name* at the module's top level."""
+    return any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
+        for n in mod.tree.body
+    )
 
 
 def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
@@ -337,6 +454,53 @@ def graph_calls(
     return {key: frozenset(found) for key, found in out.items()}
 
 
+#: A line that assigns a name (``name = ...``, ``name: T = ...``, ``a, name = ...``).
+_ASSIGNED_RE = re.compile(
+    r"(?m)^[ \t]*(?:[\w.]+[ \t]*,[ \t]*)*([A-Za-z_]\w*)[ \t]*(?:,[^=\n]*)?(?::[^=\n]*)?=(?!=)"
+)
+#: Calls that reach an attribute by its name in a string.
+_BY_NAME_CALLS = frozenset(
+    {"getattr", "hasattr", "setattr", "delattr", "attrgetter", "methodcaller"}
+)
+
+
+def _file_references(text: str) -> frozenset[str] | None:
+    """The names *text*'s code may reach other than by calling them: read or
+    replaced (``x.name = f``), imported under another name, or named in a
+    string (``getattr(m, "name")``, ``"app.tasks.name"``). Comments and prose
+    say nothing. None when it does not parse."""
+    try:
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
+        return None
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    by_name = {
+        id(arg)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and _last_name(n.func) in _BY_NAME_CALLS
+        for arg in n.args[:2]
+    }
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called:
+            found.add(node.id if isinstance(node, ast.Name) else node.attr)
+        elif isinstance(node, ast.alias) and node.asname and node.asname != node.name:
+            found.add(node.name.rpartition(".")[2])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.update(_string_names(node.value, id(node) in by_name))
+    return frozenset(found)
+
+
+def _string_names(value: str, by_name: bool) -> list[str]:
+    """The names a string reaches code by: the whole string handed to
+    ``getattr`` and the like, or the last part of a dotted path."""
+    if by_name:
+        return [value]
+    if re.fullmatch(r"[A-Za-z_][\w.]*[.:][A-Za-z_]\w*", value):
+        return [re.split(r"[.:]", value)[-1]]
+    return []
+
+
 def _same_line_calls(mod: _Module, call: ast.Call, name: str | None) -> int:
     """How many calls of *name* start on *call*'s line."""
     return sum(
@@ -380,6 +544,13 @@ class _Repo:
         self._defined_sends: frozenset[str] | None = None
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
+        #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
+        self._references: dict[str, frozenset[str] | None] = {}
+        self._assigned_names: set[str] | None = None
+        #: Names a read consulted beyond its helpers and models (classes whose
+        #: constructions it read, attributes and methods it looked up): a new
+        #: file that names one may change the read (:func:`_record_inputs`).
+        self.consulted: set[str] = set()
 
     def origin(self, path: str) -> str:
         """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
@@ -419,12 +590,47 @@ class _Repo:
         ]
 
     def named_uncalled(self, name: str) -> bool:
-        """Whether a file not parsed names *name* other than to call it (a reference)."""
+        """Whether a file not parsed names *name* other than to call it (a
+        reference). The word count is a floor (a comment or a docstring says
+        ``all`` too); a file over it is read for what its code reaches by name."""
         return any(
-            words[name] > calls[name]
+            words[name] > calls[name] and self._reaches(path, name)
             for path, (words, calls) in self._counts().items()
             if path not in self.modules
         )
+
+    def assigns(self, name: str) -> bool:
+        """Whether a Python file assigns *name* (``name = ...``, ``name: T = ...``):
+        then ``mod.name`` may be another callable than the function of that name."""
+        if self._assigned_names is None:
+            self._assigned_names = {
+                found
+                for path, text in self.texts.items()
+                if path.endswith(".py")
+                for found in _ASSIGNED_RE.findall(text)
+            }
+        return name in self._assigned_names
+
+    def naming(self, name: str) -> list[_Module] | None:
+        """Every module whose code names *name*, parsed; None when one that may
+        cannot be parsed."""
+        out = []
+        for path, (words, _calls) in self._counts().items():
+            if not words[name]:
+                continue
+            mod = self.module(path)
+            if mod is None:
+                return None
+            out.append(mod)
+        return out
+
+    def _reaches(self, path: str, name: str) -> bool:
+        """Whether *path*'s code may reach *name* other than by calling it; a
+        file that does not parse may."""
+        if path not in self._references:
+            self._references[path] = _file_references(self.texts.get(path, ""))
+        found = self._references[path]
+        return found is None or name in found
 
     def defined_sends(self) -> frozenset[str]:
         """The names of :data:`_WHOLE_TEXT_CALLS` a production function of the repo defines."""
@@ -1316,8 +1522,17 @@ def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSi
         v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else _HOLE
         for v in node.values
     )
-    whole = _whole_statement(repo, mod, node) and not _hole_after_table(text)
-    site = _sql_site(mod, text, node.lineno, partial=True, whole=whole)
+    return holed_sql_site(mod.path, text, node.lineno, whole=_whole_statement(repo, mod, node))
+
+
+def holed_sql_site(path: str, text: str, line: int, *, whole: bool) -> StatementSite | None:
+    """A statement text whose interpolations read :data:`_HOLE`: what its
+    literal parts say (an f-string, a JavaScript template literal). *whole*: the
+    text is all the call sends (:func:`_whole_statement`), which a hole after
+    its table undoes; a table in a hole is only known at run time, so the site
+    keeps no name."""
+    whole = whole and not _hole_after_table(text)
+    site = _sql_site(path, text, line, partial=True, whole=whole)
     if site is None:
         return None
 
@@ -1398,7 +1613,7 @@ def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | Non
 
 
 def _sql_site(
-    mod: _Module, text: str, line: int, *, partial: bool, whole: bool = False
+    path: str, text: str, line: int, *, partial: bool, whole: bool = False
 ) -> StatementSite | None:
     """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
     shape = statement_shape(text)
@@ -1410,7 +1625,7 @@ def _sql_site(
     del partial
     closed = whole
     return StatementSite(
-        file_path=mod.path,
+        file_path=path,
         line=line,
         channel="sql",
         target="rpc" if shape.verb == "call" else "table",
@@ -1483,13 +1698,13 @@ def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None
         if isinstance(mod.parents.get(node), ast.JoinedStr) or _is_docstring(mod, node):
             return None
         return _sql_site(
-            mod, node.value, node.lineno, partial=_partial(mod, node),
+            mod.path, node.value, node.lineno, partial=_partial(mod, node),
             whole=_whole_statement(repo, mod, node),
         )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.
         text = repo.constant(mod, node.id)
-        site = _sql_site(mod, text, node.lineno, partial=False) if text is not None else None
+        site = _sql_site(mod.path, text, node.lineno, partial=False) if text is not None else None
         return replace(site, via="constant") if site is not None else None
     if isinstance(node, ast.Attribute) and node.attr == "query":
         return _query_property_site(repo, mod, node)
@@ -1579,6 +1794,10 @@ class _Calls:
         #: Names read other than as the callee of a call (a function handed on), by name.
         self.references: dict[str, list[tuple[_Module, ast.expr]]] = {}
         self.searched: set[str] = set()
+        #: Names whose aliasing files are parsed, and per target its aliases
+        #: as of a module count (:meth:`_aliases`).
+        self._alias_searched: set[str] = set()
+        self._alias_cache: dict[int, tuple[int, set[ast.AST], list[str]]] = {}
         for mod in list(repo.modules.values()):
             self._index(mod)
 
@@ -1596,29 +1815,74 @@ class _Calls:
                 )
                 if name:
                     self.by_name.setdefault(name, []).append((mod, node))
-            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                parent = mod.parents.get(node)
-                if not (isinstance(parent, ast.Call) and parent.func is node):
-                    name = node.id if isinstance(node, ast.Name) else node.attr
-                    self.references.setdefault(name, []).append((mod, node))
+            elif isinstance(node, (ast.Name, ast.Attribute)) and _named_not_called(mod, node):
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                self.references.setdefault(name, []).append((mod, node))
 
     def of(self, repo: _Repo, target: _Function) -> tuple[list[tuple[_Module, ast.Call]], bool]:
-        """Calls that reach *target*, and whether every call by its name was placed."""
+        """Calls that reach *target*, and whether every call by its name, or by
+        a name bound to it (:meth:`_aliases`), was placed."""
         self.ensure(repo, target.name)
+        heads, aliases = self._aliases(repo, target)
         found, unplaced = [], False
-        for mod, call in self.by_name.get(target.name, ()):
-            if _refers_to(repo, mod, call.func, target):
-                found.append((mod, call))
-            else:
-                unplaced = unplaced or _may_name(repo, mod, call.func, target)
-        # Passed by reference, it may run with any arguments; a reference this
-        # can show names another function (``to_thread(_one)`` on a nested
-        # ``_one``) does not count.
-        referenced = repo.named_uncalled(target.name) or any(
-            _refers_to(repo, m, node, target) or _may_name(repo, m, node, target)
-            for m, node in self.references.get(target.name, ())
-        )
+        for name in [target.name, *aliases]:
+            for mod, call in self.by_name.get(name, ()):
+                if name != target.name and not _binds(repo, mod, call.func, target):
+                    continue  # another function under that name here
+                if _refers_to(repo, mod, call.func, target):
+                    found.append((mod, call))
+                else:
+                    unplaced = unplaced or _may_name(repo, mod, call.func, target)
+        referenced = self._referenced(repo, target, heads, aliases)
         return found, not unplaced and not referenced
+
+    def _referenced(
+        self, repo: _Repo, target: _Function, heads: set[ast.AST], aliases: list[str]
+    ) -> bool:
+        """Whether *target* is passed by reference somewhere: then it may run
+        with any arguments. A reference this can show names another function
+        (``to_thread(_one)`` on a nested ``_one``) does not count, nor what a
+        ``partial`` alias wraps, whose calls :meth:`of` reads."""
+        return any(repo.named_uncalled(n) for n in [target.name, *aliases]) or any(
+            node not in heads
+            and (name == target.name or _binds(repo, m, node, target))
+            and (_refers_to(repo, m, node, target) or _may_name(repo, m, node, target))
+            for name in [target.name, *aliases]
+            for m, node in self.references.get(name, ())
+        )
+
+    def _aliases(self, repo: _Repo, target: _Function) -> tuple[set[ast.AST], list[str]]:
+        """The other names *target* is called by: an import under another name
+        (``from h import paginate as pg``, at the top or in a function) and a
+        module-level ``partial(target, key=...)``. Returns what each partial
+        wraps and the names, with the files that may bind them parsed and their
+        calls indexed. Read again only once more modules are parsed."""
+        cached = self._alias_cache.get(id(target.node))
+        if cached is not None and cached[0] == len(repo.modules):
+            return cached[1], cached[2]
+        self._parse_aliasing(repo, target.name)
+        heads: set[ast.AST] = set()
+        aliases: list[str] = []
+        for mod in list(repo.modules.values()):
+            for name in _alias_names(repo, mod, target, heads):
+                if name != target.name and name not in aliases:
+                    aliases.append(name)
+                    self.ensure(repo, name)
+        for mod in list(repo.modules.values()):
+            if mod.path not in self.indexed:
+                self._index(mod)
+        self._alias_cache[id(target.node)] = (len(repo.modules), heads, aliases)
+        return heads, aliases
+
+    def _parse_aliasing(self, repo: _Repo, name: str) -> None:
+        """Parse the files that may bind *name* under another name, once."""
+        if name in self._alias_searched:
+            return
+        self._alias_searched.add(name)
+        bind = re.compile(rf"\b{re.escape(name)}\s+as\s+\w|\bpartial\b")
+        for path in repo.calling(name):
+            if bind.search(repo.texts.get(path, "")):
+                repo.module(path)
 
     def ensure(self, repo: _Repo, name: str) -> None:
         """Parse the files that call *name* and index their calls."""
@@ -1630,6 +1894,28 @@ class _Calls:
         for mod in list(repo.modules.values()):
             if mod.path not in self.indexed:
                 self._index(mod)
+
+
+def _named_not_called(mod: _Module, node: ast.Name | ast.Attribute) -> bool:
+    """A name read other than as a call's callee, or ``x.name = ...`` (a
+    function replaced on its module or object); a plain local ``name = ...``
+    elsewhere binds a variable, not the function."""
+    if isinstance(node.ctx, ast.Load):
+        parent = mod.parents.get(node)
+        return not (isinstance(parent, ast.Call) and parent.func is node)
+    return isinstance(node, ast.Attribute)
+
+
+def _alias_names(repo: _Repo, mod: _Module, target: _Function, heads: set[ast.AST]) -> list[str]:
+    """The names *mod* binds *target* to: ``from x import target as other``
+    and a module-level ``other = partial(target, ...)`` (whose wrapped
+    reference joins *heads*)."""
+    names = [a for a, original in mod.import_aliases() if original == target.name]
+    for alias, wrapped in mod.partials.items():
+        if alias not in mod.rebound and _refers_to(repo, mod, wrapped.args[0], target):
+            heads.add(wrapped.args[0])
+            names.append(alias)
+    return names
 
 
 def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None:
@@ -1677,42 +1963,151 @@ def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> 
     ``module.name`` on its module."""
     if isinstance(func, ast.Name):
         return _calls_by_name(repo, mod, func.id, target, func)
-    if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+    if not isinstance(func, ast.Attribute):
+        return False
+    through = _through_class(repo, mod, func)
+    if through is not None:
+        # ``Model.m(...)`` / ``module.Model.m(...)``: a classmethod or
+        # staticmethod of that very class (the class defines it).
+        return _class_bound(target) and through == (target.module, _class_name(target))
+    if not isinstance(func.value, ast.Name):
         return False
     owner = func.value.id
     if owner in ("self", "cls"):
-        caller = mod.enclosing(func)
-        return (
-            target.in_class
-            and mod is target.module
-            and caller is not None
-            and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
-        )
+        return _same_class_call(mod, func, target)
     alias = mod.module_aliases.get(owner) or (
         ".".join(mod.imports[owner]) if owner in mod.imports else None
     )
     if not _module_level(target) or alias is None:
         return False
-    return repo.module_named(alias, mod.path, target.name) is target.module or repo.graph_calls(
-        mod, func, target
+    on_module = func.attr == target.name and (
+        repo.module_named(alias, mod.path, target.name) is target.module
     )
+    placed = on_module or repo.graph_calls(mod, func, target)
+    return placed and not _bound_locally(mod, func, owner)  # ``def run(m): m.helper()``
+
+
+def _same_class_call(mod: _Module, func: ast.Attribute, target: _Function) -> bool:
+    """``self.name`` / ``cls.name`` in a method of *target*'s own class."""
+    caller = mod.enclosing(func)
+    return (
+        target.in_class
+        and mod is target.module
+        and caller is not None
+        and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
+    )
+
+
+def _through_class(repo: _Repo, mod: _Module, func: ast.Attribute) -> tuple[_Module, str] | None:
+    """The repo class ``Class.m`` / ``module.Class.m`` is called through, or None."""
+    if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"):
+        return None
+    return _named_class(repo, mod, func.value, func)
 
 
 def _module_level(target: _Function) -> bool:
     return "." not in target.qualname and not target.in_class
 
 
+def _class_name(target: _Function) -> str | None:
+    """The top-level class *target* is a method of, or None."""
+    head, _, rest = target.qualname.partition(".")
+    return head if target.in_class and rest == target.name else None
+
+
+def _class_bound(target: _Function) -> bool:
+    """Whether *target* is a classmethod or staticmethod of a top-level class:
+    called through its class, its arguments bind as on an instance."""
+    owner = target.module.parents.get(target.node)
+    return (
+        _class_name(target) is not None
+        and any(
+            isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod")
+            for d in target.node.decorator_list
+        )
+        and isinstance(owner, ast.ClassDef)
+        and _binds_once(owner, target.name)
+    )
+
+
+def _binds_once(cls: ast.ClassDef, name: str) -> bool:
+    """Whether the class body binds *name* only with its one ``def``
+    (``read = classmethod(other)`` after it rebinds it)."""
+    defs = [
+        s
+        for s in cls.body
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == name
+    ]
+    assigned = any(
+        isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+        for s in cls.body
+        if isinstance(
+            s, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With, ast.If, ast.Try)
+        )
+        for n in ast.walk(s)
+    )
+    return len(defs) == 1 and not assigned
+
+
+def _named_class(
+    repo: _Repo, mod: _Module, expr: ast.expr, at: ast.AST
+) -> tuple[_Module, str] | None:
+    """The repo module and top-level class *expr* names at *at*: a class the
+    module defines, one it imports (``from app.models import Dashboard``), or
+    ``module.Class`` on a module it imports. None when the name is bound twice
+    or the module that should define the class does not."""
+    home = _class_home(repo, mod, expr, at)
+    if home is None:
+        return None
+    other, cls = home
+    if other is None or other.top_classes()[cls] != 1:
+        return None
+    if cls in other.bound or cls in other.rebound or cls in other.imports:
+        return None  # ``Repo = Other``: the name holds something else too
+    if isinstance(expr, ast.Name) and other is not mod and expr.id in mod.bound:
+        return None  # imported, then bound again here
+    # A local of that name (checked last: it reads the enclosing functions).
+    if isinstance(expr, ast.Name) and _bound_locally(mod, at, expr.id):
+        return None
+    return other, cls
+
+
+def _class_home(
+    repo: _Repo, mod: _Module, expr: ast.expr, at: ast.AST
+) -> tuple[_Module | None, str] | None:
+    """The module that should define the class *expr* names, and its name there."""
+    if isinstance(expr, ast.Name):
+        source = _import_of(mod, at, expr.id)
+        if source is None:
+            return mod, expr.id
+        return repo.module_named(source[0], mod.path, source[1]), source[1]
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        owner = expr.value.id
+        dotted = mod.module_aliases.get(owner) or (
+            ".".join(mod.imports[owner]) if owner in mod.imports else None
+        )
+        return (repo.module_named(dotted, mod.path, expr.attr) if dotted else None), expr.attr
+    return None
+
+
 def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: ast.AST) -> bool:
     """A bare ``name`` of *target*: defined in its own module, imported from it,
-    or a call the stored code graph resolves to it (a package re-export)."""
+    a module-level ``functools.partial`` of it, or a call the stored code graph
+    resolves to it (a package re-export)."""
+    head = _partial_of(mod, name, at)
+    if head is not None:
+        return _refers_to(repo, mod, head, target)
     if not _module_level(target):
         return False
     source = _import_of(mod, at, name)
     if mod is target.module:
-        return source is None
-    if source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
-        return source[1] == target.name
-    return repo.graph_calls(mod, at, target)
+        placed = source is None
+    elif source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
+        placed = source[1] == target.name
+    else:
+        placed = repo.graph_calls(mod, at, target)
+    # A parameter or local of that name is another value (read last: it walks the functions).
+    return placed and not _bound_locally(mod, at, name)
 
 
 def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
@@ -1722,9 +2117,19 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
     the module defines itself (at its top, or nested in a function around
     *func*) or imports from another module, or ``mod.name`` on another module.
     ``obj.name`` on an object the index cannot type, or a name a star import
-    may bring, may be *target*.
+    may bring, may be *target*. Nor is a call whose arguments *target*'s
+    signature cannot take (:func:`_cannot_bind`).
     """
     name = target.name
+    call = mod.parents.get(func)
+    if (
+        isinstance(call, ast.Call)
+        and call.func is func
+        and _last_name(func) == name  # an alias may add arguments (a ``partial``)
+        and _cannot_bind(call, target)
+        and not repo.assigns(name)  # ``listing = partial(raw, ...)`` somewhere
+    ):
+        return False
 
     def elsewhere(dotted: str) -> bool:
         # A package outside the repo, or a repo module that defines its own *name*;
@@ -1735,16 +2140,27 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         return (
             other is not None
             and other is not target.module
+            and name not in other.bound  # ``listing = partial(raw, ...)`` after its def
             and any(f.name == name and "." not in f.qualname for f in other.functions)
         )
 
     if isinstance(func, ast.Name):
-        if mod is not target.module and _defines(mod, func, func.id):
+        if mod is not target.module and func.id not in mod.bound and _defines(mod, func, func.id):
             return False
         source = _import_of(mod, func, func.id)
         if source is not None:
             return not elsewhere(source[0])
         return mod is not target.module
+    if isinstance(func, ast.Attribute) and not (
+        isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")
+    ):
+        through = _named_class(repo, mod, func.value, func)
+        if (
+            through is not None
+            and through != (target.module, _class_name(target))
+            and _defines_method(through, name)
+        ):
+            return False  # another class's own method
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
         owner = func.value.id
         if owner in ("self", "cls"):
@@ -1755,6 +2171,189 @@ def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> b
         if alias is not None:
             return not elsewhere(alias)
     return True
+
+
+def _cannot_bind(call: ast.Call, target: _Function) -> bool:
+    """Whether Python would refuse *call*'s arguments for *target* (a
+    ``TypeError``), however it is reached: ``q.all()`` is not a call of
+    ``Dashboard.all(cls, org, group_ids, user_id)``. Only for a plain signature:
+    no ``*`` / ``**`` spread in the call, and no decorator but ``classmethod`` /
+    ``staticmethod`` (another may change what the function takes)."""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(
+        kw.arg is None for kw in call.keywords
+    ):
+        return False
+    node = target.node
+    if any(
+        not (isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod"))
+        for d in node.decorator_list
+    ):
+        return False
+    a = node.args
+    positional = [p.arg for p in [*a.posonlyargs, *a.args]]
+    # A method may be reached bound (``obj.m(x)``: its first parameter is given)
+    # or through its class (``C.m(obj, x)``); a classmethod is always bound.
+    shapes = [positional]
+    if target.in_class and not target._static() and positional:
+        decorated = {d.id for d in node.decorator_list if isinstance(d, ast.Name)}
+        shapes = [positional[1:]] if "classmethod" in decorated else [positional[1:], positional]
+    return not any(_binds_arguments(call, shape, a) for shape in shapes)
+
+
+def _binds_arguments(call: ast.Call, positional: list[str], a: ast.arguments) -> bool:
+    """Whether *call*'s arguments bind to *positional* (the positional
+    parameters left to fill) and the rest of the signature *a*."""
+    if len(call.args) > len(positional) and a.vararg is None:
+        return False
+    every = [p.arg for p in [*a.posonlyargs, *a.args]]
+    defaulted = set(every[len(every) - len(a.defaults) :])
+    defaulted |= {p.arg for p, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is not None}
+    filled = set(positional[: len(call.args)])
+    if not _keywords_bind(call, positional, a, filled):
+        return False
+    kwonly = [p.arg for p in a.kwonlyargs]
+    return all(p in filled or p in defaulted for p in [*positional, *kwonly])
+
+
+def _keywords_bind(
+    call: ast.Call, positional: list[str], a: ast.arguments, filled: set[str]
+) -> bool:
+    """Whether *call*'s keywords bind (each adds to *filled*): a named
+    parameter given once, anything else into ``**kwargs``."""
+    by_position = {p.arg for p in a.posonlyargs}
+    kwonly = {p.arg for p in a.kwonlyargs}
+    for kw in call.keywords:
+        name = kw.arg or ""
+        if name in kwonly or (name in positional and name not in by_position):
+            if name in filled:
+                return False  # given twice
+            filled.add(name)
+        elif a.kwarg is None:
+            return False  # no such parameter; else it lands in ``**kwargs``
+    return True
+
+
+def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether a function around *at* binds *name* (an assignment or a parameter)."""
+    holder = mod.enclosing(at)
+    while holder is not None:
+        if name in _local_names(mod, holder):
+            return True
+        holder = mod.enclosing(holder.node)
+    return False
+
+
+def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
+    """The names *fn* binds itself (read once): its parameters, assignments
+    (a comprehension's own target binds only inside it), a nested ``def`` /
+    ``class``, ``with ... as`` and ``except ... as``."""
+    found = mod.local_names.get(fn.node)
+    if found is None:
+        names = set(fn.node_params())
+        for node in _own_nodes(fn):
+            names.update(_assigned_names(node))
+            for inner in [node, *ast.iter_child_nodes(node)]:
+                names.update(_bound_by(inner))
+        found = mod.local_names[fn.node] = frozenset(names)
+    return found
+
+
+def _assigned_names(node: ast.AST) -> list[str]:
+    """The names an assignment, loop or walrus at *node* binds (as :func:`_assigned` reads them)."""
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+        targets = [node.target]
+    else:
+        return []
+    return [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+
+
+def _bound_by(node: ast.AST) -> list[str]:
+    """A nested ``def`` / ``class``, ``except ... as name`` or ``with ... as name``."""
+    if isinstance(node, ast.withitem) and node.optional_vars is not None:
+        return [n.id for n in ast.walk(node.optional_vars) if isinstance(n, ast.Name)]
+    name = _local_binding(node)
+    return [name] if name else []
+
+
+def _local_binding(node: ast.AST) -> str | None:
+    """The name a nested ``def`` / ``class`` or an ``except ... as`` binds."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    return node.name if isinstance(node, ast.ExceptHandler) else None
+
+
+def _partial_wrap(mod: _Module, name: str, at: ast.AST) -> ast.Call | None:
+    """The module-level ``partial(f, key=...)`` a bare *name* at *at* calls, or None."""
+    wrapped = mod.partials.get(name)
+    if wrapped is None or name in mod.rebound or _bound_locally(mod, at, name):
+        return None
+    return wrapped if _import_of(mod, at, name) is None else None
+
+
+def _partial_of(mod: _Module, name: str, at: ast.AST) -> ast.expr | None:
+    """The function a bare *name* at *at* calls through a module-level
+    ``partial`` alias (:data:`_PARTIALS`), or None."""
+    wrapped = _partial_wrap(mod, name, at)
+    return wrapped.args[0] if wrapped is not None else None
+
+
+def _maybe_passed(mod: _Module, call: ast.Call, param: str) -> bool:
+    """Whether *call* may pass *param* where it does not name it: spread from
+    ``*args`` / ``**kwargs``, or a ``partial``'s own keyword."""
+    return (
+        any(isinstance(a, ast.Starred) for a in call.args)
+        or any(kw.arg is None for kw in call.keywords)
+        or _partial_sets(mod, call, param)
+    )
+
+
+def _partial_sets(mod: _Module, call: ast.Call, param: str) -> bool:
+    """Whether *call*, through a ``partial`` alias, gets *param* from the
+    partial's keywords (then it is not the parameter's default)."""
+    func = call.func
+    wrapped = _partial_wrap(mod, func.id, func) if isinstance(func, ast.Name) else None
+    return wrapped is not None and any(kw.arg == param for kw in wrapped.keywords)
+
+
+def _binds(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func*, a name :meth:`_Calls._aliases` found for *target*, may be
+    bound to it at its place: imported under that name from *target*'s name,
+    a ``partial`` alias of it, or ``module.name`` on a repo module that binds
+    the name so (left unplaced: callers stay incomplete)."""
+    if isinstance(func, ast.Name):
+        source = _import_of(mod, func, func.id)
+        if source is None:
+            head = _partial_of(mod, func.id, func)
+            return head is not None and _refers_to(repo, mod, head, target)
+        if source[1] == target.name:
+            return True
+        # ``from handlers import order_results``: another module's alias of it.
+        return _aliased_in(repo.module_named(source[0], mod.path, source[1]), source[1], target)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        owner = func.value.id
+        dotted = mod.module_aliases.get(owner) or (
+            ".".join(mod.imports[owner]) if owner in mod.imports else None
+        )
+        if dotted is None:
+            return False  # ``obj.pg``: an attribute, not the import
+        return _aliased_in(repo.module_named(dotted, mod.path, func.attr), func.attr, target)
+    return False
+
+
+def _aliased_in(other: _Module | None, name: str, target: _Function) -> bool:
+    """Whether *name* in the module *other* may be bound to *target* under
+    another name; a module this cannot read may bind it."""
+    return other is None or (
+        dict(other.import_aliases()).get(name) == target.name or name in other.partials
+    )
+
+
+def _defines_method(through: tuple[_Module, str], name: str) -> bool:
+    """Whether the class *through* names defines a method *name* in its own body."""
+    mod, cls = through
+    return any(f.qualname == f"{cls}.{name}" for f in mod.functions)
 
 
 def _defines(mod: _Module, at: ast.AST, name: str) -> bool:
@@ -1849,11 +2448,9 @@ def _resolve_call(
         else None
     )
     if arg is None:
-        # Spread from ``*args`` or ``**kwargs`` is unknown; left out, the default holds.
-        spread = any(isinstance(a, ast.Starred) for a in call.args) or any(
-            kw.arg is None for kw in call.keywords
-        )
-        default = None if spread else _default(target, param)  # type: ignore[arg-type]
+        # Left out, the default holds; not when the call may pass it after all.
+        unknown = _maybe_passed(mod, call, param)  # type: ignore[arg-type]
+        default = None if unknown else _default(target, param)  # type: ignore[arg-type]
         return [replace(open_site, name=default.lower(), via="constant") if default else open_site]
     value = _name_value(repo, mod, caller, arg)
     if value is None:
@@ -1910,8 +2507,10 @@ def read_python_sites(
         templates.extend(helpers)
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
+    django, django_names = read_django_sites(repo)
+    sites.extend(django)
     if inputs is not None:
-        _record_inputs(inputs, repo, names, calls, sites)
+        _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
     return sorted(set(sites), key=_site_order)
 
 
@@ -1928,7 +2527,7 @@ def _record_inputs(
     read = {path for rel in rels for path, _ in rel.reads or ()}
     inputs["files"] = sorted({*repo.modules, *read})
     attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
-    inputs["names"] = sorted({*names, *attrs})
+    inputs["names"] = sorted({*names, *attrs, *repo.consulted})
     inputs["helpers"] = sorted(calls.searched)
 
 
@@ -2110,9 +2709,13 @@ def read_sites(
     *inputs*, *graph*, *origins*: see :func:`read_python_sites`; schedule files join ``files``.
     """
     sites = read_python_sites(texts, inputs, graph, origins)
+    sites.extend(read_prisma_sites(texts, inputs))
+    sites.extend(read_go_sites(texts, inputs))
+    sites.extend(read_java_sites(texts, inputs))
     scheduled = []
     for path, text in texts.items():
-        if "cron.schedule" in text.lower():
+        # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             sites.extend(read_schedule_sites(path, text))
             scheduled.append(path)
     if inputs is not None:
@@ -2132,23 +2735,108 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
-        if not path.lower().endswith(_SUFFIXES):
+        if _touches_go(repo_path, path, inputs) or _touches_java(repo_path, path, inputs):
+            return True
+        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
             continue
         if path in files:
             return True
         try:
             text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
+            if path.rsplit("/", 1)[-1] == "apps.py":
+                return True  # a Django app's label went: its tables' names move
             continue  # gone, and the read never used it
-        if "cron.schedule" in text.lower():
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             return True
         if path.endswith(".py") and (
             _PREFILTER_RE.search(text)
+            or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
+        # TypeScript and JavaScript issue sites only beside a Prisma schema.
+        if path.lower().endswith(".prisma") or (
+            inputs.get("prisma")
+            and path.lower().endswith(_PRISMA_SUFFIXES)
+            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+        ):
+            return True
     return False
+
+
+def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Go site: a ``go.mod`` (its requirements
+    decide how the module is read), a Go file the read parsed, one that now
+    holds SQL, reads a SQL constant or defines a function named like a send,
+    a gone Go file when the last read saw such a function, or a ``.sql`` file
+    beside a Go module (a statement it may embed or load)."""
+    if posixpath.basename(path) == "go.mod":
+        return True
+    if path.lower().endswith(".sql"):
+        return bool(inputs.get("go"))
+    if not path.endswith(_GO_SUFFIX):
+        return False
+    if path in set(inputs.get("files") or ()):
+        return True
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return bool(inputs.get("sends"))  # it may have defined one
+    words = set(_WORD_RE.findall(text))
+    return bool(
+        _GO_PREFILTER_RE.search(text)
+        or set(inputs.get("names") or ()) & words
+        or _GO_SENDS.keys() & set(_GO_FUNC_NAME_RE.findall(text))
+    )
+
+
+def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Java site: a Java build file (its
+    dependencies decide which tables stay open), or, in a repo read for Java,
+    a file the last read used, a JPA mapping or ``.sql`` file, or a JVM file
+    that may now matter (:func:`_java_text_matters`)."""
+    base = posixpath.basename(path)
+    if base in _JAVA_MANIFESTS:
+        return True
+    if not inputs.get("java"):
+        return False
+    if path in set(inputs.get("files") or ()) or _JAVA_CONFIG_RE.search(path):
+        return True
+    if base.lower().endswith(("orm.xml", ".hbm.xml", ".sql")):
+        return True
+    if not path.endswith((_JAVA_SUFFIX, *_OTHER_JVM)):
+        return False
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False  # gone, and the read never used it
+    return _java_text_matters(path, text, inputs)
+
+
+def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Java file that now holds SQL, maps a table, imports a library that
+    writes SQL or reads a SQL constant of another file; another JVM file that
+    maps a table."""
+    from .java_queries import _imports
+
+    if _JAVA_MAPS_RE.search(text):
+        return True
+    if not path.endswith(_JAVA_SUFFIX):
+        return False
+    opens, jpa = _imports(text)
+    names = set(inputs.get("java_names") or ())
+    classes = set(inputs.get("java_classes") or ())
+    if classes & set(_JAVA_CLASS_RE.findall(text)):
+        return True  # a class that may shadow a superclass or a send
+    return bool(
+        _JAVA_PREFILTER_RE.search(text)
+        or opens
+        or jpa
+        or "withTableName" in text
+        or names & set(_WORD_RE.findall(text))
+    )
 
 
 def sites_fingerprint(repo_path: Path) -> str:
@@ -2161,18 +2849,85 @@ def sites_fingerprint(repo_path: Path) -> str:
 
 def sites_relevant(paths: Iterable[str]) -> bool:
     """Whether any of *paths* can change the stored sites (a false yes costs one read)."""
-    return any(p.lower().endswith(_SUFFIXES) for p in paths)
+    return any(
+        p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",))
+        or _go_input(p)
+        or _java_input(p)
+        for p in paths
+    )
+
+
+def _go_input(path: str) -> bool:
+    """Whether *path* is read for Go sites: a Go file or a module's ``go.mod``."""
+    return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
+
+
+def _java_input(path: str) -> bool:
+    """Whether *path* is read for Java sites: a JVM source, a build file, a JPA
+    mapping, a Spring Boot or JPA configuration file (its naming strategy)."""
+    base = posixpath.basename(path)
+    return (
+        path.endswith((_JAVA_SUFFIX, *_OTHER_JVM))
+        or base in _JAVA_MANIFESTS
+        or base.endswith(("orm.xml", ".hbm.xml"))
+        or bool(_JAVA_CONFIG_RE.search(path))
+    )
+
+
+#: What :func:`_java_texts` reads: Java and the other JVM sources, build files,
+#: JPA mappings and Spring Boot or JPA configuration.
+_JAVA_READ = frozenset(
+    {_JAVA_SUFFIX, ".xml", ".gradle", ".kts", ".toml", ".properties", ".yml", ".yaml", *_OTHER_JVM}
+)
+
+
+def _java_texts(read: Any) -> dict[str, str]:
+    """With a Java build file: the Java files, every build file, JPA mapping
+    files, and the other JVM files that map a table. *read* is
+    :func:`_repo_texts`'s reader of one walk."""
+    found = {p: c for p, _suffix, c in read(_JAVA_READ) if _java_input(p)}
+    if not any(posixpath.basename(p) in _JAVA_MANIFESTS for p in found):
+        return {}
+    return {
+        p: c
+        for p, c in found.items()
+        if not p.endswith((*_OTHER_JVM, ".kts"))
+        or _JAVA_MAPS_RE.search(c)
+        or posixpath.basename(p) in _JAVA_MANIFESTS
+    }
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
-    from .extractors.base import iter_source_files, make_exclude_predicate
+    """The files sites are read from: Python and SQL, with a Prisma schema
+    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too,
+    and with a ``go.mod`` the Go files and every ``go.mod``.
+
+    One walk of the repo serves every read (each read once walked it again).
+    """
+    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
-    return {
-        path: content
-        for path, _suffix, content in iter_source_files(repo_path, set(_SUFFIXES), exclude)
-    }
+    suffixes = frozenset({*_SUFFIXES, ".prisma"})
+    walked = list(
+        walk_source_files(
+            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
+        )
+    )
+
+    def read(extensions: Any) -> Any:
+        return read_source_files(walked, frozenset(extensions), exclude)
+
+    texts = {p: c for p, _suffix, c in read(suffixes)}
+    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
+        texts.update({p: c for p, _suffix, c in read(_PRISMA_SUFFIXES)})
+    mods = {p: c for p, _suffix, c in read({".mod"})}
+    mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
+    if mods:
+        texts.update(mods)
+        texts.update({p: c for p, _suffix, c in read({_GO_SUFFIX})})
+    texts.update(_java_texts(read))
+    return texts
 
 
 async def read_statement_sites(
@@ -2191,7 +2946,14 @@ async def read_statement_sites(
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
     origins = await load_origins(session, repo_id, texts)
-    texts = {p: t for p, t in texts.items() if origins.get(p) not in _SKIPPED_ORIGINS}
+    # A Java build file is ``build`` code; its dependencies still say which
+    # libraries write SQL (:mod:`.java_queries`).
+    texts = {
+        p: t
+        for p, t in texts.items()
+        if origins.get(p) not in _SKIPPED_ORIGINS
+        or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
+    }
     graph = graph_calls(
         (
             await session.execute(

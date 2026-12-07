@@ -151,6 +151,12 @@ class PipelineResult:
     it is already on disk — and writes only analysis + generation. False for
     every non-resume caller, which persist the full result as before."""
 
+    analysis_persisted_incrementally: bool = False
+    """True when this run's ANALYSIS checkpoint wrote the analysis rows. The
+    final persist then skips writing them again. False when the checkpoint
+    failed or did not run (a resumed run that reused the persisted analysis
+    included), so the final persist writes them as before."""
+
     authoritative_page_types: set[str] = field(default_factory=set)
     """Structural page types this run fully decided — i.e. its emitted set is
     "exactly these, possibly none". The stale-page sweep retires prior rows of
@@ -372,6 +378,9 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         vector_store=run.vector_store,
         index_persisted_incrementally=(
             resume_controller.index_persisted if resume_controller is not None else False
+        ),
+        analysis_persisted_incrementally=(
+            resume_controller.analysis_persisted if resume_controller is not None else False
         ),
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,

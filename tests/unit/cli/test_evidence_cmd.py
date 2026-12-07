@@ -208,6 +208,43 @@ def test_add_stores_the_time_measured_at_names(indexed) -> None:
     assert latest.measured_at >= before
 
 
+def test_add_stores_the_window_a_profile_covers(indexed) -> None:
+    root, head = indexed
+    base = [str(_write(root)), "--workload", "cli build", "--class", "entry_point",
+            "--commit", head]
+
+    for bad in ("2026-12-05T09:00:00Z", "2026-12-05T09:02:00Z/2026-12-05T09:00:00Z",
+                "2026-12-05T09:00:00/2026-12-05T09:02:00Z"):
+        refused = _add(*base, "--window", bad)
+        assert refused.exit_code == 2 and "START/END" in refused.stderr, bad
+
+    result = _add(*base, "--window", "2026-12-05T09:00:00Z/2026-12-05T14:32:00+05:30")
+    assert result.exit_code == 0, result.output
+    (run,), _ = _stored(root)
+    assert (run.window_start, run.window_end) == (
+        datetime(2026, 12, 5, 9, 0), datetime(2026, 12, 5, 9, 2),
+    )
+    # A file that records no time is dated by the window's end, as a v1 window is.
+    assert run.measured_at == datetime(2026, 12, 5, 9, 2)
+    # Added again (the same run) under a corrected window: the stored run takes it.
+    again = _add(*base, "--window", "2026-12-05T08:59:00Z/2026-12-05T09:02:00Z")
+    assert again.exit_code == 0, again.output
+    (run,), _ = _stored(root)
+    assert run.window_start == datetime(2026, 12, 5, 8, 59)
+
+
+def test_a_file_that_states_its_window_refuses_another(indexed) -> None:
+    root, head = indexed
+    stated = _write(root, window={"start": "2026-12-05T09:00:00Z", "end": "2026-12-05T09:02:00Z"})
+
+    result = _add(str(stated), "--workload", "cli build", "--class", "entry_point",
+                  "--commit", head, "--window", "2026-12-05T09:00:00Z/2026-12-05T09:05:00Z")
+
+    assert result.exit_code == 2
+    assert "states its own window" in result.stderr
+    assert _stored(root)[0] == []
+
+
 def test_measured_at_now_gives_way_to_the_time_the_file_records(indexed) -> None:
     root, head = indexed
     report = root / "junit.xml"
@@ -1505,4 +1542,52 @@ def test_the_conversion_line_names_idle_threads_only_when_some_idled() -> None:
     for summary, shown in (({**base, "idle_share": 0.75}, True), (base, False)):
         console = Console(record=True, width=200)
         _report_conversion(console, "speedscope", summary, 1)
-        assert ("idle threads 75%" in console.export_text()) is shown
+        assert ("idle threads left out: 75% of the time recorded" in console.export_text()) is shown
+    # dotnet-trace's thread time says how much of it ran managed code.
+    console = Console(record=True, width=200)
+    _report_conversion(console, "speedscope", {**base, "managed_share": 0.4}, 1)
+    assert "libraries 23%, managed code running 40% of 10 s;" in console.export_text()
+
+
+def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_out() -> None:
+    from rich.console import Console
+
+    from repowise.cli.commands.evidence_cmd import _report_conversion
+
+    def line(**summary) -> str:
+        base = {"total": 4_872_021.0, "unit": "us", "repo_self_share": 0.17,
+                "wait_share": 0.0, "library_share": 0.73}
+        console = Console(record=True, width=400)
+        _report_conversion(console, "cpuprofile", {**base, **summary}, 1)
+        return console.export_text().strip()
+
+    # Prisma's `contract emit`: prettier resumed after an await, node_modules in the checkout.
+    assert line(
+        skip_rate=0.96,
+        skipped_share_by_reason={"vendored": 0.95, "not_indexed": 0.006, "no_span": 0.004},
+        unowned_libraries={"prettier": 0.48},
+    ) == (
+        "Converted cpuprofile: repo code itself 17%, waits 0%, libraries 73% of 4,872,021 us; "
+        "prettier 48% of the run, with no repo function on its stacks; 20% of repo frame time "
+        "skipped (not_indexed 12%, no_span 8%), vendored files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(
+        skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9, "generated": 0.1},
+        unowned_libraries={"prettier": 0.48, "typescript": 0.12},
+    ).endswith(
+        "prettier 48%, typescript 12% of the run, with no repo function on their stacks; almost all "
+        "frame time under the checkout is in vendored and generated files (charged to their callers)."
+    )
+    # Generated files alone, and a remainder under the shares' rounding.
+    assert line(skip_rate=0.6, skipped_share_by_reason={"generated": 0.5, "no_span": 0.1}).endswith(
+        "20% of repo frame time skipped (no_span 20%), generated files under the checkout left out "
+        "(charged to their callers)."
+    )
+    assert line(skip_rate=1.0, skipped_share_by_reason={"vendored": 0.9999, "no_span": 0.0001}).endswith(
+        "almost all frame time under the checkout is in vendored files (charged to their callers)."
+    )
+    # A run with neither reads as before.
+    assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(
+        "libraries 73% of 4,872,021 us; 25% of repo frame time skipped (no_span 25%)."
+    )

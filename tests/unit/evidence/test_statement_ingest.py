@@ -56,7 +56,11 @@ def _statements() -> str:
     )
 
 
-def test_each_statement_names_its_function_or_says_why_not() -> None:
+def test_each_statement_names_its_function_or_says_why_not(monkeypatch) -> None:
+    from repowise.core.evidence import format_v1
+
+    # A cap shorter than the statement: the join still reads the whole text.
+    monkeypatch.setattr(format_v1, "STATEMENT_TEXT_MAX", 200)
     doc = parse_evidence(_statements())
     joined = join_entries(doc, {}, {}, frozenset(), SITES)
     by_fp = {r["statement_fp"]: r for r in joined.rows}

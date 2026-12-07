@@ -159,13 +159,40 @@ MAX_COMMAND_CHARS = 1000
 #: redirection, substitution and expansion. A stored command is printed in a
 #: verify line an agent runs, and a host stores what an uploader sent.
 _SHELL_SYNTAX = frozenset(";&|$`<>(){}!")
+#: What a shell still expands inside double quotes.
+_DOUBLE_QUOTED_SYNTAX = frozenset("$`!")
+#: A command's pieces, in order: a single-quoted word, a double-quoted one (its
+#: escapes kept inside), a backslash and the character it escapes, or any one
+#: character (a lone quote or backslash is one left open).
+_COMMAND_PIECE_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|.""", re.DOTALL)
+
+
+def _unquoted_shell_syntax(command: str) -> list[str] | None:
+    """The shell syntax (:data:`_SHELL_SYNTAX`) *command* holds outside quotes, and
+    what it holds inside double quotes that a shell still expands there; None
+    when a quote is left open. Single quotes keep everything literal, so a jq
+    filter or an awk program (``jq '.[] | select(.a)' f``) is one argument. A
+    backslash keeps a quote from closing, but never makes shell syntax safe:
+    PowerShell reads ``\\$x`` as ``\\`` and then ``$x``, and ends a double-quoted
+    word at its ``\\"``, so such a word is checked as if it were unquoted."""
+    found: set[str] = set()
+    for piece in _COMMAND_PIECE_RE.findall(command):
+        if piece in ("'", '"', "\\"):
+            return None
+        if piece[0] == "'" and len(piece) > 1:
+            continue
+        quoted = piece[0] == '"' and '\\"' not in piece
+        found.update((_DOUBLE_QUOTED_SYNTAX if quoted else _SHELL_SYNTAX).intersection(piece))
+    return sorted(found)
 
 
 def _check_command(command: str | None) -> None:
     """Refuse a ``--command`` that is blank, longer than :data:`MAX_COMMAND_CHARS`,
-    holds a control character, or holds shell syntax (:data:`_SHELL_SYNTAX`,
-    which also refuses ``<args>`` left unfilled): a verify line prints it as
-    one program for an agent to run. Quotes pass, for arguments with spaces."""
+    holds a control character, or holds shell syntax outside quotes
+    (:func:`_unquoted_shell_syntax`, which also refuses ``<args>`` left
+    unfilled): a verify line prints it as one program for an agent to run.
+    Quoted arguments pass as they are, spaces and ``| ( ) $`` in single quotes
+    included."""
     if command is None:
         return
     if not command.strip():
@@ -174,11 +201,15 @@ def _check_command(command: str | None) -> None:
         raise _bad_option(
             "--command", f"one line of up to {MAX_COMMAND_CHARS} characters, with no control characters."
         )
-    if found := sorted(_SHELL_SYNTAX.intersection(command)):
+    found = _unquoted_shell_syntax(command)
+    if found is None:
+        raise _bad_option("--command", "a quote is left open; close it.")
+    if found:
         raise _bad_option(
             "--command",
-            f"one program and its arguments, without {' '.join(found)}: a verify line prints it "
-            "for an agent to run (fill in <args> if the line still holds it).",
+            f"one program and its arguments, without {' '.join(found)} outside single quotes: "
+            "a verify line prints it for an agent to run (single-quote an argument that holds "
+            "them, such as a jq filter; fill in <args> if the line still holds it).",
         )
 
 
@@ -250,24 +281,36 @@ def evidence_paths(paths: Sequence[Path]) -> list[Path]:
 #: format's file was under 1 MB), and PowerShell's ``>`` doubles it as UTF-16.
 #: Its reader peaks at about 3 times the file, the JSON readers at 5 to 7.
 JFR_TEXT_SIZE_FACTOR = 4
+#: How many times ``evidence.max_file_mb`` a dotnet-trace speedscope export may
+#: be. It writes an open and a close event per frame change on every thread, so
+#: two minutes of a busy server is 174 MB (about 9 times the ``.nettrace``), and
+#: its events are read one at a time: the reader peaks at about 2 times the file.
+#: Ceiling: the ``.nettrace`` dotnet-trace converts from is a ninth the size, but
+#: reading it needs a parser for its binary format; the export is what is read.
+DOTNET_TRACE_SIZE_FACTOR = 10
 
 
 def check_file_size(size: int, max_file_mb: float, name: str, head: bytes = b"") -> None:
     """Refuse a file of *size* bytes over ``evidence.max_file_mb``.
 
     *head* is the file's first bytes: a file whose content reads as ``jfr
-    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting. The
+    print`` text may be :data:`JFR_TEXT_SIZE_FACTOR` times the setting, and a
+    dotnet-trace speedscope export :data:`DOTNET_TRACE_SIZE_FACTOR` times. The
     content decides, not ``--input-format``, so naming the format never lifts
     the cap on another file.
     """
-    from .profile_formats import jfr
+    from .profile_formats import jfr, speedscope
 
-    factor = JFR_TEXT_SIZE_FACTOR if jfr.sniff(head) else 1
+    factor, kind = 1, ""
+    if jfr.sniff(head):
+        factor, kind = JFR_TEXT_SIZE_FACTOR, "jfr print text"
+    elif speedscope.dotnet_trace(head):
+        factor, kind = DOTNET_TRACE_SIZE_FACTOR, "a dotnet-trace export"
     if size > max_file_mb * factor * 1024 * 1024:
         mb = size / 1048576
         cap = f"evidence.max_file_mb ({max_file_mb:g})"
         if factor > 1:
-            cap = f"{factor} times {cap}, the cap on jfr print text"
+            cap = f"{factor} times {cap}, the cap on {kind}"
         raise EvidenceRefusedError(
             "file_too_large",
             f"{name} is {mb:.1f} MB, over {cap}.",
@@ -705,6 +748,18 @@ async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_http_routes(session, repo_id)
 
 
+def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None) -> EvidenceDocument:
+    """*doc* covering ``--window``, as a file that states it would: stored with the
+    run, named in the add result, its end the run's time when nothing else says
+    one. Refused for a file that states its own."""
+    if window is None:
+        return doc
+    if doc.window_start or doc.window_end:
+        raise _bad_option("--window", "the file states its own window; leave --window out.")
+    start, end = (as_utc(at) for at in window)
+    return replace(doc, window_start=start, window_end=end)
+
+
 async def store_evidence(
     session: Any,
     repo: Any,
@@ -721,6 +776,7 @@ async def store_evidence(
     measured_at: datetime | None = None,
     command: str | None = None,
     ran_at: datetime | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -733,6 +789,8 @@ async def store_evidence(
     records (:attr:`PreparedEvidence.measured_at`), else *ran_at* (when the
     caller ran the workload, ``perf profile``'s start); those only fill a time
     a re-added run lacks.
+    *window* (``--window``) is the wall-clock window a run whose file states
+    none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
     profile's own, when it names one (:attr:`ProfileRun.command`). Raises
@@ -778,6 +836,7 @@ async def store_evidence(
         text = json.dumps(conversion.document, sort_keys=True)
         doc = parse_evidence(text)
 
+    doc = _with_window(doc, window)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -861,7 +920,7 @@ async def store_evidence(
         repo.id,
         fields,
         rows,
-        inferred_measured_at=as_utc(prepared.measured_at or ran_at),
+        inferred_measured_at=as_utc(prepared.measured_at or doc.window_end or ran_at),
         history_runs=caps.history_runs,
         max_runs=caps.max_runs,
     )
@@ -1268,9 +1327,9 @@ async def _conversion_warnings(
     (:func:`_unprofiled_children`). An installed copy explains a run with no
     repo frame, so the server-master reading of it would be a second, wrong remedy."""
     copy = await _installed_copy(session, repo_id, prepared.run, summary["conversion"])
-    children = _unprofiled_children(
-        summary, prepared.profiles, stored_outside=outside and copy is None
-    )
+    # A file of several processes (py-spy --subprocesses) holds its workers, as several files do.
+    processes = max(prepared.profiles, prepared.run.processes or 1)
+    children = _unprofiled_children(summary, processes, stored_outside=outside and copy is None)
     return [w for w in (children, copy) if w is not None]
 
 
@@ -1963,10 +2022,11 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
     """A ``read_lines`` that reads a repo-relative file as it was at *rev*.
 
     A file git does not hold at *rev* (an untracked bundle or source map) is
-    read from disk and added to *from_disk*; a tracked file that differs at
+    read from disk and, when it is there, added to *from_disk*; a tracked file that differs at
     the indexed commit is skipped before its lines matter. Ceiling: one ``git show`` per file read,
     cached; a profile spread over thousands of files pays for each.
     """
+    from repowise.core.analysis.security.masking import source_lines
     from repowise.core.frame_resolver import checkout_reader
 
     on_disk = checkout_reader(root)
@@ -1979,9 +2039,9 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
             except (OSError, ValueError, subprocess.SubprocessError):
                 raw = None
             text = raw.decode("utf-8", errors="replace") if raw is not None else None
-            if text is None:
-                from_disk.add(rel)
-            cache[rel] = text.splitlines() if text is not None else on_disk(rel)
+            cache[rel] = source_lines(text) if text is not None else on_disk(rel)
+            if text is None and cache[rel] is not None:
+                from_disk.add(rel)  # A file on neither side was not read at all.
         return cache[rel]
 
     return read_lines

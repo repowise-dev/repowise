@@ -286,5 +286,6 @@ async def _checkpoint_analysis(run: PipelineRun) -> None:
             doc_drift_report=run.doc_drift_report,
             git_metadata_list=run.git_metadata_list,
             vector_store=run.vector_store,
+            repo_path=str(run.repo_path),
             progress=run.progress,
         )
