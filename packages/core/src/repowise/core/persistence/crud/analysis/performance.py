@@ -2601,14 +2601,27 @@ async def run_cost_shares(
         return None
     if await _counts_calls(session, run_id):
         return None
-    driven = await _driven_whole(session, run_id, symbol_id, whole)
-    fresh = await _fresh_bodies(session, repository_id, run, [cost, *driven])
+    rows = (
+        await session.execute(
+            select(
+                EvidenceSymbolCost.symbol_id,
+                EvidenceSymbolCost.self_value,
+                EvidenceSymbolCost.drivers_json,
+                EvidenceSymbolCost.body_digest,
+            ).where(
+                EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.drivers_json.is_not(None)
+            )
+        )
+    ).all()
+    fresh = await _fresh_bodies(session, repository_id, run, [cost, *rows])
     if symbol_id not in fresh:
         return None
+    # A body changed since the run may drive other code now: the walk stops there.
+    driven = _driven_whole([r for r in rows if r.symbol_id in fresh], symbol_id, whole)
     return (
         _run_share(cost.self_value, run),
         _run_share(cost.total_value, run),
-        {c.symbol_id: _run_share(c.self_value, run) for c in driven if c.symbol_id in fresh},
+        {r.symbol_id: _run_share(r.self_value, run) for r in driven},
     )
 
 
@@ -2629,20 +2642,12 @@ async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
     return found is not None
 
 
-async def _driven_whole(session: AsyncSession, run_id: str, caller: str, whole: float) -> list[Any]:
-    """The cost rows of *run_id* under *caller* through stored measured
-    callers each driving *whole* or more of a row's time, at most
-    :data:`_WHOLE_HOPS` hops down."""
+def _driven_whole(rows: list[Any], caller: str, whole: float) -> list[Any]:
+    """The cost *rows* under *caller* through stored measured callers each
+    driving *whole* or more of a row's time, at most :data:`_WHOLE_HOPS` hops
+    down."""
     from ....evidence.payloads import json_list
-    from ...models import EvidenceSymbolCost
 
-    rows = (
-        await session.scalars(
-            select(EvidenceSymbolCost).where(
-                EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.drivers_json.is_not(None)
-            )
-        )
-    ).all()
     up = {
         row.symbol_id: {
             d["symbol"]
@@ -2673,16 +2678,17 @@ async def _fresh_bodies(
     repo = await session.get(Repository, repository_id)
     if coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current":
         return {c.symbol_id for c in costs}
-    indexed = dict(
-        (
-            await session.execute(
-                select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
-                    FunctionFact.repository_id == repository_id,
-                    FunctionFact.symbol_id.in_([c.symbol_id for c in costs]),
-                )
+    ids = sorted({c.symbol_id for c in costs})
+    indexed: dict[str, str | None] = {}
+    # Chunked: an IN list past the database's bound-parameter limit fails.
+    for start in range(0, len(ids), 500):
+        found = await session.execute(
+            select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(ids[start : start + 500]),
             )
-        ).all()
-    )
+        )
+        indexed.update(found.all())
     return {
         c.symbol_id for c in costs if c.body_digest and c.body_digest == indexed.get(c.symbol_id)
     }

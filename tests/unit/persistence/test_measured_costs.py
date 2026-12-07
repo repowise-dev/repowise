@@ -2107,6 +2107,24 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
     assert await shares("r3") is None
     # Not at the indexed commit, and no body digest says the body is the same.
     assert await shares("r2") is None
+    # Not at the indexed commit with the same bodies: read, but the walk stops at
+    # a body changed since the run.
+    old2 = _run(repo.id, "r4")
+    old2.commit_sha = "d" * 40
+    async_session.add(old2)
+    async_session.add_all([
+        FunctionFact(repository_id=repo.id, symbol_id=f"{APP}::{n}", execution_role="sync",
+                     body_digest=n[0] * 32)
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
+        cost("r4", body_digest="h" * 32),
+        cost("r4", "render", drivers_json=under("handler", 1.0), body_digest="x" * 32),
+        cost("r4", "count", drivers_json=under("render", 1.0), body_digest="c" * 32),
+        cost("r4", "direct", drivers_json=under("handler", 1.0), body_digest=None),
+    ])
+    await async_session.flush()
+    assert await shares("r4") == (0.08, 0.43, {})
 
 
 async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
