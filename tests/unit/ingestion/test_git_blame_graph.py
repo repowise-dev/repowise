@@ -179,3 +179,17 @@ def test_every_indexer_git_call_bounds_its_pack_windows(tmp_path, monkeypatch) -
     finally:
         shared.close()
         close_all()
+
+
+def test_a_path_names_the_same_target_as_the_repository(tmp_path: Path) -> None:
+    _build_repo(tmp_path)
+    repo = _repo(tmp_path)
+    try:
+        working_dir, objects = BlameGraph.target(repo)
+    finally:
+        repo.close()
+    assert BlameGraph.target_at(tmp_path) == (working_dir, objects.resolve())
+
+
+def test_a_path_outside_a_repository_has_no_target(tmp_path: Path) -> None:
+    assert BlameGraph.target_at(tmp_path) is None

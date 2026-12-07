@@ -73,6 +73,20 @@ class BlameGraph:
         except (GitCommandError, OSError):
             return None
 
+    @staticmethod
+    def target_at(root: Path) -> tuple[str, Path] | None:
+        """:meth:`target` for a caller with a path, not a repository object."""
+        if os.environ.get(_OBJECT_DIR_ENV):
+            return None
+        try:
+            proc = run_git(["rev-parse", "--is-shallow-repository", "--git-common-dir"], str(root))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        lines = proc.stdout.split() if proc.returncode == 0 else []
+        if len(lines) != 2 or lines[0] != "false":
+            return None
+        return str(root), (root / lines[1]).resolve() / "objects"
+
     @classmethod
     def write(cls, working_dir: str, objects: Path) -> BlameGraph:
         """Write the graph for every commit reachable from a ref; best effort."""

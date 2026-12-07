@@ -34,6 +34,7 @@ from typing import Any
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.git_sha import is_full_sha
 from repowise.core.ingestion.change_detector import ChangeDetector
+from repowise.core.ingestion.git_indexer.blame_graph import BlameGraph
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import ParsedFile
 from repowise.core.test_paths import is_test_related_path
@@ -55,6 +56,13 @@ _LINES_PER_BLAME = 400
 _GIT_TIMEOUT_SECONDS = 60
 #: A safety net only; the count limits above decide every normal run.
 _SAFETY_SECONDS = 300.0
+# From this many documents to blame, a scratch changed-path commit-graph is
+# written first: each blame then skips the commits that did not touch its
+# document. On a 25k-file repo (82k commits) the graph took 12 s and cut the
+# blames from 249 s to 39 s. Below it, the write could cost more than it
+# saves on a long history. The ceiling: the git index already wrote this
+# graph and deleted it; handing that one through would make it free.
+_GRAPH_MIN_DOCUMENTS = 32
 _RENAME_RATIO = 0.8
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -262,12 +270,21 @@ class _Run:
 
     def blame(self, by_doc: Mapping[str, list[int]]) -> dict[str, list[int]]:
         """References grouped by the commit that last wrote their line."""
+        graph = _history_graph(self.root, min(len(by_doc), _MAX_DOCUMENTS))
+        try:
+            return self._blame_docs(by_doc, graph.env or {})
+        finally:
+            graph.close()
+
+    def _blame_docs(
+        self, by_doc: Mapping[str, list[int]], env: Mapping[str, str]
+    ) -> dict[str, list[int]]:
         by_commit: dict[str, list[int]] = {}
         for n, (doc, idxs) in enumerate(sorted(by_doc.items())):
             if n >= _MAX_DOCUMENTS or self.budget.timed_out():
                 self.settle(idxs, DriftVerdict.UNCHECKABLE, _OVER_BUDGET)
                 continue
-            shas = _blame(self.root, doc, sorted({self.refs[i].line for i in idxs}))
+            shas = _blame(self.root, doc, sorted({self.refs[i].line for i in idxs}), env)
             if shas is None:
                 self.settle(idxs, DriftVerdict.UNCHECKABLE, "git-failed")
                 continue
@@ -388,14 +405,33 @@ def _commit_mentions(
     return out
 
 
-def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
+def _history_graph(root: Path, documents: int) -> BlameGraph:
+    """A scratch commit-graph for *documents* blames, or an empty one below the bar.
+
+    Blame output is the same with or without it; the graph only lets git skip work.
+    """
+    target = BlameGraph.target_at(root) if documents >= _GRAPH_MIN_DOCUMENTS else None
+    return BlameGraph.write(*target) if target is not None else BlameGraph()
+
+
+def _blame(
+    root: Path, doc: str, lines: Sequence[int], env: Mapping[str, str] | None = None
+) -> dict[int, str] | None:
     """The commit that last wrote each of *lines* of *doc*."""
     shas: dict[int, str] = {}
     for start in range(0, len(lines), _LINES_PER_BLAME):
         chunk = lines[start : start + _LINES_PER_BLAME]
         ranges = [arg for n in chunk for arg in ("-L", f"{n},{n}")]
         ran = git_run(
-            root, "blame", "--porcelain", "-w", *ranges, "--", doc, timeout=_GIT_TIMEOUT_SECONDS
+            root,
+            "blame",
+            "--porcelain",
+            "-w",
+            *ranges,
+            "--",
+            doc,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            extra_env=env,
         )
         if ran is None or ran[0] != 0:
             return None

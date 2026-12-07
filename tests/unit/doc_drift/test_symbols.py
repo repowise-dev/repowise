@@ -232,6 +232,38 @@ def test_work_past_a_limit_is_over_budget(history: Path, monkeypatch):
 
 
 @git_required
+def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatch):
+    """Past the bar the blames run on a scratch changed-path graph; nothing else moves."""
+    plain = _outcomes(history)
+    written: list[object] = []
+    write = symbols_mod.BlameGraph.write
+
+    def _write(*args):
+        graph = write(*args)
+        written.append(graph)
+        return graph
+
+    monkeypatch.setattr(symbols_mod, "_GRAPH_MIN_DOCUMENTS", 1)
+    monkeypatch.setattr(symbols_mod.BlameGraph, "write", staticmethod(_write))
+    assert _outcomes(history) == plain
+    # One graph for the run, written into scratch storage and gone after it.
+    assert len(written) == 1 and written[0].env is not None
+    scratch = Path(written[0].env["GIT_OBJECT_DIRECTORY"])
+    assert not scratch.exists()
+    assert not (history / ".git" / "objects" / "info" / "commit-graph").exists()
+
+
+@git_required
+def test_few_blames_write_no_graph(history: Path, monkeypatch):
+    def _never(*_args):
+        raise AssertionError("no graph below the bar")
+
+    monkeypatch.setattr(symbols_mod.BlameGraph, "write", staticmethod(_never))
+    res, _ = _outcomes(history)["load_items"]
+    assert res.verdict is DriftVerdict.MISSING
+
+
+@git_required
 def test_suggestion_follows_a_moved_defining_file(history: Path):
     (history / "src/core").mkdir()
     _git(history, "mv", "src/app.py", "src/core/app.py")
