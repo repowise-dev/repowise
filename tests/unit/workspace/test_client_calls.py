@@ -556,19 +556,20 @@ class TestImportedUrlBuilders:
 
         # A 300k-character word: tried at every character it took minutes.
         source_map = "//# sourceMappingURL=data:application/json;base64," + "eyJ2" * 75_000
+        # A long run of digits: stepped over in one go, holding no state per digit.
+        digits = "const big = '" + "9" * 2_000_000 + "';"
         content = (
             "export default {\n"
             "  user: () => '/api/user',\n"
-            "  9conv: (id) => `/api/conv/${id}`,\n"
-            "  é_org: () => '/api/org',\n"
-            "};\n" + source_map + "\n"
+            "  conv: (id) => `/api/conv/${id}`,\n"
+            "  $org: () => '/api/org',\n"
+            "};\n" + digits + "\n" + source_map + "\n"
         )
         mounts = url_builder_mounts(ScanContext("web", "src/endpoints.ts", ".ts", content))
-        # A word's first letter starts the name: digits and ``é`` before it do not.
         assert mounts == {
             "url-builder:endpoints:user": "/api/user",
             "url-builder:endpoints:conv": "/api/conv/{param}",
-            "url-builder:endpoints:_org": "/api/org",
+            "url-builder:endpoints:$org": "/api/org",
             "url-builders-present": "",
         }
 

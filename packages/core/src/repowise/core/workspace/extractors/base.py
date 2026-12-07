@@ -259,7 +259,7 @@ def iter_source_files(
 
 
 def walk_source_files(repo_root: Path, extensions: frozenset[str]) -> Iterator[Any]:
-    """The traverser's files, with *extensions* kept although no language parses them.
+    """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
 
     Every file :func:`iter_source_files` yields for a subset of *extensions*
     is here, in the same order: the extensions only add unparsed files, of
@@ -271,7 +271,9 @@ def walk_source_files(repo_root: Path, extensions: frozenset[str]) -> Iterator[A
     if not root.is_dir():
         return
     # A contract format no language parses (`schema.prisma`) is still read here.
-    yield from FileTraverser(root, keep_unparsed=extensions).traverse()
+    for info in FileTraverser(root, keep_unparsed=extensions).traverse():
+        if os.path.splitext(info.path)[1].lower() in extensions:
+            yield info
 
 
 def read_source_files(

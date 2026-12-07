@@ -40,11 +40,12 @@ _FN_EXPORT_RE = re.compile(
 
 # A name runs to the end of its word (``\s*:`` must follow it), so only the
 # first letter, ``_`` or ``$`` of a word can start a match: the search starts
-# at a word's first character and steps over the digits before that letter.
+# at a word's first character and steps over the digits before that letter
+# (one character class, taken whole: no state kept per character).
 # Trying every character of a long word instead was quadratic (an inline
 # base64 source map took over a minute in one file); the matches are the same.
 _OBJ_MEMBER_RE = re.compile(
-    r"""(?<![\w$])(?:(?![A-Za-z_])\w)*"""
+    r"""(?<![\w$])[^\WA-Za-z_]*+"""
     r"""(?P<name>[A-Za-z_$][\w$]*)\s*:\s*(?:\((?P<params>[^)]*)\)|(?P<single>[A-Za-z_$][\w$]*))"""
     r"""(?:\s*:[^=]+)?\s*=>\s*(?P<body>[^\n,;]+)"""
 )
