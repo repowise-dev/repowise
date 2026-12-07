@@ -156,6 +156,16 @@ repowise perf profile --check "pytest tests/test_build.py" -- mytool build
 repowise perf measure --against before -- mytool build
 ```
 
+A server runs until it is stopped: Ctrl-C (or SIGTERM) sends SIGINT to the
+program, its profiler writes the profile, and the run is stored as it stands,
+with no baseline, as a `load_test` unless `--class` says otherwise.
+`--duration 60` stops it after 60 seconds (not on Windows), so an agent can
+start it, send it requests, and read the rows when it ends:
+
+```bash
+repowise perf profile --duration 60 -- gunicorn app:app
+```
+
 A missing profiler is named with its install line, and nothing is installed.
 A C or C++ binary (an ELF file in the checkout that no Go or Rust toolchain
 built) runs with gperftools' `libprofiler.so` preloaded into the program, not
@@ -275,7 +285,18 @@ read, a program with no profiler flag).
 - A Python entry file that builds a FastAPI or Starlette app at module level
   (`app = FastAPI()`) is served under uvicorn and the profiler (`serve
   app.main:app`). Its `reason` asks for representative requests while it runs,
-  then Ctrl-C; it is named under `next_call.optional`, never a step.
+  then Ctrl-C. While no run of the program is stored, `next_call` leads with
+  the first such server (named once, not again under `next_call.optional`).
+- A WSGI app, a Flask app built at module level (`app = Flask(__name__)`) or
+  the `app` or `application` a `wsgi.py` builds with a call (Django's
+  `get_wsgi_application()`, a factory's `create_app()`), is served by gunicorn
+  under `repowise perf profile --duration 60 --profiler py-spy --workload
+  "serve wsgi:app" -- gunicorn wsgi:app` (with `uv run`, and `--with gunicorn`
+  when the unit does not declare it). py-spy samples the server and its
+  workers. The command stores the run itself, as a load test whose rows are
+  checked by sending the load again, so the target has no `ingest` line and
+  no `profile`. Its `reason` asks for representative requests while it runs.
+  gunicorn serves on Linux and macOS only, so Windows gets no WSGI target.
 - A Python coverage command adds `-n auto` when the printed install brings
   pytest-xdist and the config sets no worker count. When two requirements
   files pin a package to different versions, each installs on its own, the
@@ -284,14 +305,19 @@ read, a program with no profiler flag).
   (a directory with its own `pyproject.toml`, say): a coverage command and
   unit-test profile that collect from the unit's root pass `--ignore=<dir>`
   for it, and `--cov` leaves its packages out. A uv workspace member the root
-  runs stays the root's.
+  runs stays the root's. A `setup.py` beside an `__init__.py` below the root
+  that names no setuptools is a module named setup (CTFd's
+  `CTFd/constants/setup.py`), not a unit.
 - A JavaScript `bin` target prints a `node --cpu-prof` command and its ingest
   line; a TypeScript `bin` gets a reason only, with the recipe that does
   profile it (`repowise perf profile -- bun <script>.ts`, or `node <script>.ts`
   on Node 22.18 or later). The command writes into a
   directory of its own (`.repowise/node-bin-cli-js`), cleaned first, where
   every process and worker thread leaves its own `.cpuprofile`; the ingest line
-  names that directory, so the run's files merge into one run. Node writes a
+  names that directory, so the run's files merge into one run. Its
+  prerequisites start with the package's install (`npm ci`, `pnpm install
+  --frozen-lockfile`, ...), whatever its test runner, since the program imports
+  from `node_modules`. Node writes a
   profile even when the program throws or exits nonzero, so check the exit code
   before ingesting.
 - A JavaScript test suite whose test script is the runner alone (Mocha, Jest
@@ -599,13 +625,13 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
-| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A v1 document |
+| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
 `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `jfr`, `collapsed`, or one a plugin registers).
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
@@ -667,7 +693,18 @@ migration.
   are checkout-relative paths or webpack's `webpack://<namespace>/<path>`
   form (Next.js writes `webpack://_N_E/./src/page.tsx`), read from the
   deepest directory above the map where the file exists; a webpack module
-  that names no file (`webpack://_N_E/?3f2a`) stays unjoined. Generated bundles
+  that names no file (`webpack://_N_E/?3f2a`) stays unjoined, as does a
+  Turbopack source (`turbopack:///[turbopack]/...`, its runtime and Next's
+  internals; Turbopack names the project's own files by relative path). An
+  indexed map (`sections`, which Next 16's default Turbopack build writes) is
+  read as one map, each section at its offset and running until the next
+  begins (the last to the bundle's end); a line two sections share is left
+  unmapped, and sections out of order, overlapping or starting outside the
+  bundle refuse the map. A frame whose original position in a script is one
+  no function can start at (a minifier can put an inlined function or a
+  module wrapper on a call or the statement before it: `return
+  hash(getAppSecret())`) stays unjoined, since the profile names where its
+  function starts. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
   libraries. A map whose source is itself JavaScript naming its own map (a
   facade package that re-bundles another package's `dist/*.mjs`) is followed
@@ -676,7 +713,8 @@ migration.
   does not reach, an edited file, a cycle) leaves that frame `not_indexed`
   instead of refusing the profile. A bundle with no `sourceMappingURL` comment joins at its own
   positions. When a bundle's comment points at a map that cannot be used
-  (missing, inline `data:`, remote, indexed, or with sources outside the
+  (missing, inline `data:`, remote, an indexed map whose section names
+  another map by `url`, or with sources outside the
   checkout or in another scheme), a generated bundle stays a library frame,
   and any other bundle refuses the whole profile with an error naming that
   bundle. A frame at a position the map leaves unmapped (tsc's shebang line,
@@ -686,6 +724,22 @@ migration.
   external maps for every bundle the profile runs. Collapsed frames without
   columns need exactly one mapping segment starting at column zero on their
   generated line.
+- **Wrapped JavaScript handlers.** `const createUser = catchAsync(async (req,
+  res) => ...)` and `export const GET = withWorkspace(async (...) => ...)`
+  bind a wrapper's result, so the index holds a variable, not a function. A
+  frame outside every indexed function joins that binding when it starts at
+  the first argument of the call by a plain name that opens the binding's
+  value (or of calls nested there, each the first argument of the one
+  before), with a function
+  starting at that column: nothing but the binding, the callees' names and
+  opening parentheses stands before it, so no other function can start
+  there. A function a curried arrow returns on its own first line
+  (`const catchAsync = (fn) => (req, res, next) => ...`) folds into it. A
+  callback written inside the handler, a handler passed as a later argument
+  (`withAuth(options, async (req) => ...)`) or inside an options object, a
+  method's or a timer's callback (`users.map(...)`, `setTimeout(...)`), an
+  awaited or constructed call, and a binding inside a function (which folds
+  into that function) are left as before.
 - **Go `-trimpath`.** A binary built with `-trimpath` names its files by import
   path, under no checkout, so its profile is refused. Profile a build without
   it. A build made in another directory (CI, a container) joins with that
@@ -842,21 +896,33 @@ route per `@action` (`tags/{pk}/notes/` for `detail=True`, with the verbs of
 URLconf (`path("stats/", StatsView.as_view())`) stores one route per verb
 method it has. Each verb binds the first method Python finds for it in the
 view's bases (C3 order, across files); when that is Django's or DRF's own
-(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler. A
+(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler.
+Django's generic views are known by their bases and verb methods: `ListView`,
+`DetailView` and the date archive views serve `GET`, `CreateView`, `UpdateView`
+and `FormView` serve `GET`, `POST` and `PUT` (Django's `put` calls `post`), and
+`DeleteView` serves `GET`, `POST` and `DELETE`. A function view stores the
+verbs its `@api_view([...])` (`@api_view()` is `GET`), `@require_http_methods([...])`,
+`@require_GET`, `@require_POST` or `@require_safe` allows, the verbs every such
+decorator allows when it has several; with none it keeps its one `*` route. A
 router's routes are served where its `urls` reach the URLconf in the same file:
 `include(router.urls)`, `include((router.urls, "app"))`,
 `urlpatterns += router.urls`, or `*router.urls` in a URL list. A URL list an
 `include()` takes inline (`re_path("^api/", include([...]))`), or a module list
-named only by its `include()`, puts its prefix on every entry inside it,
-nested lists stacking. What this cannot read stores no route: a base the repo
+named only by its `include()` calls, puts its prefix on every entry inside it,
+nested lists stacking; a module list included under several prefixes
+(`api/v1/`, `api/v2/`) serves each entry under each. What this cannot read stores no route: a base the repo
 does not define and that is not one of Django's or DRF's view classes, a
 `dispatch` override that never calls `super().dispatch`, an
 `http_method_names` or `@action` argument that is not a literal, a prefix that
 is a regex matching many paths, a router subclass that overrides how DRF
 builds routes (one that only adds verbs to the list or detail route in
-`__init__`, as `self.routes[0].mapping.update({...})`, is read), and a router
-whose `urls` its file never serves. A class-based view whose `as_view()` takes
-arguments, or that cannot be read, keeps its one `*` route. Views a project
+`__init__`, as `self.routes[0].mapping.update({...})`, is read), a router
+whose `urls` its file never serves, and a module list named inside another
+list's `include()`. A class-based view whose `as_view()` takes arguments, that
+a `method_decorator` of a verb decorator may limit (on the class, on
+`dispatch`, or on a verb's method that the decorator refuses), or that cannot
+be read keeps its one `*` route, and so does a function view whose verb list is
+not a literal. Views a project
 registers through its own registry (NetBox's `register_model_view` with
 `get_model_urls`) store no route.
 
@@ -884,6 +950,22 @@ are served where that object is:
 A namespace no `add_namespace` mounts, a namespace or helper given two
 different `Api` objects, an `Api` subclass that places routes itself, and a
 `prefix=` this cannot read store no route.
+
+An Express route names the last function its call is given (the ones before it
+are middleware): `router.get('/x', auth, users.list)`, and each verb of a
+`router.route('/x').get(list).post(create)` chain. The name is followed into
+the module a relative `require` or `import` brings it from; an inline function
+or a call (`wrap(fn)`) names none. A router is served under the prefixes of the
+`app.use('/v1', router)` mounts that reach it, also through a `const` array
+literal of `{ path: '/users', route: usersRouter }` entries that a `forEach`
+mounts one by one; an array that is changed, spread or holds a computed path
+mounts nothing. A Next.js App Router route names the function exported under
+the verb: `export async function GET`, `export const GET = withAuth(...)`, or
+the local an export list or alias names (`export { handler as GET, POST }`,
+`export const PUT = PATCH`), looked up in the route file only. A verb
+re-exported from another module or destructured from a value names none. A
+route template from Next.js (`/docs/[...slug]`, `/docs/[[...slug]]`) joins its
+file route.
 
 A statement row names the function that issues it. Every index stores the
 repo's statement sites (`statement_sites`): each PostgREST client call
@@ -1133,6 +1215,55 @@ requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
 goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
 stay unjoined.
 
+In a repo with a Java build file (`pom.xml`, `build.gradle`,
+`build.gradle.kts`), literal SQL in the Java files issues sites too: a
+string, a text block, strings glued with `+`, a `String.format` format, or a
+`static final` constant of the method's own class, read as Python's literal
+SQL is (`?` and `:name` read as values). The method holding the text is its
+site only while the text stays there: held in a local it sets once (grown
+with `+=`) and handed, as the statement, to a send on a receiver declared as
+`JdbcTemplate`, `NamedParameterJdbcTemplate` (or their `*Operations`
+interfaces), `java.sql.Statement`, or a field of those types a repo
+superclass declares; `JdbcClient.sql(...)` and
+`EntityManager.createNativeQuery(...)` when the same chain runs it
+(`.list()`, `.update()`, `.getResultList()`); `Connection.prepareStatement(...)`
+when the statement is held in a local only ever executed there. A Spring Data
+JPA `@Query(..., nativeQuery = true)` or `@NativeQuery` is a site of the
+repository method it annotates, its `countQuery` too; a `Pageable` method
+without one (or with a blank one) also sends a count Spring writes, kept as an
+open count site. Any other text is an open site: returned, stored, logged,
+handed to a repo method, sent from a lambda, an anonymous or local class, or a
+line another method shares, a constant another file may read, an annotation's
+text, a `StringBuilder`'s parts, and each statement of a `.sql` file in a
+module's `src/main/resources` (`data.sql`, `import.sql`, migrations). JPQL
+(`@Query` without `nativeQuery`, `createQuery` on an `EntityManager`) is not
+read.
+
+Hibernate sends statements no Java line shows, and its writes can say exactly
+what hand-written SQL says (`delete from owners where id=$1`). In a repo that
+uses JPA, every site on a table the mapping names stays open: each entity's
+class name, entity name and `@Table` name (as written and in snake case),
+`@SecondaryTable`, `@JoinTable`, `@CollectionTable` and generator tables, any
+table that starts with one of those names and `_` (default join and collection
+tables), `hibernate_sequence(s)`, and every database-function call
+(`nextval`); a site on any other table names its method. Where the mapping
+cannot be read whole (no entity class in the repo, a table name that is not a
+literal, `@Subselect`, `orm.xml` or `hbm.xml`, a naming strategy other than
+Spring Boot's and Hibernate's standard ones in code, `application.properties`
+or `.yml`, `persistence.xml`, `hibernate.cfg.xml` or `hibernate.properties`,
+entities in Kotlin, Groovy or Scala), and in a repo that uses a library
+writing SQL from its own model or bringing its own tables (MyBatis, jOOQ,
+Spring Data JDBC or R2DBC, Ebean, QueryDSL, JDBI, EclipseLink, Spring Batch,
+Session JDBC, Quartz, ShedLock, Axon, Envers, Spring Modulith, Spring
+Security's JDBC user store, `SimpleJdbcCall`), every Java site stays open.
+`SimpleJdbcInsert` keeps the inserts on the table it names open. A site on a
+dummy table that health checks, validation queries and sequence reads select
+from (`dual`, `sysibm.sysdummy1`, HSQLDB's `SYSTEM_USERS`) or on Flyway's and
+Liquibase's history tables always stays open, and a configuration that moves
+those history tables keeps every Java site open. A dependency a convention
+plugin (`buildSrc`) or a parent POM outside the repo adds is not seen. Kotlin
+SQL is not read yet.
+
 A `SELECT f(...)` of a PostgreSQL function that drivers and libraries call by
 themselves (`set_config`, which psycopg runs on every connection,
 `current_setting`, `version`, advisory locks) is read as no statement: code
@@ -1267,6 +1398,30 @@ The run's `unattributed` counts the routes on no handler as `unjoined`. Route
 rows never lead either, and a store with route runs is never
 `no_runtime_data`. The group is left out of every response when no route run
 names a handler.
+
+A Spring Boot service with Actuator and Micrometer's Prometheus registry
+already times every request by the route template Spring matched. One scrape
+is the file:
+
+```bash
+curl -s http://localhost:8080/actuator/prometheus > routes.prom
+repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
+```
+
+| Format | Written by | What a route carries |
+|---|---|---|
+| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`), detected by its opening `# HELP` or `# TYPE` line | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones |
+
+- A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
+  `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a
+  `**` pattern as `static_resource_pattern`: Spring's static resource handler
+  serves `/**` as often as a controller does.
+- The counters run since the service started, so the window is unknown and a
+  scrape covers everything the process served: scrape right after the load,
+  or from a fresh process. p50 and p95 are not read.
+- A Spring route's template carries the controller's class-level
+  `@RequestMapping` prefix, as the stored route does, so a row joins the
+  annotated method.
 
 A Postgres database's statement statistics are one SELECT away, run by whoever
 may read the database, with no connector:
@@ -1701,8 +1856,10 @@ is counted there as `unplaced`.
   only from a loop or lazy load below, or a middleware driver (it runs on every
   request: cache the row by key, or carry what the handlers need in the session
   or token). A database step says "N+1" only when a static
-  `io_in_loop` finding in production code loops over the function or its main
-  driver and the loop's function has a row in every run the rows come from (a
+  `io_in_loop` finding in production code loops over the function, its main
+  driver, or a function past its drivers that drove at least half its time in
+  the same run (two thin wrappers, each driving half, called from one per-item
+  function), and the loop's function has a row in every run the rows come from (a
   loop that never ran in the window repeats nothing there, and one run never
   vouches for another), or, in Django, when a `lazy_load_in_loop` finding types a loop of the
   function itself over model rows and the measured database time matches its
@@ -1758,11 +1915,16 @@ is counted there as `unplaced`.
   run only the runtime). A library such a Python module body imports itself
   (the import machinery right below it) is in none of them either, not
   `libraries`: that time loads the library, so calling it less moves none of
-  it. A library the module body calls (`re.compile` at its top level) stays
-  in `libraries`. On aws-cli v2, `aws --version` reads "libraries 13%" and
-  names start-up and imports; with the top-level imports of `urllib3`,
-  `awscrt` and `docutils` counted as `libraries` it would read "libraries
-  76%" with a note to call them less. A run stored by 0.62 or earlier counts the standard
+  it. The same holds for a class body (it runs while its module is imported)
+  and for a library package's module `__getattr__` in its `__init__.py` that
+  imports on first use (`lib.x` loading `lib.x`): reached from a module or
+  class body, the library it loads is import time; reached from a production
+  function's call, it is that function's `repo_self`, like a library the
+  function imports itself. A library the module body calls (`re.compile` at
+  its top level) stays in `libraries`. On aws-cli v2, `aws --version` reads
+  "libraries 13%" and names start-up and imports; with the top-level imports
+  of `urllib3`, `awscrt` and `docutils` counted as `libraries` it would read
+  "libraries 76%" with a note to call them less. A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame
   time that did not join, broken down by reason. Library time on stacks with
@@ -2248,7 +2410,25 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   template line it drives reads through to that relationship's lazy load)
   and a function it names; without a route, a function it names, then a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share, an HTTP verb
+  its time). `answer` opens with the rows by name and share; on a route
+  question it then says how much of the route's time those rows explain
+  (``In profile run `385719d7`, named rows explain about 48% of this route's
+  handler time; other functions under it hold about 35% more.``, or, when
+  those hold under 5% and 5% or more is left, ``...; the rest is not
+  attributed to a function named here.``; the run named as the rows name it):
+  the handler's self time plus the self time of each listed row the handler
+  drives whole, then the self time of every other function the run stores
+  that the handler drives whole (ranked or not; down measured callers that
+  each drove all of a function's time, hop by hop, a template line's
+  driver read as its row), over the handler's time
+  with callees, all read from the stored costs of one profile run of the
+  route window's workload (the run the listed rows come from, or with none
+  listed the one profile run of that workload; a run that counts calls, or
+  a body changed since the run, gives no share). Nothing is said when that is
+  not sound (more than one route asked, several handlers, or a route asked that its windows did not
+  serve, or served that were not asked, a profile of another workload, rows
+  from several runs or from a statement window, a row the handler does not
+  drive whole, or no cost the run stores for the handler). An HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed, or on another function of the top row's file, points at
   the top row's function instead. When the newest

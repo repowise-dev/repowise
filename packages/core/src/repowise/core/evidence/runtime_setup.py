@@ -10,7 +10,8 @@ the stored entry-point flag ranked by
 ``package main`` packages (:func:`~repowise.core.analysis.published_packages.go_main_packages`)
 and ``package.json`` ``bin`` files (:func:`~repowise.core.ingestion.always_run.own_code`).
 A Python web app's entry file that builds an ASGI app at module level is
-served under uvicorn, for the agent to drive with requests.
+served under uvicorn, for the agent to drive with requests; a WSGI app (Flask,
+or the app a ``wsgi.py`` builds) is served by gunicorn under ``perf profile``.
 Benchmarks are the stored functions :func:`~repowise.core.code_origin.is_benchmark_function`
 accepts.
 
@@ -25,10 +26,11 @@ finishes (:func:`_jvm_target`): JDK Flight Recorder through
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
 EVIDENCE_STATUS_COMMAND = "repowise evidence status"
+#: Profiles a command and stores the run in one step.
+PERF_PROFILE = "repowise perf profile"
 #: Targets of one class shown per unit; the default answer stays small.
 PER_CLASS = 3
 CLASS_ORDER = ("entry_point", "benchmark", "unit_test")
@@ -646,10 +650,26 @@ _VALUE_OPTIONS = frozenset(
 _ASGI_APP = re.compile(
     r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:fastapi\.|starlette\.applications\.)?(?:FastAPI|Starlette)\s*\("
 )
+#: A module-level Flask application: ``app = Flask(...)``, annotated or not.
+_FLASK_APP = re.compile(r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:flask\.)?Flask\s*\(")
+#: The application a ``wsgi.py`` builds at module level, by the names gunicorn and
+#: Django use: Django's ``get_wsgi_application()``, a factory's ``create_app()``.
+#: Only a call: ``app = None`` builds nothing to serve.
+_WSGI_FILE_APP = re.compile(
+    r"(?m)^(app|application)\s*(?::[^=\n]+)?=\s*[A-Za-z_][\w.]*\s*\("
+)
 _SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     "load tool or the app's own scripts), then stop it with Ctrl-C; an idle server measures only "
     "its startup."
+)
+#: Seconds a WSGI app is served under ``perf profile`` before it is stopped.
+_SERVE_S = 60
+_PROFILE_SERVE_REASON = (
+    "Send the requests of a representative workload to the server while it runs (your client, a "
+    f"load tool or the app's own scripts); it stops after {_SERVE_S} s (or at Ctrl-C) and the "
+    "command stores the run itself, as a load test: its rows are checked by sending the same load "
+    "again. Without requests the profile holds little but its startup."
 )
 
 
@@ -664,6 +684,37 @@ def _asgi_apps(
     found, and the server's own settings (host, port, reload) are uvicorn's
     defaults.
     """
+    return _module_apps(repo_root, root, owners, entry_files, lambda rel: _ASGI_APP)
+
+
+def _wsgi_apps(
+    repo_root: Path, root: str, owners: _Owners, entry_files: Sequence[str]
+) -> list[tuple[str, str]]:
+    """``(module, app)`` for each stored entry file of the unit that builds a WSGI app at module level:
+    a Flask app in any entry file, or ``app`` or ``application`` in a ``wsgi.py``.
+
+    Ceiling: a factory only gunicorn's ``module:create_app()`` reaches, with no
+    ``wsgi.py`` calling it, is not found; nor is a WSGI framework other than Flask
+    outside a ``wsgi.py``. An entry file holding an ASGI app is left to uvicorn.
+    """
+    return _module_apps(
+        repo_root,
+        root,
+        owners,
+        entry_files,
+        lambda rel: _WSGI_FILE_APP if posixpath.basename(rel) == "wsgi.py" else _FLASK_APP,
+    )
+
+
+def _module_apps(
+    repo_root: Path,
+    root: str,
+    owners: _Owners,
+    entry_files: Sequence[str],
+    pattern: Callable[[str], re.Pattern[str]],
+) -> list[tuple[str, str]]:
+    """``(module, app)`` for each stored entry file of the unit whose module-level
+    assignment *pattern* (chosen by the file's unit-relative path) finds."""
     found: list[tuple[str, str]] = []
     for path in entry_files:
         rel = _owned(root, owners, path)
@@ -677,7 +728,7 @@ def _asgi_apps(
         except OSError:
             continue
         # Of several apps in one file, the one named ``app`` is the one served.
-        if names := _ASGI_APP.findall(text):
+        if names := pattern(rel).findall(text):
             found.append((module, "app" if "app" in names else names[0]))
     return found[:PER_CLASS]
 
@@ -711,7 +762,60 @@ def _served_apps(
             prerequisites=[*needs, *install],
         )
         out.append({**target, "reason": target["reason"] or _SERVE_REASON, "serves": True})
+    asgi = {module for module, _ in _asgi_apps(repo_root, root, owners, inputs.entry_files)}
+    # gunicorn serves on POSIX only, and Windows refuses perf profile --duration.
+    wsgi = [] if os.name == "nt" else _wsgi_apps(repo_root, root, owners, inputs.entry_files)
+    for module, app in wsgi:
+        if module not in asgi:
+            out.append(_wsgi_target(stack, repo_root, commit, f"{module}:{app}"))
     return out
+
+
+def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) -> dict[str, Any]:
+    """WSGI *app* (``module:name``) served by gunicorn under ``perf profile``,
+    stopped after :data:`_SERVE_S` seconds, which stores the run itself as a
+    ``load_test``: its rows are checked by sending the load again, not by timing
+    a command.
+
+    py-spy samples the server and its workers from outside, so nothing is
+    installed in the app's environment but gunicorn, when the unit does not
+    declare it. Like an ASGI app it carries a reason (send it requests), so it
+    leads ``next_call`` as an entry point waiting for its run, never as a plain
+    step. Ceiling: gunicorn serves on POSIX only, with its own defaults
+    (127.0.0.1:8000, one sync worker).
+    """
+    root = stack.root
+    # perf profile names the profile's file itself, so the target names none.
+    workload, _ = _named(root, f"serve {app}", ".speedscope.json")
+    prefix = _env_prefix(stack)
+    declared = _declares(repo_root, root, "gunicorn")
+    if not declared and prefix[:2] == ["uv", "run"]:
+        prefix = [*prefix, "--with", "gunicorn"]
+    python = " ".join([*prefix, "python"])
+    install = (
+        [] if declared or prefix[:2] == ["uv", "run"] else [f"{python} -m pip install gunicorn"]
+    )
+    server = " ".join([*prefix, "gunicorn", app])
+    command = (
+        f'{PERF_PROFILE} --duration {_SERVE_S} --profiler py-spy --workload "{workload}" '
+        f"-- {server}"
+    )
+    target = _target(
+        "entry_point",
+        workload,
+        cwd=str(repo_root / root) if root else str(repo_root),
+        command=command,
+        profile=None,
+        commit=commit,
+        prerequisites=[*(stack.requires if prefix[:2] != ["uv", "run"] else ()), *install],
+        reason=_PROFILE_SERVE_REASON,
+    )
+    return {**target, "serves": True}
+
+
+def stores_run(target: Mapping[str, Any]) -> bool:
+    """Whether *target*'s command stores its run itself (``perf profile``), with no ingest line."""
+    return (target["command"] or "").startswith(PERF_PROFILE)
 
 
 def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
@@ -747,7 +851,17 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
 
 
 def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
-    """Whether a Python manifest at the unit's root declares pytest-benchmark,
+    """Whether a Python manifest at the unit's root declares pytest-benchmark
+    (:func:`_declares`).
+
+    Ceiling: a benchmark file alone is not enough, since asv and plain scripts
+    use the same names and ``--benchmark-only`` needs the plugin.
+    """
+    return _declares(repo_root, root, "pytest-benchmark")
+
+
+def _declares(repo_root: Path, root: str, dist: str) -> bool:
+    """Whether a Python manifest at the unit's root declares *dist*,
     as the package layer finds and reads them
     (:func:`~repowise.core.ingestion.external_systems.manifests_in`, the
     pypi reader with PEP 735 groups).
@@ -757,15 +871,14 @@ def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
     decision for the registry, unit deps and advisories) and lag a manifest
     edited since the last index.
 
-    Ceiling: a benchmark file alone is not enough, since asv and plain scripts
-    use the same names and ``--benchmark-only`` needs the plugin. A declaration
-    the reader does not parse (a tool's own environment table) is not seen.
+    Ceiling: a declaration the reader does not parse (a tool's own
+    environment table) is not seen.
     """
     from ..analysis.external_systems.pypi_imports import pypi_dist_key
     from ..ingestion.external_systems import manifests_in, pypi
 
     return any(
-        pypi_dist_key(record.name) == "pytest-benchmark"
+        pypi_dist_key(record.name) == dist
         for manifest in manifests_in(repo_root / root, "pypi")
         for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
@@ -1093,7 +1206,8 @@ def _node_targets(
                 profile=profile,
                 commit=commit,
                 input_format="cpuprofile",
-                prerequisites=[_fresh(_from(root, profile))],
+                # The program imports its dependencies from node_modules, whatever the test runner.
+                prerequisites=[*filter(None, [stack.install]), _fresh(_from(root, profile))],
                 timed=_rerun(root, f"node {rel}"),
             )
         )
@@ -1259,8 +1373,9 @@ def offered_targets(
 
 
 def is_offered(target: Mapping[str, Any]) -> bool:
-    """Whether the plan offers *target*: it prints an ingest line for its run."""
-    return bool(target["ingest"])
+    """Whether the plan offers *target*: it prints an ingest line for its run, or its
+    command stores the run itself."""
+    return bool(target["ingest"]) or stores_run(target)
 
 
 def _unit_targets(
@@ -1377,6 +1492,7 @@ def timed_target(
 __all__ = [
     "CLASS_ORDER",
     "EVIDENCE_STATUS_COMMAND",
+    "PERF_PROFILE",
     "PROFILE_DIR",
     "RuntimeInputs",
     "evidence_ingest_line",
@@ -1385,5 +1501,6 @@ __all__ = [
     "offered_targets",
     "runtime_targets",
     "stored_target_classes",
+    "stores_run",
     "timed_target",
 ]

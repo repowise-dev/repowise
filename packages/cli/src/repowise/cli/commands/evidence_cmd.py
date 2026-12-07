@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -216,7 +217,7 @@ def evidence_add(
     hyperfine or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
-    psql --csv), detected from its content. Several
+    psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
     profiles (a parent process and its workers, or a directory holding one file
     per process) merge into one run; they must share a format, unit, tool and
     clock.
@@ -996,11 +997,27 @@ def _setup_lines(unit: dict[str, Any]) -> list[str]:
     if cov["ingest"]:
         lines.append(f"  ingest (from the repository root): [cyan]{escape(cov['ingest'])}[/cyan]")
     lines += _timings_lines(unit.get("test_timings"))
-    for target in unit.get("runtime", ()):
+    return lines + _runtime_lines(unit.get("runtime", ()), set(cov["prerequisites"] if cov["command"] else ()))
+
+
+def _runtime_lines(targets: Iterable[dict[str, Any]], shown: set[str]) -> list[str]:
+    """Each runtime target in words, after the install steps it needs that *shown* does not hold.
+
+    A target with a reason never reaches ``next_call``, whose steps carry the installs, so
+    its own (``dotnet tool install --global dotnet-trace``) would otherwise go unprinted.
+    Each step prints once per unit; removing an older profile is ``perf profile``'s own step.
+    """
+    from repowise.core.evidence.setup import CLEAN_STEP
+
+    lines: list[str] = []
+    for target in targets:
         head = f"  {target['class']} [bold]{escape(target['workload'])}[/bold]"
         if not target["command"]:
             lines.append(f"{head}: [yellow]{escape(target['reason'])}[/yellow]")
             continue
+        needs = [p for p in target.get("prerequisites") or () if p not in shown and not p.startswith(CLEAN_STEP)]
+        shown.update(needs)
+        lines += [f"  needs: [cyan]{escape(p)}[/cyan]" for p in needs]
         lines.append(f"{head}: [cyan]{escape(target['command'])}[/cyan]")
         if target["reason"]:
             lines.append(f"    [yellow]{escape(target['reason'])}[/yellow]")

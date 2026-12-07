@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
     JS_DEFAULT_ROUTER_NAMES,
+    express_route_chains,
     express_routes,
     js_router_bindings,
 )
@@ -52,6 +53,7 @@ from .express_handed import (
     is_handed,
     served_prefix,
 )
+from .express_route_lists import route_list_mounts
 from .fastify import fastify_module
 from .mounts import (
     add_mounts,
@@ -108,6 +110,13 @@ class _File:
             for r in outside_comments(ctx, express_routes(ctx.content))
             if r.verb in HTTP_METHODS and r.path
         ]
+        # `router.route('/x').get(h)` chains, kept apart from ``routes`` so the
+        # default-export guess below reads the same routers it always did.
+        self.chained = [
+            r
+            for r in outside_comments(ctx, express_route_chains(ctx.content))
+            if r.verb in HTTP_METHODS and r.path
+        ]
         # In-file mounts: router variable -> {(receiver, path)}.
         self.local: dict[str, set[tuple[str, str]]] = {}
         # Imported mounts: (module, exported name, receiver, path, offset).
@@ -128,15 +137,21 @@ class _File:
     def _read_mounts(self, ctx: ScanContext) -> None:
         for m in code_matches(ctx, _APP_USE_RE):
             receiver = chain_receiver(ctx.content, m.start()) or ""
-            path, target = m.group(1), m.group(2)
-            source = _imported_router(target, self.imports)
-            if source is None:
-                if _BARE_NAME_RE.fullmatch(target):
-                    self.local.setdefault(target, set()).add((receiver, path))
-                continue
-            module = resolve_module(ctx.rel_path, source[0])
-            if module is not None and module != self.module:
-                self.imported.append((module, source[1], receiver, path, m.start()))
+            self._mount(ctx, receiver, m.group(1), m.group(2), m.start())
+        # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.
+        for receiver, path, target, offset in route_list_mounts(ctx):
+            self._mount(ctx, receiver, path, target, offset)
+
+    def _mount(self, ctx: ScanContext, receiver: str, path: str, target: str, offset: int) -> None:
+        """Record ``receiver.use(path, target)``: in-file or imported."""
+        source = _imported_router(target, self.imports)
+        if source is None:
+            if _BARE_NAME_RE.fullmatch(target):
+                self.local.setdefault(target, set()).add((receiver, path))
+            return
+        module = resolve_module(ctx.rel_path, source[0])
+        if module is not None and module != self.module:
+            self.imported.append((module, source[1], receiver, path, offset))
 
     def _default_export(self, content: str) -> str | None:
         found = _DEFAULT_EXPORT_RE.search(content)
@@ -322,7 +337,7 @@ class ExpressDialect:
         default = served.pop() if len(served) == 1 else "express"
 
         out: list[Contract] = []
-        for route in f.routes:
+        for route in (*f.routes, *f.chained):
             if route.receiver in f.bindings:
                 framework = f.bindings[route.receiver]
             elif route.receiver in JS_DEFAULT_ROUTER_NAMES:

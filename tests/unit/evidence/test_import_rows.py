@@ -121,6 +121,10 @@ def test_each_module_is_a_row_of_its_own_import_cost() -> None:
 
 _RE_COMPILE = {"name": "compile", "file": r"C:\Python\Lib\re\__init__.py", "line": 1}
 _BUILTIN_IMPORT = {"name": "<built-in method builtins.__import__>", "file": "~", "line": 0}
+_LAZY_GETATTR = {"name": "__getattr__", "file": rf"{_SITE}\lazylib\__init__.py", "line": 9}
+_PROXY_GETATTR = {"name": "Proxy.__getattr__", "file": rf"{_SITE}\lazylib\__init__.py", "line": 30}
+_MODULE_GETATTR = {"name": "__getattr__", "file": rf"{_SITE}\lazylib\proxy.py", "line": 9}
+_IMPORT_MODULE = {"name": "import_module", "file": r"C:\Python\Lib\importlib\__init__.py", "line": 88}
 
 
 @pytest.mark.parametrize(
@@ -131,6 +135,22 @@ _BUILTIN_IMPORT = {"name": "<built-in method builtins.__import__>", "file": "~",
             [FRAMES[0], FRAMES[2], FRAMES[3], _BUILTIN_IMPORT, FRAMES[2], FRAMES[4]],
             0,
             "cProfile shows the built-in __import__ above the machinery",
+        ),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _LAZY_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            0,
+            "db.py reads lib.x, which a library's __getattr__ loads on first use",
+        ),
+        ([FRAMES[0], FRAMES[2], FRAMES[3], _LAZY_GETATTR], 5, "a __getattr__ that imports nothing"),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _PROXY_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            5,
+            "a proxy class's __getattr__ is a method call, not a lazy module loader",
+        ),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[3], _MODULE_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            5,
+            "a __getattr__ outside a package's __init__.py is not read as a lazy loader",
         ),
         ([FRAMES[0], FRAMES[2], FRAMES[3], _RE_COMPILE], 5, "db.py calls re.compile"),
         (
@@ -148,6 +168,48 @@ def test_a_library_a_module_body_imports_is_import_time_not_library_time(
     assert _entries(conv)[("pkg/db.py", "<module>")]["self"] == 5, why
     assert conv.libraries == libraries, why
     assert conv.repo_self == 0, why
+
+
+_CLASS_BODY = {"name": "App", "file": _f(r"pkg\app.py"), "line": 1}
+_CLASS_LAMBDA = {"name": "App.<lambda>", "file": _f(r"pkg\app.py"), "line": 2}
+_APP_LOAD = {"name": "App.load", "file": _f(r"pkg\app.py"), "line": 24}
+
+
+@pytest.mark.parametrize(
+    ("frames", "libraries", "repo_self", "why"),
+    [
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[1], _CLASS_BODY, FRAMES[2], FRAMES[4]],
+            0,
+            0,
+            "App's class body imports sqlalchemy while pkg/app.py loads: import time",
+        ),
+        (
+            [FRAMES[0], FRAMES[2], FRAMES[1], _CLASS_BODY, _RE_COMPILE],
+            5,
+            0,
+            "a class body that calls a library is library time",
+        ),
+        (
+            [FRAMES[0], _APP_LOAD, _CLASS_LAMBDA, FRAMES[2], FRAMES[4]],
+            5,
+            0,
+            "a lambda folded into App runs when App.load calls it: not a class body",
+        ),
+        (
+            [FRAMES[0], _APP_LOAD, _LAZY_GETATTR, _IMPORT_MODULE, FRAMES[2], FRAMES[4]],
+            0,
+            5,
+            "App.load's first lib.x loads it: an import the function's call started",
+        ),
+    ],
+)
+def test_a_class_body_or_lazy_getattr_import_is_not_library_time(
+    frames: list[dict], libraries: int, repo_self: int, why: str
+) -> None:
+    conv = _convert(frames, [(list(range(len(frames))), 5)])
+    assert conv.libraries == libraries, why
+    assert conv.repo_self == repo_self, why
 
 
 def test_import_rows_rank_with_functions_by_self_time() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ from repowise.core.code_origin import is_benchmark_function, is_benchmark_path
 from repowise.core.evidence.runtime_setup import (
     ARGS_PLACEHOLDER,
     RuntimeInputs,
+    is_offered,
     load_runtime_inputs,
     runtime_targets,
+    stores_run,
 )
 from repowise.core.evidence.setup import evidence_setup, offered_classes, runtime_offer
 from repowise.core.generation.flow_entries import console_scripts, python_scripts
@@ -813,15 +816,97 @@ def test_uv_brings_uvicorn_for_an_asgi_app(tmp_path: Path) -> None:
     "source",
     [
         "def create_app():\n    app = FastAPI()\n    return app\n",  # a factory: not module level
-        "from flask import Flask\napp = Flask(__name__)\n",
+        "def create_app():\n    app = Flask(__name__)\n    return app\n",
+        "app = make_app()\n",  # neither framework, and not a wsgi.py
     ],
 )
-def test_only_a_module_level_asgi_app_is_served(tmp_path: Path, source: str) -> None:
+def test_only_a_module_level_app_is_served(tmp_path: Path, source: str) -> None:
     _asgi(tmp_path, source)
 
     found = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))
 
     assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+
+
+@posix_only
+def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) -> None:
+    _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
+
+    serve = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))[0]
+
+    assert (serve["class"], serve["workload"]) == ("entry_point", "serve app.main:app")
+    assert serve["command"] == (
+        'repowise perf profile --duration 60 --profiler py-spy --workload "serve app.main:app" '
+        "-- gunicorn app.main:app"
+    )
+    # perf profile stores the run itself: no ingest line, and the plan still offers it.
+    assert serve["ingest"] is None and is_offered(serve) and stores_run(serve)
+    assert "60 s" in serve["reason"] and "Ctrl-C" in serve["reason"]
+    # perf profile names its profile file itself.
+    assert serve["profile"] is None
+    assert serve["prerequisites"][-1] == "python -m pip install gunicorn"
+
+
+@posix_only
+def test_a_wsgi_file_serves_the_app_it_builds(tmp_path: Path) -> None:
+    # CTFd's and Django's shape: a factory or get_wsgi_application() called in wsgi.py.
+    _python(tmp_path, scripts="", extra='dependencies = ["gunicorn==23.0.0"]\n')
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / "wsgi.py").write_text("from app import create_app\n\napp = create_app()\n")
+    (tmp_path / "app" / "wsgi.py").write_text(
+        "from django.core.wsgi import get_wsgi_application\napplication = get_wsgi_application()\n"
+    )
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("wsgi.py", "app/wsgi.py")))
+    served = {t["workload"]: t for t in found if t["workload"].startswith("serve ")}
+
+    assert sorted(served) == ["serve app.wsgi:application", "serve wsgi:app"]
+    # gunicorn is declared, so uv brings nothing more and nothing is installed.
+    assert served["serve wsgi:app"]["command"].endswith("-- uv run gunicorn wsgi:app")
+    assert served["serve wsgi:app"]["prerequisites"] == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="gunicorn serves on POSIX")
+def test_no_wsgi_target_on_windows(tmp_path: Path) -> None:
+    # gunicorn does not run there, and perf profile refuses --duration.
+    _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+def test_a_wsgi_file_that_builds_nothing_is_not_served(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "wsgi.py").write_text("app = None\napplication: object = settings.APP\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("wsgi.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+@posix_only
+def test_uv_brings_gunicorn_when_the_unit_does_not_declare_it(tmp_path: Path) -> None:
+    _asgi(tmp_path, "import flask\nweb = flask.Flask(__name__)\n")
+    (tmp_path / "uv.lock").write_text("")
+
+    serve = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))[0]
+
+    assert serve["command"].endswith("-- uv run --with gunicorn gunicorn app.main:web")
+    assert serve["prerequisites"] == []
+
+
+def test_an_asgi_app_is_not_also_served_as_wsgi(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "app" / "wsgi.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("app/wsgi.py",)))
+    served = [t for t in found if t["workload"].startswith("serve ")]
+
+    assert len(served) == 1 and "uvicorn" in served[0]["command"]
 
 
 def test_a_red_suite_is_profiled_and_its_failures_counted(tmp_path: Path) -> None:
@@ -886,7 +971,7 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     # profile there, cleaned first, and the ingest line takes the directory.
     assert js["command"] == "node --cpu-prof --cpu-prof-dir=.repowise/node-bin-fx-js bin/fx.js " + ARGS_PLACEHOLDER
     assert js["profile"] == ".repowise/node-bin-fx-js"
-    assert js["prerequisites"] == ["git clean -fqx -- .repowise/node-bin-fx-js"]
+    assert js["prerequisites"] == ["npm install", "git clean -fqx -- .repowise/node-bin-fx-js"]
     assert js["ingest"] == (
         "repowise evidence add .repowise/node-bin-fx-js "
         f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --command "node bin/fx.js {ARGS_PLACEHOLDER}" '
@@ -894,6 +979,23 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     )
     assert "cpuprofile" not in js["reason"]
     assert ts["command"] is None and "TypeScript" in ts["reason"]
+
+
+def test_a_node_bin_installs_its_dependencies_when_the_test_runner_is_unclear(tmp_path: Path) -> None:
+    """markdown-it: a ``test`` script Repowise cannot read still leaves a bin that imports from node_modules."""
+    (tmp_path / "package.json").write_text(
+        '{"name": "md", "bin": {"md": "bin/md.mjs"}, "scripts": {"test": "make test"}}'
+    )
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "md.mjs").write_text("import 'argparse';\n")
+
+    # No run that may lead is stored yet, so the call leads with this bin.
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+
+    (target,) = [t for u in plan["units"] for t in u["runtime"] if t["class"] == "entry_point"]
+    assert target["prerequisites"][0] == "npm ci"
+    assert "npm ci" in [s["run"] for s in plan["next_call"]["steps"]]
 
 
 def test_next_call_profiles_before_running_tests_with_coverage(tmp_path: Path) -> None:

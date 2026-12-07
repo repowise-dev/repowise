@@ -2475,6 +2475,7 @@ def _explain(
         run.workload_class,
         findings,
         run.workload_command,
+        run.id,
     )
 
 
@@ -2568,6 +2569,143 @@ async def rows_driven_by(
             (run_id, sid) for sid in symbol_ids if any(_under(sid, c, by_id) for c in callers)
         )
     return out
+
+
+#: Most hops :func:`run_cost_shares` follows from a function down whole drivers.
+_WHOLE_HOPS = 24
+
+
+async def run_cost_shares(
+    session: AsyncSession, repository_id: str, run_id: str, symbol_id: str, *, whole: float
+) -> tuple[float, float, dict[str, float]] | None:
+    """*symbol_id*'s ``(self, inclusive)`` shares of profile run *run_id* from
+    its stored costs, as ``evidence.hotness`` gives a ranked row of the run its
+    ``self_share`` and ``total_share``, and the functions it drives whole in
+    the run, ranked or not: ``{symbol id: self share}``, each reached down
+    stored measured callers (``drivers``) holding *whole* or more of its time
+    (a driver's share is of a function's inclusive time, so only a whole one
+    puts all of the function's self time under it), hop by hop.
+
+    ``None`` where hotness gives no share or would not rank the row: a run
+    that is not a profile with a total, a run that counts calls (its rows only
+    order), no cost stored under *symbol_id* (an id the function had at the
+    run's commit, since renamed, is not followed), or a stale body (the run is
+    not at the indexed commit and the body digest it stored is not the
+    indexed one). A driven function with a stale body is left out."""
+    from ...models import EvidenceRun, EvidenceSymbolCost
+
+    run = await session.get(EvidenceRun, run_id)
+    if run is None or run.kind != "profile" or not run.total_value:
+        return None
+    cost = await session.get(EvidenceSymbolCost, (run_id, symbol_id))
+    if cost is None or cost.self_value is None or cost.total_value is None:
+        return None
+    if await _counts_calls(session, run_id):
+        return None
+    rows = (
+        await session.execute(
+            select(
+                EvidenceSymbolCost.symbol_id,
+                EvidenceSymbolCost.self_value,
+                EvidenceSymbolCost.drivers_json,
+                EvidenceSymbolCost.body_digest,
+            ).where(
+                EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.drivers_json.is_not(None)
+            )
+        )
+    ).all()
+    fresh = await _fresh_bodies(session, repository_id, run, [cost, *rows])
+    if symbol_id not in fresh:
+        return None
+    # A body changed since the run may drive other code now: the walk stops there.
+    driven = _driven_whole([r for r in rows if r.symbol_id in fresh], symbol_id, whole)
+    return (
+        _run_share(cost.self_value, run),
+        _run_share(cost.total_value, run),
+        {r.symbol_id: _run_share(r.self_value, run) for r in driven},
+    )
+
+
+def _run_share(value: float | None, run: Any) -> float:
+    """*value* as a share of *run*'s total, as ``evidence.hotness`` gives it."""
+    return min((value or 0.0) / run.total_value, 1.0)
+
+
+async def _counts_calls(session: AsyncSession, run_id: str) -> bool:
+    """Whether *run_id* counts calls (a tracer's): its rows only order."""
+    from ...models import EvidenceSymbolCost
+
+    found = await session.scalar(
+        select(EvidenceSymbolCost.symbol_id)
+        .where(EvidenceSymbolCost.run_id == run_id, EvidenceSymbolCost.call_count.is_not(None))
+        .limit(1)
+    )
+    return found is not None
+
+
+def _driven_whole(rows: list[Any], caller: str, whole: float) -> list[Any]:
+    """The cost *rows* under *caller* through stored measured callers each
+    driving *whole* or more of a row's time, at most :data:`_WHOLE_HOPS` hops
+    down."""
+    from ....evidence.payloads import json_list
+
+    up = {
+        row.symbol_id: {
+            _driver_id(d)
+            for d in json_list(row.drivers_json) or ()
+            if isinstance(d, Mapping) and float(d.get("share") or 0) >= whole
+        }
+        - {None}
+        for row in rows
+    }
+    under = {caller}
+    for _ in range(_WHOLE_HOPS):
+        found = {sid for sid, drivers in up.items() if drivers & under} - under
+        if not found:
+            break
+        under |= found
+    return [row for row in rows if row.symbol_id in under and row.symbol_id != caller]
+
+
+def _driver_id(driver: Mapping[str, Any]) -> str | None:
+    """A stored driver's symbol; a template line's driver, stored by its path
+    and ``<path>:<line>`` name only, as its template row (``<path>::<template>:<line>``)."""
+    from ....evidence.format_v1 import template_row_id
+
+    if driver.get("symbol"):
+        return str(driver["symbol"])
+    path, name = driver.get("path"), str(driver.get("name") or "")
+    line = name[len(path) + 1 :] if path and name.startswith(f"{path}:") else ""
+    return template_row_id(path, int(line)) if line.isdigit() else None
+
+
+async def _fresh_bodies(
+    session: AsyncSession, repository_id: str, run: Any, costs: Iterable[Any]
+) -> set[str]:
+    """The symbol ids of *costs* whose body is the one *run* measured: every
+    one when the run is at the indexed commit, else those whose stored body
+    digest is the indexed one (``evidence.hotness`` freshness)."""
+    from ....analysis.health.coverage.freshness import coverage_freshness
+    from ...models import FunctionFact, Repository
+
+    costs = list(costs)
+    repo = await session.get(Repository, repository_id)
+    if coverage_freshness(run.commit_sha, repo.head_commit if repo else None) == "current":
+        return {c.symbol_id for c in costs}
+    ids = sorted({c.symbol_id for c in costs})
+    indexed: dict[str, str | None] = {}
+    # Chunked: an IN list past the database's bound-parameter limit fails.
+    for start in range(0, len(ids), 500):
+        found = await session.execute(
+            select(FunctionFact.symbol_id, FunctionFact.body_digest).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(ids[start : start + 500]),
+            )
+        )
+        indexed.update(found.all())
+    return {
+        c.symbol_id for c in costs if c.body_digest and c.body_digest == indexed.get(c.symbol_id)
+    }
 
 
 def _under(symbol_id: str, caller: str, by_id: Mapping[str, Any]) -> bool:

@@ -86,6 +86,40 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:/")
 # string, a separator or an arrow before the frame's column means some other
 # function could start there, so the column does not single out the symbol.
 _JS_HEAD_RE = re.compile(r"[\w$.\s=:*#\[\]\ufeff]*")
+#: What follows a parameter list that opens a function: an arrow (after an
+#: optional return type) for an arrow function, a body for a ``function``.
+_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
+_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
+#: An arrow function's start at the frame's column: ``async``, generic
+#: parameters, then a parameter list or one bare parameter.
+_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
+_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
+#: ``const``, ``let`` or ``var`` binding a name, under an optional type
+#: annotation, up to its ``=``; ``{name}`` is the escaped name.
+_JS_BINDING = r"\s*(?:export\s+)?(?:const|let|var)\s+{name}(?:\s*:[^=;]*)?\s*=\s*"
+#: ``function`` (or ``async function``) before the parameter list V8 starts it at.
+_JS_FUNCTION_KEYWORD = r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?"
+#: One or more arrow heads in a row, each returning the next function: the
+#: ``(fn) => `` of ``const catchAsync = (fn) => (req, res, next) => ...``.
+_JS_CURRIED = (
+    # ``async`` is a keyword only before a space or a bracket, so ``asyncx =>``
+    # reads one way and the match never backtracks between the two.
+    r"(?:(?:async(?:\s+|(?=[(<]))|(?=[(<A-Za-z_$]))(?:<[^()]*>\s*)?"
+    r"(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
+)
+#: One or more calls opened in a row, each by a plain name, up to its first
+#: argument: the ``catchAsync(`` of ``const createUser = catchAsync(async (req,
+#: res) => ...)``. A method call (``users.map(``, ``store.subscribe(``) passes
+#: a callback, not the binding's own function, and a timer's callback runs
+#: with the binding holding the timer, so neither is read. Ceiling: a wrapper
+#: reached through a member (``api.wrap(``) is not read either.
+_JS_WRAPPER_CALLS = (
+    r"(?:(?!(?:async|await|new|function|typeof|void|yield|delete|class|setTimeout|setInterval"
+    r"|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)\b)"
+    r"[A-Za-z_$][\w$]*\s*(?:<[^()]*>\s*)?\(\s*)+"
+)
+#: Index kinds of a ``const``/``let``/``var`` whose value is not itself a function.
+_JS_BINDING_KINDS = frozenset({"variable", "constant"})
 
 
 @dataclass(frozen=True)
@@ -219,7 +253,10 @@ def resolve_frames(
     to be a dotted tail of the symbol's; JavaScript joins by position only:
     exactly one indexed function starts on the frame's line, and nothing but
     names, keywords, ``=`` and ``:`` stands before the frame's column, so it is
-    the first function the line can start; Pascal needs the frame's name, in any
+    the first function the line can start, or, outside every indexed function,
+    the frame starts at the first argument of the wrapper call a ``const``
+    binds (``const h = catchAsync(async (req, res) => ...)``, a handler the
+    index holds as a variable), and joins that binding; Pascal needs the frame's name, in any
     case, to be a dotted tail of the symbol's. A JVM frame (Java, Kotlin) needs
     the method name and class to agree with the innermost method at its line;
     with no line it joins by name (:func:`_name_join`): the one method of that
@@ -243,7 +280,8 @@ def resolve_frames(
     whose qualified name runs through ``<locals>`` or ends in ``<lambda>``,
     ``<genexpr>`` or a comprehension, charged to the symbol its enclosing name
     matches; a JavaScript function that starts on a body line of an indexed
-    function; a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
+    function, or that its arrow returns on its first line
+    (``const wrap = (fn) => (req, res) => ...``); a Rust closure or async body (``{{closure}}``, ``{closure#0}``,
     ``{async_block#0}``) whose enclosing name matches, or one outside any
     function into the file; a C++ lambda or a method of a class local to a
     function (``Outer::run()::Visitor::visit``) whose enclosing function is
@@ -2486,8 +2524,12 @@ def _javascript(
     if text is None or frame.line > len(text):
         return "no_source"
     if starting:
-        return _js_starting(frame.line, frame.column, starting[0], callables, text)
-    return _js_fold(frame.line, callables, text, "no_span")
+        outcome = _js_starting(frame.line, frame.column, starting[0], callables, text)
+    else:
+        outcome = _js_fold(frame.line, callables, text, "no_span")
+    if isinstance(outcome, str) and symbol_at(callables, frame.line) is None:
+        return _js_wrapped(frame.line, frame.column, symbols, text) or outcome
+    return outcome
 
 
 def _js_module_body(frame: ProfileFrame) -> bool:
@@ -2510,7 +2552,85 @@ def _js_starting(
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     if _JS_HEAD_RE.fullmatch(head):
         return (symbol, False)
+    if _js_curried(head, units[(column - 1) * 2 :].decode("utf-16-le", errors="replace"), symbol):
+        return (symbol, True)
     return _js_fold(line, callables, text, "second_signal_mismatch")
+
+
+def _js_curried(head: str, tail: str, symbol: IndexedSymbol) -> bool:
+    """Whether the function at the frame's column is the one *symbol*'s arrow
+    returns on its first line: *head* is ``const name = (fn) => `` (one or more
+    arrow heads, nothing else) and *tail* starts a function. Such a function
+    (``catchAsync``'s ``(req, res, next) => ...``) is a closure of *symbol*, so
+    it folds into it."""
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(symbol.name)) + _JS_CURRIED + _JS_FUNCTION_KEYWORD, head
+    )
+    return bound is not None and js_starts_function(tail, keyword=bound.group("fn") is not None)
+
+
+def _js_wrapped(
+    line: int, column: int, symbols: Sequence[IndexedSymbol], text: list[str]
+) -> _Hit | None:
+    """The ``const`` whose value is a call wrapping the function at *line*:*column*.
+
+    ``const createUser = catchAsync(async (req, res) => ...)`` and
+    ``export const GET = withWorkspace(async (...) => ...)`` bind the wrapper's
+    result, so the index holds a variable, not a function, and the handler's
+    own frames had no symbol. The frame joins that binding when its position
+    is the first argument of the call that opens the binding's value (or of
+    calls nested there, each the first argument of the one before) and a
+    function starts there: nothing but the binding, the callees' names and
+    opening parentheses stands between the declaration and the frame's
+    column, so no other function can start at that position. Only a binding
+    outside every indexed function is read (inside one, the frame folds into
+    that function as before), and only when it is the one binding whose span
+    holds the line. A function written in the handler's body (a callback it
+    passes on) still has no symbol: its start is not that position.
+    """
+    held = [
+        s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line
+    ]
+    if len(held) != 1 or held[0].end_line > len(text):
+        return None
+    (binding,) = held
+    # V8 and Bun count columns in UTF-16 code units.
+    units = text[line - 1].encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return None
+    above = text[binding.start_line - 1 : line - 1]
+    head = "\n".join([*above, units[: (column - 1) * 2].decode("utf-16-le", errors="replace")])
+    bound = re.fullmatch(
+        _JS_BINDING.format(name=re.escape(binding.name)) + _JS_WRAPPER_CALLS + _JS_FUNCTION_KEYWORD,
+        head,
+    )
+    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
+        return None
+    return (binding, False)
+
+
+def js_starts_function(tail: str, *, keyword: bool) -> bool:
+    """Whether *tail* (a line from a frame's column on) starts a function: a
+    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    if keyword:
+        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
+    if _BARE_ARROW_RE.match(tail):
+        return True
+    at = _ARROW_HEAD_RE.match(tail).end()
+    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
+
+
+def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
+    """Whether the parameter list opening at *text[at]* closes on the line and
+    *rest* follows it. Ceiling: a string holding a parenthesis in a default
+    value miscounts, which only ever refuses."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return rest.match(text, i + 1) is not None
+    return False
 
 
 def _js_fold(

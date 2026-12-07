@@ -199,6 +199,7 @@ def _why_drivers_of(
         r.workload_name,
         r.workload_class,
         findings,
+        run_id=r.run_id,
     )
     row = action_row(
         r,

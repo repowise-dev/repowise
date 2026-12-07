@@ -515,6 +515,7 @@ Plus the [shared options](#shared-options-ask-context-symbol-why).
 
 - `get_answer` synthesis (hybrid retrieval, then LLM): the one query command that costs an LLM call.
 - `confidence: high` is content-grounded, citable directly. Low confidence returns `best_guesses` (a file plus why) instead of nothing.
+- A speed question with stored runtime evidence prints the `measured` rows its answer names (function, share of the run, next step or verdict) and the run's verify line; `--format json` keeps the block whole.
 
 ---
 
@@ -1480,7 +1481,7 @@ writes nothing.
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job: `linux-ci`, `macos-local`, `windows-local`; `production` for a production file |
-| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `jfr`, `collapsed` or a format a plugin registers. | detected from the content |
+| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed` or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled. Required when the profiler's output does not say (collapsed stacks, py-spy). | the profile's own: pyinstrument and cProfile `wall`, pprof `cpu`, `.cpuprofile` `wall` |
 | `--allow-partial` | Store the run even when over half its entries do not map; flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset (wins over the file's), or `now` (used when the file records none). | the time the file records: pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, a v1 window's end; else unknown |
@@ -1581,7 +1582,9 @@ writes nothing.
   carries them under `env`, and the unit's `coverage.env` names what its coverage command needs
   (`COVERAGE_CORE=ctrace` for pytest with per-test contexts). Workload names and profile files of a unit below
   the root start with its root (`tools: go bench .`). A Python target's `prerequisites` are the
-  unit's own test install plus the profiler; a Python run that fails writes no profile, and the
+  unit's own test install plus the profiler, and a JavaScript `bin` target's start with the
+  package's install (`npm ci`); the text output prints a target's install steps beside it
+  (`needs:`), each once per unit; a Python run that fails writes no profile, and the
   pytest-benchmark and Go steps first remove an older profile, so a failed run's `evidence add`
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app
@@ -1655,6 +1658,7 @@ repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
 repowise perf profile -- dotnet bin/Release/net10.0/App.dll build
+repowise perf profile --duration 60 -- gunicorn app:app   # send it requests while it runs
 # after the fix:
 repowise perf measure --against before -- mytool build
 ```
@@ -1680,6 +1684,7 @@ repowise perf measure --against before -- mytool build
 | `--no-baseline` | Profile and store only. | off |
 | `--runs` | Timed runs for the baseline, 4 to 1000. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
+| `--duration` | Stop the run after this many seconds, as Ctrl-C would, and store what it profiled: for a server you send requests to while it runs. Must be shorter than `--timeout`. Refused on Windows (stop the run with Ctrl-C there). | |
 | `--check CMD` | A behaviour check run once before profiling; a failing one stops everything. Stored with the baseline, so `--against` reruns it. | |
 | `--format` | `table` or `json`. | `table` |
 
@@ -1705,6 +1710,18 @@ repowise perf measure --against before -- mytool build
   with a note, and a `-n` typed in the command is refused with the line to run instead. `-n0`, `-p no:xdist`,
   `--collect-only` or a config of the command's own (`-c`) leave it as typed; py-spy (bare `pytest`) follows
   the workers with `--subprocesses` and runs it as typed.
+- A run that does not end by itself (a server) is stopped with Ctrl-C, SIGTERM or `--duration`. The command
+  runs in a session of its own, so the first Ctrl-C reaches repowise alone, which sends SIGINT to the
+  command's process group, as Ctrl-C in its own terminal would; py-spy, `perf record` and JDK
+  Flight Recorder write their profile then. The run is stored as it stands: its exit code is not checked, no
+  command is stored for a verify line, it is not run again (no 1 ms or every-thread re-run) and no baseline
+  is timed, since a stopped run has no end to time. Without `--class`, a stopped run that would be an
+  entry point is stored as a `load_test`: its rows are checked by sending the load again. A program still running when `--timeout` ends is killed
+  and nothing is stored. A second Ctrl-C aborts at once and stores nothing. A profiler that writes only when
+  the program exits on its own (`node --cpu-prof`, `go test -cpuprofile`, gperftools) needs a program that
+  exits cleanly on SIGINT (Node: `process.on('SIGINT', () => process.exit())`), else nothing is stored. On
+  Windows the console already sends Ctrl-C to the program too, so repowise waits for it to exit; `--duration`
+  is refused there.
 - The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.

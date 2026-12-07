@@ -383,6 +383,73 @@ def pass_through_drivers(
     return {}
 
 
+def driven_from_above(
+    symbol_id: str, by_id: Mapping[str, CostRow], floor: float
+) -> dict[str, float]:
+    """``{caller: share}``: the callers of *symbol_id*'s measured callers, each
+    with the least share of *symbol_id*'s time it can have driven through
+    them, kept when it holds *floor* or more. A function called through two
+    thin wrappers (``user_stats`` and ``admin_stats`` over ``_stats``, each
+    driving half) has no caller on one path with it
+    (:func:`pass_through_drivers`), yet one function above both may drive
+    nearly all of it.
+
+    Each share is the least the stored shares allow, as in
+    :func:`pass_through_drivers`: of a caller's time, all but the part spent
+    on *symbol_id* could have come from the caller's driver, so only what is
+    left over counts, each stored share taken at the least its rounding
+    allows. The parts through different callers are separate time
+    of *symbol_id* and add up. One hop only: a driver of a driver of a
+    caller is not read. A caller with no stored row, the function itself and
+    its own callers are not named."""
+    row = by_id.get(symbol_id)
+    if row is None or row.inclusive <= 0:
+        return {}
+    listed = {str(d.get("symbol") or "") for d in row.drivers} | {symbol_id}
+    found: dict[str, float] = {}
+    for driver in row.drivers:
+        caller = str(driver.get("symbol") or "")
+        held = by_id.get(caller)
+        if caller != symbol_id and held is not None and held.inclusive > 0:
+            amount = max(_num(driver.get("share")) - _ROUNDED, 0.0) * row.inclusive
+            _add_least_above(held, amount, listed, found)
+    shares = {name: min(amount / row.inclusive, 1.0) for name, amount in found.items()}
+    return {name: round(share, 4) for name, share in sorted(shares.items()) if share >= floor}
+
+
+def drivers_through(
+    symbol_id: str, caller: str, share: float, by_id: Mapping[str, CostRow], floor: float
+) -> list[str]:
+    """The callers of *caller* that drove at least *floor* of *symbol_id*'s
+    time through it, *share* being the least of that time *caller* drove
+    (:func:`driven_from_above`); each the least the stored shares allow, so a
+    caller that drove most of *caller* on other work is never one."""
+    row, held = by_id.get(symbol_id), by_id.get(caller)
+    if row is None or held is None or row.inclusive <= 0 or held.inclusive <= 0:
+        return []
+    found: dict[str, float] = {}
+    _add_least_above(held, max(share - _ROUNDED, 0.0) * row.inclusive, {symbol_id, caller}, found)
+    return sorted(name for name, amount in found.items() if amount / row.inclusive >= floor)
+
+
+#: Most a stored driver share (rounded to four places) may read above its
+#: true value: :func:`driven_from_above` takes each share this much lower.
+_ROUNDED = 0.00005
+
+
+def _add_least_above(
+    held: CostRow, amount: float, listed: Collection[str], found: dict[str, float]
+) -> None:
+    """Add to *found* the least of *amount* (the row's time under *held*) each
+    of *held*'s drivers outside *listed* can have driven."""
+    off_path = max(held.inclusive - amount, 0.0)
+    for above in held.drivers:
+        name = str(above.get("symbol") or "")
+        least = (_num(above.get("share")) - _ROUNDED) * held.inclusive - off_path
+        if name and name not in listed and least > 0:
+            found[name] = found.get(name, 0.0) + least
+
+
 def _named(
     caller: str,
     found: Mapping[str, float],
@@ -523,7 +590,9 @@ __all__ = [
     "CostRow",
     "Covering",
     "covering_callers",
+    "driven_from_above",
     "driven_share",
+    "drivers_through",
     "part_under",
     "pass_through_drivers",
 ]

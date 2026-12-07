@@ -541,3 +541,47 @@ def test_a_middleware_whose_list_misses_a_few_percent_still_drives() -> None:
     assert "middleware.py::ApiVersionMiddleware::__call__" in (
         held["permissions.py::annotate_document_count_for_related_queryset"]["drivers"]
     )
+
+
+def test_driven_from_above_adds_the_least_share_through_each_caller() -> None:
+    from repowise.core.evidence.covering import driven_from_above
+
+    by_id = {
+        "m.py::_stats": _row("m.py::_stats", 0.1, 0.0, [("m.py::user", 0.5), ("m.py::admin", 0.5)]),
+        # ``user`` only calls ``_stats``; ``admin`` spends half its time elsewhere.
+        "m.py::user": _row("m.py::user", 0.05, 0.0, [("r.py::record", 0.9), ("r.py::detail", 0.1)]),
+        "m.py::admin": _row("m.py::admin", 0.1, 0.0, [("r.py::record", 0.8), ("m.py::user", 0.2)]),
+    }
+    # Through user all 90%: 0.045 of 0.1. Through admin at least 0.08 - 0.05 = 0.03
+    # (each a hair lower: a stored share is taken at the least its rounding allows).
+    assert driven_from_above("m.py::_stats", by_id, 0.0) == {
+        "r.py::detail": 0.0499,
+        "r.py::record": 0.7498,
+    }
+    # The row's own callers are never named above it; the floor drops the rest.
+    assert driven_from_above("m.py::_stats", by_id, 0.5) == {"r.py::record": 0.7498}
+    assert driven_from_above("missing.py::f", by_id, 0.0) == {}
+    del by_id["m.py::user"]
+    assert driven_from_above("m.py::_stats", by_id, 0.0) == {"r.py::record": 0.2999}
+    # Stored shares are rounded: one that reads exactly half may be just under it.
+    half = {
+        "a.py::f": _row("a.py::f", 0.1, 0.0, [("a.py::u", 0.5), ("a.py::v", 0.5)]),
+        "a.py::u": _row("a.py::u", 0.05, 0.0, [("a.py::top", 0.5)]),
+        "a.py::v": _row("a.py::v", 0.05, 0.0, [("a.py::top", 0.5)]),
+    }
+    assert driven_from_above("a.py::f", half, 0.5) == {}
+
+
+def test_drivers_through_names_only_a_caller_that_must_have_driven_the_row() -> None:
+    from repowise.core.evidence.covering import drivers_through
+
+    by_id = {
+        "m.py::_stats": _row("m.py::_stats", 0.1),
+        # ``record`` holds 0.3: 0.095 of it is ``_stats``, the rest other work.
+        "r.py::record": _row("r.py::record", 0.3, 0.0, [("r.py::page", 0.6), ("r.py::job", 0.4)]),
+    }
+    # ``page``'s 0.18 may be all off the row: at least 0.18 - 0.205 is none of it.
+    assert drivers_through("m.py::_stats", "r.py::record", 0.95, by_id, 0.5) == []
+    by_id["r.py::record"] = _row("r.py::record", 0.1, 0.0, [("r.py::page", 1.0)])
+    assert drivers_through("m.py::_stats", "r.py::record", 0.95, by_id, 0.5) == ["r.py::page"]
+    assert drivers_through("m.py::_stats", "missing.py::f", 0.95, by_id, 0.5) == []

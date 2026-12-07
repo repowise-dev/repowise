@@ -26,12 +26,14 @@ import { PromptForRowsButton, RowPromptAction } from "../row-prompt-action";
 import { MICRO } from "../tokens";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
+  closureText,
   constructedClass,
   databaseText,
   intervalText,
   perOpText,
   plural,
   rowLocation,
+  rowSubject,
   shareText,
   testsText,
   verdictText,
@@ -284,7 +286,8 @@ function MeasuredRowItem({
   onPrompt: (row: MeasuredRow) => void;
 }) {
   const time = timeText(row, seconds);
-  const name = symbolSubject(row.symbol_id);
+  const name = rowSubject(row);
+  const closure = closureText(row);
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
   const verdict = verdictText(row);
@@ -300,6 +303,10 @@ function MeasuredRowItem({
         <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+        {closure ? (
+          // Before the verdict, as the CLI orders them: "its own code" reads as the closure's.
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
+        ) : null}
         {verdict ? (
           <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
         ) : null}

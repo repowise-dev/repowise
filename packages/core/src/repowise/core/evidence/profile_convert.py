@@ -36,7 +36,8 @@ The run's time is split four ways, each stack into exactly one:
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies no function's import
-  owns (the libraries they import included: that time loads them, it does
+  owns (the libraries they and their class bodies import included, a
+  library's lazy ``__getattr__`` import too: that time loads them, it does
   not call them), unresolved frames, and stacks with no repo frame that run
   only the runtime.
 
@@ -144,6 +145,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
 from repowise.core.frame_resolver import (
     frame_paths,
+    js_starts_function,
     parse_clr_frame,
     parse_jvm_frame,
     resolve_frames,
@@ -1715,16 +1717,55 @@ class _Tally:
         return self._imports_below(frames, at) and self._calls_imports(frames[at])
 
     def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
-        """Whether the frame at *at* is a module body of this checkout whose stack
-        goes on straight into the import machinery: an import it runs itself."""
-        return at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at)
+        """Whether the frame at *at* is a module body or a class body of this
+        checkout whose stack goes on straight into the import machinery: an
+        import it runs itself. A class body runs when its module is imported,
+        not when anything calls it."""
+        return (
+            at is not None
+            and (self._repo_module(frames[at]) or self._class_body(frames[at]))
+            and self._imports_below(frames, at)
+        )
+
+    def _class_body(self, index: int) -> bool:
+        """Whether the frame at *index* is a Python class body of this checkout (not
+        a lambda or comprehension folded into the class, which runs when called).
+        Ceiling: a class defined inside a function runs its body per call, and
+        reads as import time here too."""
+        hit = self._resolved.get(index)
+        return (
+            hit is not None
+            and hit.symbol is not None
+            and hit.symbol.kind == "class"
+            and not hit.folded
+            and self._python[index]
+        )
 
     def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
         """Whether the stack goes on from position *at*, past any built-ins
-        (cProfile's ``builtins.__import__``), straight into the interpreter's
-        import machinery (:meth:`_interpreter_import`)."""
-        below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
+        (cProfile's ``builtins.__import__``) and a library's lazy module
+        ``__getattr__`` (``lib.x`` loading ``lib.x`` on first use), straight into
+        the interpreter's import machinery (:meth:`_interpreter_import`)."""
+        below = next(
+            (i for i in frames[at + 1 :] if not self._native[i] and not self._lazy_getattr(i)),
+            None,
+        )
         return below is not None and self._interpreter_import(below)
+
+    def _lazy_getattr(self, index: int) -> bool:
+        """Whether the frame at *index* is a library package's module ``__getattr__``
+        (PEP 562, in its ``__init__.py``): a lazy loader when the stack goes on into
+        the import machinery (:meth:`_imports_below` asks only then). A qualified
+        name (``Proxy.__getattr__``) is a method, never this. Ceiling: a class's
+        ``__getattr__`` in an ``__init__.py`` whose profiler names it bare reads
+        as one too."""
+        frame = self._frames[index]
+        return (
+            self._python[index]
+            and self._library[index]
+            and frame.function == "__getattr__"
+            and frame.path.replace("\\", "/").endswith("/__init__.py")
+        )
 
     def _interpreter_import(self, index: int) -> bool:
         """Whether the frame at *index* is the interpreter's own import machinery:
@@ -2053,16 +2094,6 @@ def _ts_position_verdict(
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
 
 
-#: What follows a parameter list that opens a function: an arrow (after an
-#: optional return type) for an arrow function, a body for a ``function``.
-_ARROW_REST_RE = re.compile(r"\s*(?::[^=]*?)?=>")
-_BODY_REST_RE = re.compile(r"\s*(?::[^{]*?)?\{")
-#: An arrow function's start at the frame's column: ``async``, generic
-#: parameters, then a parameter list or one bare parameter.
-_ARROW_HEAD_RE = re.compile(r"(?:async\s*)?(?:<[^()]*>\s*)?")
-_BARE_ARROW_RE = re.compile(r"[A-Za-z_$][\w$]*\s*=>")
-
-
 def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None:
     """The function *frame* names, found by its source line: ``const``, ``let`` or
     ``var`` binds the frame's own name on its line, optionally under a type
@@ -2086,32 +2117,9 @@ def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None
         r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
         head,
     )
-    if bound is None or not _starts_function(tail, keyword=bound.group("fn") is not None):
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
         return None
     return _Bound(frame.line, bound.group("type") is not None)
-
-
-def _starts_function(tail: str, *, keyword: bool) -> bool:
-    """Whether *tail* (a line from a frame's column on) starts a function: a
-    parameter list and a body after ``function`` (*keyword*), else an arrow."""
-    if keyword:
-        return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
-    if _BARE_ARROW_RE.match(tail):
-        return True
-    at = _ARROW_HEAD_RE.match(tail).end()
-    return tail[at : at + 1] == "(" and _after_params(tail, at, _ARROW_REST_RE)
-
-
-def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
-    """Whether the parameter list opening at *text[at]* closes on the line and
-    *rest* follows it. Ceiling: a string holding a parenthesis in a default
-    value miscounts, which only ever refuses."""
-    depth = 0
-    for i in range(at, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[i], 0)
-        if depth == 0:
-            return rest.match(text, i + 1) is not None
-    return False
 
 
 def _maintained_path(
