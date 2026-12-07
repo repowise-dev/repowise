@@ -991,3 +991,25 @@ def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
 )
 def test_presence_inert(path: str, inert: bool) -> None:
     assert _presence_inert(path) is inert
+
+
+_ALIASES = '{"compilerOptions": {"baseUrl": "..", "paths": {"@lib/*": ["src/*"]}}}\n'
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_tsconfig_parent_of_any_suffix_falls_back_when_added_or_removed(
+    tmp_path: Path, present: bool
+) -> None:
+    """``extends`` takes an explicit suffix, so a ``.conf`` parent is config, not an asset."""
+    tree = tmp_path / "repo"
+    files = {**_ASSET_TREE, "tsconfig.json": '{"extends": "./configs/aliases.conf"}\n'}
+    if present:
+        files["configs/aliases.conf"] = _ALIASES
+    _write(tree, files)
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+
+    patched = _update(tree, seed, {"configs/aliases.conf": None if present else _ALIASES})
+
+    assert not patched.patch_plan.eligible
+    assert "configs/aliases.conf: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")

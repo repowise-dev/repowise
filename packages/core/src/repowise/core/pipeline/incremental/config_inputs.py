@@ -461,7 +461,10 @@ def _keeps_its_directory(root: Path, path: str, presence_changed: Collection[str
     file's directory must still be on disk; an added file's must hold
     something the change did not add, or have lost a file it removed.
     Ceiling: an untracked entry in the directory counts as having been there
-    before; a clean checkout (hosted) has none.
+    before; a clean checkout (hosted) has none. So does a file the same
+    change added under an exclude pattern, since the update drops excluded
+    paths from the diff (#5944); an excluded file a step reads is already
+    unseen by every patch. Upgrade path: pass the unfiltered diff here.
     """
     parent = PurePosixPath(path).parent.as_posix()
     if parent == ".":
@@ -491,6 +494,7 @@ def _unindexed_refusal(
     index_moved: bool,
     ignores: list[str],
     root: Path | None = None,
+    config_reads: Collection[str] = (),
 ) -> str | None:
     """Why an unindexed change could reach the graph; manifests go to *views*.
 
@@ -501,8 +505,9 @@ def _unindexed_refusal(
     the checked-in builds with the record. A ``.repowiseIgnore`` decides only
     the first, so it clears on the indexed set alone.
 
-    An added or removed file clears when it is :func:`_presence_inert` and
-    keeps its directory; that needs the checkout at *root*.
+    An added or removed file clears when it is :func:`_presence_inert`, no
+    tsconfig read or looked for it (*config_reads*), and it keeps its
+    directory; that needs the checkout at *root*.
     """
     for path in sorted(unparsed):
         if has_projection(path):
@@ -512,6 +517,7 @@ def _unindexed_refusal(
         elif path in presence_changed:
             if (
                 root is None
+                or path in config_reads
                 or not _presence_inert(path)
                 or not _keeps_its_directory(root, path, presence_changed)
             ):
@@ -587,7 +593,9 @@ def plan_non_source_changes(
     """
     views: list[str] = []
     ignores: list[str] = []
-    refusal = _unindexed_refusal(unparsed, presence_changed, views, index_moved, ignores, root)
+    refusal = _unindexed_refusal(
+        unparsed, presence_changed, views, index_moved, ignores, root, config_reads
+    )
     if refusal is not None:
         return refusal, frozenset()
     cleared = _cleared_edits(changed, previous_parse, config_reads, views)
