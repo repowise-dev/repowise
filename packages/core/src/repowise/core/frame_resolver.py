@@ -2552,7 +2552,7 @@ def _js_starting(
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     if _JS_HEAD_RE.fullmatch(head):
         return (symbol, False)
-    if _js_curried(head, units[(column - 1) * 2 :].decode("utf-16-le", errors="replace"), symbol):
+    if _js_curried(head, js_tail(text, line, column, symbol.end_line, units=units), symbol):
         return (symbol, True)
     return _js_fold(line, callables, text, "second_signal_mismatch")
 
@@ -2604,15 +2604,30 @@ def _js_wrapped(
         _JS_BINDING.format(name=re.escape(binding.name)) + _JS_WRAPPER_CALLS + _JS_FUNCTION_KEYWORD,
         head,
     )
-    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    tail = js_tail(text, line, column, binding.end_line, units=units)
     if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
         return None
     return (binding, False)
 
 
+def js_tail(
+    text: Sequence[str],
+    line: int,
+    column: int,
+    end_line: int | None = None,
+    *,
+    units: bytes | None = None,
+) -> str:
+    """Source from 1-based *line*:*column* through *end_line* (or EOF), joined by ``\\n``."""
+    raw = text[line - 1].encode("utf-16-le") if units is None else units
+    first = raw[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    stop = len(text) if end_line is None else min(end_line, len(text))
+    return "\n".join([first, *text[line:stop]])
+
+
 def js_starts_function(tail: str, *, keyword: bool) -> bool:
-    """Whether *tail* (a line from a frame's column on) starts a function: a
-    parameter list and a body after ``function`` (*keyword*), else an arrow."""
+    """Whether *tail* (from a frame's column on, optionally spanning lines) starts
+    a function: a parameter list and a body after ``function`` (*keyword*), else an arrow."""
     if keyword:
         return tail.startswith("(") and _after_params(tail, 0, _BODY_REST_RE)
     if _BARE_ARROW_RE.match(tail):
@@ -2622,9 +2637,9 @@ def js_starts_function(tail: str, *, keyword: bool) -> bool:
 
 
 def _after_params(text: str, at: int, rest: re.Pattern[str]) -> bool:
-    """Whether the parameter list opening at *text[at]* closes on the line and
-    *rest* follows it. Ceiling: a string holding a parenthesis in a default
-    value miscounts, which only ever refuses."""
+    """Whether the parameter list opening at *text[at]* closes within *text*
+    (which may span lines) and *rest* follows it. Ceiling: a string holding a
+    parenthesis in a default value miscounts, which only ever refuses."""
     depth = 0
     for i in range(at, len(text)):
         depth += {"(": 1, ")": -1}.get(text[i], 0)

@@ -146,6 +146,7 @@ from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
 from repowise.core.frame_resolver import (
     frame_paths,
     js_starts_function,
+    js_tail,
     parse_clr_frame,
     parse_jvm_frame,
     resolve_frames,
@@ -2111,7 +2112,7 @@ def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None
     if (column - 1) * 2 > len(units):
         return None
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
-    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    tail = js_tail(lines, frame.line, column, units=units)
     bound = re.fullmatch(
         rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*"
         r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
