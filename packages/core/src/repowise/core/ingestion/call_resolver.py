@@ -2971,19 +2971,27 @@ class CallResolver(
             return None
         # Typing the body resolves every call it assigns, so ask only where
         # the receiver is one of those names.
-        key = ("module_held", caller_id, receiver_name)
-        if key in self._site_memo:
-            return self._site_memo[key]
+        # The answer itself is not memoised: it is asked again while the
+        # body's types are still being filled in, and must see the full map.
         span = self._spans_for(file_path).get(caller_id)
-        held = None
-        if span is not None and any(
-            a.name == receiver_name and span[0] <= a.line <= span[1]
-            for a in self._call_assignments_for(file_path, "python")
+        if span is None or not any(
+            span[0] <= line <= span[1]
+            for line in self._assignment_lines(file_path).get(receiver_name, ())
         ):
-            held = self._declared_types_in(file_path, caller_id, "python").get(receiver_name)
-            held = held if held in self._parsed_files else None
-        self._site_memo[key] = held
-        return held
+            return None
+        held = self._declared_types_in(file_path, caller_id, "python").get(receiver_name)
+        return held if held in self._parsed_files else None
+
+    def _assignment_lines(self, file_path: str) -> dict[str, list[int]]:
+        """``{name: lines}`` of the Python call assignments in the file being resolved."""
+        key = ("assignment_lines", file_path, "")
+        lines = self._site_memo.get(key)
+        if lines is None:
+            lines = defaultdict(list)
+            for a in self._call_assignments_for(file_path, "python"):
+                lines[a.name].append(a.line)
+            self._site_memo[key] = lines
+        return lines
 
     def _module_alias_call(
         self,

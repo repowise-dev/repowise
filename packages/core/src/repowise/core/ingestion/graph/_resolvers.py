@@ -890,7 +890,7 @@ class ResolveMixin:
         for path, parsed in self._scoped_items(scope):
             if not parsed.references:
                 continue
-            found = early.get(path)
+            found = early.pop(path, None)
             candidates, failures = found or self._reference_candidates(resolver, path, parsed)
             self.resolve_failures.extend(failures)
             for rc in candidates:
