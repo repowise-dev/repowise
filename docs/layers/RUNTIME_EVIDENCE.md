@@ -885,7 +885,12 @@ or a call (`wrap(fn)`) names none. A router is served under the prefixes of the
 `app.use('/v1', router)` mounts that reach it, also through a `const` array
 literal of `{ path: '/users', route: usersRouter }` entries that a `forEach`
 mounts one by one; an array that is changed, spread or holds a computed path
-mounts nothing. A Next.js App Router route names the function exported under
+mounts nothing. A router mounted with no path (`app.use(routes)`) serves at
+its parent's prefix, and a router built and mounted in one chain is the router
+its binding or default export names (`const api = Router().use(articles)`,
+`export default Router().use('/api', api)`). `app.use(logger)` with a local
+function, and `app.use(cors())` or any other call, mount nothing; a router
+mounted both with and without a path keeps its own path. A Next.js App Router route names the function exported under
 the verb: `export async function GET`, `export const GET = withAuth(...)`, or
 the local an export list or alias names (`export { handler as GET, POST }`,
 `export const PUT = PATCH`), looked up in the route file only. A verb
