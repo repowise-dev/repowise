@@ -236,6 +236,56 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
         )
 
 
+# router.route('/users/:id') — exactly one string literal, then the closing
+# paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
+# is Fastify's `instance.route({...})`; neither matches.
+_EXPRESS_ROUTE_HEAD_RE = re.compile(
+    r"""(?<![\w@])(?P<receiver>\w+)\s*\.\s*route\s*\(\s*(?P<q>['"])(?P<path>[^'"]*)(?P=q)\s*(?P<close>\))"""
+)
+# One `.name(` link of the chain hanging off it.
+_EXPRESS_CHAIN_LINK_RE = re.compile(r"\s*(?P<dot>\.)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?P<paren>\()")
+# Express's Route methods; the contract consumer drops `all`, `options` and
+# `head` through HTTP_METHODS, as it does for `router.all('/x', ...)`.
+_EXPRESS_CHAIN_VERBS = frozenset(
+    {"get", "post", "put", "delete", "patch", "options", "head", "all"}
+)
+
+
+def express_route_chains(content: str) -> Iterator[RouteMatch]:
+    """``router.route('/path').get(h).post(h2)`` chains in *content*, one match per verb.
+
+    ``offset`` and ``paren_offset`` are the chained verb call's, so its line is
+    the route's and its argument list holds only the middleware chain (the
+    path is the head's). Any other link is stepped over; the chain stops at
+    anything that is not a ``.name(...)`` call with balanced parens, including
+    a comment between links. A head inside a string or a comment is not a
+    route. ``handler`` is None as for :func:`express_routes`.
+    """
+    heads = list(_EXPRESS_ROUTE_HEAD_RE.finditer(content))
+    if not heads:
+        return
+    code = {i for i, _c, _d in scan_code(content)}
+    for m in heads:
+        if m.start() not in code:
+            continue
+        end = m.end("close")
+        while (link := _EXPRESS_CHAIN_LINK_RE.match(content, end)) is not None:
+            paren = link.start("paren")
+            close = match_paren(content, paren)
+            if close == -1:
+                break
+            if link.group("name") in _EXPRESS_CHAIN_VERBS:
+                yield RouteMatch(
+                    verb=link.group("name").upper(),
+                    path=m.group("path"),
+                    receiver=m.group("receiver"),
+                    handler=None,
+                    offset=link.start("dot"),
+                    paren_offset=paren,
+                )
+            end = close + 1
+
+
 # ---------------------------------------------------------------------------
 # Shared scanning
 # ---------------------------------------------------------------------------
@@ -1420,6 +1470,45 @@ def next_route_verbs(content: str) -> list[tuple[str, int]]:
         if verb not in seen:
             seen.add(verb)
             out.append((verb, offset))
+    return out
+
+
+# One entry of an export list: `GET`, or `handler as GET`.
+_NEXT_LIST_ENTRY_RE = re.compile(rf"(?:(?P<local>[\w$]+)\s+as\s+)?(?P<verb>{_NEXT_VERBS})")
+_NEXT_LIST_HEAD_RE = re.compile(r"export\s*\{")
+# Comments may sit between an export list and its `from`.
+_FROM_RE = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*)*from\b", re.DOTALL)
+# `export const PUT = PATCH;`: a verb exported as another name of the module.
+_NEXT_ALIAS_RE = re.compile(
+    rf"^[^\S\n]*(?P<export>export)\s+(?:const|let|var)\s+(?P<verb>{_NEXT_VERBS})"
+    r"\s*=\s*(?P<local>[\w$]+)\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+
+
+def next_listed_handlers(content: str) -> list[tuple[str, str, int]]:
+    """``(verb, local name, offset)`` per verb exported as a name of this
+    module: through an ``export { ... }`` list (``export { handler as GET,
+    POST }``) or as an alias (``export const PUT = PATCH;``).
+
+    *offset* is the ``export``, as in :func:`next_route_verbs`. A list
+    re-exporting another module (``export { GET } from "./x"``) or
+    destructuring a value (``export const { GET } = handlers``) names no local,
+    and gives nothing.
+    """
+    out = [
+        (m.group("verb"), m.group("local"), m.start("export"))
+        for m in _NEXT_ALIAS_RE.finditer(content)
+    ]
+    for m in _NEXT_HANDLER_LIST_RE.finditer(content):
+        head = _NEXT_LIST_HEAD_RE.match(content, m.start("export"))
+        if head is None or _FROM_RE.match(content, m.end()):
+            continue
+        for part in m.group("body").split(","):
+            entry = _NEXT_LIST_ENTRY_RE.fullmatch(part.strip())
+            if entry is not None:
+                local = entry.group("local") or entry.group("verb")
+                out.append((entry.group("verb"), local, m.start("export")))
     return out
 
 

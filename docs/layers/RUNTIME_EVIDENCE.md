@@ -884,6 +884,22 @@ A namespace no `add_namespace` mounts, a namespace or helper given two
 different `Api` objects, an `Api` subclass that places routes itself, and a
 `prefix=` this cannot read store no route.
 
+An Express route names the last function its call is given (the ones before it
+are middleware): `router.get('/x', auth, users.list)`, and each verb of a
+`router.route('/x').get(list).post(create)` chain. The name is followed into
+the module a relative `require` or `import` brings it from; an inline function
+or a call (`wrap(fn)`) names none. A router is served under the prefixes of the
+`app.use('/v1', router)` mounts that reach it, also through a `const` array
+literal of `{ path: '/users', route: usersRouter }` entries that a `forEach`
+mounts one by one; an array that is changed, spread or holds a computed path
+mounts nothing. A Next.js App Router route names the function exported under
+the verb: `export async function GET`, `export const GET = withAuth(...)`, or
+the local an export list or alias names (`export { handler as GET, POST }`,
+`export const PUT = PATCH`), looked up in the route file only. A verb
+re-exported from another module or destructured from a value names none. A
+route template from Next.js (`/docs/[...slug]`, `/docs/[[...slug]]`) joins its
+file route.
+
 A statement row names the function that issues it. Every index stores the
 repo's statement sites (`statement_sites`): each PostgREST client call
 (`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
