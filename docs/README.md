@@ -147,6 +147,7 @@ For a map of every layer and how they feed each other, read
 | [architecture/language-support.md](architecture/language-support.md) | The language pipeline, and how to add a language |
 | [architecture/build-units.md](architecture/build-units.md) | Build units: projects, crates and packages a build tool declares |
 | [architecture/code-health.md](architecture/code-health.md) | Code health internals and the full detector roster |
+| [architecture/runtime-evidence.md](architecture/runtime-evidence.md) | Runtime evidence internals: input formats, the join, next-step and verdict rules |
 | [architecture/refactoring.md](architecture/refactoring.md) | Refactoring plan internals |
 | [architecture/dead-code.md](architecture/dead-code.md) | Dead-code analysis internals |
 | [architecture/change-risk.md](architecture/change-risk.md) | The change-risk model, its calibration and every risk scale |

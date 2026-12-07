@@ -461,7 +461,7 @@ def _unsupported(rest: tuple[str, ...], name: str) -> ProfileRefusal:
         f"repowise cannot tell what language runs `{rest[0]}`. It profiles Python, Go (go test), "
         "node, java, Rust (cargo run, cargo test, cargo bench or a binary in the checkout's "
         "target directory) and C or C++ (a Linux binary built in the checkout) commands; for another program, record a profile with its own "
-        "profiler and store it with `repowise evidence add` (formats: docs RUNTIME_EVIDENCE.md)",
+        "profiler and store it with `repowise evidence add` (formats: docs/architecture/runtime-evidence.md)",
     )
 
 
@@ -896,7 +896,7 @@ def _pyspy_plan(
         which(base.timed[0]) or base.timed[0],
         *base.timed[1:],
     )
-    # py-spy samples threads it judges busy: on-CPU time (RUNTIME_EVIDENCE.md, Python
+    # py-spy samples threads it judges busy: on-CPU time (architecture/runtime-evidence.md, Python
     # example); with --idle every thread at every tick: wall-clock time.
     value_kind = "wall" if idle else "cpu"
     return replace(base, run=run, profile=profile, value_kind=value_kind, exit_file=exit_file)

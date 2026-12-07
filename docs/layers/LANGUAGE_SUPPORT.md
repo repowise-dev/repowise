@@ -284,7 +284,7 @@ Pascal, C# and C/C++ frames.
 | Every other language | none | no |
 
 Formats, the join rules and the workload classes:
-[RUNTIME_EVIDENCE.md](RUNTIME_EVIDENCE.md) and
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md) and
 [TEST_INTELLIGENCE.md](TEST_INTELLIGENCE.md#supported-formats).
 
 ## Accuracy and limits
