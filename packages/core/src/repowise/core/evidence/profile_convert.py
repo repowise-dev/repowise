@@ -36,7 +36,8 @@ The run's time is split four ways, each stack into exactly one:
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies no function's import
-  owns (the libraries they import included: that time loads them, it does
+  owns (the libraries they and their class bodies import included, a
+  library's lazy ``__getattr__`` import too: that time loads them, it does
   not call them), unresolved frames, and stacks with no repo frame that run
   only the runtime.
 
@@ -1715,16 +1716,55 @@ class _Tally:
         return self._imports_below(frames, at) and self._calls_imports(frames[at])
 
     def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
-        """Whether the frame at *at* is a module body of this checkout whose stack
-        goes on straight into the import machinery: an import it runs itself."""
-        return at is not None and self._repo_module(frames[at]) and self._imports_below(frames, at)
+        """Whether the frame at *at* is a module body or a class body of this
+        checkout whose stack goes on straight into the import machinery: an
+        import it runs itself. A class body runs when its module is imported,
+        not when anything calls it."""
+        return (
+            at is not None
+            and (self._repo_module(frames[at]) or self._class_body(frames[at]))
+            and self._imports_below(frames, at)
+        )
+
+    def _class_body(self, index: int) -> bool:
+        """Whether the frame at *index* is a Python class body of this checkout (not
+        a lambda or comprehension folded into the class, which runs when called).
+        Ceiling: a class defined inside a function runs its body per call, and
+        reads as import time here too."""
+        hit = self._resolved.get(index)
+        return (
+            hit is not None
+            and hit.symbol is not None
+            and hit.symbol.kind == "class"
+            and not hit.folded
+            and self._python[index]
+        )
 
     def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
         """Whether the stack goes on from position *at*, past any built-ins
-        (cProfile's ``builtins.__import__``), straight into the interpreter's
-        import machinery (:meth:`_interpreter_import`)."""
-        below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
+        (cProfile's ``builtins.__import__``) and a library's lazy module
+        ``__getattr__`` (``lib.x`` loading ``lib.x`` on first use), straight into
+        the interpreter's import machinery (:meth:`_interpreter_import`)."""
+        below = next(
+            (i for i in frames[at + 1 :] if not self._native[i] and not self._lazy_getattr(i)),
+            None,
+        )
         return below is not None and self._interpreter_import(below)
+
+    def _lazy_getattr(self, index: int) -> bool:
+        """Whether the frame at *index* is a library package's module ``__getattr__``
+        (PEP 562, in its ``__init__.py``): a lazy loader when the stack goes on into
+        the import machinery (:meth:`_imports_below` asks only then). A qualified
+        name (``Proxy.__getattr__``) is a method, never this. Ceiling: a class's
+        ``__getattr__`` in an ``__init__.py`` whose profiler names it bare reads
+        as one too."""
+        frame = self._frames[index]
+        return (
+            self._python[index]
+            and self._library[index]
+            and frame.function == "__getattr__"
+            and frame.path.replace("\\", "/").endswith("/__init__.py")
+        )
 
     def _interpreter_import(self, index: int) -> bool:
         """Whether the frame at *index* is the interpreter's own import machinery:
