@@ -208,10 +208,13 @@ The findings above come from structure. Stored
 [runtime evidence](RUNTIME_EVIDENCE.md) adds what a real run measured, and it
 changes the work in five ways. Only a *leading* run counts: the newest run of an
 entry point, load test or production workload. A unit-test run says what the
-tests cost, not the product, and a benchmark profile gives each benchmark about
-the same time, so a function's share of it tracks how many benchmarks target it,
-not what it costs; neither creates, keeps, confirms or orders work, and nor does
-a tracer's run (cProfile gives an order, no share) or a stale one. Benchmark
+tests cost, not the product: it never creates or keeps work, and it confirms or
+orders a static cause only as `measured_in_tests` (its loop owner ranked above
+the lead bar in a unit-test run), when no leading run or query count says more.
+A benchmark profile gives each benchmark about the same time, so a function's
+share of it tracks how many benchmarks target it, not what it costs. It creates,
+keeps, confirms and orders nothing, and nor does a tracer's run (cProfile gives
+an order, no share) or a stale one. Benchmark
 results still show under `benchmarks`, each with the function it measures.
 
 **1. A measured function becomes work.** A function a leading run measured
@@ -286,11 +289,14 @@ causes in three tiers: confirmed first, then causes a leading workload measured
 a cause with flat query counts, and a cause measured against its cold name,
 stay among the rest in their static order. Each row of the Performance tab
 carries `runtime_evidence`, what the evidence says about it: `confirmed`,
-`measured` (with the workload), `counter_evidence` (flat query counts), `ran`
+`measured` (with the workload, and `basis: measured_in_tests` when only a
+unit-test run ranks it), `counter_evidence` (flat query counts), `ran`
 (query counts that settle nothing), or `not_exercised`, with the leading
 workloads that ran and never reached it ("not exercised in `<workload>`"). A
 function a run sampled too rarely to rank reads as not exercised. The marks
-reflect the evidence of the last index or update; with no runtime evidence the
+reflect the evidence stored when the causes were last built (an index, an
+update, or an `evidence add` that stored a profile, query counts or a statement
+window). With no runtime evidence the
 order is the static one and rows carry no mark.
 
 Outside the queue, evidence names work in two more places: `repowise risk` and
@@ -306,14 +312,15 @@ detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 `repowise health`, `repowise status`, the Overview card and the Code Health page
 lead with `now`. A measured hotspot with no next step, which Fix first labels
 `investigate`, is not in `now`: `repowise health`, the Overview card and the
-Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`),
-and the summary's `investigate` field holds that count when it is not 0.
+Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`,
+and the Performance tab's `now` sentence reads `1 worth doing now. 3 to investigate
+before acting`), and the summary's `investigate` field holds that count when it
+is not 0.
 Its stored state is `investigate`, so it is left out of the default queue as
 `no_strategy` ("need investigation") while Fix first lists it. The Performance
 tab lists it under All production, marked "Needs investigation" in the row,
 the actionability bar and the `actionability=investigate` filter, with no fix
-offered (its generic plan is no rule's fix); the `now` sentence names it apart
-(`1 worth doing now. 3 to investigate before acting`), and the REST queue's
+offered (its generic plan is no rule's fix), and the REST queue's
 `scopes.investigate` and the row's `investigate` say so when true. Fix first
 offers no "Open the performance fix" link on such an item.
 `production` and `all` count it. The agent surfaces leave it out, so their
@@ -357,7 +364,8 @@ MCP filters: `performance_view` (`detail` or `summary`), `performance_context`
 `performance_sort`. Parameters are listed in
 [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_health).
 
-`performance_measured` lists, for each workload's newest run, the functions
+`performance_measured` lists, for each workload's newest run that ranks any
+function, the functions
 ranked by self time (waits excluded), each with the next step its profile names
 (and its own verify command when a benchmark measures it) or, without one, its
 verdict and why (covered by a caller, waits, expected, investigate), beside its run's
@@ -371,7 +379,10 @@ through one shared helper while ranking for none of it (`covering`)
 ([fields](../reference/MCP_RESPONSE_FIELDS.md#performance)). Benchmarks are listed
 apart under `benchmarks`: each result with the production function it measures
 and its time and allocations per operation. A benchmark profile ranks nothing.
-With no profile stored it says `no_runtime_data` and names `repowise evidence setup`.
+Production windows list apart too: `statements` (the functions that issue each
+statement workload's statements) and `routes` (the handlers of each route
+workload's requests). With no profile stored it says `no_runtime_data` and names
+`repowise evidence setup`.
 
 ## See also
 

@@ -1526,9 +1526,13 @@ writes nothing.
   frame is in the checkout (a prefork server's master such as gunicorn's arbiter, profiled
   without its workers) gets the same warning, and its "Ranks no function" line says to re-record
   with `py-spy record --subprocesses` or profile the worker processes.
-- Evidence from another commit than HEAD is stored with its commit and reads as stale; it is never
-  re-mapped. The same file added again with the same flags against the same index restamps the
-  stored run; after `repowise update` it is joined afresh.
+- Evidence from another commit than the indexed one is stored with its commit and is never
+  re-mapped. A frame joins only a function whose body reads the same at both commits (comments and
+  layout aside), and that row reads `earlier commit, same body`. The rest count as
+  `changed_since_profile`. The JSON result says `commit_checked` (true, or false with the warning
+  `profile_commit_unchecked` when git cannot read that commit here). The same file added again with
+  the same flags against the same index restamps the stored run; after `repowise update`, or after an
+  upgrade that joins entries differently, it is joined afresh and stored as a new run.
 - Caps come from the [`evidence:` block](CONFIG.md#the-evidence-block): file size, functions per
   profile, rows per run, runs kept per workload and per kind.
 - A profile with no frame in repo code is stored with no rows when its time ran outside repo code
@@ -1564,7 +1568,9 @@ writes nothing.
   per op; pytest-benchmark) and the unit-test suite, in that order, each with a profiler
   command that needs no privileges (pyinstrument in process, `go test -cpuprofile`,
   `node --cpu-prof`), the profile path under `.repowise/`, and the exact `evidence add` line with
-  `--workload`, `--class` and `--commit` filled in. Each unit whose runner repowise knows also has
+  `--workload`, `--class` and `--commit` filled in. A Java unit gets a JDK Flight Recorder run and a
+  .NET unit a `dotnet-trace` run, both for the agent to start on the program under load: shown with
+  their ingest line in `reason`, never a step. Each unit whose runner repowise knows also has
   `test_timings`: the `flag` that makes its test command write JUnit XML (`-json > go-test.json`
   for Go; `null` for Maven and Gradle, which write it by default), the `env` that command needs as
   name to value (`null` unless the runner reads its report options from the environment, as
@@ -1580,12 +1586,13 @@ writes nothing.
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
   arguments of a representative run, since a bare run measures only the usage screen; a served app
   waits for representative requests instead, then Ctrl-C. A target with
-  no `command`, no `ingest`, or something left to fill says why in `reason` (a Go `package main`
+  no `command`, no `ingest`, or something left to fill says why in `reason`. A Go `package main`
   of a module that starts a server is recorded under load through net/http/pprof, with the file
-  that serves it for the run when it does not import it, and its ingest line; one that serves
-  nothing takes no profiler flag; TypeScript a compiler ran has positions in its output, with the recipe that works:
-  `perf profile -- bun <script>.ts`, or `node <script>.ts` on Node 22.18 or later; this build does not read the
-  format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
+  that serves it for the run when it does not import it, and its ingest line. A Go `package main`
+  that serves nothing takes no profiler flag. TypeScript a compiler ran has positions in its
+  output, and the reason gives the recipe that works (`perf profile -- bun <script>.ts`, or
+  `node <script>.ts` on Node 22.18 or later). A recipe whose output this build cannot read says so,
+  and an entry point says `<args>` is left to fill. Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
   coverage. Until a run that may lead a speed answer is stored (an entry point, a load test or
@@ -1631,7 +1638,7 @@ repowise sources sync --source postgres-statements --format json
 - Exits non-zero only when `--source` names an unknown source or one that did not store. `not_due` and `busy`
   exit 0.
 - `repowise update` runs the same sync for configured sources after its own work. A failing source prints one line
-  and never fails the update; with none configured, update does exactly what it did before.
+  and never fails the update. With none configured, update syncs nothing.
 
 ### `repowise perf profile -- <command>`
 
@@ -1671,7 +1678,7 @@ repowise perf measure --against before -- mytool build
 | `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
 | `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<the command>-<8 hex of it>`, named from the command alone, so profiling commands in turn keeps each one's baseline |
 | `--no-baseline` | Profile and store only. | off |
-| `--runs` | Timed runs for the baseline, at least 4. | `10` |
+| `--runs` | Timed runs for the baseline, 4 to 1000. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
 | `--check CMD` | A behaviour check run once before profiling; a failing one stops everything. Stored with the baseline, so `--against` reruns it. | |
 | `--format` | `table` or `json`. | `table` |
@@ -1765,7 +1772,7 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 | `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, a CPU probe time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
 | `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired: runs from two different sessions. A different command, or a baseline from other hardware, is refused. | |
 | `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. Put `DIR` beside the head (`../main`). | |
-| `--runs` | Timed runs per side, at least 4; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
+| `--runs` | Timed runs per side, 4 to 1000; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
 | `--check CMD` | A behaviour check (the tests covering the change) run once on each side before timing. `--save` stores it and `--against` reruns it; any other check, or one for a baseline saved without a check, is refused. | |
@@ -1841,8 +1848,8 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 - Wall time runs from spawn until the process is reaped, on a monotonic clock. On POSIX the run
   blocks in `wait()` and a watchdog thread enforces `--timeout`, so the end of a run is seen when
   it happens rather than at the next poll (`Popen.wait(timeout=)` polls in steps of up to 50 ms).
-  A baseline saved before this (format version 1) is refused with "save it again": its POSIX
-  run times ended at a poll and would read as a speedup next to today's.
+  A baseline in format version 1 is refused with "save it again": its POSIX run times ended at a
+  poll and would read as a speedup next to a run timed this way.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
 - Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when

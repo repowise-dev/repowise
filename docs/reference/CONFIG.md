@@ -928,9 +928,10 @@ agent_provenance:
 ## The `evidence:` block
 
 Caps on the runtime evidence `repowise evidence add` stores (profiles,
-benchmark results, test timings, query counts). A capped run keeps its
-costliest entries and counts the rest, so a reader shows them as unknown,
-never as zero. How evidence is collected and joined:
+benchmark results, test timings, query counts, production statement and route
+windows), and the bars a measured function clears to be ranked and to lead. A
+capped run keeps its costliest entries and counts the rest, so a reader shows
+them as unknown, never as zero. How evidence is collected and joined:
 [RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
 
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->

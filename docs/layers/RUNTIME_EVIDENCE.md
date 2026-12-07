@@ -43,9 +43,9 @@ Measured (entry_point "repowise status" at 3f9c2b7, 0 days old: repo code itself
      verify: repowise perf measure --save before --check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status before the change, then --against before after it
 ```
 
-A row with a next step from an entry-point, load-test or production run becomes
+A lead-candidate row from an entry-point, load-test or production run becomes
 a Fix first item ("Speed up `_index_storage_bytes`", gain `up to 9% of the
-"repowise status" run`) and leads it: see
+"repowise status" run`), and one with a next step leads it: see
 [how measured evidence creates and orders work](PERFORMANCE.md#how-measured-evidence-creates-and-orders-work).
 An agent gets the same row: `get_health(include=["performance"])` lists it
 compactly (`symbol_id`, `share`, `next`, and `verify` when a benchmark
@@ -511,7 +511,8 @@ result carries `stored`, `kind`, `workload`, `class`, `commit_sha`, `environment
 `index_commit`, `stale`, `dirty`, `entries`, `matched`, `skipped`, `unlinked`,
 `mapping_partial`, `unmatched_sample`, `tests_failed`, `input_format`, `profiles`,
 `conversion` (for a converted profile: `total`, `unit`, `repo_self_share`,
-`wait_share`, `library_share`, `child_process_share`, `explained_share`,
+`wait_share`, `library_share`, `child_process_share`, `idle_share` when a
+thread idled, `managed_share` for a `dotnet-trace` run, `explained_share`,
 `skip_rate`, `skipped_share_by_reason`, `self_unattributed`, `symbols`,
 `samples`: the run's sample count, null when its stacks did not count them),
 `warnings` when there is one, and once stored `run_id`, `restamped`,
@@ -625,7 +626,7 @@ migration.
 | `speedscope` | pyinstrument through its API, as `setup` prints (sampled), `pyinstrument -r speedscope` (evented, no sample count), `py-spy record --format speedscope`, any Speedscope exporter | name, file, line (and column for JavaScript); sampled and evented profiles, every thread merged |
 | `pprof` | `go test -cpuprofile cpu.pprof`, `go tool pprof -proto`, `perf record -e cpu-clock -g` converted with `perf_to_profile` and given its files and lines by `pprof -proto` with the binary (Free Pascal built with `-gw3`), any `profile.proto` CPU profile, gzipped or not | function, file, executing line and the function's start line; a call the compiler inlined is a frame of its own. The weight is the `cpu` (or `wall`) sample value, nanoseconds for Go, with the sample count beside it, or the `cpu-clock` / `task-clock` event value of a `perf_to_profile` profile; memory, block, mutex and hardware-counter profiles are refused |
 | `cpuprofile` | `node --cpu-prof`, as `setup` prints, `bun --cpu-prof` (`perf profile -- bun <script>.ts`), or a CPU profile saved from a browser's developer tools (plain JavaScript) | function name, `file://` URL or path, and the function's start line and column. Frames join by file, line and column only, never by name: V8 names a function by its own name. Bun's `(module)` frame is a file's top level, as V8's unnamed one is. `node:` modules and the runtime (`(program)`, `(garbage collector)`) sit outside the checkout, `node_modules` is a library, and both are charged to the calling repo function; `(idle)` is a wait. The weight is the time to the next sample, in microseconds, with one sample each; the clock is `wall` |
-| `speedscope` from `dotnet-trace` | `perf profile -- dotnet <app>.dll` (launched under `dotnet-trace collect --format Speedscope`), or `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope -o run.nettrace` attached to a server under load, as `setup` prints | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (thread time: the sampler stops every managed thread once a millisecond, waiting ones too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory. A thread's intervals are runs of 1 ms samples, so it counts one sample per millisecond of its time (the sampler's default rate; a rate changed with `DOTNET_EventPipeThreadSamplingRate` would count wrong). A thread blocked in a monitor, wait handle, semaphore, sleep, blocking task wait or the socket engine's poll is a wait; with no repo frame on it, blocked in native code below the wait, it is an idle thread, out of the run's total (below). Lock contention and a thread with a frame of the checkout's own assemblies are never idle. Frames of an assembly none of the checkout's frames joined from (`System.Private.CoreLib`, `Microsoft.EntityFrameworkCore`) are libraries. The share of the run on the export's `CPU_TIME` leaves is printed as `managed code running` (its other leaf, `UNMANAGED_CODE_TIME`, is native code, computing or blocked) |
+| `speedscope` from `dotnet-trace` | `perf profile -- dotnet <app>.dll` (launched under `dotnet-trace collect --format Speedscope`), or `dotnet-trace collect -p <pid> --duration 00:00:02:00 --format Speedscope -o run.nettrace` attached to a server under load, as `setup` prints | `Module!Namespace.Type+Nested.Method(params)` per frame, no file or line; the clock is `wall` (thread time: the sampler stops every managed thread once a millisecond, waiting ones too). Each frame goes on the indexed `.cs` file that declares its type, by namespace and type, not by directory. A thread's intervals are runs of 1 ms samples, so it counts one sample per millisecond of its time (the sampler's default rate; a rate changed with `DOTNET_EventPipeThreadSamplingRate` would count wrong). A thread blocked in a monitor, wait handle, semaphore, sleep, blocking task wait or the socket engine's poll is a wait; with no repo frame on it, blocked in native code below the wait, it is an idle thread, out of the run's total (see Idle threads below). Frames of an assembly none of the checkout's frames joined from (`System.Private.CoreLib`, `Microsoft.EntityFrameworkCore`) are libraries. The share of the run on the export's `CPU_TIME` leaves is printed as `managed code running` (its other leaf, `UNMANAGED_CODE_TIME`, is native code, computing or blocked) |
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
@@ -1168,9 +1169,9 @@ know rules nothing out. The row's `issuer` says what it found:
 | `database_schedule` | Only a `cron.schedule` job runs it, no code does |
 | empty | No site matches (a statement from another language, a tool or the database itself) |
 
-Ceiling: Python code, and TypeScript and JavaScript through Prisma, issue
-sites so far; a statement another language or ORM sends stays unjoined, never
-joined wrong.
+Ceiling: Python code, literal SQL in Go, and TypeScript and JavaScript through
+Prisma issue sites; a statement another language or ORM sends stays unjoined,
+never joined wrong.
 
 Each statement workload's newest run is read back as the `statements` group of
 the measured view (REST `measured` route, `repowise health`, MCP
@@ -1224,7 +1225,7 @@ row per call, so rows per call says nothing about over-fetching there.
 A row with that step confirms the database loop cause it found: the open
 `io_in_loop` or `nested_loop_with_io` cause whose intervention is the function
 and whose loop holds the statement's line. The cause carries the row, reads as
-measured by the window's workload (so an unsized loop is no longer held as
+measured by the window's workload (so an unsized loop is not held as
 `unmeasured_cost`, nor a scheduled job's loop as `background_unproven`), and
 as soon as `repowise evidence add` stores the window, as a measured hotspot does, enters Fix first with the statement's batch as its
 first step, on that line. The item's why is the step's (statement, line,
@@ -1265,7 +1266,7 @@ per request, the slowest route's `p95_ms`, `errors`, and its `routes` as
 The run's `unattributed` counts the routes on no handler as `unjoined`. Route
 rows never lead either, and a store with route runs is never
 `no_runtime_data`. The group is left out of every response when no route run
-names a handler, so those responses are unchanged.
+names a handler.
 
 A Postgres database's statement statistics are one SELECT away, run by whoever
 may read the database, with no connector:
@@ -1416,7 +1417,7 @@ is counted there as `unplaced`.
   a file counts as `changed_since_profile`. Files that read the same at both
   commits join as usual, their source lines read at the profiled commit. A
   profile whose commit git cannot read in the checkout, or one with no commit
-  against an index that has one, joins as before and the add result carries
+  against an index that has one, joins without this check and the add result carries
   the warning `profile_commit_unchecked`; the result says `commit_checked`
   (true or false) whenever the commits differ. A source map placed from a
   file git does not hold at the profiled commit (a bundle rebuilt since)
@@ -1582,7 +1583,7 @@ is counted there as `unplaced`.
   or whose run was cut by the row cap, a standard-library module whatever the
   document says, and every other import row. A call too short to take a sample reads as
   never run. Fix first lists an import row only when it has that step. Go
-  package `init`, the CommonJS wrapper and Pascal blocks have no row yet; their self time is reported under
+  package `init`, the CommonJS wrapper and Pascal blocks have no row; their self time is reported under
   `self_unattributed` as `module_body`, never dropped. An import row measured
   at another commit than the indexed one reads stale, as a module's top level
   has no stored body to compare.
@@ -1623,18 +1624,19 @@ is counted there as `unplaced`.
   same time as work. A wait on a `subprocess` (any program, which py-spy does
   not sample), I/O, a lock, a thread's `queue.Queue` or a sleep stays a wait. Such a file also
   gets no warning about processes it did not profile.
-  On a Dify profile the idle gunicorn master had read as 49% libraries, and on
-  Open WebUI idle pool threads as 52% waits. A thread's own loop parked the
-  same way is idle too: a stack whose one repo frame is the function a thread
-  or gevent greenlet start runs (`Thread.run`, `_bootstrap_inner`,
-  `Greenlet.run` directly above it), waiting for work below it through wait
-  frames only (a queue `get`, an event or condition wait; never a `put`), or
-  the leaf on a line of that function calling `time.sleep(` (below). Such a
-  stack adds to no row. Work the loop runs has a frame below it and counts as
-  before. Such a loop is left out of the run's total like any idle thread.
-  On a Jellyfin load window (dotnet-trace, 23 threads) idle threads were 75%
-  of the time recorded, and `UserManager::GetUserById` read as 5% of the run
-  where it holds 19% of the request threads' time; it now reads 19%.
+  Counted in the run, the idle gunicorn master of a Dify profile would read as
+  49% libraries, and Open WebUI's idle pool threads as 52% waits. A thread's
+  own loop parked the same way is idle too: a stack whose one repo frame is
+  the function a thread or gevent greenlet start runs (`Thread.run`,
+  `_bootstrap_inner`, `Greenlet.run` directly above it), waiting for work
+  below it through wait frames only (a queue `get`, an event or condition
+  wait; never a `put`), or the leaf on a line of that function calling
+  `time.sleep(` (below). Such a stack adds to no row and is left out of the
+  run's total like any idle thread. Work the loop runs has a frame below it
+  and counts as usual. On a Jellyfin load window (dotnet-trace, 23 threads)
+  idle threads were 75% of the time recorded: with them in the total
+  `UserManager::GetUserById` would read as 5% of the run, and left out it
+  reads 19%, its share of the request threads' time.
 - **A C sleep under a repo frame (py-spy).** py-spy without native frames shows no
   frame for a C call, so a thread asleep in `time.sleep` called from a repo
   function shows that function as the stack's leaf, on the line of the call. In
@@ -1642,7 +1644,8 @@ is counted there as `unplaced`.
   `time.sleep(` (or a `sleep(` imported bare; never an awaited one) is a wait,
   named `time.sleep` in its `inside`, not the function's own time. calibre-web's
   `WorkerThread::run` poll loop (`queue.get(timeout=1)` then `time.sleep(1)`)
-  had ranked as a 10% self row, and counts as an idle thread. Other C calls
+  would rank as a 10% self row with the sleep as its own time; it counts as an
+  idle thread. Other C calls
   that block (a socket read) stay with the function, as any I/O does.
 - **An installed copy of the repo's own package.** When a quarter or more of a
   run that spent under 10% in the checkout's code ran two or more of this
@@ -1720,8 +1723,8 @@ is counted there as `unplaced`.
   the key is there) gets "build it only when the key is missing" when that
   build holds at least half of the function's time, or, on the constructor's
   own row, when the function building it drives at least half of its time; the
-  index reads that shape per function, so an index built before 0.63 learns it
-  on its next update. In Python, a cache lookup that asks the cache server on
+  index reads that shape per function, so an index built before it read the
+  shape learns it on its next update. In Python, a cache lookup that asks the cache server on
   every call (a Flask-Caching `memoize` or `cached` wrapper, or a Redis or
   memcached backend's `get`, whose heaviest leaf is a socket read or write)
   gets "read each value once per request and reuse it" (`cache_round_trip`)
@@ -1756,10 +1759,10 @@ is counted there as `unplaced`.
   (the import machinery right below it) is in none of them either, not
   `libraries`: that time loads the library, so calling it less moves none of
   it. A library the module body calls (`re.compile` at its top level) stays
-  in `libraries`. On aws-cli v2, `aws --version` read "libraries 76%" with a
-  note to call them less, where top-level imports of `urllib3`, `awscrt` and
-  `docutils` held the time; it reads "libraries 13%" and names start-up and
-  imports. A run stored by 0.62 or earlier counts the standard
+  in `libraries`. On aws-cli v2, `aws --version` reads "libraries 13%" and
+  names start-up and imports; with the top-level imports of `urllib3`,
+  `awscrt` and `docutils` counted as `libraries` it would read "libraries
+  76%" with a note to call them less. A run stored by 0.62 or earlier counts the standard
   library in `repo_self`: add the profile again, or let CI upload the next run.
   `add` prints the three shares beside the skip rate, the share of repo frame
   time that did not join, broken down by reason. Library time on stacks with
@@ -1939,6 +1942,11 @@ The `evidence:` block of `.repowise/config.yaml`:
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
+| `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
+| `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked; a run that counts no samples ranks by order alone |
+| `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |
+| `lead_min_lower_bound` | `0.02` | Lower bound of the 95% interval on that share a lead candidate needs from one run |
+| `lead_min_runs` | `2` | Independent leading runs that must rank a function for it to become a lead candidate without the share rule |
 
 Full reference: [CONFIG.md](../reference/CONFIG.md#the-evidence-block).
 
@@ -2002,8 +2010,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   it, or it is nested in one): `std::sort` never lands on the repo's own
   `sort`. Overloads, one name defined twice (a vendored copy included), a
   name without a `::` scope, and a repository that also indexes Rust, Ruby
-  or PHP leave the frame outside the checkout. C and C++ rows take no next step
-  yet: the step rules match callee names that mean other things there.
+  or PHP leave the frame outside the checkout. C and C++ rows take no next
+  step: the step rules match callee names that mean other things there.
 - A .NET frame from `dotnet-trace` carries no line: it joins by name to the
   method of its type, an overload only by the parameter types the frame
   writes. Lambdas, local functions and async or iterator state machines
@@ -2064,9 +2072,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     it little and names where the time is instead, when waits or libraries hold
     at least 25% of it: waits (fewer round-trips and queries, batched or
     cached) or libraries (call them less); otherwise the time no bucket names
-    (start-up, imports, frames outside indexed code, and idle threads for a
-    `load_test` or `production` run, whose server threads idle between
-    requests). On fourteen
+    (start-up, imports, frames outside indexed code, and for a `load_test` or
+    `production` run, server threads idling between requests that the idle
+    thread rules above did not leave out). On fourteen
     real profiles, runs bound by a database, a framework or imports sat at
     0.01% to 5.7%, and the lowest run whose own code held its cost at 16.7%.
   - **No calls recorded**: a run that stored no call inside or into any
@@ -2132,8 +2140,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     production function whose own waits (blocked directly below it, as its
     run's `inside` names them) hold at least 25% of the run and half of its
     own time takes a place after the rows ranked by self time, most waits
-    first. It is `ranked`, never a lead candidate, so Fix first is unchanged,
-    and its verdict (`waits`) or next step (for a subprocess it starts: run
+    first. It is `ranked`, never a lead candidate, so it adds no Fix first
+    item, and its verdict (`waits`) or next step (for a subprocess it starts: run
     one process for many inputs, or cache the output) says the time is a
     wait. In a run counted in samples its share of them must reach
     `evidence.rank_min_samples`. A run in a time unit (pyinstrument) must hold
@@ -2159,7 +2167,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     (`{caller: {drivers: {driver: share}, via: {driver: [callers passed]}}}`),
     only on such a row, and `get_context`'s `driven by` part reads the same. A
     caller that drives part of the function, or spends its time elsewhere
-    too, is named alone as before.
+    too, is named alone.
   - **A Python constructor's callers**: `Foo(...)` is an edge to the class
     `Foo`, so a measured `Foo.__init__` also counts and lists the callers
     that construct `Foo`, after its direct ones (`super().__init__`). A
@@ -2187,9 +2195,9 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     interpreter, a package runner, a build tool, `repowise` or a path first, or
     it passes a flag); any other name reads `-- <command that runs wiki compile>`
     for the agent to fill in.
-    When the row's tests run under one command (pytest today), an entry point's
+    When the row's tests run under one pytest command, an entry point's
     `perf measure` names it as `--check`, so a fix that changes behaviour gets
-    no speed verdict; a row without such tests reads as before.
+    no speed verdict; a row with other tests or none gets no `--check`.
     A unit-test run has neither, except in a `get_answer` reply to a question
     that names it: its run then verifies with `perf measure` over its own
     command (stored, or its name when that reads as one), where a failing test
@@ -2200,7 +2208,7 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     limit that shows it never changes it), for an entry-point, load-test or
     production run whose profile recorded what is inside its functions.
     `act` when a rule names its next step. Otherwise a `reason` in plain words
-    and one of: `covered` (a covering function, below, drives at least 90% of
+    and one of: `covered` (a covering function, above, drives at least 90% of
     it: act there first, then measure this row again), `waits` (its
     time is blocked waiting or, in a load-test or production run, finishes and
     sends the response; a caller whose time is mostly in such a helper
@@ -2211,7 +2219,8 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
     `investigate` (no rule names what the time is: its own code, no callee
     holding half of it, a callee no rule reads, a database write with no batch
     rule, a database read nothing shows repeating, a template engine statting its files at each render, a module import
-    inside the function). `investigate` never claims nothing can be done.
+    inside the function, `runtime.cgocall` time the profile cannot split, a
+    C or C++ row). `investigate` never claims nothing can be done.
     `repowise health` prints a row that does not act with its verdict line
     (`waits: 72% of its time is in end, which finishes and sends the response`),
     and `get_health` adds it as `verdict`, with `via` naming the other row.
