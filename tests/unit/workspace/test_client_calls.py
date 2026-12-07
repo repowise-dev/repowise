@@ -551,6 +551,27 @@ class TestImportedUrlBuilders:
             ("axios", "POST", "/api/orgs/{param}/users/{param}"),
         }
 
+    def test_object_members_beside_an_inline_source_map(self):
+        from repowise.core.workspace.extractors.http.url_builders import url_builder_mounts
+
+        # A 300k-character word: tried at every character it took minutes.
+        source_map = "//# sourceMappingURL=data:application/json;base64," + "eyJ2" * 75_000
+        content = (
+            "export default {\n"
+            "  user: () => '/api/user',\n"
+            "  9conv: (id) => `/api/conv/${id}`,\n"
+            "  é_org: () => '/api/org',\n"
+            "};\n" + source_map + "\n"
+        )
+        mounts = url_builder_mounts(ScanContext("web", "src/endpoints.ts", ".ts", content))
+        # A word's first letter starts the name: digits and ``é`` before it do not.
+        assert mounts == {
+            "url-builder:endpoints:user": "/api/user",
+            "url-builder:endpoints:conv": "/api/conv/{param}",
+            "url-builder:endpoints:_org": "/api/org",
+            "url-builders-present": "",
+        }
+
     def test_branching_builder_is_unresolved(self, tmp_path):
         files = {
             "src/endpoints.ts": (
