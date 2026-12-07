@@ -1322,6 +1322,51 @@ def _dotnet_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[st
     return {**target, "serves": True}
 
 
+# ---------------------------------------------------------------------------
+# C / C++
+# ---------------------------------------------------------------------------
+
+
+def _native_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
+    """A C or C++ run under ``perf profile`` (gperftools), for the agent to build and pick:
+    never a runnable step until the binary exists.
+
+    Like :func:`_jvm_target`, the agent finishes the command: repowise cannot know
+    which build directory or binary name the project builds. The target tells
+    the agent to build with its build system, then run ``repowise perf profile --
+    <binary>`` on a built Linux binary (or libtool wrapper) inside the checkout.
+    """
+    root = stack.root
+    cwd = str(repo_root / root) if root else str(repo_root)
+    name, _ = _named(root, f"{stack.language} run", ".pb.gz")
+    how = (
+        "./configure && make"
+        if stack.runner == "autotools"
+        else "cmake -B build && cmake --build build"
+        if stack.runner == "cmake"
+        else "meson setup build && meson compile -C build"
+        if stack.runner == "meson"
+        else "its build system"
+    )
+    reason = (
+        f"Build the project ({how}), then run `repowise perf profile -- <binary>` "
+        "on a dynamically linked Linux binary built in this checkout (or its libtool wrapper) "
+        "with any representative arguments after it; `perf profile` records CPU samples under "
+        "gperftools and stores the run itself."
+        + ("" if commit else " Evidence needs a git checkout for the commit.")
+    )
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason=reason,
+    )
+    return {**target, "serves": True}
+
+
 def runtime_targets(
     stack: Stack,
     repo_root: Path,
@@ -1398,6 +1443,8 @@ def _unit_targets(
         found = [_jvm_target(stack, repo_root, commit)]
     elif stack.language == "dotnet":
         found = [_dotnet_target(stack, repo_root, commit)]
+    elif stack.language in ("c", "cpp"):
+        found = [_native_target(stack, repo_root, commit)]
     else:
         found = []
     return sorted(found, key=lambda t: CLASS_ORDER.index(t["class"]))

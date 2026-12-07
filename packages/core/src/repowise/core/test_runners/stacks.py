@@ -74,9 +74,9 @@ class Stack:
     """How one unit runs its tests with coverage.
 
     ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``,
-    ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
-    repowise cannot tell the command; ``notes`` then say why. ``reports`` are
-    space-separated globs relative to ``root``.
+    ``dotnet``, ``delphi``, ``c``, ``cpp``, ``ruby``, ``php`` or ``unknown``.
+    ``test`` is empty when repowise cannot tell the command; ``notes`` then say
+    why. ``reports`` are space-separated globs relative to ``root``.
     """
 
     language: str
@@ -1466,6 +1466,37 @@ def _php(files: dict[str, str]) -> Stack:
         junit_flag="--log-junit junit.xml",
     )
 
+_NATIVE_BUILD_FILES = ("CMakeLists.txt", "meson.build", "configure.ac")
+_CPP_SUFFIXES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
+
+
+def _native(names: set[str], paths: list[str], files: dict[str, str]) -> Stack:
+    """A C or C++ root using CMake, Meson or Autotools; never guesses a test command."""
+    runner = (
+        "cmake"
+        if "CMakeLists.txt" in names
+        else "meson"
+        if "meson.build" in names
+        else "autotools"
+    )
+    language = (
+        "cpp"
+        if any(p.lower().endswith(_CPP_SUFFIXES) and path_origin(p) != "vendored" for p in paths)
+        else "c"
+    )
+    return Stack(
+        language,
+        runner,
+        None,
+        "coverage.xml lcov.info **/cobertura*.xml",
+        notes=(
+            f"C and C++ projects configure their own build and test runner ({runner}); "
+            "Repowise does not guess a test command. Run your build's test command writing "
+            "lcov or Cobertura XML coverage if collecting coverage.",
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Detection
 # ---------------------------------------------------------------------------
@@ -1487,7 +1518,7 @@ _LANGUAGE_STACKS = {
     "typescript": "node",
 }
 #: Most specific first; node last, as a root ``package.json`` is often tooling.
-_ORDER = ("python", "go", "rust", "jvm", "dotnet", "delphi", "ruby", "php", "node")
+_ORDER = ("python", "go", "rust", "jvm", "dotnet", "delphi", "ruby", "php", "native", "node")
 #: A builder returns None for a unit with nothing to test (a package with no test script).
 _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | None]] = {
     "python": _python,
@@ -1498,6 +1529,7 @@ _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | Non
     ),
     "dotnet": _dotnet,
     "delphi": _delphi,
+    "native": _native,
     "ruby": _ruby,
     "php": lambda names, paths, files: _php(files),
     "node": lambda names, paths, files: _node(names, files),
@@ -1636,6 +1668,12 @@ def _grouped_roots(
     return {""} if any(p.endswith(projects) and p.count("/") <= 2 for p in paths) else set()
 
 
+def _native_roots(paths: list[str], repo_root: str | None) -> set[str]:
+    """Outermost kept directories holding a C or C++ build root (CMake, Meson, Autotools)."""
+    raw = {_dir(p) for p in paths if posixpath.basename(p) in _NATIVE_BUILD_FILES and _kept(p, repo_root)}
+    return {d for d in raw if not any(a in raw for a in _ancestors(d))}
+
+
 def _units(
     paths: list[str], units: BuildUnitIndex | None, repo_root: str | None = None
 ) -> _Units:
@@ -1659,6 +1697,8 @@ def _units(
     ):
         for root in _grouped_roots(paths, groups, projects, repo_root):
             roots.setdefault(root, set()).add(stack)
+    for root in _native_roots(paths, repo_root):
+        roots.setdefault(root, set()).add("native")
     return _Units(roots, frozenset(workspaces))
 
 
@@ -1680,7 +1720,7 @@ def _aggregates(stack: str, root: str, files: Mapping[str, str]) -> bool:
         runner = _test_script(scripts)[1]
         workspace = _node_workspace(package, _join(root, PNPM_WORKSPACE_FILENAME) in files)
         return workspace and runner is not None
-    return stack == "dotnet"
+    return stack in ("dotnet", "native")
 
 
 def _covered(stack: str, root: str, roots: Mapping[str, set[str]], files: Mapping[str, str]) -> bool:

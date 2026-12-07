@@ -1488,3 +1488,46 @@ def test_only_the_main_package_that_serves_gets_the_server_recipe(tmp_path: Path
     assert (tool["workload"], tool["command"]) == ("go run ./cmd/fx", None)
     assert server["command"].startswith("go tool pprof -proto")
     assert "`go run -tags pprof ./cmd/server`" in server["reason"]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "source", "language", "build_hint"),
+    [
+        ("configure.ac", "main.c", "c", "./configure && make"),
+        ("CMakeLists.txt", "main.cpp", "cpp", "cmake -B build && cmake --build build"),
+        ("meson.build", "main.c", "c", "meson setup build && meson compile -C build"),
+    ],
+)
+def test_c_and_cpp_units_guide_to_build_and_perf_profile(
+    tmp_path: Path, manifest: str, source: str, language: str, build_hint: str
+) -> None:
+    (tmp_path / manifest).write_text("")
+    (tmp_path / source).write_text("int main(void) { return 0; }\n")
+
+    (target,) = _targets(tmp_path)
+    assert target["class"] == "entry_point"
+    assert target["command"] is None
+    assert target["ingest"] is None
+    assert build_hint in target["reason"]
+    assert "repowise perf profile -- <binary>" in target["reason"]
+
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+    (unit,) = plan["units"]
+    assert unit["stack"] == language
+    assert unit["coverage"]["command"] is None
+    assert [t["workload"] for t in unit["runtime"]] == [target["workload"]]
+    # Shown, not offered until built: next_call never emits a <binary> command to execute blindly.
+    assert plan["next_call"] is None
+    assert runtime_offer(tmp_path, units=None, runtime=RuntimeInputs(), head=SHA) == []
+
+    # Without a commit, the reason notes the git checkout requirement; nested roots prefix workload.
+    no_commit = runtime_targets(detect_repo_stacks(tmp_path)[0], tmp_path, RuntimeInputs(), None)
+    assert "git checkout" in no_commit[0]["reason"]
+    polyglot = tmp_path / "polyglot"
+    sub = polyglot / "native"
+    sub.mkdir(parents=True)
+    (polyglot / "go.mod").write_text("module x\n")
+    (sub / "meson.build").write_text("")
+    nested = next(s for s in detect_repo_stacks(polyglot) if s.root == "native")
+    (nested_target,) = runtime_targets(nested, polyglot, RuntimeInputs(), SHA, (), {"", "native"})
+    assert (nested_target["workload"], nested_target["cwd"]) == ("native: c run", str(sub))

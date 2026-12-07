@@ -1275,6 +1275,53 @@ def test_a_repository_without_delphi_projects_gets_no_delphi_stack():
     assert all(s.language != "delphi" for s in stacks_found)
 
 
+@pytest.mark.parametrize(
+    ("manifest", "source", "language", "runner"),
+    [
+        ("configure.ac", "src/main.c", "c", "autotools"),
+        ("CMakeLists.txt", "src/main.cpp", "cpp", "cmake"),
+        ("meson.build", "src/main.c", "c", "meson"),
+    ],
+)
+def test_c_and_cpp_build_roots_get_a_stack_with_no_guessed_test_command(
+    manifest: str, source: str, language: str, runner: str
+):
+    (stack,) = detect_stacks([manifest, source], {})
+    assert stack.language == language
+    assert stack.runner == runner
+    assert stack.package_manager is None
+    assert stack.test == ""
+    out = stack.to_dict()
+    assert out["command"] is None and runner in out["reason"]
+
+
+def test_nested_c_and_cpp_subdirs_and_indexed_cmake_targets_stay_one_root():
+    paths = [
+        "CMakeLists.txt",
+        "src/CMakeLists.txt",
+        "src/main.cpp",
+        "tests/CMakeLists.txt",
+        "third_party/zlib/CMakeLists.txt",
+        "package.json",
+    ]
+    indexed = _index(("cmake", "src", "src/CMakeLists.txt"))
+    for units in (None, indexed):
+        (stack,) = detect_stacks(paths, {"package.json": "{}"}, units=units)
+        assert (stack.root, stack.language, stack.runner) == ("", "cpp", "cmake")
+        assert stack.test == ""
+
+    # A nested kept C root ignores nested sub-projects and vendored .cpp files, and
+    # build manifests sitting only in skipped dirs stay unknown.
+    (nested,) = detect_stacks(
+        ["native/CMakeLists.txt", "native/main.c", "native/sub/meson.build", "third_party/dep/x.cpp"],
+        {},
+    )
+    assert (nested.root, nested.language, nested.runner) == ("native", "c", "cmake")
+    assert [s.language for s in detect_stacks(["tests/CMakeLists.txt", "third_party/zlib/CMakeLists.txt"], {})] == [
+        "unknown"
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Test timings ride on the test command
 # ---------------------------------------------------------------------------
