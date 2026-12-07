@@ -392,6 +392,7 @@ def _plan_non_source(
         current=current_inputs,
         record=record,
         index_moved=index_moved,
+        root=root,
     )
 
 
