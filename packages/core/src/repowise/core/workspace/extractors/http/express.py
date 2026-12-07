@@ -25,12 +25,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
     JS_DEFAULT_ROUTER_NAMES,
     express_route_chains,
     express_routes,
     js_router_bindings,
+    match_paren,
 )
 from repowise.core.ingestion.framework_routes_js import (
     chain_head,
@@ -80,7 +82,7 @@ _APP_USE_RE = re.compile(
 # One bare name or inline `require('./x')`, nothing else: `app.use(cors())` and
 # `app.use(express.static(...))` are calls, never a router.
 _PATHLESS_USE_RE = re.compile(
-    r"""\.use\s*\(\s*(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$]+)\s*\)"""
+    r"""\.use\s*\(\s*(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$]+)\s*,?\s*\)"""
 )
 # What binds a router built and mounted in one chain, right before its
 # constructor: `const api = Router().use(...)`, `export default Router().use(...)`.
@@ -89,6 +91,7 @@ _CHAIN_BINDING_RE = re.compile(
     r"|(?P<default>(?<![\w$.])export\s+default\s+|(?<![\w$.])module\.exports\s*=\s*))$"
 )
 _CHAIN_CTOR_RE = re.compile(r"(?:[\w$]+\s*\.\s*)*Router\s*\(")
+_CHAINED_USE_RE = re.compile(r"\s*\.\s*use\s*\(")
 # The name a router gets when the module exports it without one.
 _ANONYMOUS_DEFAULT = "<default>"
 _REQUIRE_SPEC_RE = re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]""")
@@ -154,15 +157,34 @@ class _File:
         for m in code_matches(ctx, _APP_USE_RE):
             receiver = self._receiver(ctx.content, m.start())
             self._mount(ctx, receiver, m.group(1), m.group(2), m.start())
-        for m in code_matches(ctx, _PATHLESS_USE_RE):
-            target = m.group(1)
-            local = _BARE_NAME_RE.fullmatch(target) and target not in self.bindings
-            if local and _imported_router(target, self.imports) is None:
-                continue  # a local function (middleware), not a router
-            self._mount(ctx, self._receiver(ctx.content, m.start()), "", target, m.start())
+        if path_origin(ctx.rel_path) == "production":
+            self._read_pathless_mounts(ctx)
         # `ROUTES.forEach(r => router.use(r.path, r.route))` over a static list.
         for receiver, path, target, offset in route_list_mounts(ctx):
             self._mount(ctx, receiver, path, target, offset)
+
+    def _read_pathless_mounts(self, ctx: ScanContext) -> None:
+        """Record ``router.use(imported)``: a router another module exports,
+        mounted at its parent's prefix.
+
+        Read only in production code (a test that mounts a router bare would
+        make its real prefix ambiguous), only on a router (``Vue.use(x)`` is
+        not one), never inside a string, and only for an imported router: an
+        in-file ``app.use(router)`` would move the root of a router the
+        module exports to ``app``, which no importer mounts.
+        """
+        for m in code_matches(ctx, _PATHLESS_USE_RE):
+            if ctx.in_string(m.start()):
+                continue
+            receiver = self._receiver(ctx.content, m.start())
+            if receiver not in self.bindings and receiver not in (
+                *JS_DEFAULT_ROUTER_NAMES,
+                _ANONYMOUS_DEFAULT,
+            ):
+                continue
+            if _imported_router(m.group(1), self.imports) is None:
+                continue  # an in-file router or a local function (middleware)
+            self._mount(ctx, receiver, "", m.group(1), m.start())
 
     def _receiver(self, content: str, dot: int) -> str:
         """The router a ``.use`` at *dot* is called on.
@@ -178,7 +200,7 @@ class _File:
         if not _CHAIN_CTOR_RE.match(content, start):
             return name
         bound = _CHAIN_BINDING_RE.search(content, max(0, start - 200), start)
-        if bound is None:
+        if bound is None or not _chain_is_whole_value(content, start):
             return name
         if bound.group("var"):
             return bound.group("var")
@@ -197,11 +219,13 @@ class _File:
             self.imported.append((module, source[1], receiver, path, offset))
 
     def _default_export(self, content: str) -> str | None:
-        if self.anonymous_default:
-            return _ANONYMOUS_DEFAULT
         found = _DEFAULT_EXPORT_RE.search(content)
         if found:
-            return found.group(1) or found.group(2)
+            # A named default beside a chained one: the module reassigns it,
+            # so neither is read as the chain's router.
+            return None if self.anonymous_default else found.group(1) or found.group(2)
+        if self.anonymous_default:
+            return _ANONYMOUS_DEFAULT
         routers = set(self.bindings) | {
             r.receiver for r in self.routes if r.receiver in JS_DEFAULT_ROUTER_NAMES
         }
@@ -248,6 +272,24 @@ class _File:
         if outer is None:
             return None
         return outer[0], compose_prefix(outer[1], path)
+
+
+def _chain_is_whole_value(content: str, start: int) -> bool:
+    """Whether the router constructor at *start* and the ``.use(...)`` calls
+    chained on it are the whole value its statement binds: what follows the
+    chain ends the statement (``const api = Router().use(a) && other`` binds
+    something else)."""
+    ctor = _CHAIN_CTOR_RE.match(content, start)
+    if ctor is None:
+        return False
+    at = match_paren(content, ctor.end() - 1)
+    while at >= 0:
+        use = _CHAINED_USE_RE.match(content, at + 1)
+        if use is None:
+            rest = content[at + 1 :].lstrip()
+            return not rest or rest[0] not in ".&|?:+-*/,[(`<>=!"
+        at = match_paren(content, use.end() - 1)
+    return False
 
 
 def _key(module: str, exported: str) -> str:

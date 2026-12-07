@@ -88,3 +88,54 @@ def test_a_router_mounted_with_and_without_a_path_keeps_its_own_path(tmp_path: P
     )
     tags = "const router = require('express').Router();\nrouter.get('/tags', tags);\nmodule.exports = router;\n"
     assert _paths(tmp_path, {"app.js": app, "tags.js": tags}) == {("GET", "/tags")}
+
+
+_TAGS_JS = "const router = require('express').Router();\nrouter.get('/tags', tags);\nmodule.exports = router;\n"
+
+
+def _app(body: str) -> str:
+    return "const express = require('express');\nconst app = express();\n" + body
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        # A test that mounts the router bare is not where it serves.
+        {"tags.test.js": _app("app.use(require('./tags'));\n")},
+        # Not a router: a plugin registry's use().
+        {"ui.js": "import Vue from 'vue';\nimport tags from './tags';\nVue.use(tags);\n"},
+        # In a string, not code.
+        {"doc.js": _app("const s = \"app.use(require('./tags'))\";\n")},
+    ],
+)
+def test_bare_mounts_that_are_not_the_routers_home_keep_its_prefix(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    files = {"server.js": _app("app.use('/api', require('./tags'));\n"), "tags.js": _TAGS_JS, **extra}
+    assert _paths(tmp_path, files) == {("GET", "/api/tags")}
+
+
+def test_an_in_file_bare_mount_keeps_the_exported_routers_prefix(tmp_path: Path) -> None:
+    srv = _app("const router = express.Router();\nrouter.get('/x', x);\napp.use(router);\nmodule.exports = router;\n")
+    main = _app("app.use('/v1', require('./srv'));\n")
+    assert _paths(tmp_path, {"main.js": main, "srv.js": srv}) == {("GET", "/v1/x")}
+
+
+def test_a_chain_that_is_not_the_whole_value_binds_nothing(tmp_path: Path) -> None:
+    routes = (
+        "const { Router } = require('express');\nconst tags = require('./tags');\n"
+        "const api = Router().use('/internal', tags) && Router();\nmodule.exports = api;\n"
+    )
+    main = _app("app.use('/outer', require('./routes'));\n")
+    paths = _paths(tmp_path, {"main.js": main, "routes.js": routes, "tags.js": _TAGS_JS})
+    assert ("GET", "/outer/internal/tags") not in paths
+
+
+def test_a_root_mount_adds_no_segment(tmp_path: Path) -> None:
+    app = _app("const api = express.Router();\napi.use(require('./tags'));\napp.use('/', api);\n")
+    assert _paths(tmp_path, {"app.js": app, "tags.js": _TAGS_JS}) == {("GET", "/tags")}
+
+
+def test_a_trailing_comma_still_reads_a_bare_mount(tmp_path: Path) -> None:
+    app = _app("const tags = require('./tags');\napp.use(tags,);\napp.use('/v1', tags);\n")
+    assert _paths(tmp_path, {"app.js": app, "tags.js": _TAGS_JS}) == {("GET", "/tags")}
