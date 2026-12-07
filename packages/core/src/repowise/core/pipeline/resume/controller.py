@@ -73,8 +73,11 @@ async def _refresh_planner_stats(session_factory: Any, timings: Any | None) -> N
     engine = getattr(session_factory, "kw", {}).get("bind")
     if engine is None:
         return
-    with timed(timings, "checkpoint.planner_stats"):
-        await refresh_planner_stats(engine)
+    try:
+        with timed(timings, "checkpoint.planner_stats"):
+            await refresh_planner_stats(engine)
+    except Exception as exc:  # the rows are committed; slower plans are the only cost
+        logger.warning("resume_checkpoint_planner_stats_failed", error=str(exc))
 
 
 class ResumeController:
