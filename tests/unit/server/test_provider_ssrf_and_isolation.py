@@ -11,9 +11,8 @@ from httpx import AsyncClient
 import repowise.server.deps as deps
 from repowise.core.persistence import crud
 from repowise.core.repo_config import load_repo_config, save_repo_config
-from repowise.server import auth, provider_models
+from repowise.server import auth, provider_models, provider_security
 from repowise.server.auth import hash_token
-from repowise.server.routers import providers as providers_router
 
 _KEY = "shared-test-key"
 _SCOPED = "scoped-test-token"
@@ -91,7 +90,7 @@ async def test_models_probe_blocks_dns_resolving_to_metadata(
     client: AsyncClient, monkeypatch
 ) -> None:
     monkeypatch.setattr(
-        providers_router.socket,
+        provider_security.socket,
         "getaddrinfo",
         lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 80))],
     )
