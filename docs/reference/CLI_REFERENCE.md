@@ -1528,7 +1528,7 @@ writes nothing.
   with `py-spy record --subprocesses` or profile the worker processes.
 - Evidence from another commit than the indexed one is stored with its commit and is never
   re-mapped. A frame joins only a function whose body reads the same at both commits (comments and
-  layout aside), and that row reads `earlier commit, same body`. The rest count as
+  layout aside), and that row's freshness is `body_unchanged` (`get_context` reads `earlier commit, same body`). The rest count as
   `changed_since_profile`. The JSON result says `commit_checked` (true, or false with the warning
   `profile_commit_unchecked` when git cannot read that commit here). The same file added again with
   the same flags against the same index restamps the stored run; after `repowise update`, or after an

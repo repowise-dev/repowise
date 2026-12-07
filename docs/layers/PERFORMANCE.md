@@ -210,7 +210,8 @@ changes the work in five ways. Only a *leading* run counts: the newest run of an
 entry point, load test or production workload. A unit-test run says what the
 tests cost, not the product: it never creates or keeps work, and it confirms or
 orders a static cause only as `measured_in_tests` (its loop owner ranked above
-the lead bar in a unit-test run), when no leading run or query count says more.
+the lead bar in a unit-test run), when neither a leading run nor growing query
+counts confirm it.
 A benchmark profile gives each benchmark about the same time, so a function's
 share of it tracks how many benchmarks target it, not what it costs. It creates,
 keeps, confirms and orders nothing, and nor does a tracer's run (cProfile gives
