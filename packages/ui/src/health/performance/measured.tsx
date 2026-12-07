@@ -743,7 +743,9 @@ function WindowRowItem({ row, scale, href }: { row: WindowRow; scale: number; hr
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
         {row.verify ? (
-          <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">Check a fix: {row.verify}</p>
+          <p className="mt-1.5 whitespace-pre-line text-xs text-[var(--color-text-tertiary)]">
+            Check a fix: {row.verify}
+          </p>
         ) : null}
       </div>
       <div className="col-start-2 min-w-0 lg:col-start-auto">
