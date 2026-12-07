@@ -104,12 +104,16 @@ _JS_FUNCTION_KEYWORD = r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?"
 _JS_CURRIED = (
     r"(?:(?:async\s*)?(?:<[^()]*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
 )
-#: One or more calls opened in a row, each by a plain name or member chain,
-#: up to its first argument: the ``catchAsync(`` of
-#: ``const createUser = catchAsync(async (req, res) => ...)``.
+#: One or more calls opened in a row, each by a plain name, up to its first
+#: argument: the ``catchAsync(`` of ``const createUser = catchAsync(async (req,
+#: res) => ...)``. A method call (``users.map(``, ``store.subscribe(``) passes
+#: a callback, not the binding's own function, and a timer's callback runs
+#: with the binding holding the timer, so neither is read. Ceiling: a wrapper
+#: reached through a member (``api.wrap(``) is not read either.
 _JS_WRAPPER_CALLS = (
-    r"(?:(?!(?:async|await|new|function|typeof|void|yield|delete|class)\b)"
-    r"[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*(?:<[^()]*>\s*)?\(\s*)+"
+    r"(?:(?!(?:async|await|new|function|typeof|void|yield|delete|class|setTimeout|setInterval"
+    r"|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)\b)"
+    r"[A-Za-z_$][\w$]*\s*(?:<[^()]*>\s*)?\(\s*)+"
 )
 #: Index kinds of a ``const``/``let``/``var`` whose value is not itself a function.
 _JS_BINDING_KINDS = frozenset({"variable", "constant"})

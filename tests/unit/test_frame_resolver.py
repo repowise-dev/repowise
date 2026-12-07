@@ -495,6 +495,9 @@ WRAPPED = [
     "}",
     "const result = (wrap)(async () => 1);",  # 23
     "const typed: Handler = catchAsync(async (req) => req);",  # 24
+    "const names = users.map((u) => u.name);",  # 25
+    "const timer = setTimeout(() => tick(), 10);",  # 26
+    "const viaMember = api.wrap(async (req) => req);",  # 27
 ]
 WRAPPED_SYMBOLS = [
     _sym("src/c.js", "c.catchAsync", 1, 3),
@@ -508,6 +511,9 @@ WRAPPED_SYMBOLS = [
     _sym("src/c.js", "c.outer", 20, 22),
     _sym("src/c.js", "c.result", 23, 23, "variable"),
     _sym("src/c.js", "c.typed", 24, 24, "constant"),
+    _sym("src/c.js", "c.names", 25, 25, "constant"),
+    _sym("src/c.js", "c.timer", 26, 26, "constant"),
+    _sym("src/c.js", "c.viaMember", 27, 27, "constant"),
 ]
 
 
@@ -551,6 +557,9 @@ def test_javascript_wrapped_shapes_that_do_not_single_out_the_handler_stay_skipp
     assert _wrapped(19, "async") == "no_span"  # a constructor
     assert _wrapped(23, "async") == "no_span"  # a parenthesised callee
     assert _wrapped(4, "res)") == "no_span"  # a column inside the parameter list
+    assert _wrapped(25, "(u)") == "no_span"  # a method's callback, not the binding's function
+    assert _wrapped(26, "()") == "no_span"  # a timer's callback
+    assert _wrapped(27, "async") == "no_span"  # ceiling: a wrapper reached through a member
 
 
 def test_javascript_wrapped_const_inside_a_function_folds_into_that_function() -> None:

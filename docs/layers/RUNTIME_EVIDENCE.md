@@ -689,16 +689,18 @@ migration.
   res) => ...)` and `export const GET = withWorkspace(async (...) => ...)`
   bind a wrapper's result, so the index holds a variable, not a function. A
   frame outside every indexed function joins that binding when it starts at
-  the first argument of the call that opens the binding's value (or of calls
-  nested there, each the first argument of the one before), with a function
+  the first argument of the call by a plain name that opens the binding's
+  value (or of calls nested there, each the first argument of the one
+  before), with a function
   starting at that column: nothing but the binding, the callees' names and
   opening parentheses stands before it, so no other function can start
   there. A function a curried arrow returns on its own first line
   (`const catchAsync = (fn) => (req, res, next) => ...`) folds into it. A
   callback written inside the handler, a handler passed as a later argument
-  (`withAuth(options, async (req) => ...)`), an awaited or constructed call,
-  and a binding inside a function (which folds into that function) are left
-  as before.
+  (`withAuth(options, async (req) => ...)`) or inside an options object, a
+  method's or a timer's callback (`users.map(...)`, `setTimeout(...)`), an
+  awaited or constructed call, and a binding inside a function (which folds
+  into that function) are left as before.
 - **Go `-trimpath`.** A binary built with `-trimpath` names its files by import
   path, under no checkout, so its profile is refused. Profile a build without
   it. A build made in another directory (CI, a container) joins with that
