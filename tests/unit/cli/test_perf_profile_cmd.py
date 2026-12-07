@@ -201,6 +201,15 @@ def test_duration_must_leave_the_program_time_to_exit(repo, monkeypatch) -> None
     assert "shorter than --timeout" in json.loads(result.stdout)["message"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="--duration is refused on Windows")
+def test_a_duration_that_is_not_a_number_is_refused(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+
+    result = _profile("--duration", "nan", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 2
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="POSIX sends SIGINT")
 def test_duration_is_refused_on_windows(repo, monkeypatch) -> None:
     _stand_in(monkeypatch, repo)

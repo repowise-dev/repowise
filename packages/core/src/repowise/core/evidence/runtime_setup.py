@@ -26,6 +26,7 @@ finishes (:func:`_jvm_target`): JDK Flight Recorder through
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 from collections import Counter
@@ -668,7 +669,7 @@ _PROFILE_SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     f"load tool or the app's own scripts); it stops after {_SERVE_S} s (or at Ctrl-C) and the "
     "command stores the run itself, as a load test: its rows are checked by sending the same load "
-    "again. An idle server measures only its startup."
+    "again. Without requests the profile holds little but its startup."
 )
 
 
@@ -762,7 +763,9 @@ def _served_apps(
         )
         out.append({**target, "reason": target["reason"] or _SERVE_REASON, "serves": True})
     asgi = {module for module, _ in _asgi_apps(repo_root, root, owners, inputs.entry_files)}
-    for module, app in _wsgi_apps(repo_root, root, owners, inputs.entry_files):
+    # gunicorn serves on POSIX only, and Windows refuses perf profile --duration.
+    wsgi = [] if os.name == "nt" else _wsgi_apps(repo_root, root, owners, inputs.entry_files)
+    for module, app in wsgi:
         if module not in asgi:
             out.append(_wsgi_target(stack, repo_root, commit, f"{module}:{app}"))
     return out
@@ -782,7 +785,8 @@ def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) ->
     (127.0.0.1:8000, one sync worker).
     """
     root = stack.root
-    workload, profile = _named(root, f"serve {app}", ".speedscope.json")
+    # perf profile names the profile's file itself, so the target names none.
+    workload, _ = _named(root, f"serve {app}", ".speedscope.json")
     prefix = _env_prefix(stack)
     declared = _declares(repo_root, root, "gunicorn")
     if not declared and prefix[:2] == ["uv", "run"]:
@@ -793,14 +797,15 @@ def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) ->
     )
     server = " ".join([*prefix, "gunicorn", app])
     command = (
-        f'{PERF_PROFILE} --duration {_SERVE_S} --workload "{workload}" -- {server}'
+        f'{PERF_PROFILE} --duration {_SERVE_S} --profiler py-spy --workload "{workload}" '
+        f"-- {server}"
     )
     target = _target(
         "entry_point",
         workload,
         cwd=str(repo_root / root) if root else str(repo_root),
         command=command,
-        profile=profile,
+        profile=None,
         commit=commit,
         prerequisites=[*(stack.requires if prefix[:2] != ["uv", "run"] else ()), *install],
         reason=_PROFILE_SERVE_REASON,

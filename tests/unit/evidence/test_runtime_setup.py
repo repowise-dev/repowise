@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -827,6 +828,10 @@ def test_only_a_module_level_app_is_served(tmp_path: Path, source: str) -> None:
     assert not any(t["workload"].startswith("serve ") for t in found)
 
 
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+
+
+@posix_only
 def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) -> None:
     _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
 
@@ -834,16 +839,18 @@ def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) ->
 
     assert (serve["class"], serve["workload"]) == ("entry_point", "serve app.main:app")
     assert serve["command"] == (
-        'repowise perf profile --duration 60 --workload "serve app.main:app" '
+        'repowise perf profile --duration 60 --profiler py-spy --workload "serve app.main:app" '
         "-- gunicorn app.main:app"
     )
     # perf profile stores the run itself: no ingest line, and the plan still offers it.
     assert serve["ingest"] is None and is_offered(serve) and stores_run(serve)
     assert "60 s" in serve["reason"] and "Ctrl-C" in serve["reason"]
-    assert serve["profile"] == ".repowise/serve-app-main-app.speedscope.json"
+    # perf profile names its profile file itself.
+    assert serve["profile"] is None
     assert serve["prerequisites"][-1] == "python -m pip install gunicorn"
 
 
+@posix_only
 def test_a_wsgi_file_serves_the_app_it_builds(tmp_path: Path) -> None:
     # CTFd's and Django's shape: a factory or get_wsgi_application() called in wsgi.py.
     _python(tmp_path, scripts="", extra='dependencies = ["gunicorn==23.0.0"]\n')
@@ -862,6 +869,16 @@ def test_a_wsgi_file_serves_the_app_it_builds(tmp_path: Path) -> None:
     assert served["serve wsgi:app"]["prerequisites"] == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="gunicorn serves on POSIX")
+def test_no_wsgi_target_on_windows(tmp_path: Path) -> None:
+    # gunicorn does not run there, and perf profile refuses --duration.
+    _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
+
+
 def test_a_wsgi_file_that_builds_nothing_is_not_served(tmp_path: Path) -> None:
     _python(tmp_path, scripts="")
     (tmp_path / "wsgi.py").write_text("app = None\napplication: object = settings.APP\n")
@@ -871,6 +888,7 @@ def test_a_wsgi_file_that_builds_nothing_is_not_served(tmp_path: Path) -> None:
     assert not any(t["workload"].startswith("serve ") for t in found)
 
 
+@posix_only
 def test_uv_brings_gunicorn_when_the_unit_does_not_declare_it(tmp_path: Path) -> None:
     _asgi(tmp_path, "import flask\nweb = flask.Flask(__name__)\n")
     (tmp_path / "uv.lock").write_text("")

@@ -237,7 +237,7 @@ def _duration_refusal(duration: float, timeout: float) -> str | None:
             "--duration stops the run with SIGINT, which Windows cannot send to one program: "
             "leave it out and stop the run with Ctrl-C"
         )
-    if duration >= timeout:
+    if not duration < timeout:  # a NaN too
         return (
             f"--duration ({duration:g} s) must be shorter than --timeout ({timeout:g} s): the "
             "program needs time after it is stopped to exit and write its profile"
@@ -528,8 +528,8 @@ class _Profile:
             self.fail(
                 "no_profile",
                 f"{plan.profiler} wrote no profile at {plan.profile} after the run was stopped: "
-                "it writes one only when the program exits on its own, so make the program exit "
-                "cleanly on SIGINT"
+                "a profiler that writes on exit writes nothing when SIGINT kills the program, so "
+                "make the program exit cleanly on SIGINT"
                 if run.stopped
                 else f"{plan.profiler} wrote no profile at {plan.profile}: the program may have "
                 "handed its work to another process, or the profiler could not read it",

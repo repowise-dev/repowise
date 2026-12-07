@@ -424,7 +424,8 @@ def evidence_setup(
         root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
     )
     # The entry point a call leads with is its steps, so ``optional`` names only the others.
-    led = None if leads or not _holds_args(first) else _lead_target(planned)
+    lead = None if leads else _lead_target(planned)
+    led = lead if lead is not None and _leads_with(first, lead) else None
     entry_done = _measured_at(runtime, head, entry=True)
     next_call = _with_optional(first, _optional_entry_points(planned, entry_done, led))
     if next_call is not None:
@@ -557,6 +558,13 @@ def _with_optional(
             "steps": [],
         }
     return {**next_call, "optional": optional}
+
+
+def _leads_with(call: dict[str, Any] | None, target: dict[str, Any]) -> bool:
+    """Whether *call* runs *target*: its steps hold ``<args>`` (:func:`_lead_call`), or
+    run the target's own command (a server's)."""
+    steps = (call or {}).get("steps", ())
+    return _holds_args(call) or any(s["run"] == target["command"] for s in steps)
 
 
 def _holds_args(call: dict[str, Any] | None) -> bool:

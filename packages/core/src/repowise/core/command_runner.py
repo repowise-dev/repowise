@@ -183,23 +183,26 @@ def run_command(
     with tempfile.TemporaryFile() as out:
         stoppable = stoppable or stop_after is not None
         start = clock()
-        try:
-            proc = _spawn(command, cwd, full_env, out, meter, stoppable=stoppable)
-        except BaseException:
-            if meter is not None:
-                meter.close()
-            raise
-        try:
-            exit_code, timed_out, end, stopped = _wait_stoppable(
-                proc, timeout, clock, stop_after, stoppable=stoppable
-            )
-        except BaseException:
-            # Ctrl-C or any other interruption must not leave the run behind.
-            _kill_tree(proc)
-            proc.wait()
-            if meter is not None:
-                meter.close()
-            raise
+        # Installed before the spawn, so a SIGTERM never ends this process and leaves
+        # the command running in its own session.
+        with _term_as_interrupt(stoppable):
+            try:
+                proc = _spawn(command, cwd, full_env, out, meter, stoppable=stoppable)
+            except BaseException:
+                if meter is not None:
+                    meter.close()
+                raise
+            try:
+                exit_code, timed_out, end, stopped = _wait_stoppable(
+                    proc, timeout, clock, stop_after, stoppable=stoppable
+                )
+            except BaseException:
+                # Ctrl-C or any other interruption must not leave the run behind.
+                _kill_tree(proc)
+                proc.wait()
+                if meter is not None:
+                    meter.close()
+                raise
         seconds = end - start
         cpu = meter.finish() if meter is not None else None
         out.seek(0, os.SEEK_END)
@@ -271,8 +274,12 @@ def _wait_stoppable(
     """:func:`_wait`, stoppable when asked (:class:`_Stop`): (exit code, timed out,
     end, stopped)."""
     stop = _Stop(proc) if stoppable else None
-    with _stopping(stop, stop_after):
-        exit_code, timed_out, end = _wait(proc, timeout, clock, stop)
+    try:
+        with _stopping(stop, stop_after):
+            exit_code, timed_out, end = _wait(proc, timeout, clock, stop)
+    finally:
+        if stop is not None:
+            stop.close()
     stopped = stop is not None and stop.sent
     if stopped and os.name != "nt":
         # A child that outlived the stopped command (a server's worker)
@@ -371,18 +378,25 @@ class _Stop:
         self._proc = proc
         self._lock = threading.Lock()
         self.sent = False
+        self._closed = False
 
     def __call__(self) -> bool:
-        """True when this call stopped the run; False when it was stopped already."""
+        """True when this call stopped the run; False when it was stopped already,
+        or has ended (:meth:`close`)."""
         with self._lock:
-            if self.sent:
+            if self.sent or self._closed:
                 return False
             self.sent = True
-        if os.name != "nt":
-            # Windows: the console delivered the Ctrl-C to the command already.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self._proc.pid, signal.SIGINT)
+            if os.name != "nt":
+                # Windows: the console delivered the Ctrl-C to the command already.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self._proc.pid, signal.SIGINT)
         return True
+
+    def close(self) -> None:
+        """The run was reaped: a timer firing late sends nothing to its group."""
+        with self._lock:
+            self._closed = True
 
 
 def _interrupt(signum: int, frame: Any) -> None:
@@ -411,31 +425,33 @@ def _sigint_default_in_child(stoppable: bool) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _stopping(stop: _Stop | None, stop_after: float | None) -> Iterator[None]:
-    """While a stoppable run waits: SIGTERM counts as Ctrl-C (POSIX, main thread
-    only, where Python delivers signals), and *stop_after* stops the run."""
-    if stop is None:
-        yield
-        return
-    # Only a run still going is stopped: one reaped as the timer fires keeps its exit code.
-    proc = stop._proc
-    timer = (
-        threading.Timer(stop_after, lambda: proc.returncode is None and stop())
-        if stop_after is not None
-        else None
+def _term_as_interrupt(stoppable: bool) -> Iterator[None]:
+    """For a stoppable run, SIGTERM counts as Ctrl-C (POSIX, main thread only,
+    where Python delivers signals)."""
+    handles_term = (
+        stoppable and os.name != "nt" and threading.current_thread() is threading.main_thread()
     )
-    handles_term = os.name != "nt" and threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _interrupt) if handles_term else None
-    if timer is not None:
-        timer.daemon = True
-        timer.start()
     try:
         yield
     finally:
-        if timer is not None:
-            timer.cancel()
         if handles_term:
             signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
+
+
+@contextlib.contextmanager
+def _stopping(stop: _Stop | None, stop_after: float | None) -> Iterator[None]:
+    """While a stoppable run waits, *stop_after* stops it."""
+    if stop is None or stop_after is None:
+        yield
+        return
+    timer = threading.Timer(stop_after, stop)
+    timer.daemon = True
+    try:
+        timer.start()
+        yield
+    finally:
+        timer.cancel()
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:

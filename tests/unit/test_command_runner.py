@@ -118,7 +118,7 @@ _SERVER = (
     "    if not deaf:\n"
     "        open(out + '.profile', 'w').write('profile'); sys.exit(0)\n"
     "signal.signal(signal.SIGINT, stop)\n"
-    "open(out + '.ready', 'w').write('up')\n"
+    "open(out + '.ready', 'w').write(str(__import__('os').getpid()))\n"
     "time.sleep(60)\n"
 )
 #: Runs the stand-in server stoppable, the way ``perf profile`` does, and prints the run.
@@ -181,6 +181,12 @@ def test_a_second_ctrl_c_aborts_and_kills_the_program(tmp_path: Path) -> None:
 
     assert driver.returncode != 0 and "KeyboardInterrupt" in stderr
     assert not Path(f"{out}.profile").exists()
+    # The abort killed the program too.
+    server = int(Path(f"{out}.ready").read_text())
+    deadline = time.monotonic() + 10
+    while pid_alive(server) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert pid_alive(server) is not True
 
 
 @posix_only

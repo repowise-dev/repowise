@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from repowise.core.evidence.runtime_setup import RuntimeInputs
 from repowise.core.evidence.setup import (
@@ -450,6 +453,7 @@ def test_rust_unit_with_nextest_config_says_how_tests_write_timings(tmp_path: Pa
     }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
 def test_a_wsgi_app_leads_with_one_perf_profile_step_that_stores_the_run(tmp_path: Path) -> None:
     _python(tmp_path)
     (tmp_path / "wsgi.py").write_text("from app import create_app\napp = create_app()\n")
@@ -461,10 +465,24 @@ def test_a_wsgi_app_leads_with_one_perf_profile_step_that_stores_the_run(tmp_pat
     steps = [s["run"] for s in plan["next_call"]["steps"]]
     # perf profile stores the run: the lead call has no evidence add step after it.
     assert steps[-2:] == [
-        'repowise perf profile --duration 60 --workload "serve wsgi:app" '
+        'repowise perf profile --duration 60 --profiler py-spy --workload "serve wsgi:app" '
         "-- gunicorn wsgi:app",
         "repowise evidence status",
     ]
     assert "stores the run itself" in plan["next_call"]["purpose"]
-    optional = plan["next_call"]["optional"]
-    assert optional["purpose"].endswith("its ingest line, where it has one.")
+    # The server it leads with is its steps, not named again under optional.
+    assert "optional" not in plan["next_call"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+def test_a_waiting_wsgi_app_is_named_once_beside_the_lead(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "app" / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    (tmp_path / "wsgi.py").write_text("from app import create_app\napp = create_app()\n")
+    runtime = RuntimeInputs(entry_files=("app/main.py", "wsgi.py"))
+
+    call = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)["next_call"]
+
+    assert "Profile a real run of serve app.main:app" in call["purpose"]
+    assert call["optional"]["workloads"] == ["serve wsgi:app"]
+    assert call["optional"]["purpose"].endswith("its ingest line, where it has one.")
