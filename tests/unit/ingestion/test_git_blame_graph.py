@@ -140,6 +140,43 @@ def test_a_graph_without_filters_is_written_again(tmp_path: Path) -> None:
     assert blame_graph._has_changed_paths(_objects(tmp_path))
 
 
+def test_a_single_graph_file_with_filters_is_extended(tmp_path, monkeypatch) -> None:
+    """``git commit-graph write --changed-paths`` without --split leaves one filtered file."""
+    _build_repo(tmp_path)
+    subprocess.run(
+        ["git", "commit-graph", "write", "--reachable", "--changed-paths"], cwd=tmp_path, check=True
+    )
+    assert blame_graph._has_changed_paths(_objects(tmp_path))
+    _commit(tmp_path, 99)
+    calls: list[tuple[str, ...]] = []
+    real_write = blame_graph._write
+
+    def _record(working_dir, env, *split):
+        calls.append(split)
+        return real_write(working_dir, env, *split)
+
+    monkeypatch.setattr(blame_graph, "_write", _record)
+    repo = _repo(tmp_path)
+    try:
+        assert _build(repo, files=1, in_repo=True).in_repo
+    finally:
+        repo.close()
+    assert calls == [("--split",)]
+    assert blame_graph._has_changed_paths(_objects(tmp_path))
+    subprocess.run(["git", "commit-graph", "verify"], cwd=tmp_path, check=True)
+
+
+def test_an_unreadable_graph_file_counts_as_no_filters(tmp_path: Path) -> None:
+    info = tmp_path / "objects" / "info"
+    info.mkdir(parents=True)
+    for content in (b"", b"CGP", b"XXXX\x01\x01\x02\x00", b"CGPH\x01\x01\x05\x00BIDX"):
+        (info / "commit-graph").write_bytes(content)
+        assert not blame_graph._has_changed_paths(tmp_path / "objects")
+    (info / "commit-graphs").mkdir()
+    (info / "commit-graphs" / "commit-graph-chain").write_text("deadbeef\n")
+    assert not blame_graph._has_changed_paths(tmp_path / "objects")
+
+
 def test_setting_off_keeps_the_repository_untouched(tmp_path: Path) -> None:
     _build_repo(tmp_path)
     (tmp_path / ".repowise").mkdir()
@@ -252,7 +289,7 @@ def test_a_write_that_runs_out_of_time_leaves_no_lock(tmp_path, monkeypatch) -> 
     assert graph.env is None and not graph.in_repo
     # No scratch write after a timeout: it would take as long again.
     assert scratches == []
-    assert sorted(p.name for p in graphs.iterdir()) == ["other.lock"]
+    assert sorted(p.name for p in graphs.iterdir()) == ["other.lock", "tmp_graph_abc123"]
 
 
 async def test_full_index_rows_match_without_the_graph(tmp_path, monkeypatch) -> None:

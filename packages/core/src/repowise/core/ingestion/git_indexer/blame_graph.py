@@ -204,20 +204,18 @@ def _write_in_repo(working_dir: str, objects: Path, split: str) -> _WriteError:
 
 
 def _clear_abandoned_write(objects: Path, started: float) -> None:
-    """Remove the lock and temp files a killed write left behind.
+    """Remove the lock a killed write left behind.
 
-    Git deletes these as it exits, but a killed process cannot, and a lock
+    Git deletes its lock as it exits, but a killed process cannot, and a lock
     left in place makes git refuse every later graph write (``git gc``
-    included). Only files created after *started* go: an older lock was not
-    this write's.
+    included). Only a lock taken after *started* goes: an older one was not
+    this write's. Ceiling: a graph write another git process began during
+    ours would lose its lock too, and with it that write (git renames the
+    lock into place, so nothing is corrupted). A temp graph file a killed
+    write leaves is only disk, and stays.
     """
     info = objects / "info"
-    leftovers = [
-        info / "commit-graph.lock",
-        *info.glob("commit-graphs/*.lock"),
-        *info.glob("commit-graphs/tmp_graph_*"),
-    ]
-    for path in leftovers:
+    for path in (info / "commit-graph.lock", info / "commit-graphs" / "commit-graph-chain.lock"):
         with contextlib.suppress(OSError):
             if path.stat().st_mtime >= started - 1:
                 path.unlink()
