@@ -565,6 +565,9 @@ def _record_instruction_source(source: str | None) -> None:
 
 def _run_init(opts: InitOptions) -> None:
     """The whole init, one repo or a workspace; exits 2 when it finishes with gaps."""
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     start = time.monotonic()
     _record_instruction_source(opts.source)
     repo_path = resolve_repo_path(opts.path)

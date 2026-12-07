@@ -606,6 +606,9 @@ def complete_setup(run: InitRun) -> None:
     run.stood_out = completion.stood_out
     run.first_prompt = completion.first_prompt or None
     run.first_look = first_look
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    warn_truncated_embed_pages()
 
 
 def _gaps(run: InitRun) -> list[str]:
