@@ -211,12 +211,17 @@ def _section_offset(section: object, widths: list[int] | None) -> tuple[int, int
     offset = section.get("offset") if isinstance(section, dict) else None
     if not isinstance(offset, dict) or "url" in section or "map" not in section:
         raise _refuse("an indexed map section needs an offset and an inline map")
-    line, column = offset.get("line"), offset.get("column")
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (line, column)):
-        raise _refuse("invalid indexed map offset")
+    line, column = _offset_value(offset, "line"), _offset_value(offset, "column")
     if widths is not None and (line >= len(widths) or column > widths[line]):
         raise _refuse("an indexed map section starts outside the bundle")
     return line, column
+
+
+def _offset_value(offset: dict[str, object], key: str) -> int:
+    value = offset.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise _refuse("invalid indexed map offset")
+    return value
 
 
 def _lay_section(
