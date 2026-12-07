@@ -396,8 +396,11 @@ class ContextAssembler:
             import_list = []
 
         # Structural file dependencies only. The full graph also contains
-        # file→symbol containment and historical co-change edges.
-        in_edges = file_dependency_neighbors(graph, path, incoming=True)
+        # file→symbol containment and historical co-change edges. Importers
+        # are sorted: a graph patch re-adds re-resolved files' edges after the
+        # seeded ones, so in-edge order differs from a full build's, and the
+        # page lists (and caps at 25) importers in this order.
+        in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
 
         # Decoded to derive the vocabulary below, and deliberately not carried on
