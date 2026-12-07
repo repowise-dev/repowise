@@ -484,3 +484,87 @@ def test_a_file_on_neither_side_is_not_read_from_disk(tmp_path):
     assert read("missing.js") is None
     # Only the file that was read from disk marks the run's maps as unchecked.
     assert from_disk == {"untracked.js"}
+
+
+def _section(line, column, sources, mappings, names=()):
+    return {"offset": {"line": line, "column": column},
+            "map": {"version": 3, "sources": sources, "names": list(names), "mappings": mappings}}
+
+
+def test_indexed_map_sections_lay_at_their_offsets():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    text = json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA;AACA"),
+        # Starts mid-line 2 at column 20: its first line's columns shift by 20.
+        _section(1, 20, ["b.ts"], "AAAA,EAAE;AACA"),
+    ]})
+    lines = _decode(text, "dist/chunk.js.map")
+    first = _position(1, 1, lines)
+    assert (first.source, first.line, first.original_column) == ("dist/a.ts", 1, 1)
+    # Line 2 before column 21 is still a.ts's second line.
+    assert _position(2, 5, lines).source == "dist/a.ts"
+    assert _position(2, 21, lines).source == "dist/b.ts"
+    assert (_position(2, 23, lines).source, _position(2, 23, lines).original_column) == ("dist/b.ts", 3)
+    assert (_position(3, 1, lines).source, _position(3, 1, lines).line) == ("dist/b.ts", 2)
+
+
+def test_a_column_before_a_sections_first_mapping_is_unmapped():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA"),
+        _section(0, 10, ["b.ts"], "KAAA"),  # first mapping at column 20
+    ]}), "chunk.js.map")
+    assert _position(1, 5, lines).source == "a.ts"
+    assert _position(1, 15, lines) is None  # inside b's section, before its first mapping
+    assert _position(1, 21, lines).source == "b.ts"
+
+
+def test_a_section_ends_where_the_next_begins():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA;AACA;AACA"),  # claims three lines
+        _section(1, 0, ["b.ts"], "AAAA"),
+    ]}), "chunk.js.map")
+    assert _position(2, 1, lines).source == "b.ts"
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize("sections", [
+    [{"offset": {"line": 0, "column": 0}, "url": "other.map"}],
+    [_section(1, 0, ["a.ts"], "AAAA"), _section(0, 0, ["b.ts"], "AAAA")],
+    [_section(0, 0, ["a.ts"], "AAAA"), _section(0, 0, ["b.ts"], "AAAA")],
+    [{"offset": {"line": -1, "column": 0}, "map": {"version": 3, "sources": [], "mappings": ""}}],
+    [{"offset": {"line": 0, "column": 0}, "map": {"version": 3, "sections": []}}],
+    "nope",
+])
+def test_unusable_indexed_maps_are_refused(sections):
+    from repowise.core.evidence.source_maps import _decode
+
+    with pytest.raises(EvidenceFormatError, match="source map"):
+        _decode(json.dumps({"version": 3, "sections": sections}), "chunk.js.map")
+
+
+def test_a_profile_through_an_indexed_map_joins_the_original_file(bundle):
+    root, data = bundle
+    indexed = {"version": 3, "sections": [_section(0, 0, data["sources"], data["mappings"], data["names"])]}
+    (root / "bundle.js.map").write_text(json.dumps(indexed))
+    result = convert_profile(
+        _run(root, "cpuprofile"), root=str(root), value_kind="cpu",
+        symbols_by_file={"src/app.ts": [_sym("src/app.ts", "original", 1, 1, "function")]},
+        read_lines=checkout_reader(root),
+    )
+    assert [s["path"] for s in result.document["symbols"]] == ["src/app.ts"]
+
+
+def test_turbopack_sources_name_no_checkout_file():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["turbopack:///[turbopack]/nodejs/runtime/runtime-base.ts"], "AAAA"),
+        _section(1, 0, ["../../src/lib/a.ts"], "AAAA"),
+    ]}), ".next/server/chunks/x.js.map")
+    assert _position(1, 1, lines).source == ".next/server/chunks/<turbopack module>"
+    assert _position(2, 1, lines).source == ".next/src/lib/a.ts"

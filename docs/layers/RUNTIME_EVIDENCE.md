@@ -666,7 +666,12 @@ migration.
   are checkout-relative paths or webpack's `webpack://<namespace>/<path>`
   form (Next.js writes `webpack://_N_E/./src/page.tsx`), read from the
   deepest directory above the map where the file exists; a webpack module
-  that names no file (`webpack://_N_E/?3f2a`) stays unjoined. Generated bundles
+  that names no file (`webpack://_N_E/?3f2a`) stays unjoined, as does a
+  Turbopack source (`turbopack:///[turbopack]/...`, its runtime and Next's
+  internals; Turbopack names the project's own files by relative path). An
+  indexed map (`sections`, which Next 16's default Turbopack build writes) is
+  read as one map, each section at its offset and ending where the next
+  begins. Generated bundles
   with usable maps can resolve to maintained sources; vendored files remain
   libraries. A map whose source is itself JavaScript naming its own map (a
   facade package that re-bundles another package's `dist/*.mjs`) is followed
@@ -675,7 +680,8 @@ migration.
   does not reach, an edited file, a cycle) leaves that frame `not_indexed`
   instead of refusing the profile. A bundle with no `sourceMappingURL` comment joins at its own
   positions. When a bundle's comment points at a map that cannot be used
-  (missing, inline `data:`, remote, indexed, or with sources outside the
+  (missing, inline `data:`, remote, an indexed map whose section names
+  another map by `url`, or with sources outside the
   checkout or in another scheme), a generated bundle stays a library frame,
   and any other bundle refuses the whole profile with an error naming that
   bundle. A frame at a position the map leaves unmapped (tsc's shebang line,

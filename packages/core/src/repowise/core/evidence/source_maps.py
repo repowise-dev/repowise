@@ -1,10 +1,11 @@
 """Local Source Map v3 positions for every profile reader, before symbol loading.
 
-Only checkout-relative external maps are read. Inline, remote and indexed
-maps are refused explicitly; no source content embedded in a map is trusted
-as checkout source. Sources are checkout-relative paths, or webpack's
-``webpack://<namespace>/<path>`` form. Positions remain subject to the normal
-frame resolver.
+Only checkout-relative external maps are read, flat or indexed (``sections``,
+as Turbopack writes them). Inline and remote maps are refused explicitly; no
+source content embedded in a map is trusted as checkout source. Sources are
+checkout-relative paths, or webpack's ``webpack://<namespace>/<path>`` form;
+Turbopack's ``turbopack:///[turbopack]/...`` names no checkout file.
+Positions remain subject to the normal frame resolver.
 """
 
 from __future__ import annotations
@@ -68,6 +69,12 @@ def _webpack_source(
         parsed = urlsplit(reference)
     except ValueError:
         raise _refuse("invalid map or source URL") from None
+    if parsed.scheme == "turbopack":
+        # Turbopack names its own runtime (``[turbopack]``), Next's internals
+        # (``[next]``) and CSS modules (``[project]/x.module.css [app-ssr]``)
+        # this way; the project's own code it names by relative path. None is
+        # a checkout file, so a frame there stays unjoined.
+        return posixpath.join(posixpath.dirname(map_path), "<turbopack module>")
     if parsed.scheme != "webpack":
         return None
     # A loader's query or fragment (``?vue&type=script``) is ignored: the path joins.
@@ -127,8 +134,16 @@ def _decode(
         data = json.loads(text)
     except (ValueError, RecursionError):
         raise _refuse(f"{map_path} is not valid JSON") from None
+    if isinstance(data, dict) and data.get("version") == 3 and "sections" in data:
+        return _decode_sections(data, map_path, exists)
+    return _decode_map(data, map_path, exists)
+
+
+def _decode_map(
+    data: object, map_path: str, exists: Callable[[str], bool] | None
+) -> list[list[_Position]]:
     if not isinstance(data, dict) or data.get("version") != 3 or "sections" in data:
-        raise _refuse("expected a non-indexed version 3 map")
+        raise _refuse("expected a version 3 map")
     sources, names, mappings = data.get("sources"), data.get("names", []), data.get("mappings")
     source_root = data.get("sourceRoot", "")
     if (not isinstance(sources, list) or not all(isinstance(s, str) for s in sources)
@@ -140,6 +155,55 @@ def _decode(
     paths = [_webpack_source(map_path, source, exists)
              or _relative(posixpath.join(prefix, "_"), source) for source in sources]
     return _decode_lines(mappings, paths, names)
+
+
+def _decode_sections(
+    data: dict[str, object], map_path: str, exists: Callable[[str], bool] | None
+) -> list[list[_Position]]:
+    """An indexed map (``sections``, what Turbopack writes) as one map's lines.
+
+    Each section's own map is decoded as any map and laid at its offset: its
+    first line's columns shift by the offset's column, its lines by the
+    offset's line. A section ends where the next one starts, so its positions
+    past that point are dropped, and an unmapped position marks each
+    section's start, so a column before the section's first mapping is
+    unmapped rather than read as the section before it. Sections must come
+    in order and each must hold its map inline: a ``url`` section, a nested
+    index, or a ``mappings`` beside ``sections`` is refused.
+    """
+    sections = data["sections"]
+    if "mappings" in data or not isinstance(sections, list):
+        raise _refuse("invalid indexed map")
+    offsets: list[tuple[int, int]] = []
+    maps: list[object] = []
+    for section in sections:
+        offset = section.get("offset") if isinstance(section, dict) else None
+        if not isinstance(offset, dict) or "url" in section:
+            raise _refuse("an indexed map section needs an offset and an inline map")
+        at = (offset.get("line"), offset.get("column"))
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in at):
+            raise _refuse("invalid indexed map offset")
+        if offsets and at <= offsets[-1]:
+            raise _refuse("indexed map sections are not ordered")
+        offsets.append(at)  # type: ignore[arg-type]
+        maps.append(section.get("map"))
+    lines: list[list[_Position]] = []
+    for i, ((line, column), inner) in enumerate(zip(offsets, maps, strict=True)):
+        end = offsets[i + 1] if i + 1 < len(offsets) else None
+        decoded = _decode_map(inner, map_path, exists)
+        while len(lines) <= line:
+            lines.append([])
+        lines[line].append(_Position(column))
+        for k, positions in enumerate(decoded):
+            row = line + k
+            for position in positions:
+                at = position.column + (column if k == 0 else 0)
+                if end is not None and (row, at) >= end:
+                    break
+                while len(lines) <= row:
+                    lines.append([])
+                lines[row].append(replace(position, column=at))
+    return lines
 
 
 def _decode_lines(mappings: str, paths: list[str], names: list[str]) -> list[list[_Position]]:
