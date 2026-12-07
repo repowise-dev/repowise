@@ -820,10 +820,15 @@ def verify_command(
         return None
     if workload_class == "entry_point":
         flag = f' --check "{check}"' if check else ""
+        # Two whole commands (#7052): the prose tail was never runnable, and
+        # ``--against`` needs the command repeated after ``--``. ``--check``
+        # rides the ``--save`` line only — ``--against`` reruns the check the
+        # baseline stored.
         return (
             f"repowise perf measure --save before{flag} -- "
-            f"{workload_command(workload_name, command)} "
-            "before the change, then --against before after it"
+            f"{workload_command(workload_name, command)}\n"
+            f"repowise perf measure --against before -- "
+            f"{workload_command(workload_name, command)}"
         )
     if workload_class == "load_test":
         return (

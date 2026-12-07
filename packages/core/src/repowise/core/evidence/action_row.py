@@ -771,7 +771,11 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
         lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
-        lines.append(f"verify: {row['verify']}")
+        # #7052: a workload verify is two whole commands; the second is
+        # indented under the first so both read as commands, not prose.
+        verify_lines = str(row["verify"]).split("\n")
+        lines.append(f"verify: {verify_lines[0]}")
+        lines.extend(f"  {extra}" for extra in verify_lines[1:])
     return lines
 
 

@@ -110,7 +110,10 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (row.verify && row.verify_basis === "workload") {
     // A workload check: a rerun for an entry point or load test, the next window for production.
-    lines.push(`   - How to check a fix: ${row.verify}`);
+    // #7052: an entry point's verify is two whole commands, each in backticks.
+    const commands = row.verify.split("\n");
+    const how = commands.map((c) => `\`${c}\``).join(" and ");
+    lines.push(`   - How to check a fix: ${how}`);
   } else if (row.verify) {
     lines.push(`   - Benchmark to run before and after: \`${row.verify}\``);
   }

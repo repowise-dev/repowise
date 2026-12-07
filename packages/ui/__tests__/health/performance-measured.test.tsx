@@ -669,14 +669,14 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain("Next step: walk with os.scandir");
     expect(prompt).toContain("Why: 90% of it is stat calls");
     expect(prompt).toContain(
-      "How to check a fix: repowise perf measure --save before -- cli build before the change",
+      "How to check a fix: `repowise perf measure --save before -- cli build before the change`",
     );
     expect(prompt).not.toContain("Benchmark to run");
     const production = buildMeasuredFunctionsPrompt({
       run: measuredRun(),
       rows: [measuredRow({ verify: "compare this row in the next prod window", verify_basis: "workload" })],
     });
-    expect(production).toContain("How to check a fix: compare this row in the next prod window");
+    expect(production).toContain("How to check a fix: `compare this row in the next prod window`");
   });
 
   it("gives a row without a next step its verdict and reason", () => {

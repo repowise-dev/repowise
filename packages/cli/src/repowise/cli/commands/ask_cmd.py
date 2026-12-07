@@ -335,5 +335,9 @@ def _run_lines(run: dict) -> list[str]:
         # The functions it measured whose code changed since: their shares may be stale.
         lines.append(f"     {len(run['changed_since'])} measured function(s) changed since this run")
     if run.get("verify"):
-        lines.append(f"     verify: {escape(str(run['verify']))}")
+        # #7052: a workload verify is two whole commands; the second is
+        # indented under the first so both read as commands, not prose.
+        verify_lines = str(run["verify"]).split("\n")
+        lines.append(f"     verify: {escape(verify_lines[0])}")
+        lines.extend(f"       {escape(extra)}" for extra in verify_lines[1:])
     return lines

@@ -689,7 +689,8 @@ def test_only_leading_workloads_get_a_step() -> None:
 
 def test_verify_command_per_workload_class() -> None:
     assert verify_command("repowise status", "entry_point") == (
-        "repowise perf measure --save before -- repowise status before the change, then --against before after it"
+        "repowise perf measure --save before -- repowise status\n"
+        "repowise perf measure --against before -- repowise status"
     )
     assert '--workload "api load" --class load_test' in verify_command("api load", "load_test")
     assert (
@@ -722,8 +723,8 @@ def test_verify_command_per_workload_class() -> None:
 def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
     assert workload_command(name) == name
     assert verify_command(name, "entry_point") == (
-        f"repowise perf measure --save before -- {name} before the change, "
-        "then --against before after it"
+        f"repowise perf measure --save before -- {name}\n"
+        f"repowise perf measure --against before -- {name}"
     )
 
 
@@ -750,8 +751,8 @@ def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
 )
 def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -> None:
     assert verify_command(name, "entry_point") == (
-        f"repowise perf measure --save before -- <command that runs {name}> before the change, "
-        "then --against before after it"
+        f"repowise perf measure --save before -- <command that runs {name}>\n"
+        f"repowise perf measure --against before -- <command that runs {name}>"
     )
     # A load test's name is a name there: it stays as written.
     assert f'--workload "{name}" --class load_test' in verify_command(name, "load_test")
@@ -761,8 +762,8 @@ def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -
 def test_a_stored_command_is_what_the_rerun_runs(name: str) -> None:
     assert workload_command(name, "uv run black src") == "uv run black src"
     assert verify_command(name, "entry_point", "pytest t.py", command="uv run black src") == (
-        'repowise perf measure --save before --check "pytest t.py" -- uv run black src '
-        "before the change, then --against before after it"
+        'repowise perf measure --save before --check "pytest t.py" -- uv run black src\n'
+        "repowise perf measure --against before -- uv run black src"
     )
     # Load tests and production windows name the workload, never the command.
     assert verify_command(name, "load_test", command="x") == verify_command(name, "load_test")
