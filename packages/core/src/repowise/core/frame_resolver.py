@@ -102,7 +102,10 @@ _JS_FUNCTION_KEYWORD = r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?"
 #: One or more arrow heads in a row, each returning the next function: the
 #: ``(fn) => `` of ``const catchAsync = (fn) => (req, res, next) => ...``.
 _JS_CURRIED = (
-    r"(?:(?:async\s*)?(?:<[^()]*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
+    # ``async`` is a keyword only before a space or a bracket, so ``asyncx =>``
+    # reads one way and the match never backtracks between the two.
+    r"(?:(?:async(?:\s+|(?=[(<]))|(?=[(<A-Za-z_$]))(?:<[^()]*>\s*)?"
+    r"(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>\s*)+"
 )
 #: One or more calls opened in a row, each by a plain name, up to its first
 #: argument: the ``catchAsync(`` of ``const createUser = catchAsync(async (req,

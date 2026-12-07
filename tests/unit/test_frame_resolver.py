@@ -550,6 +550,14 @@ def test_javascript_curried_arrow_folds_into_its_function() -> None:
     assert _wrapped(1, "(fn)") == ("catchAsync", False)
 
 
+def test_javascript_curried_arrow_reads_async_as_a_keyword_only_before_a_space_or_bracket() -> None:
+    syms = [_sym("src/d.js", "d.outer", 1, 1)]
+    text = ["const outer = asyncx => (req) => req;"]
+    frame = ProfileFrame(f"{ROOT}/src/d.js", 1, "javascript", column=text[0].index("(req") + 1)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"src/d.js": syms}, read_lines=lambda _p: text)
+    assert [(r.symbol.name, r.folded) for r in res.resolved] == [("outer", True)]
+
+
 def test_javascript_wrapped_shapes_that_do_not_single_out_the_handler_stay_skipped() -> None:
     assert _wrapped(16, "async") == "no_span"  # not the first argument
     assert _wrapped(5, "(x)") == "no_span"  # a callback written in the handler's body
