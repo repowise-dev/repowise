@@ -262,11 +262,15 @@ async def get_provider_models(
     """
     if provider_id not in {p["id"] for p in PROVIDER_CATALOG}:
         raise HTTPException(404, f"Unknown provider: {provider_id}")
+    repo_path = await _repo_path_for(request, repo_id)
     try:
         probe_url = validate_base_url(base_url)
-        if probe_url is not None:
-            await enforce_base_url_ssrf(request, probe_url)
+        target_url = probe_url
+        if target_url is None:
+            selection = resolve_for_repo(repo_id, repo_path, provider_override=provider_id)
+            target_url = selection.base_url
+        if target_url is not None:
+            await enforce_base_url_ssrf(request, target_url)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    repo_path = await _repo_path_for(request, repo_id)
     return await list_provider_models(provider_id, repo_path, base_url=probe_url, refresh=refresh)

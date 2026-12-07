@@ -104,6 +104,30 @@ async def test_models_probe_blocks_dns_resolving_to_metadata(
 
 
 @pytest.mark.asyncio
+async def test_models_blocks_stored_repo_config_metadata_url(
+    client: AsyncClient, session_factory, tmp_path: Path, monkeypatch
+) -> None:
+    repo_id, repo_dir = await _add_repo(session_factory, tmp_path, "alpha")
+    save_repo_config(
+        repo_dir,
+        {"provider": "openai", "openai": {"base_url": "http://169.254.169.254/latest/meta-data/"}},
+    )
+    called = False
+
+    def _fail_factory(*_a, **_k):
+        nonlocal called
+        called = True
+        raise AssertionError("provider must not be built for blocked stored URL")
+
+    monkeypatch.setattr(provider_models, "get_provider", _fail_factory)
+
+    resp = await client.get("/api/providers/openai/models", params={"repo_id": repo_id})
+    assert resp.status_code == 400
+    assert "blocked" in resp.json()["detail"].lower()
+    assert not called
+
+
+@pytest.mark.asyncio
 async def test_authenticated_caller_cannot_probe_loopback(
     client: AsyncClient, shared_key: str
 ) -> None:

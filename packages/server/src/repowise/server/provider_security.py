@@ -28,7 +28,12 @@ def is_local_caller(request: Request) -> bool:
 
 
 def _allow_private_base_url() -> bool:
-    return os.environ.get(_ALLOW_PRIVATE_BASE_URL_ENV, "").strip().lower() in ("1", "true", "yes")
+    return os.environ.get(_ALLOW_PRIVATE_BASE_URL_ENV, "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
 
 
 def _check_ip_target(
