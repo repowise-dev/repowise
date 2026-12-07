@@ -8,6 +8,8 @@ integration test once wiring lands.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -480,6 +482,27 @@ async def test_a_failed_statistics_refresh_keeps_the_checkpoint(sf, monkeypatch)
 
     assert ("done", "checkpoint.index") in progress.phases
     assert ctrl.index_persisted
+
+
+async def test_an_interrupted_statistics_refresh_keeps_the_index_resumable(sf, monkeypatch):
+    repo_id = await _make_repo(sf)
+
+    async def _ok(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _interrupted(*_a: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_ingestion", _ok)
+    monkeypatch.setattr("repowise.core.pipeline.resume.controller.persist_git", _ok)
+    monkeypatch.setattr("repowise.core.persistence.database.refresh_planner_stats", _interrupted)
+
+    with pytest.raises(asyncio.CancelledError):
+        await ResumeController(sf, repo_id, resume=False).checkpoint_index(
+            parsed_files=[], graph_builder=None, git_metadata_list=[], progress=None
+        )
+
+    assert await ResumeController(sf, repo_id, resume=True).can_skip(ResumePhase.INDEX)
 
 
 async def test_a_factory_without_an_engine_skips_the_refresh(monkeypatch):

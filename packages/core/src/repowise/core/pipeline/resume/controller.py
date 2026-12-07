@@ -249,11 +249,12 @@ class ResumeController:
             )
             emit_phase_failed(progress, "checkpoint.index")
             return
-        await _refresh_planner_stats(self._sf, getattr(progress, "table", None))
         _show_done(progress, "checkpoint.index")
         self._index_persisted = True
         await self._ledger.mark_completed(ResumePhase.INDEX)
         logger.info("resume_checkpoint_index", repo_id=self._repo_id)
+        # After the ledger mark, so an interrupt here never makes a resume redo the index.
+        await _refresh_planner_stats(self._sf, getattr(progress, "table", None))
 
     async def checkpoint_analysis(
         self,
