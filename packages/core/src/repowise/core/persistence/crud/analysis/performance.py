@@ -2650,10 +2650,11 @@ def _driven_whole(rows: list[Any], caller: str, whole: float) -> list[Any]:
 
     up = {
         row.symbol_id: {
-            d["symbol"]
+            _driver_id(d)
             for d in json_list(row.drivers_json) or ()
-            if isinstance(d, Mapping) and d.get("symbol") and float(d.get("share") or 0) >= whole
+            if isinstance(d, Mapping) and float(d.get("share") or 0) >= whole
         }
+        - {None}
         for row in rows
     }
     under = {caller}
@@ -2663,6 +2664,18 @@ def _driven_whole(rows: list[Any], caller: str, whole: float) -> list[Any]:
             break
         under |= found
     return [row for row in rows if row.symbol_id in under and row.symbol_id != caller]
+
+
+def _driver_id(driver: Mapping[str, Any]) -> str | None:
+    """A stored driver's symbol; a template line's driver, stored by its path
+    and ``<path>:<line>`` name only, as its template row (``<path>::<template>:<line>``)."""
+    from ....evidence.format_v1 import template_row_id
+
+    if driver.get("symbol"):
+        return str(driver["symbol"])
+    path, name = driver.get("path"), str(driver.get("name") or "")
+    line = name[len(path) + 1 :] if path and name.startswith(f"{path}:") else ""
+    return template_row_id(path, int(line)) if line.isdigit() else None
 
 
 async def _fresh_bodies(

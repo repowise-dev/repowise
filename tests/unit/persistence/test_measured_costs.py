@@ -2092,6 +2092,15 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
         cost("r1", "count", drivers_json=under("render", 1.0)),
         cost("r1", "shared", drivers_json=under("handler", 0.4)),
         cost("r1", "below_shared", drivers_json=under("shared", 1.0)),
+        # A template line it drives, and a function that line drives (stored by
+        # the line's path and ``<path>:<line>`` name only).
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id="app/list.html::<template>:27", repository_id=repo.id,
+            self_value=0.0, total_value=80.0, drivers_json=under("handler", 1.0),
+        ),
+        cost("r1", "count_officers", drivers_json=json.dumps(
+            [{"name": "app/list.html:27", "path": "app/list.html", "share": 1.0}]
+        )),
     ])
     await async_session.flush()
 
@@ -2099,7 +2108,16 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
         return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}", whole=0.999)
 
     # The functions it drives whole, hop by hop: not one it shares, nor below that.
-    assert await shares("r1") == (0.08, 0.43, {f"{APP}::render": 0.08, f"{APP}::count": 0.08})
+    assert await shares("r1") == (
+        0.08,
+        0.43,
+        {
+            f"{APP}::render": 0.08,
+            f"{APP}::count": 0.08,
+            "app/list.html::<template>:27": 0.0,
+            f"{APP}::count_officers": 0.08,
+        },
+    )
     assert await shares("r1", "other") is None
     assert await shares("w1") is None
     assert await shares("gone") is None
