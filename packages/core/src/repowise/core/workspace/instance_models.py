@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import re
+import weakref
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -729,6 +730,22 @@ def _defines_by_assignment(node: ast.ClassDef, name: str) -> bool:
     other, None`` too) or a ``def`` / ``class`` under an ``if`` or ``try``. An
     ``if TYPE_CHECKING:`` block and an annotation with no value bind nothing at
     run time."""
+    bound = _BOUND_BY_ASSIGNMENT.get(node)
+    if bound is None:
+        bound = _BOUND_BY_ASSIGNMENT[node] = _bound_by_assignment(node)
+    return name in bound
+
+
+#: Each class body's names bound by assignment, kept while its tree lives: a
+#: read asks about one class for many names, and each ask walked the body.
+_BOUND_BY_ASSIGNMENT: weakref.WeakKeyDictionary[ast.ClassDef, frozenset[str]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _bound_by_assignment(node: ast.ClassDef) -> frozenset[str]:
+    """Every name :func:`_defines_by_assignment` answers yes for."""
+    names: set[str] = set()
     for stmt in node.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
@@ -738,15 +755,12 @@ def _defines_by_assignment(node: ast.ClassDef, name: str) -> bool:
             id(a.target) for a in ast.walk(stmt) if isinstance(a, ast.AnnAssign) and a.value is None
         }
         for n in ast.walk(stmt):
-            if isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load):
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
                 if id(n) not in bare:
-                    return True
-            elif (
-                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and n.name == name
-            ):
-                return True
-    return False
+                    names.add(n.id)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(n.name)
+    return frozenset(names)
 
 
 def _last_name_of(expr: ast.expr) -> str | None:
