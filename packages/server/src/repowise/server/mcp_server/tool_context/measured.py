@@ -199,6 +199,7 @@ def _why_drivers_of(
         r.workload_name,
         r.workload_class,
         findings,
+        run_id=r.run_id,
     )
     row = action_row(
         r,
@@ -209,6 +210,7 @@ def _why_drivers_of(
         drivers_json=r.drivers_json,
         driven_through=through,
         constructors=constructors,
+        inside_json=r.inside_json,
     )
     return row_why_drivers(row.as_dict())
 

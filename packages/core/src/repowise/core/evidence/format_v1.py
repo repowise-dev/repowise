@@ -51,7 +51,11 @@ Optional on a profile entry, as shares of ``total``: ``inside``, up to three
 callees by ``name`` and ``kind`` (``own``, ``repo``, ``wait``, ``import``,
 ``native``, ``library``) with an optional ``leaf`` of the same shape (the
 frame the callee's stacks end in) and, on a ``<module>`` entry's ``library``
-item, ``"called": false`` when the run loaded that package and never ran it,
+item, ``"called": false`` when the run loaded that package and never ran it;
+an item may carry ``closure`` (``share``, optional ``line`` and ``name``, or
+``several``):
+the share of ``total`` that reached the callee from a closure the function
+defines, running while the function itself is not;
 and ``drivers``, up to three callers by
 ``function`` (with ``path`` and ``line`` when the caller is repo code). A bad
 item is dropped; the entry stays.
@@ -456,8 +460,28 @@ def _inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:
     leaf = raw.get("leaf")
     # One level only: a leaf names no leaf of its own.
     if isinstance(leaf, dict) and "leaf" not in leaf and (read := _inside_item(leaf)):
+        read.pop("closure", None)
         item["leaf"] = read
+    if (closure := _closure_item(raw.get("closure"), share)) is not None:
+        item["closure"] = closure
     return item
+
+
+def _closure_item(raw: Any, item_share: float) -> dict[str, Any] | None:
+    """An ``inside`` item's ``closure``: its ``share`` (at most the item's), and
+    ``several`` or else ``line`` and ``name`` when valid."""
+    share = _share_value(raw.get("share")) if isinstance(raw, dict) else None
+    if share is None or share <= 0 or share > item_share:
+        return None
+    closure: dict[str, Any] = {"share": share}
+    if raw.get("several") is True:
+        closure["several"] = True
+        return closure
+    if (line := _line(raw.get("line"))) is not None:
+        closure["line"] = line
+    if (name := _name(raw.get("name"))[0]) is not None:
+        closure["name"] = name
+    return closure
 
 
 def _module_inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:

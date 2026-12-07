@@ -22,7 +22,8 @@ repeatable and prints numbers per operation, where a workload rerun measures
 everything else that ran too. Without one, the workload's own rerun
 (:func:`.next_step.verify_command`): ``perf measure`` for an entry point, the
 load again for a load test, the next window for production. A unit-test run
-has neither, so its rows have no verify command.
+has neither, so its rows have no verify command, except in a reply a
+question naming its tests leads (:func:`run_verify`).
 
 Silence holds as everywhere (PLAN section 2): no ``next_step`` without a
 dominant callee, no owner or last change without the function's own blame row
@@ -45,7 +46,8 @@ from repowise.core.ingestion.symbol_identity import (
 
 from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
-from .next_step import NextStep, Silence, explain, verify_command
+from .next_step import DOMINANT, NextStep, Silence, explain, verify_command
+from .next_step import workload_command as rerun_command
 from .payloads import file_language, json_list, weighted_callers
 from .verdict import ACT, Verdict
 
@@ -124,11 +126,19 @@ def row_step(
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
     workload_command: str | None = None,
+    run_id: str | None = None,
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
     found = row_explain(
-        symbol_id, inside, drivers, workload_name, workload_class, findings, workload_command
+        symbol_id,
+        inside,
+        drivers,
+        workload_name,
+        workload_class,
+        findings,
+        workload_command,
+        run_id,
     )
     return found if isinstance(found, NextStep) else None
 
@@ -141,12 +151,15 @@ def row_explain(
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
     workload_command: str | None = None,
+    run_id: str | None = None,
 ) -> NextStep | Silence | None:
     """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
     a run's verdicts read (:func:`.verdict.run_verdicts`). *workload_command*
-    is the run's stored command line, for the step's verify."""
+    is the run's stored command line, for the step's verify; *run_id* the
+    run's id, which a fact of that run only (``DRIVEN_ABOVE``) needs."""
     row = {
         "symbol_id": symbol_id,
+        "run_id": run_id,
         "inside": inside,
         "drivers": drivers,
         "workload_name": workload_name,
@@ -247,6 +260,15 @@ class ActionRow:
     #: load sent (:func:`relationship_facts`): ``symbol_id`` is then the
     #: relationship's key, not a function. ``None`` on every other row.
     relationship: dict[str, Any] | None = None
+    #: Most of its time ran in a closure it defines, outside its own run
+    #: (:func:`row_closure`): ``share`` and the closure's ``line`` and ``name``
+    #: when known. ``None`` on every other row.
+    closure: dict[str, Any] | None = None
+    #: A profile row's database time (:func:`.measured_fold.database_time`):
+    #: what the statements the join put on this function did in the newest
+    #: production statement window that names it. Beside ``share``, never in
+    #: it: a CPU profile does not see the wait. ``None`` on every other row.
+    database: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -296,6 +318,10 @@ class ActionRow:
             out["driven_through"] = self.driven_through
         if self.constructed_by:
             out["constructed_by"] = self.constructed_by
+        if self.closure is not None:
+            out["closure"] = self.closure
+        if self.database is not None:
+            out["database"] = self.database
         out["sources"] = self._sources()
         return out
 
@@ -319,6 +345,8 @@ class ActionRow:
             "slower": ("compare", self.slower is not None),
             "verdict": ("run_inside", self.verdict is not None),
             "relationship": ("statement_sites", self.relationship is not None),
+            "closure": ("run_inside", self.closure is not None),
+            "database": ("statement_stats", self.database is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
 
@@ -350,6 +378,8 @@ def action_row(
     relationship: Mapping[str, Any] | None = None,
     driven_through: Mapping[str, Mapping[str, Any]] | None = None,
     constructors: Collection[str] = (),
+    inside_json: str | None = None,
+    database: Mapping[str, Any] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
@@ -377,7 +407,9 @@ def action_row(
     (:func:`relationship_facts`) makes a statement row a relationship's.
     *driven_through* is :func:`.covering.pass_through_drivers` over its run,
     kept for the listed callers only. *constructors* are the *callers* that
-    reach a Python ``__init__`` only by constructing its class.
+    reach a Python ``__init__`` only by constructing its class. *database*
+    (:func:`.measured_fold.database_time`) is a profile row's database time.
+    *inside_json* is what its run measured inside it, read for :func:`row_closure`.
     """
     symbol_id = measured.symbol_id
     if not callers and template_row_line(symbol_id) is not None:
@@ -393,6 +425,7 @@ def action_row(
         benchmark, workload_name, workload_class, tests.tests, workload_command
     )
     history = history or {}
+    closure = row_closure(json_list(inside_json))
     return ActionRow(
         symbol_id=symbol_id,
         run_id=measured.run_id,
@@ -418,21 +451,80 @@ def action_row(
         verify_basis=basis,
         on_static_findings=sorted(static_causes),
         slower=row_slower(symbol_id, compare, workload_name),
-        label=_row_label(symbol_id),
+        label=_row_label(symbol_id, closure),
         statements=dict(statements) if statements is not None else None,
         routes=dict(routes) if routes is not None else None,
         verdict=verdict,
         relationship=dict(relationship) if relationship is not None else None,
+        closure=closure,
+        database=dict(database) if database is not None else None,
     )
 
 
-def _row_label(symbol_id: str) -> str | None:
-    """How a row with no function reads after its file: ``import time`` for a
-    module body, ``template line 27`` for a template's line."""
+def row_closure(inside: Sequence[Any] | None) -> dict[str, Any] | None:
+    """The closures most of a row's time ran in, from its run's ``inside``: the
+    items' ``closure`` shares summed (time that reached each callee from a closure
+    the function defines, running while the function itself is not), when they hold
+    more than :data:`.next_step.DOMINANT` of it. The closure's ``line`` and
+    ``name`` when every item names the same one, ``several`` when the items
+    name more than one. None otherwise: the function's own run holds most of
+    its time.
+
+    Ceiling: shares of the function's time with callees, from the three
+    heaviest callees only, so closures spread over more read as less.
+    """
+    held = [
+        item["closure"]
+        for item in inside or ()
+        if isinstance(item, Mapping) and isinstance(item.get("closure"), Mapping)
+    ]
+    share = sum(float(c.get("share") or 0.0) for c in held)
+    if not held or share <= DOMINANT:
+        return None
+    out: dict[str, Any] = {"share": round(min(share, 1.0), 4)}
+    named = {(c.get("line"), c.get("name")) for c in held}
+    if any(c.get("several") for c in held) or len(named) > 1:
+        out["several"] = True
+    else:
+        ((line, name),) = named
+        out.update({k: v for k, v in (("line", line), ("name", name)) if v is not None})
+    return out
+
+
+def _row_label(symbol_id: str, closure: Mapping[str, Any] | None = None) -> str | None:
+    """How a row reads after its file when its function's name would mislead:
+    ``import time`` for a module body, ``template line 27`` for a template's
+    line, ``setState, a closure defined in createStore (line 66)`` for a row
+    whose time ran in a closure the function defines (:func:`row_closure`),
+    ``closures defined in createStore`` for one whose time ran in several."""
     if is_import_row(symbol_id):
         return IMPORT_TIME
     line = template_row_line(symbol_id)
-    return f"template line {line}" if line is not None else None
+    if line is not None:
+        return f"template line {line}"
+    if closure is None:
+        return None
+    path = file_of_symbol(symbol_id)
+    function = symbol_id[len(path) + 2 :] if symbol_id.startswith(path + "::") else symbol_id
+    function = function.replace("::", ".")
+    if closure.get("several"):
+        return f"closures defined in {function}"
+    name = f"{closure['name']}, " if closure.get("name") else ""
+    at = f" (line {closure['line']})" if closure.get("line") else ""
+    return f"{name}a closure defined in {function}{at}"
+
+
+def _closure_words(row: Mapping[str, Any]) -> str | None:
+    """``closure: 99% of its time runs in the closure after ...``; None on a row
+    whose own function holds most of its time."""
+    closure = row.get("closure")
+    if not closure:
+        return None
+    return (
+        f"closure: {_pct(closure.get('share'))} of its time runs in "
+        f"{'closures' if closure.get('several') else 'the closure'} while the function "
+        "that defines it is not running (after it returned, or on another thread or task)"
+    )
 
 
 def _listed_through(
@@ -608,6 +700,22 @@ def _statement_words(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def database_words(database: Mapping[str, Any]) -> str:
+    """``its statements took 67% of the "db" window's statement time (4
+    statements, 1,302 calls, 142 ms mean)``: a profile row's database time."""
+    calls, n = database["calls"], database["statements"]
+    counts = [
+        f"{n} statement{'s' if n != 1 else ''}",
+        f"{calls:,} call{'s' if calls != 1 else ''}",
+    ]
+    if database.get("mean_ms") is not None:
+        counts.append(f"{database['mean_ms']:.3g} ms mean")
+    return (
+        f'its statements took {_pct(database.get("share"))} of the "{database["workload_name"]}" '
+        f"window's statement time ({', '.join(counts)})"
+    )
+
+
 def _relationship_words(rel: Mapping[str, Any]) -> list[str]:
     """``relationship Project.versions_obj (models.py:839)``, ``read from: f, g``:
     whose own load sent a relationship row's statements, and the code reading it."""
@@ -648,6 +756,9 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
     if step:
         lines.append(f"next: {step['next']}")
         lines.append(f"why: {step['why']}")
+    closure = _closure_words(row)
+    if closure:
+        lines.append(closure)
     verdict = _verdict_words(row)
     if verdict:
         lines.append(verdict)
@@ -656,6 +767,8 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
         lines.append(driven)
     if row.get("slower"):
         lines.append(f"slower: {_slower_words(row['slower'])}")
+    if row.get("database"):
+        lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
         lines.append(f"verify: {row['verify']}")
@@ -703,7 +816,8 @@ def _verdict_words(row: Mapping[str, Any]) -> str | None:
 
 def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     """What ``get_context`` adds to a measured function's line, from a
-    JSON-form *row*: ``why: ...`` when its next step fired, and
+    JSON-form *row*: ``why: ...`` when its next step fired, ``closure: ...``
+    when most of its time ran in a closure it defines (named by ``label``), and
     ``driven by: ...`` with up to :data:`ROW_CALLERS` production callers the
     run measured, by full symbol id so each opens as a ``get_context``
     target. Empty when the row has neither: no part without data."""
@@ -711,6 +825,9 @@ def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     step = row.get("next_step")
     if step and step.get("why"):
         parts.append(f"why: {step['why']}")
+    closure = _closure_words(row)
+    if closure:
+        parts.append(f"{closure} - {row.get('label')}" if row.get("label") else closure)
     driven = _driven_by(row, str)
     if driven:
         parts.append(driven)
@@ -801,11 +918,22 @@ def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def run_verify(run: Mapping[str, Any]) -> str | None:
-    """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(
-        run.get("workload_name"), run.get("workload_class"), command=run.get("workload_command")
-    )
+def run_verify(run: Mapping[str, Any], *, tests_lead: bool = False) -> str | None:
+    """The workload rerun a run's rows verify with when no benchmark measures them.
+
+    A unit-test run has none, except with *tests_lead* (a reply whose rows are
+    that run's because the question names its tests): they then rerun under
+    ``perf measure`` as an entry point's command does, and a failing test fails
+    the measure. Only when the command is known (stored, or the name reads as
+    one): a placeholder is no command to rerun.
+    """
+    name, command = run.get("workload_name"), run.get("workload_command")
+    workload_class = run.get("workload_class")
+    if tests_lead and workload_class == "unit_test" and name:
+        if not command and rerun_command(name) != name:
+            return None
+        workload_class = "entry_point"
+    return verify_command(name, workload_class, command=command)
 
 
 __all__ = [
@@ -815,6 +943,7 @@ __all__ = [
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "database_words",
     "relationship_facts",
     "route_facts",
     "row_check",

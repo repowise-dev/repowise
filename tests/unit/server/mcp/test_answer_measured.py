@@ -47,6 +47,9 @@ OTHER = "How does login check the password?"
         "Which functions are the most expensive in the export?",
         "Which slow queries does the dashboard send?",
         "Which query takes the longest?",
+        "Can we profile the admin user page?",
+        "Should we profile the http client.",
+        "Why is the wall-clock time of the export so high?",
     ],
 )
 def test_speed_questions_route(question):
@@ -95,6 +98,9 @@ def test_speed_questions_route(question):
         "Which query uses the most memory?",
         "Which queries take the most parameters?",
         "Which queries cost the most in BigQuery billing?",
+        "Where is the flag for profiling?",
+        "How do I profile the logged-in user?",
+        "Where is the wall-clock profile parser?",
         "",
     ],
 )
@@ -793,6 +799,66 @@ async def test_a_question_naming_a_workload_is_answered_from_its_runs(
     assert [r["symbol_id"] for r in load["measured"]["rows"]] == ["src/app.py::g"]
 
 
+@pytest.mark.asyncio
+async def test_a_named_unit_test_run_verifies_with_its_stored_command(
+    setup_mcp, session, materialized
+):
+    from repowise.core.persistence.models import EvidenceRun
+
+    await _seed(session, materialized, [_hot("src/app.py::t", run="r3", self_share=0.3)])
+    before = await _costs._measured()
+    # ``w-r3`` reads as no command: no rerun is offered.
+    assert "verify" not in (await _ask("Why is w-r3 slow?"))["measured"]["runs"][0]
+    run = await session.get(EvidenceRun, "r3")
+    run.workload_command = "python -m pytest -q tests/test_app.py"
+    await session.commit()
+    (shown,) = (await _ask("Why is w-r3 slow?"))["measured"]["runs"]
+    assert shown["verify"] == (
+        "repowise perf measure --save before -- python -m pytest -q tests/test_app.py "
+        "before the change, then --against before after it"
+    )
+    # get_health lists the test run as before.
+    assert await _costs._measured() == before
+
+
+def test_a_named_workloads_words_name_no_file_and_its_unit_test_run_says_how_to_verify():
+    from repowise.server.mcp_server.tool_answer.measured import measured_block
+
+    claw = "node claw.mjs config get"
+    shares = {"src/entry.ts::main": 0.1, "src/entry.ts::fail": 0.09, "src/db.ts::open": 0.08}
+    shares["claw.mjs::tryImport"] = 0.02
+    tests = "pytest tests/x.py"
+    view = {
+        "measured": {
+            "runs": [{"run_id": "r1", "workload_name": claw, "workload_class": "entry_point"}],
+            "rows": [{"symbol_id": s, "run_id": "r1", "share": v} for s, v in shares.items()],
+        },
+        "measured_in_tests": {
+            "runs": [{"run_id": "t1", "workload_name": tests, "workload_class": "unit_test"}],
+            "rows": [{"symbol_id": "src/db.ts::open", "run_id": "t1", "share": 0.3}],
+        },
+    }
+    # ``claw`` names the program, not the file ``claw.mjs``: the run's top three lead.
+    block = measured_block(view, (), "why is claw config get slow?", (), {claw: ()})
+    assert [r["symbol_id"] for r in block["rows"]] == list(shares)[:3]
+    # A function the question names outside the workload's words still leads.
+    named_fn = measured_block(view, (), "why is tryImport slow in claw config get?", (), {claw: ()})
+    assert named_fn["rows"][0]["symbol_id"] == "claw.mjs::tryImport"
+    # So does one written apart from a mention of the workload, and a label
+    # is cut out by its stored command.
+    label = {"cli baseline": {claw}}
+    view["measured"]["runs"][0]["workload_name"] = "cli baseline"
+    view["measured"]["rows"].append({"symbol_id": "src/s.ts::get", "run_id": "r1", "share": 0.01})
+    get = measured_block(view, (), "why is get slow in claw config get?", (), label)
+    assert get["rows"][0]["symbol_id"] == "src/s.ts::get"
+    plain = measured_block(view, (), "why is claw config get slow?", (), label)
+    assert [r["symbol_id"] for r in plain["rows"]] == list(shares)[:3]
+    # A question naming the unit-test run reruns its tests to verify; unnamed, it never leads.
+    named = measured_block(view, (), f"Why is {tests} slow?", (), {tests: ()})
+    assert named["runs"][0]["verify"].startswith("repowise perf measure --save before -- pytest")
+    assert [r["workload"] for r in measured_block(view, (), "Why is it slow?")["runs"]] == ["cli baseline"]
+
+
 def test_what_names_a_workload():
     from repowise.server.mcp_server.tool_answer.measured import _asked_workloads
 
@@ -1050,3 +1116,220 @@ async def test_a_route_question_with_nothing_leading_keeps_the_hint(monkeypatch)
     payload = {"answer": "x"}
     await measured.attach_measured(payload, None, "Why is GET /x slow?", None)
     assert payload == {"answer": "x", "measured": hint}
+
+
+def _route_and_profile_view(*, served=("GET /departments/{param}",), drives=1.0, inclusive=0.43):
+    """r3's shape: a route window row for the handler, and a profile run where
+    the handler (self 8%, with callees *inclusive*) drives a template line."""
+    handler = "app/views.py::list_officer"
+    return {
+        "measured": {
+            "rows": [
+                {
+                    "symbol_id": "app/list_officer.html::<template>:27",
+                    "run_id": "p",
+                    "share": 0.34,
+                    "inclusive": 0.34,
+                    "caller_shares": {handler: drives},
+                },
+                {"symbol_id": handler, "run_id": "p", "share": 0.08, "inclusive": inclusive},
+                {
+                    "symbol_id": "app/db.py::by_state",
+                    "run_id": "p",
+                    "share": 0.04,
+                    "inclusive": 0.04,
+                    "caller_shares": {"app/views.py::index": 0.5},
+                },
+            ],
+            "runs": [{"run_id": "p", "workload_name": "production api"}],
+        },
+        "routes": {
+            "rows": [
+                {
+                    "symbol_id": handler,
+                    "run_id": "w",
+                    "share": 0.82,
+                    "routes": {"routes": list(served), "requests": 199},
+                }
+            ],
+            "runs": [{"run_id": "w", "workload_name": "production api"}],
+        },
+    }
+
+
+def _stored_from(view):
+    """The costs each profile run of *view* stores, read off its ranked rows."""
+    rows = view["measured"]["rows"]
+    out = {}
+    for own in rows:
+        if own.get("inclusive") is None:
+            continue
+        driven = {
+            r["symbol_id"]: r["share"]
+            for r in rows
+            if r["run_id"] == own["run_id"]
+            and (r.get("caller_shares") or {}).get(own["symbol_id"], 0) >= 0.999
+        }
+        out[(own["run_id"], own["symbol_id"])] = (own["share"], own["inclusive"], driven)
+    return out
+
+
+async def _route_answer(
+    monkeypatch, view, driven, question="Why is GET /departments/<int:id> slow?", stored=None
+):
+    """The answer over *view*; *stored* is ``{(run id, symbol id): (self, inclusive,
+    driven)}``, the costs a run stores for the handler and the functions it
+    drives whole (``{symbol id: self}``). By default the view's own profile
+    rows are what the run stores."""
+    import repowise.server.mcp_server.tool_answer.measured as measured
+
+    if stored is None:
+        stored = _stored_from(view)
+
+    async def fake_view(repo, scope, q):
+        return view, (), None, True, driven, frozenset(), None
+
+    async def fake_cost(repo, run_id, handler):
+        found = stored.get((run_id, handler))
+        return found and {"share": found[0], "inclusive": found[1], "driven": found[2]}
+
+    monkeypatch.setattr(measured, "_measured_view", fake_view)
+    monkeypatch.setattr(measured, "_handler_cost", fake_cost)
+    payload = {"answer": "x"}
+    await measured.attach_measured(payload, None, question, None)
+    return payload
+
+
+async def test_a_route_answer_says_how_much_of_the_route_its_rows_explain(monkeypatch):
+    """One clause, from one profile run: the handler's self time and the rows it
+    drives over its own time with callees. The block itself does not grow."""
+    driven = {("p", "app/list_officer.html::<template>:27")}
+    payload = await _route_answer(monkeypatch, _route_and_profile_view(inclusive=0.84), driven)
+    assert (
+        "In profile run `p`, named rows explain about 50% of this route's handler time; the rest is not attributed "
+        "to a function named here." in payload["answer"]
+    )
+    assert set(payload["measured"]) == {"rows", "runs", "more"}
+    # Explained in whole: no remainder to name.
+    whole = await _route_answer(monkeypatch, _route_and_profile_view(), driven)
+    assert (
+        "In profile run `p`, named rows explain about 98% of this route's handler time. x"
+        in whole["answer"]
+    )
+    # Only the route's row listed: the handler's own self time over its whole,
+    # and the function it drives whole, not listed, is counted apart.
+    alone = await _route_answer(monkeypatch, _route_and_profile_view(inclusive=0.84), set())
+    assert (
+        "In profile run `p`, named rows explain about 10% of this route's handler time; "
+        "other functions under it hold about 40% more. x" in alone["answer"]
+    )
+
+
+async def test_no_explained_clause_when_the_share_is_not_sound(monkeypatch):
+    """Nothing is said when the denominator is not the asked route's in one run."""
+    from repowise.server.mcp_server.tool_answer import measured
+
+    driven = {("p", "app/list_officer.html::<template>:27")}
+    # The handler also serves a route not asked: its time is not this route's.
+    other = _route_and_profile_view(served=("GET /departments/{param}", "GET /officers"))
+    # The handler is not known to drive the listed row.
+    undriven = _route_and_profile_view()
+    undriven["measured"]["rows"][0]["caller_shares"] = {}
+    # No profile row of the handler's own (it ranked below the rows read).
+    no_own = _route_and_profile_view()
+    del no_own["measured"]["rows"][1]
+    # Rows from two profile runs: two wholes.
+    two_runs = _route_and_profile_view()
+    two_runs["measured"]["rows"][1]["run_id"] = "q"
+    # Driven in part: a driver's share is of the row's inclusive time, so the
+    # part of its self time under the handler is not known.
+    part = _route_and_profile_view(drives=0.5)
+    # A statement window's row listed: another window's whole.
+    statements = _route_and_profile_view()
+    statements["measured"]["rows"][0]["statements"] = {"calls": 9}
+    # A profile of another load than the route window's.
+    other_load = _route_and_profile_view()
+    other_load["measured"]["runs"][0]["workload_name"] = "nightly batch"
+    for view in (other, undriven, no_own, two_runs, part, statements, other_load):
+        payload = await _route_answer(monkeypatch, view, driven)
+        assert "named rows explain" not in payload["answer"]
+    # No cost stored for the handler in the run either: nothing to divide by.
+    payload = await _route_answer(monkeypatch, no_own, driven, stored={})
+    assert "named rows explain" not in payload["answer"]
+    # A scope that leaves the route's row out names no handler.
+    view = _route_and_profile_view()
+    picked = [(view["measured"]["rows"][0], {})]
+    assert measured._explained_target(picked, view, {"GET /departments/{param}"}) is None
+    # Listed rows from two profile runs, the handler's own in one of them.
+    mixed = _route_and_profile_view()
+    mixed["measured"]["rows"].append(
+        {
+            "symbol_id": "app/helpers.py::load",
+            "run_id": "q",
+            "share": 0.1,
+            "caller_shares": {"app/views.py::list_officer": 1.0},
+        }
+    )
+    mixed["measured"]["runs"].append({"run_id": "q", "workload_name": "production api"})
+    both = {*driven, ("q", "app/helpers.py::load")}
+    payload = await _route_answer(monkeypatch, mixed, both)
+    assert "app/helpers.py::load" in payload["answer"]
+    assert "named rows explain" not in payload["answer"]
+    # One handler serving both asked routes: no one route's time.
+    two = _route_and_profile_view(served=("GET /departments/{param}", "GET /officers"))
+    payload = await _route_answer(
+        monkeypatch, two, driven, "Why are GET /departments/<int:id> and GET /officers slow?"
+    )
+    assert "named rows explain" not in payload["answer"]
+    # Two routes asked, one with a row: "this route" is not one route.
+    payload = await _route_answer(
+        monkeypatch,
+        _route_and_profile_view(),
+        driven,
+        "Why are GET /departments/<int:id> and GET /officers slow?",
+    )
+    assert "named rows explain" not in payload["answer"]
+    # No route in the question: never.
+    payload = await _route_answer(monkeypatch, _route_and_profile_view(), driven, "Why is it slow?")
+    assert "named rows explain" not in payload["answer"]
+    assert measured._explained_target([], _route_and_profile_view(), {"GET /x"}) is None
+
+
+def test_the_explained_share_names_its_run_apart_from_every_listed_run():
+    """A profile run the block does not list is cut wide enough to name one run."""
+    from repowise.server.mcp_server.tool_answer.measured import _shown_run_id
+
+    view = {"measured": {"runs": [{"run_id": "abcdefgh1"}, {"run_id": "abcdefgh2"}]}}
+    assert _shown_run_id("abcdefgh1", {"runs": [{"run_id": "w"}]}, view) == "abcdefgh1"
+    assert _shown_run_id("abcdefgh1", {"runs": [{"run_id": "abcdefgh1"[:9]}]}, view) == "abcdefgh1"
+    assert _shown_run_id("abcdefgh1", {"runs": [{"workload": "x"}]}, {}) == "abcdefgh"
+
+
+async def test_a_handler_ranked_below_the_rows_read_is_read_from_its_runs_costs(monkeypatch):
+    """The handler's shares in the listed rows' run, and the functions it drives
+    there, are read from the run's stored costs, ranked or not."""
+    handler = "app/views.py::list_officer"
+    line = "app/list_officer.html::<template>:27"
+    driven = {("p", line)}
+    view = _route_and_profile_view()
+    del view["measured"]["rows"][1]
+    # Two template lines it drives whole that rank nowhere (one through the other).
+    costs = {line: 0.34, "app/a.html::<template>:3": 0.2, "app/b.py::count": 0.1}
+    stored = {("p", handler): (0.08, 0.84, costs)}
+    payload = await _route_answer(monkeypatch, view, driven, stored=stored)
+    assert (
+        "In profile run `p`, named rows explain about 50% of this route's handler time; "
+        "other functions under it hold about 36% more." in payload["answer"]
+    )
+    # Nothing listed under the route: the one profile run of its workload.
+    alone = await _route_answer(monkeypatch, view, set(), stored=stored)
+    assert "named rows explain about 10% of this route's handler time; other functions" in (
+        alone["answer"]
+    )
+    # The cost of another run (two wholes) is never read for the listed rows' run.
+    other = await _route_answer(monkeypatch, view, driven, stored={("q", handler): stored[("p", handler)]})
+    assert "named rows explain" not in other["answer"]
+    # Two profile runs of the route's workload and nothing listed: which run is not known.
+    view["measured"]["runs"].append({"run_id": "q", "workload_name": "production api"})
+    two = await _route_answer(monkeypatch, view, set(), stored=stored)
+    assert "named rows explain" not in two["answer"]

@@ -98,7 +98,7 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -122,6 +122,10 @@ STEP_CLASSES = frozenset({"entry_point", "load_test", "production"})
 DOMINANT = 0.5
 #: A leaf names its callee's cost when it holds this much of the callee's time.
 LEAF_LEADS = 0.5
+#: Share of the function's time a library's deep copy must hold to be its step:
+#: a leaf leading a dominant callee (:data:`LEAF_LEADS` of :data:`DOMINANT`).
+#: Prisma 8's contract load held 53% in arktype's ``deepClone``.
+COPY_LEADS = LEAF_LEADS * DOMINANT
 #: A second family worth naming beside the dominant one (a walk beside its stats).
 ALSO = 0.1
 #: The rule, and the fact kind, of a value built as an eager ``setdefault`` default.
@@ -142,6 +146,12 @@ GROUPED_READ = "grouped_read"
 #: query's rows once per item of its ``{% for %}`` loop
 #: (``template_loads.template_count_fact``), and the rule of its step.
 TEMPLATE_COUNT = "template_count"
+#: The :func:`next_step` *findings* kind of the callers above a row's measured
+#: callers that drive :data:`DOMINANT` of its time in one run
+#: (``covering.driven_from_above``): ``symbol``, ``run_id``, ``drivers``
+#: (``{caller: share of the row}``) and ``driven_by`` (``{caller: its callers
+#: that drove DOMINANT of the row's time through it}``, ``covering.drivers_through``).
+DRIVEN_ABOVE = "driven_above"
 COUNT_PER_ITEM = "count_per_item"
 #: The rule of a cache lookup that is a network round trip on every call.
 CACHE_ROUND_TRIP = "cache_round_trip"
@@ -409,6 +419,15 @@ _PARSE = frozenset(
 _STREAM_DECODE = frozenset({"(*Decoder).Decode"})
 _DEEP_COPY = frozenset(
     {"deepcopy", "_deepcopy_dict", "_deepcopy_list", "cloneDeep", "structuredClone"}
+)
+#: Library calls that deep-copy a whole value, by last name segment: Python's
+#: ``copy.deepcopy``, lodash's ``cloneDeep`` and ``cloneDeepWith``, the platform's
+#: ``structuredClone``, and ``deepClone`` (arktype, among others). A closed list:
+#: a bare ``clone`` or a library's private helper (arktype's ``_clone``) may copy
+#: one level. ``profile_convert`` names a callee's leaf by the outermost of these
+#: on its stacks, so a recursive copy reads as the copy, not its last recursion.
+LIBRARY_COPIES = frozenset(
+    {"deepcopy", "deepClone", "cloneDeep", "cloneDeepWith", "structuredClone"}
 )
 _PATH_PARSE = frozenset(
     {
@@ -1184,7 +1203,15 @@ def _read_time(
         return picked
     family, share, group = picked
     family, loop = _refine(
-        family, group, inside, lang, symbol, drivers, findings, row.get("workload_class")
+        family,
+        group,
+        inside,
+        lang,
+        symbol,
+        drivers,
+        findings,
+        row.get("workload_class"),
+        _driven_above(row, symbol, findings),
     )
     lead = _lead(group)
     lazy = _lazy_rows(group, own_static) if family == "db_read" and not loop else None
@@ -1499,11 +1526,13 @@ def _refine(
     drivers: Sequence[Mapping[str, Any]],
     findings: Sequence[Mapping[str, Any]],
     workload_class: Any,
+    above: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[str, str | None]:
     """A database family split into read and write, with the loop that repeats it:
     a write a loop repeats in one entry point run is ``db_write_loop``; one
     grouped or ``IN`` read that no loop repeats (in a caller or in the function
-    itself) is ``db_grouped``; a regex run by a function whose job is matching
+    itself) is ``db_grouped``; *above* are the callers past the drivers that
+    drive most of it (:data:`DRIVEN_ABOVE`); a regex run by a function whose job is matching
     its input (a lexer, a parser, a router) is the work (``regex_work``)."""
     if family == "regex_match":
         # Building a matcher per call is no matching, even in a lexer.
@@ -1512,7 +1541,7 @@ def _refine(
     if family != "database":
         return family, None
     family = _database_family(group, symbol)
-    loop = _loop_owner(symbol, drivers, findings)
+    loop = _loop_owner(symbol, drivers, findings, above)
     if family == "db_write" and loop and workload_class == "entry_point":
         family = "db_write_loop"
     if (
@@ -1603,6 +1632,8 @@ class _Callee:
     leaf_names: set[str]
     #: The leaf holds :data:`LEAF_LEADS` of the callee's time.
     leaf_leads: bool
+    #: The leaf's share of the function's time.
+    leaf_share: float
     lang: str
     #: A static finding on the function says it spawns a process.
     spawns: bool
@@ -1624,6 +1655,7 @@ def _read_callee(
         leaf=leaf_name,
         leaf_names=_names(leaf_name) if leaf_name else set(),
         leaf_leads=bool(leaf_name) and (leaf.get("share") or 0.0) >= LEAF_LEADS * share,
+        leaf_share=float(leaf.get("share") or 0.0),
         lang=lang,
         spawns=any(f.get("boundary") == "subprocess" for f in own_static),
         lazy_rows=lang == "python" and any(_django_lazy(f) for f in own_static),
@@ -1738,6 +1770,18 @@ def _path_callee(c: _Callee) -> bool:
     return bool(c.names & _PATH_INTERNALS) or _last(c.leaf) in _PATH_INTERNALS
 
 
+def _library_copy_callee(c: _Callee) -> bool:
+    """A library call whose leaf is a deep copy (:data:`LIBRARY_COPIES`) holding
+    :data:`LEAF_LEADS` of the call and :data:`COPY_LEADS` of the function itself, so
+    two callees that each copy a little never pool into one step about the first."""
+    return (
+        c.kind == "library"
+        and c.leaf_leads
+        and c.leaf_share >= COPY_LEADS
+        and _last(c.leaf) in LIBRARY_COPIES
+    )
+
+
 def _cgo_callee(c: _Callee) -> bool:
     return c.name == _GO_CGO or (c.lang == "go" and c.leaf == _GO_CGO and c.leaf_leads)
 
@@ -1787,6 +1831,8 @@ _RULES: tuple[tuple[str, Callable[[_Callee], bool]], ...] = (
     ("input_decode", lambda c: bool(c.names & _STREAM_DECODE)),
     ("parse", lambda c: bool(c.names & _PARSE)),
     ("deep_copy", lambda c: bool(c.names & _DEEP_COPY)),
+    # A library call whose own time is mostly a deep copy of a whole value.
+    ("library_copy", _library_copy_callee),
     ("map_build", lambda c: c.lang == "go" and bool(_GO_MAP.match(c.name))),
     ("reflection", _reflection_callee),
     ("path_parse", _path_callee),
@@ -1958,20 +2004,60 @@ def _agreeing(own_static: Sequence[Mapping[str, Any]], family: str) -> Mapping[s
 
 
 def _loop_owner(
-    symbol: str, drivers: Sequence[Mapping[str, Any]], findings: Sequence[Mapping[str, Any]]
+    symbol: str,
+    drivers: Sequence[Mapping[str, Any]],
+    findings: Sequence[Mapping[str, Any]],
+    above: Mapping[str, Collection[str]] | None = None,
 ) -> str | None:
     """The function whose loop repeats *symbol*, from static ``io_in_loop`` findings:
-    a loop that calls it, or calls the driver holding most of its time."""
+    a loop that calls it, or calls the driver holding most of its time. Only
+    when none does, a database loop in a function that drove most of a caller
+    in *above* (a caller past the drivers holding most of the row) calling it."""
     if not symbol:
         return None
     lead = {d["symbol"] for d in drivers if d.get("symbol") and (d.get("share") or 0) >= DOMINANT}
     callers = {d["symbol"] for d in drivers if d.get("symbol")}
-    loops = (f for f in findings if f.get("kind") == "io_in_loop")
+    loops = [f for f in findings if f.get("kind") == "io_in_loop"]
     owners = (
         _loop_in_path(f, symbol, callers, lead) or _loop_around_call(f, symbol, callers)
         for f in loops
     )
-    return next((owner for owner in owners if owner), None)
+    return next((owner for owner in owners if owner), None) or _loop_above(loops, above or {})
+
+
+def _loop_above(
+    loops: Sequence[Mapping[str, Any]], above: Mapping[str, Collection[str]]
+) -> str | None:
+    """A database loop (``path[0]``) calling a function of *above* (``path[1]``)
+    whose time it drove, past the row's drivers, for most of the row.
+
+    The loop's own read must be the database's: no measured chain ties the row
+    to the stored sink. Ceiling: shares are per function, and the walk stores
+    one path per loop, so a call of ``path[1]`` outside the loop, or a branch
+    of it the loop skips, reads the same; the driver rule has that ceiling too."""
+    paths = (f.get("path") or [] for f in loops if f.get("boundary") == "db")
+    return next((p[0] for p in paths if len(p) >= 2 and p[0] in above.get(p[1], ())), None)
+
+
+def _driven_above(
+    row: Mapping[str, Any], symbol: str, findings: Sequence[Mapping[str, Any]]
+) -> dict[str, list[str]]:
+    """``{caller: its own main drivers}`` for the callers past *row*'s drivers
+    that drive :data:`DOMINANT` of its time in its own run (a
+    :data:`DRIVEN_ABOVE` fact); none without the row's run."""
+    run = row.get("run_id")
+    for fact in findings if run else ():
+        if fact.get("kind") == DRIVEN_ABOVE and (fact.get("symbol"), fact.get("run_id")) == (
+            symbol,
+            run,
+        ):
+            by = fact.get("driven_by") or {}
+            return {
+                s: list(by.get(s) or ())
+                for s, share in (fact.get("drivers") or {}).items()
+                if share >= DOMINANT
+            }
+    return {}
 
 
 def _loop_in_path(
@@ -2265,6 +2351,17 @@ def _regex_match(ctx: _Ctx) -> tuple[str, str]:
     )
 
 
+def _library_copy(ctx: _Ctx) -> tuple[str, str]:
+    leaf = ctx.lead["leaf"]
+    return (
+        f"{_pct(float(leaf.get('share') or 0.0))} of it is {ctx.leaf} deep-copying data "
+        f"inside {ctx.callee}",
+        f"{ctx.callee} spends most of its time deep-copying its input ({ctx.leaf}): find the "
+        "option or default that makes it copy (a clone setting, a default value or a transform "
+        "it applies) and avoid it, or copy only the part that changes",
+    )
+
+
 def _simple(why: str, step: str):
     def words(ctx: _Ctx) -> tuple[str, str]:
         return why.format(pct=ctx.pct, split=ctx.split, callee=ctx.callee), step
@@ -2299,6 +2396,7 @@ _WORDS = {
         "skip the copy when nothing else keeps the original (no cache, caller or later code reads "
         "it); otherwise copy only what changes, or share an immutable value",
     ),
+    "library_copy": _library_copy,
     "reflection": _simple(
         "{pct} of it is reflection ({split})",
         "resolve the reflected types or methods once and cache them",
@@ -2314,7 +2412,9 @@ _WORDS = {
 }
 
 #: Rules whose callee's leaf is part of what the row says.
-_LEAF_RULES = frozenset({"filesystem", "template_reread", "etag", "db_read", CACHE_ROUND_TRIP})
+_LEAF_RULES = frozenset(
+    {"filesystem", "template_reread", "etag", "db_read", CACHE_ROUND_TRIP, "library_copy"}
+)
 
 
 __all__ = [
@@ -2322,10 +2422,12 @@ __all__ = [
     "CALLED_KINDS",
     "COUNT_PER_ITEM",
     "DOMINANT",
+    "DRIVEN_ABOVE",
     "EAGER_DEFAULT",
     "GROUPED_READ",
     "IMPORT_LEADS",
     "IMPORT_TIME",
+    "LIBRARY_COPIES",
     "NO_INSIDE",
     "NO_LEXICON",
     "OWN",
