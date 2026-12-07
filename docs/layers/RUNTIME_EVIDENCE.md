@@ -179,11 +179,12 @@ A run whose time is outside repo code, or too short to rank, says so instead of
 guessing. `evidence add` prints a "Ranks no function" line with the reason and
 where the time went. A run with under 10% of its time in repo code itself names
 where to look instead (waits or libraries). A short CLI run under pyinstrument
-is sampled again every 1 ms so it ranks. Every answer stays silent when the
-evidence does not hold it. There is no list for a suite under a minute, no ranked
-function from a benchmark profile, no regression inside the band's own noise,
-no `why` without a dominant callee, and no owner or last change when
-function-level blame has none (never the file's owner instead).
+is sampled again every 1 ms so it ranks. Every answer states only what the
+evidence holds. Test groups are listed for a suite of a minute or more, ranked
+functions come from runs of the program (a benchmark profile ranks none), a
+regression is named only past the band's own noise, a `why` needs a dominant
+callee, and an owner or last change comes from function-level blame (never the
+file's owner instead).
 
 ### When a change touches measured code
 
@@ -313,13 +314,13 @@ The `evidence:` block of `.repowise/config.yaml`:
 
 | Key | Default | What it does |
 |---|---|---|
-| `max_file_mb` | `20` | Largest file read; a bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times |
-| `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first; the rest are counted as truncated |
+| `max_file_mb` | `20` | Largest file read. A bigger one is refused before it is read. `jfr print` text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times |
+| `max_symbols_per_run` | `1500` | Most functions stored from one profile, costliest self time first. The rest are counted as truncated |
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
 | `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
-| `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked; a run that counts no samples ranks by order alone |
+| `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked. A run that counts no samples ranks by order alone |
 | `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |
 | `lead_min_lower_bound` | `0.02` | Lower bound of the 95% interval on that share a lead candidate needs from one run |
 | `lead_min_runs` | `2` | Independent leading runs that must rank a function for it to become a lead candidate without the share rule |
