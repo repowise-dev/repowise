@@ -623,33 +623,49 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
 
 #: Skip reasons of files under the checkout that nobody here maintains: their
 #: frames are charged to the repo function that called them, never repo frames.
-_LEFT_OUT = ("vendored", "generated")
+_LEFT_OUT_FILES = ("vendored", "generated")
+_LEFT_OUT = (*_LEFT_OUT_FILES, "compiler_made")
 
 
 def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
     """How much repo frame time did not join, by reason. Vendored and generated
-    files under the checkout (a ``node_modules`` beside the code) are no repo
-    frames, so the share is over the rest and they are named apart."""
+    files under the checkout (a ``node_modules`` beside the code) and
+    compiler-made JVM methods are no repo frames, so the share is over the rest
+    and they are named apart."""
     if rate is None:
         return "no repo frames"
     left_out = [r for r in _LEFT_OUT if r in by_reason]
     if not left_out:
         reasons = ", ".join(f"{reason} {part:.0%}" for reason, part in by_reason.items())
         return f"{rate:.0%} of repo frame time skipped" + (f" ({reasons})" if reasons else "")
-    files = f"{' and '.join(left_out)} files"
+    file_reasons = [r for r in _LEFT_OUT_FILES if r in by_reason]
+    has_compiler = "compiler_made" in by_reason
     own = 1.0 - sum(by_reason[r] for r in left_out)
     if own < 0.005:  # under the rounding of the shares: nothing left to read over
-        return f"almost all frame time under the checkout is in {files} (charged to their callers)"
+        parts = []
+        if file_reasons:
+            parts.append(f"{' and '.join(file_reasons)} files")
+        if has_compiler:
+            parts.append("compiler-made bridge and accessor methods")
+        return f"almost all frame time under the checkout is in {' and '.join(parts)} (charged to their callers)"
     reasons = ", ".join(
         f"{reason} {part / own:.0%}"
         for reason, part in by_reason.items()
         if reason not in _LEFT_OUT
     )
     skipped = max(rate - (1.0 - own), 0.0) / own
+    clauses = []
+    if file_reasons:
+        clauses.append(
+            f"{' and '.join(file_reasons)} files under the checkout left out (charged to their callers)"
+        )
+    if has_compiler:
+        clauses.append("compiler-made bridge and accessor methods charged to their callers")
     return (
         f"{skipped:.0%} of repo frame time skipped"
         + (f" ({reasons})" if reasons else "")
-        + f", {files} under the checkout left out (charged to their callers)"
+        + ", "
+        + ", ".join(clauses)
     )
 
 

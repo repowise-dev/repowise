@@ -60,6 +60,7 @@ SkipReason = Literal[
     "edited",  # the function's body differs from the indexed one (an uncommitted edit)
     "changed_since_profile",  # the code profiled differs from the indexed commit's (another commit)
     "generated",
+    "compiler_made",  # JVM: a compiler-made bridge, accessor, or lambda trampoline in a maintained file
     "vendored",  # a dependency installed inside the checkout (node_modules, a venv)
     "not_indexed",  # under the root, but the index has no such file
     "no_span",  # no indexed symbol holds (JavaScript: starts at) the line
@@ -1371,7 +1372,7 @@ def _jvm(
         return "no_second_signal"
     if _jvm_synthetic(name):
         # Compiler-made trampolines with no source of their own: the caller keeps the time.
-        return "generated"
+        return "compiler_made"
     if name.method == "<clinit>":
         return (None, False)
     call = _jvm_call(name, symbols, kotlin=kotlin)
@@ -1514,7 +1515,7 @@ def _jvm_off_method(
         call.anonymous or any(s.start_line == line and s.name == call.named[-1] for s in symbols)
     ):
         # javac puts a bridge method (a generic override's erased twin) on its class's line.
-        return "generated"
+        return "compiler_made"
     return "no_span"
 
 
@@ -1536,7 +1537,7 @@ def _jvm_nested(call: _JvmCall, symbol: IndexedSymbol) -> _Hit | SkipReason:
     if call.init or (len(call.segments) > 1 and call.segments[-2] == symbol.name):
         return (symbol, True)
     # On the declaring line: a bridge javac wrote, called through the interface.
-    return "generated"
+    return "compiler_made"
 
 
 def _id_parent(symbol: IndexedSymbol) -> str:

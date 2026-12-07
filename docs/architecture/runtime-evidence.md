@@ -896,7 +896,7 @@ name or the id after the file first, a bare name only when the file declares
 nothing else under it (never with `"exact": true`), the start line to settle
 two candidates, so overloads that share one name (a JVM profile names every
 overload `JsonWriter.value`) each keep their row. Skip reasons: `unknown_file`, `unknown_symbol`,
-`ambiguous_symbol`, `generated`, `vendored`, `dirty_file` (the file differs
+`ambiguous_symbol`, `generated`, `compiler_made`, `vendored`, `dirty_file` (the file differs
 from the commit measured, checked when that commit is HEAD) and `duplicate`. A
 benchmark or test keeps its row without its function and is counted under
 `unlinked` instead; a test whose dotted name leads to no single indexed file
@@ -957,7 +957,7 @@ statements) are not checked this way.
 
 `outside_root` (stored as `outside_repo`),
 `unsupported_language`, `bad_line`, `dirty`, `edited`, `changed_since_profile`,
-`generated`, `vendored`,
+`generated`, `compiler_made`, `vendored`,
 `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
 `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
 its file's end and whose method no name singles out), `nested_def` (below),
@@ -1359,7 +1359,7 @@ frame anywhere on the stack) is still written but says nothing about cost.
   C# and C/C++ frames.
   A JVM frame joins by its line to the method holding it, with the method name
   and class checked; without a line, by name only when one method fits.
-  Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
+  Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as `compiler_made`
   and charge their caller, and a Kotlin class is found only in a file named
   after it, under its package directories. Code a Kotlin inline function
   (`forEach`, `let`) puts in its caller carries a line past the file's end;
