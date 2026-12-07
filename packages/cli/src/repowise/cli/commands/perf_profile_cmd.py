@@ -408,14 +408,8 @@ class _Profile:
             # outlives the run, converted or not.
             for rel in self.plan.scratch if self.plan.convert else ():
                 (self.root / rel).unlink(missing_ok=True)
-        if self.stopped and class_inferred and self.plan.workload_class == "entry_point":
-            # A program stopped by hand is a server under the load it was sent: its
-            # rows are checked by running that load again, not by timing a command.
-            self.plan = replace(self.plan, workload_class="load_test")
-            self.notes.append(
-                "Stored as a load test: a server's rows are checked by profiling the same load "
-                "again after the change. Pass --class to choose another."
-            )
+        if self.stopped and class_inferred:
+            self._as_load_test()
         payload = self._ingest()
         doc: dict[str, Any] = {
             "status": "profiled" if payload.get("stored") else "not_stored",
@@ -446,6 +440,17 @@ class _Profile:
             raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
 
     # -- stages ---------------------------------------------------------------
+
+    def _as_load_test(self) -> None:
+        """A program stopped by hand is a server under the load it was sent: its
+        rows are checked by running that load again, not by timing a command."""
+        if self.plan.workload_class != "entry_point":
+            return
+        self.plan = replace(self.plan, workload_class="load_test")
+        self.notes.append(
+            "Stored as a load test: a server's rows are checked by profiling the same load "
+            "again after the change. Pass --class to choose another."
+        )
 
     def _job(self, timed: str, check: str | None, runs: int) -> Any:
         from repowise.cli.commands.perf_cmd import _Job, _run_once

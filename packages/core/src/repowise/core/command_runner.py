@@ -182,23 +182,17 @@ def run_command(
     meter = _TreeCpu.start() if measure_cpu else None
     with tempfile.TemporaryFile() as out:
         stoppable = stoppable or stop_after is not None
-        if stoppable and os.name != "nt":
-            # dash dies of the SIGINT once its program exits, reporting -2 for a
-            # program that exited 0; a trap (reset to default in the program) keeps
-            # the program's own exit code.
-            command = f"trap : INT\n{command}"
         start = clock()
         try:
-            with _sigint_default_in_child(stoppable):
-                proc = _spawn(command, cwd, full_env, out, meter)
+            proc = _spawn(command, cwd, full_env, out, meter, stoppable=stoppable)
         except BaseException:
             if meter is not None:
                 meter.close()
             raise
-        stop = _Stop(proc) if stoppable else None
         try:
-            with _stopping(stop, stop_after):
-                exit_code, timed_out, end = _wait(proc, timeout, clock, stop)
+            exit_code, timed_out, end, stopped = _wait_stoppable(
+                proc, timeout, clock, stop_after, stoppable=stoppable
+            )
         except BaseException:
             # Ctrl-C or any other interruption must not leave the run behind.
             _kill_tree(proc)
@@ -206,11 +200,6 @@ def run_command(
             if meter is not None:
                 meter.close()
             raise
-        stopped = stop is not None and stop.sent
-        if stopped and os.name != "nt":
-            # A child that outlived the stopped command (a server's worker)
-            # must not hold its port for the next run.
-            _kill_tree(proc)
         seconds = end - start
         cpu = meter.finish() if meter is not None else None
         out.seek(0, os.SEEK_END)
@@ -221,6 +210,24 @@ def run_command(
 
 
 def _spawn(
+    command: str,
+    cwd: str | Path | None,
+    env: dict[str, str] | None,
+    out: IO[bytes],
+    meter: _TreeCpu | None,
+    *,
+    stoppable: bool = False,
+) -> subprocess.Popen[bytes]:
+    if stoppable and os.name != "nt":
+        # dash dies of the SIGINT once its program exits, reporting -2 for a
+        # program that exited 0; a trap (reset to default in the program) keeps
+        # the program's own exit code.
+        command = f"trap : INT\n{command}"
+    with _sigint_default_in_child(stoppable):
+        return _start(command, cwd, env, out, meter)
+
+
+def _start(
     command: str,
     cwd: str | Path | None,
     env: dict[str, str] | None,
@@ -251,6 +258,27 @@ def _spawn(
             proc.wait()
             raise
     return proc
+
+
+def _wait_stoppable(
+    proc: subprocess.Popen[bytes],
+    timeout: float | None,
+    clock: Callable[[], float],
+    stop_after: float | None,
+    *,
+    stoppable: bool,
+) -> tuple[int | None, bool, float, bool]:
+    """:func:`_wait`, stoppable when asked (:class:`_Stop`): (exit code, timed out,
+    end, stopped)."""
+    stop = _Stop(proc) if stoppable else None
+    with _stopping(stop, stop_after):
+        exit_code, timed_out, end = _wait(proc, timeout, clock, stop)
+    stopped = stop is not None and stop.sent
+    if stopped and os.name != "nt":
+        # A child that outlived the stopped command (a server's worker)
+        # must not hold its port for the next run.
+        _kill_tree(proc)
+    return exit_code, timed_out, end, stopped
 
 
 def _wait(
