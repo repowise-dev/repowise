@@ -1651,6 +1651,7 @@ repowise perf profile -- bun scripts/bench.ts
 repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
 repowise perf profile -- cargo run --release -- build
 repowise perf profile -- dotnet bin/Release/net10.0/App.dll build
+repowise perf profile --duration 60 -- gunicorn app:app   # send it requests while it runs
 # after the fix:
 repowise perf measure --against before -- mytool build
 ```
@@ -1676,6 +1677,7 @@ repowise perf measure --against before -- mytool build
 | `--no-baseline` | Profile and store only. | off |
 | `--runs` | Timed runs for the baseline, at least 4. | `10` |
 | `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
+| `--duration` | Stop the run after this many seconds, as Ctrl-C would, and store what it profiled: for a server you send requests to while it runs. Must be shorter than `--timeout`. Refused on Windows (stop the run with Ctrl-C there). | |
 | `--check CMD` | A behaviour check run once before profiling; a failing one stops everything. Stored with the baseline, so `--against` reruns it. | |
 | `--format` | `table` or `json`. | `table` |
 
@@ -1701,6 +1703,18 @@ repowise perf measure --against before -- mytool build
   with a note, and a `-n` typed in the command is refused with the line to run instead. `-n0`, `-p no:xdist`,
   `--collect-only` or a config of the command's own (`-c`) leave it as typed; py-spy (bare `pytest`) follows
   the workers with `--subprocesses` and runs it as typed.
+- A run that does not end by itself (a server) is stopped with Ctrl-C, SIGTERM or `--duration`. The command
+  runs in a session of its own, so the first Ctrl-C reaches repowise alone, which sends SIGINT to the
+  command's process group, as Ctrl-C in its own terminal would; py-spy, `perf record` and JDK
+  Flight Recorder write their profile then. The run is stored as it stands: its exit code is not checked, no
+  command is stored for a verify line, it is not run again (no 1 ms or every-thread re-run) and no baseline
+  is timed, since a stopped run has no end to time. Without `--class`, a stopped run that would be an
+  entry point is stored as a `load_test`: its rows are checked by sending the load again. A program still running when `--timeout` ends is killed
+  and nothing is stored. A second Ctrl-C aborts at once and stores nothing. A profiler that writes only when
+  the program exits on its own (`node --cpu-prof`, `go test -cpuprofile`, gperftools) needs a program that
+  exits cleanly on SIGINT (Node: `process.on('SIGINT', () => process.exit())`), else nothing is stored. On
+  Windows the console already sends Ctrl-C to the program too, so repowise waits for it to exit; `--duration`
+  is refused there.
 - The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
   program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
   run, where the `evidence setup` suite recipe keeps them.
