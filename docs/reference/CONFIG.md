@@ -932,7 +932,8 @@ benchmark results, test timings, query counts, production statement and route
 windows), and the bars a measured function clears to be ranked and to lead. A
 capped run keeps its costliest entries and counts the rest, so a reader shows
 them as unknown, never as zero. How evidence is collected and joined:
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
+[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md) and
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |

@@ -221,7 +221,7 @@ results still show under `benchmarks`, each with the function it measures.
 **1. A measured function becomes work.** A function a leading run measured
 above the lead bar, with no static cause inside it, becomes a measured hotspot:
 a work item that carries the function's
-[measured row](RUNTIME_EVIDENCE.md#what-you-learn). Its title is "Speed up
+[measured row](RUNTIME_EVIDENCE.md#a-measured-row). Its title is "Speed up
 `<function>`", its first step is the row's next step, its why is what the run
 measured inside the function, its gain is its self share of the run (`up to 13%
 of the "repowise status" run`), its facts name the callers that drove the time,
@@ -304,7 +304,7 @@ Outside the queue, evidence names work in two more places: `repowise risk` and
 `get_change_risk` list the measured functions a change edits, each with the
 command to run before and after it, and `repowise evidence status --compare`
 says what got slower since earlier runs and the commits that changed what it
-ran ([Runtime Evidence](RUNTIME_EVIDENCE.md#what-you-learn)).
+ran ([Runtime Evidence](RUNTIME_EVIDENCE.md#what-got-slower-and-which-commit-did-it)).
 
 Every headline counts causes the same way, in the three scopes of the Performance
 tab: `now` (the default queue, worth fixing now), `production` (every open

@@ -24,7 +24,7 @@ writes each run's rows to the table its kind names. A kind declares:
 * ``default_class``: the class a run takes when none is named
   (``test_timing``: ``unit_test``, as a test report times tests).
 
-Reserved, documented here and in ``docs/layers/RUNTIME_EVIDENCE.md``, with
+Reserved, documented here and in ``docs/architecture/runtime-evidence.md``, with
 no reader yet (a document of either kind is refused as unknown):
 
 * ``error_event``: production errors, one entry per error group with its

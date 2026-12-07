@@ -1436,12 +1436,12 @@ repowise coverage suggest-gates --format json
 ### `repowise evidence`
 
 Ingest runtime evidence: a profile, benchmark results, test timings or query counts, as one
-[`repowise-evidence-v1`](../layers/RUNTIME_EVIDENCE.md#the-repowise-evidence-v1-document) file per run, or a
+[`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document) file per run, or a
 profile in the profiler's own format ([Speedscope JSON, Go pprof, V8 `.cpuprofile`, `jfr print`
-text, collapsed stacks or Python cProfile/pstats](../layers/RUNTIME_EVIDENCE.md#profiles-as-the-profiler-wrote-them)) or benchmark results in the
-runner's ([pytest-benchmark, Google Benchmark, hyperfine or Vitest benchmark JSON, Criterion estimates, or `go test -bench` output](../layers/RUNTIME_EVIDENCE.md#benchmark-results-as-the-runner-wrote-them)),
-a test run's [JUnit XML or `go test -json`](../layers/RUNTIME_EVIDENCE.md#test-reports-as-the-runner-wrote-them),
-or a [`pg_stat_statements` CSV](../layers/RUNTIME_EVIDENCE.md#production-files), converted first. Several profiles of one run (a parent process and its workers, or a directory
+text, collapsed stacks or Python cProfile/pstats](../architecture/runtime-evidence.md#profiles-as-the-profiler-wrote-them)) or benchmark results in the
+runner's ([pytest-benchmark, Google Benchmark, hyperfine or Vitest benchmark JSON, Criterion estimates, or `go test -bench` output](../architecture/runtime-evidence.md#benchmark-results-as-the-runner-wrote-them)),
+a test run's [JUnit XML or `go test -json`](../architecture/runtime-evidence.md#test-reports-as-the-runner-wrote-them),
+or a [`pg_stat_statements` CSV](../architecture/runtime-evidence.md#statement-statistics-from-pg_stat_statements), converted first. Several profiles of one run (a parent process and its workers, or a directory
 holding one file per process) merge into one run, and so do JUnit XML reports (a Maven or Gradle
 report directory, other files in it left out).
 
@@ -1551,13 +1551,13 @@ writes nothing.
   `wait_share`, `library_share`; unknown for a run stored before they were recorded, or with no
   total), and its counts. A profile run that ranks no function says why (`unranked`). `--compare` adds what got slower: each workload's newest run against a band
   of up to 5 earlier runs at other commits, and the commits in between that changed a function the
-  slower workload ran ([rules](../layers/RUNTIME_EVIDENCE.md#evidence-status)).
+  slower workload ran ([rules](../architecture/runtime-evidence.md#evidence-status)).
 - `tests` reads the JUnit XML timings `evidence add` stored (the newest run of each test workload) and says
   where to start: up to 3 groups of tests that run the same production files and take the most time over
   the rest's pace, each with the fixture its tests share when they ask for one, then the slowest tests. A
   suite under a minute, or with no group 5 s over the rest, gets one line. Groups need the per-test coverage
   map; without it the output is how concentrated the time is
-  ([rules](../layers/RUNTIME_EVIDENCE.md#evidence-tests)). Timing orders work; it never gates. `--limit` sets how many tests to list (default 20,
+  ([rules](../architecture/runtime-evidence.md#evidence-tests)). Timing orders work; it never gates. `--limit` sets how many tests to list (default 20,
   1 to 500). Takes `--path` and `--format`.
 - `setup` runs nothing and writes nothing. Per build unit it prints the stack (`unknown` when
   repowise is not sure, with the reason), the test command with coverage (run from the unit's
