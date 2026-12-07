@@ -15,6 +15,7 @@ import posixpath
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from urllib.parse import unquote, urlsplit
 
 from repowise.core.code_origin import path_origin
@@ -69,13 +70,7 @@ def _webpack_source(
         parsed = urlsplit(reference)
     except ValueError:
         raise _refuse("invalid map or source URL") from None
-    if parsed.scheme == "turbopack" or "/turbopack:///" in unquote(parsed.path):
-        # Turbopack names its own runtime (``[turbopack]``), Next's internals
-        # (``[next]``) and CSS modules (``[project]/x.module.css [app-ssr]``)
-        # this way, and a JSON module by a relative path that runs into one
-        # (``../x.json.[json].cjs/turbopack:///x.json``); the project's own
-        # code it names by a plain relative path. None is a checkout file, so
-        # a frame there stays unjoined.
+    if _turbopack_module(parsed.scheme, parsed.path):
         return posixpath.join(posixpath.dirname(map_path), "<turbopack module>")
     if parsed.scheme != "webpack":
         return None
@@ -95,6 +90,19 @@ def _webpack_source(
     if not candidates:
         raise _refuse("a path escapes the checkout")
     return next((c for c in candidates if exists and exists(c)), candidates[0])
+
+
+def _turbopack_module(scheme: str, path: str) -> bool:
+    """Whether a source names a Turbopack module rather than a checkout file.
+
+    Turbopack names its own runtime (``turbopack:///[turbopack]/...``), Next's
+    internals (``[next]``) and CSS modules (``[project]/x.module.css
+    [app-ssr]``) this way, and a JSON module by a relative path that runs into
+    one (``../x.json.[json].cjs/turbopack:///x.json``); the project's own code
+    it names by a plain relative path. None is a checkout file, so a frame
+    there stays unjoined.
+    """
+    return scheme == "turbopack" or "/turbopack:///" in unquote(path)
 
 
 def _named(exc: EvidenceFormatError, rel: str) -> EvidenceFormatError:
@@ -185,39 +193,50 @@ def _decode_sections(
     sections = data["sections"]
     if "mappings" in data or not isinstance(sections, list):
         raise _refuse("invalid indexed map")
-    offsets: list[tuple[int, int]] = []
-    maps: list[object] = []
-    for section in sections:
-        offset = section.get("offset") if isinstance(section, dict) else None
-        if not isinstance(offset, dict) or "url" in section:
-            raise _refuse("an indexed map section needs an offset and an inline map")
-        at = (offset.get("line"), offset.get("column"))
-        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in at):
-            raise _refuse("invalid indexed map offset")
-        if widths is not None and (at[0] >= len(widths) or at[1] > widths[at[0]]):
-            raise _refuse("an indexed map section starts outside the bundle")
-        if offsets and at <= offsets[-1]:
-            raise _refuse("indexed map sections are not ordered")
-        offsets.append(at)  # type: ignore[arg-type]
-        maps.append(section.get("map"))
+    offsets = [_section_offset(section, widths) for section in sections]
+    if any(b <= a for a, b in pairwise(offsets)):
+        raise _refuse("indexed map sections are not ordered")
     lines: list[list[_Position]] = [[] for _ in widths or ()]
-    shared: set[int] = set()
-    for i, ((line, column), inner) in enumerate(zip(offsets, maps, strict=True)):
+    for i, (start, section) in enumerate(zip(offsets, sections, strict=True)):
         end = offsets[i + 1] if i + 1 < len(offsets) else None
-        if column:
-            shared.add(line)
-        for k, positions in enumerate(_decode_map(inner, map_path, exists)):
-            row = line + k
-            while len(lines) <= row:
-                lines.append([])
-            for position in positions:
-                at = position.column + (column if k == 0 else 0)
-                if end is not None and (row, at) >= end:
-                    raise _refuse("indexed map sections overlap")
-                lines[row].append(replace(position, column=at))
-    for row in shared:
-        lines[row] = []
+        _lay_section(lines, start, end, _decode_map(section["map"], map_path, exists))
+    for line, column in offsets:
+        if column and line < len(lines):
+            lines[line] = []
     return lines
+
+
+def _section_offset(section: object, widths: list[int] | None) -> tuple[int, int]:
+    """An indexed map section's offset, checked: an inline map, inside the bundle."""
+    offset = section.get("offset") if isinstance(section, dict) else None
+    if not isinstance(offset, dict) or "url" in section or "map" not in section:
+        raise _refuse("an indexed map section needs an offset and an inline map")
+    line, column = offset.get("line"), offset.get("column")
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (line, column)):
+        raise _refuse("invalid indexed map offset")
+    if widths is not None and (line >= len(widths) or column > widths[line]):
+        raise _refuse("an indexed map section starts outside the bundle")
+    return line, column
+
+
+def _lay_section(
+    lines: list[list[_Position]],
+    start: tuple[int, int],
+    end: tuple[int, int] | None,
+    decoded: list[list[_Position]],
+) -> None:
+    """*decoded*, one section's lines, laid into *lines* from *start*; a
+    position at or past *end* (the next section's start) refuses the map."""
+    line, column = start
+    for k, positions in enumerate(decoded):
+        row = line + k
+        while len(lines) <= row:
+            lines.append([])
+        for position in positions:
+            at = position.column + (column if k == 0 else 0)
+            if end is not None and (row, at) >= end:
+                raise _refuse("indexed map sections overlap")
+            lines[row].append(replace(position, column=at))
 
 
 def _decode_lines(mappings: str, paths: list[str], names: list[str]) -> list[list[_Position]]:
