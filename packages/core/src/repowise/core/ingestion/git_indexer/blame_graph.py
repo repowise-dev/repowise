@@ -159,9 +159,10 @@ def _in_repo_allowed(working_dir: str) -> bool:
 
     try:
         return bool(current(working_dir, _SETTING).value)
-    # A config file that does not parse is reported by the run's own config
-    # read; here it only means the default.
-    except Exception:
+    # A config file that does not parse (RepoConfigError, a ValueError) or
+    # cannot be read is reported by the run's own config read; here it only
+    # means the default.
+    except (ValueError, OSError):
         return True
 
 
