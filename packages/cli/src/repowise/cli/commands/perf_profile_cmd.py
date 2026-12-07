@@ -398,18 +398,7 @@ class _Profile:
         job = self._job(timed, check, runs)
         if check:
             job.refuse_failing_base(check, self.here)
-        try:
-            seconds = self._profile(profiled)
-            # A stopped run (a server) is not run again: it would wait to be stopped too.
-            if not self.stopped and not self._sample_threads():
-                self._sample_finely(seconds)
-        finally:
-            # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
-            # outlives the run, converted or not.
-            for rel in self.plan.scratch if self.plan.convert else ():
-                (self.root / rel).unlink(missing_ok=True)
-        if self.stopped and class_inferred:
-            self._as_load_test()
+        seconds = self._profiled(profiled, class_inferred)
         payload = self._ingest()
         doc: dict[str, Any] = {
             "status": "profiled" if payload.get("stored") else "not_stored",
@@ -440,6 +429,22 @@ class _Profile:
             raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
 
     # -- stages ---------------------------------------------------------------
+
+    def _profiled(self, profiled: str, class_inferred: bool) -> float:
+        """Profile the run, sampled again when it needs it; its seconds."""
+        try:
+            seconds = self._profile(profiled)
+            # A stopped run (a server) is not run again: it would wait to be stopped too.
+            if not self.stopped and not self._sample_threads():
+                self._sample_finely(seconds)
+        finally:
+            # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
+            # outlives the run, converted or not.
+            for rel in self.plan.scratch if self.plan.convert else ():
+                (self.root / rel).unlink(missing_ok=True)
+        if self.stopped and class_inferred:
+            self._as_load_test()
+        return seconds
 
     def _as_load_test(self) -> None:
         """A program stopped by hand is a server under the load it was sent: its
