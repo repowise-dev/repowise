@@ -1506,6 +1506,8 @@ _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | Non
 _REQUIREMENTS = re.compile(r"requirements[^/]*\.txt", re.IGNORECASE)
 #: pip's own spelling, which alone lets the repository root keep its pytest guess without a suite.
 _PIP_REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
+#: A ``setup.py`` that builds a distribution names its builder.
+_SETUPTOOLS = re.compile(r"\b(?:setuptools|distutils)\b")
 _SOLUTIONS = (".sln", ".slnx")
 #: How many .csproj files detection reads at a .NET root.
 _DOTNET_PROJECTS = 20
@@ -1755,10 +1757,11 @@ def _runs_python(root: str, found: _Units, paths: list[str], files: Mapping[str,
     # The repository root keeps its guess when pip's own spelling names its requirements.
     if not root and any(_PIP_REQUIREMENTS.fullmatch(n) for n in names):
         return True
-    if root and "__init__.py" in names:
-        # A ``setup.py`` beside an ``__init__.py`` below the root is a module named
-        # setup (CTFd's ``CTFd/constants/setup.py``), not a project to install; an
-        # old flat layout keeps both at the root.
+    setup = files.get(_join(root, "setup.py"))
+    if root and "__init__.py" in names and setup is not None and not _SETUPTOOLS.search(setup):
+        # A ``setup.py`` beside an ``__init__.py`` below the root that imports no
+        # setuptools is a module named setup (CTFd's ``CTFd/constants/setup.py``),
+        # not a project to install; an old flat layout keeps both at the root.
         names -= {"setup.py"}
     return _has_pytest_suite(names, rel, {r: t for p, t in files.items() if (r := _under(root, p)) is not None})
 
