@@ -49,13 +49,15 @@ _SETTING = "commit_graph"
 # Generous on purpose: ClickHouse (321k commits) writes it in 460-570 s, and a
 # blame without it ran 24 times slower there, so giving up costs far more.
 _WRITE_TIMEOUT_SECS = 1800
-# Fewest files to blame for which writing a whole graph pays for itself. On
-# Hermes Agent (97,847 commits, 4 git workers) the write took 14 s and saved
-# 0.22 s of wall time per file blamed (400 files: 102.5 s -> 14.2 s), so it pays
-# from about 64 files. Both sides grow with the history, so one count holds
-# across repository sizes. Appending to a graph already there costs far less
-# and is never held to it.
-_MIN_FILES_TO_WRITE = 64
+# Fewest files to blame for which writing a whole graph pays for itself in the
+# same run. Both sides grow with the history, so one count serves every size;
+# measured with 4 git workers, the write pays from 68 files on Hermes Agent
+# (97,847 commits: 13.6 s write, 0.2 s saved per file), 78 on django (32,749:
+# 3.7 s, 0.047 s) and 121 on click (2,291: 0.1 s, 0.001 s, where either way
+# costs a tenth of a second). A graph kept in the repository goes on paying in
+# later runs. Appending to one already there costs far less and is never held
+# to this count.
+_MIN_FILES_TO_WRITE = 100
 _CHUNK_ID_BYTES = 4
 _CHUNK_ENTRY_BYTES = 12
 
