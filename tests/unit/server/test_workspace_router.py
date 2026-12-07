@@ -1183,7 +1183,7 @@ class TestQueryRepoStats:
             ],
         )
 
-        stats = workspace._query_repo_stats(db_path)
+        stats = query_repo_stats(db_path)
 
         assert stats["file_count"] == 2
 
@@ -1209,7 +1209,7 @@ class TestQueryRepoStats:
             ],
         )
 
-        top_language = workspace._query_top_language(db_path)
+        top_language = query_top_language(db_path)
 
         assert top_language == "python"
 

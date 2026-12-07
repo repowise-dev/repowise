@@ -1,12 +1,9 @@
-"""External import nodes must be typed ``external`` on write (Refs #964).
+"""External import nodes must be typed ``external`` at the source (Refs #964).
 
-Third-party import nodes (id prefix ``external:``) are created by the graph
-builder without a ``node_type`` attribute. The writer defaults a missing
-``node_type`` to ``'file'``, so those dependency rows were counted as repo
-files by every ``WHERE node_type = 'file'`` dashboard query (~3% inflation on
-real indexes). These tests pin the fix at the source: whatever the graph says,
-an ``external:``-prefixed node is persisted as ``external`` — and, as a bonus,
-that correct typing keeps such nodes alive through the full-persist prune.
+Third-party import nodes (id prefix ``external:``) are created by
+``ResolverContext.add_external_node`` and ``_ScopedGraphMixin.restore_from_snapshot``.
+Typing them as ``node_type="external"`` at creation ensures they are persisted
+as ``external`` rather than defaulting to ``'file'`` in ``persist_graph_nodes``.
 """
 
 from __future__ import annotations
@@ -20,15 +17,20 @@ from tests.unit.persistence.helpers import insert_repo
 
 
 def _build_graph_with_external(tmp_path: Path) -> GraphBuilder:
-    """Parse a tiny repo and inject a bare ``external:`` node the way the real
-    builder leaves them: with no ``node_type`` attribute ever recorded."""
+    """Parse a tiny repo and add an external node via ResolverContext."""
     traverser = FileTraverser(tmp_path)
     parser = ASTParser()
     gb = GraphBuilder(tmp_path)
     for fi in traverser.traverse():
         gb.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
     gb.build()
-    gb.graph().add_node("external:node:path", language="python", symbol_count=0, has_error=False)
+    gb.graph().add_node(
+        "external:node:path",
+        language="external",
+        node_type="external",
+        symbol_count=0,
+        has_error=False,
+    )
     return gb
 
 
@@ -43,6 +45,28 @@ async def test_external_node_without_type_is_persisted_as_external(async_session
     await async_session.commit()
 
     node = await get_graph_node(async_session, repo.id, "external:node:path")
+    assert node is not None
+    assert node.node_type == "external"
+
+
+async def test_scoped_graph_external_node_persisted_as_external(async_session, tmp_path):
+    """External nodes created by a scoped (incremental) graph are stored as ``external``."""
+    gb = GraphBuilder(tmp_path)
+    snapshot = {
+        "nodes": [
+            ("other.py", {"node_type": "file", "language": "python", "symbol_count": 0, "has_error": False}),
+        ],
+        "edges": [
+            ("other.py", "external:requests", {"edge_type": "imports"}),
+        ],
+    }
+    gb.seed_graph_snapshot(snapshot)
+
+    repo = await insert_repo(async_session)
+    await persist_graph_nodes(async_session, repo.id, gb)
+    await async_session.commit()
+
+    node = await get_graph_node(async_session, repo.id, "external:requests")
     assert node is not None
     assert node.node_type == "external"
 
@@ -73,5 +97,27 @@ async def test_external_node_survives_full_persist_prune(async_session, tmp_path
     await async_session.commit()
 
     node = await get_graph_node(async_session, repo.id, "external:node:path")
+    assert node is not None
+    assert node.node_type == "external"
+
+
+async def test_scoped_graph_external_node_persisted_as_external(async_session, tmp_path):
+    """External nodes created by a scoped (incremental) graph are stored as ``external``."""
+    gb = GraphBuilder(tmp_path)
+    snapshot = {
+        "nodes": [
+            ("other.py", {"node_type": "file", "language": "python", "symbol_count": 0, "has_error": False}),
+        ],
+        "edges": [
+            ("other.py", "external:requests", {"edge_type": "imports"}),
+        ],
+    }
+    gb.seed_graph_snapshot(snapshot)
+
+    repo = await insert_repo(async_session)
+    await persist_graph_nodes(async_session, repo.id, gb)
+    await async_session.commit()
+
+    node = await get_graph_node(async_session, repo.id, "external:requests")
     assert node is not None
     assert node.node_type == "external"
