@@ -515,6 +515,7 @@ Plus the [shared options](#shared-options-ask-context-symbol-why).
 
 - `get_answer` synthesis (hybrid retrieval, then LLM): the one query command that costs an LLM call.
 - `confidence: high` is content-grounded, citable directly. Low confidence returns `best_guesses` (a file plus why) instead of nothing.
+- A speed question with stored runtime evidence prints the `measured` rows its answer names (function, share of the run, next step or verdict) and the run's verify line; `--format json` keeps the block whole.
 
 ---
 

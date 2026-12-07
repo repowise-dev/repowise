@@ -31,7 +31,7 @@ def project(payload: dict, question: str) -> dict:
 
     ==================  ===========================================
     kept                answer, confidence, grounding,
-                        citations, quotes,
+                        measured (whole), citations, quotes,
                         fallback_targets, candidate_files,
                         best_guesses (without their
                         excerpts), next_action_hint, note,
@@ -83,8 +83,9 @@ def project(payload: dict, question: str) -> dict:
         ]
     # ``note`` and ``next_action_hint`` say what to do next, and ``grounding``
     # is a trust axis in its own right ("extracted" is content-grounded, so it
-    # can be cited without a verifying read).
-    for key in ("grounding", "next_action_hint", "note", "omission_marker"):
+    # can be cited without a verifying read). ``measured`` holds a speed
+    # answer's rows, which the answer names ("rows in `measured`").
+    for key in ("grounding", "next_action_hint", "note", "omission_marker", "measured"):
         if payload.get(key):
             out[key] = payload[key]
     # ``note`` names the blocks it wants read — "symbol_bodies carries the full
@@ -187,6 +188,8 @@ def _render(projected: dict) -> None:
     else:
         console.print("[yellow]No answer synthesised for that question.[/yellow]")
 
+    _render_measured(projected.get("measured"))
+
     confidence = projected.get("confidence") or "?"
     colour = {"high": "green", "medium": "yellow"}.get(confidence, "red")
     grounding = projected.get("grounding")
@@ -269,3 +272,46 @@ def _render_other_repo_lines(projected: dict) -> None:
     for r in rows:
         where = escape(f"{r.get('repo', '')}: {r.get('path', '')}:{r.get('line', '')}")
         console.print(f"  [cyan]{where}[/cyan]  {escape(str(r.get('text', '')))}")
+
+
+def _render_measured(block: dict | None) -> None:
+    """A speed answer's measured rows and the run they came from, with its verify line."""
+    if not block:
+        return
+    from repowise.cli.helpers import console
+
+    console.print("\n[bold]Measured[/bold]")
+    for line in [*_measured_row_lines(block), *_measured_run_lines(block)]:
+        console.print(line)
+
+
+def _measured_row_lines(block: dict) -> list[str]:
+    """Each row: the function, its share of the run, and its next step or verdict."""
+    from rich.markup import escape
+
+    lines: list[str] = []
+    for i, row in enumerate(block.get("rows") or [], 1):
+        share = row.get("share")
+        cost = f" [dim]{share:.0%} of the run[/dim]" if isinstance(share, (int, float)) else ""
+        lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}")
+        step = row.get("next") or row.get("verdict")
+        if step:
+            lines.append(f"     {escape(str(step))}")
+    return lines
+
+
+def _measured_run_lines(block: dict) -> list[str]:
+    """The runs behind the rows (note and verify line), or, with no rows, why and what fixes it."""
+    from rich.markup import escape
+
+    lines: list[str] = []
+    for run in block.get("runs") or []:
+        lines.append(f"  run [bold]{escape(str(run.get('workload', '')))}[/bold]")
+        lines += [f"     {key}: {escape(str(run[key]))}" for key in ("note", "verify") if run.get(key)]
+    if block.get("note") and not block.get("rows"):
+        lines.append(f"  {escape(str(block['note']))}")
+    if block.get("command"):
+        lines.append(f"  run: [cyan]{escape(str(block['command']))}[/cyan]")
+    if block.get("more"):
+        lines.append("  [dim]More rows: repowise health[/dim]")
+    return lines

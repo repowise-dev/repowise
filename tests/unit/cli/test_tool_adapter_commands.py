@@ -1289,3 +1289,25 @@ def test_why_asks_for_history_once_when_the_answer_holds_records(monkeypatch, re
     )
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
+
+
+MEASURED_PAYLOAD = {
+    **ANSWER_PAYLOAD,
+    "answer": "Measured by stored runtime evidence: `a.py::slow` 61% of `serve` (rows in `measured`).",
+    "measured": {
+        "rows": [{"symbol_id": "a.py::slow", "share": 0.612, "verdict": "investigate: 100% in Cache.get"}],
+        "runs": [{"workload": "serve", "age_days": 0, "verify": "repowise perf measure --save before -- app"}],
+        "more": 'get_health(include=["performance"])',
+    },
+}
+
+
+def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
+    """The answer says "rows in `measured`": both outputs carry them, with the run's verify line."""
+    parsed = json.loads(_invoke(monkeypatch, ask_command, ["why slow?", "--format", "json"], repo,
+                                MEASURED_PAYLOAD).stdout)
+    assert parsed["measured"] == MEASURED_PAYLOAD["measured"]
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, MEASURED_PAYLOAD).stdout
+    assert "a.py::slow" in table and "61% of the run" in table
+    assert "investigate: 100% in Cache.get" in table
+    assert "verify: repowise perf measure --save before -- app" in table
