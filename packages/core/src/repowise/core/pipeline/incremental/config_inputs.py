@@ -81,7 +81,7 @@ _READ_GLOBS = (
     "*.vbproj", "*.fsproj", "*.sln", "*.props", "*.targets",
     "*.gemspec", "phpstan*.neon", "phpstan*.neon.dist", "*.tf",
     "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl",
-    "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr",
+    "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr", "*.lpk",
     # response files a compile_commands.json entry names with ``@``
     "*.rsp",
     "*.xml", "*.xaml", "*.axaml", "*.asax", "*.aspx", "*.ascx", "*.ashx", "*.asmx", "*.master",

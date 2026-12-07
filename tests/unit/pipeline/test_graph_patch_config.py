@@ -979,6 +979,8 @@ def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
         (".git-blame-ignore-revs", True),
         (".codex/config.toml", True),
         ("requirements-dev.txt", False),
+        # The Pascal resolver globs Lazarus packages.
+        ("pkg/core.lpk", False),
         ("yarn.lock", False),
         ("app/res/drawable/a.png", False),
         ("tsconfig.base.json", False),
