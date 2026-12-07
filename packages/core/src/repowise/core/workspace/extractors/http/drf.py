@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.ingestion.framework_routes import (
     django_include_sites,
-    django_nesting,
+    django_inert,
+    django_nestings,
     django_prefix,
     django_url_lists,
     match_paren,
@@ -101,25 +102,34 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
     roots = _root_lists(content)
     mounts: dict[str, list[str]] = {}
 
-    def add(var: str, nesting: list[str] | None, own: str | None = "") -> None:
-        if var in routers and nesting is not None and own is not None:
-            mounts.setdefault(var, []).append(join_prefixes(*nesting, own))
+    def add(var: str, chains: list[list[str]], own: str | None = "") -> None:
+        if var in routers and own is not None:
+            for nesting in chains:
+                mounts.setdefault(var, []).append(join_prefixes(*nesting, own))
 
     for m in _BARE_URLS_RE.finditer(content):
-        add(m.group("var"), [])
+        if not django_inert(content, m.start()):
+            add(m.group("var"), [[]])
 
-    def served(offset: int) -> list[str] | None:
-        """The prefixes around *offset*, when a URL list the file serves holds it."""
-        nesting = django_nesting(lists, offset)
-        return nesting if nesting or any(s < offset < e for s, e in roots) else None
+    def served(offset: int) -> list[list[str]]:
+        """The prefixes around *offset*, once per way a URL list the file
+        serves holds it (a list included under several prefixes); none when
+        no served list holds it."""
+        chains = django_nestings(lists, offset) or []
+        if chains == [[]] and not any(s < offset < e for s, e in roots):
+            return []
+        return chains
 
     aliases = _urls_aliases(content)
     for site in django_include_sites(content):
         var, _, attribute = site.module.rpartition(".")
+        if django_inert(content, site.offset):
+            continue
         if attribute == "urls" or site.module in aliases:
             add(aliases.get(site.module, var), served(site.offset), site.prefix)
     for m in _SPREAD_URLS_RE.finditer(content):
-        add(m.group("var"), served(m.start()))
+        if not django_inert(content, m.start()):
+            add(m.group("var"), served(m.start()))
     return {var: list(dict.fromkeys(found)) for var, found in mounts.items()}
 
 

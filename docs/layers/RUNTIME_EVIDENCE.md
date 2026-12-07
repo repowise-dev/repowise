@@ -841,21 +841,33 @@ route per `@action` (`tags/{pk}/notes/` for `detail=True`, with the verbs of
 URLconf (`path("stats/", StatsView.as_view())`) stores one route per verb
 method it has. Each verb binds the first method Python finds for it in the
 view's bases (C3 order, across files); when that is Django's or DRF's own
-(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler. A
+(`ListModelMixin.list`, `TemplateView.get`), the view class is the handler.
+Django's generic views are known by their bases and verb methods: `ListView`,
+`DetailView` and the date archive views serve `GET`, `CreateView`, `UpdateView`
+and `FormView` serve `GET`, `POST` and `PUT` (Django's `put` calls `post`), and
+`DeleteView` serves `GET`, `POST` and `DELETE`. A function view stores the
+verbs its `@api_view([...])` (`@api_view()` is `GET`), `@require_http_methods([...])`,
+`@require_GET`, `@require_POST` or `@require_safe` allows, the verbs every such
+decorator allows when it has several; with none it keeps its one `*` route. A
 router's routes are served where its `urls` reach the URLconf in the same file:
 `include(router.urls)`, `include((router.urls, "app"))`,
 `urlpatterns += router.urls`, or `*router.urls` in a URL list. A URL list an
 `include()` takes inline (`re_path("^api/", include([...]))`), or a module list
-named only by its `include()`, puts its prefix on every entry inside it,
-nested lists stacking. What this cannot read stores no route: a base the repo
+named only by its `include()` calls, puts its prefix on every entry inside it,
+nested lists stacking; a module list included under several prefixes
+(`api/v1/`, `api/v2/`) serves each entry under each. What this cannot read stores no route: a base the repo
 does not define and that is not one of Django's or DRF's view classes, a
 `dispatch` override that never calls `super().dispatch`, an
 `http_method_names` or `@action` argument that is not a literal, a prefix that
 is a regex matching many paths, a router subclass that overrides how DRF
 builds routes (one that only adds verbs to the list or detail route in
-`__init__`, as `self.routes[0].mapping.update({...})`, is read), and a router
-whose `urls` its file never serves. A class-based view whose `as_view()` takes
-arguments, or that cannot be read, keeps its one `*` route. Views a project
+`__init__`, as `self.routes[0].mapping.update({...})`, is read), a router
+whose `urls` its file never serves, and a module list named inside another
+list's `include()`. A class-based view whose `as_view()` takes arguments, that
+a `method_decorator` of a verb decorator may limit (on the class, on
+`dispatch`, or on a verb's method that the decorator refuses), or that cannot
+be read keeps its one `*` route, and so does a function view whose verb list is
+not a literal. Views a project
 registers through its own registry (NetBox's `register_model_view` with
 `get_model_urls`) store no route.
 

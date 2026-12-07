@@ -17,7 +17,10 @@ the other way round.
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -1145,7 +1148,9 @@ def django_prefix(raw: str, verb: str) -> str | None:
     """A URLconf entry's pattern as a path prefix, or None when it is a regex
     that matches more than one path (``^v(\\d+)/``, ``^.*``)."""
     path = _django_path(raw, verb)
-    return None if verb != "path" and _REGEX_SYNTAX_RE.search(path) else path
+    if verb != "path" and (_REGEX_SYNTAX_RE.search(path) or _REGEX_COUNT_RE.search(path)):
+        return None  # `^a{2}/` counts characters too
+    return path
 
 
 def django_mount(raw: str, verb: str) -> str | None:
@@ -1158,29 +1163,43 @@ def django_mount(raw: str, verb: str) -> str | None:
 
 def is_literal_path(path: str) -> bool:
     """Whether a :func:`django_routes` path holds no regex syntax (a
-    ``re_path`` pattern matching many paths keeps some)."""
-    return _REGEX_SYNTAX_RE.search(path) is None
+    ``re_path`` pattern matching many paths keeps some, a ``{2}`` count too)."""
+    return _REGEX_SYNTAX_RE.search(path) is None and _REGEX_COUNT_RE.search(path) is None
+
+
+_REGEX_COUNT_RE = re.compile(r"\{[\d,\s]+\}")
 
 
 def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
     """``(start, end, prefix)`` of each URL list an ``include(...)`` in *content*
     mounts: written inline (``include([...])``, ``include(([...], "ns"))``) or a
-    module-level name bound once to a list and named nowhere else
-    (``api = [...]`` ... ``include(api)``). *prefix* is :func:`django_prefix`'s.
+    module-level name bound once to a list and otherwise only included
+    (``api = [...]`` ... ``include(api)``), once per include. *prefix* is
+    :func:`django_mount`'s, None for one this cannot read as a path.
 
     Every entry in such a list is served under the prefix (and under the
     prefixes of the lists around it), which is where a URLconf's own entries
     are read from. A name used in any other place may be served elsewhere too,
-    so it is not followed.
+    and one included inside another list is served under that list's prefix as
+    well: both are returned with a None prefix, so their entries publish none.
     """
     out: list[tuple[int, int, str | None]] = []
+    named: list[tuple[int, int]] = []  # (index in out, include site)
+    commented: list[tuple[int, int]] = []
     for m in _DJANGO_ENTRY_RE.finditer(content):
         if m.group("handler") != "include":
             continue
-        prefix = django_mount(m.group("path"), m.group("verb"))
-        span = _url_list_at(content, _skip_space(content, m.end("after")))
-        if span is not None:
-            out.append((*span, prefix))
+        found = _url_list_at(content, _skip_space(content, m.end("after")))
+        if found is None:
+            continue
+        start, end, followed, is_named = found
+        prefix = django_mount(m.group("path"), m.group("verb")) if followed else None
+        if django_inert(content, m.start()):
+            commented.append((start, end))
+            continue
+        if is_named:
+            named.append((len(out), m.start()))
+        out.append((start, end, prefix))
     # `i18n_patterns(...)` serves its entries under the active language's code
     # (`/de/...`), a prefix no path names; with `prefix_default_language=False`
     # the default language is served unprefixed, as written.
@@ -1189,7 +1208,26 @@ def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
         if close != -1:
             unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
             out.append((m.end() - 1, close, "" if unprefixed else None))
+    _refuse_commented(out, commented)
+    _refuse_nested(out, named)
     return out
+
+
+def _refuse_commented(
+    out: list[tuple[int, int, str | None]], commented: list[tuple[int, int]]
+) -> None:
+    """A list only a comment includes is served nowhere it says."""
+    live = {(s, e) for s, e, _ in out}
+    out.extend((s, e, None) for s, e in dict.fromkeys(commented) if (s, e) not in live)
+
+
+def _refuse_nested(out: list[tuple[int, int, str | None]], named: list[tuple[int, int]]) -> None:
+    """A named list included inside another list is served under that list's
+    prefix too, which its own span does not hold: none is published."""
+    for i, site in named:
+        start, end, _ = out[i]
+        if any(s < site < e for s, e, _ in out):
+            out[i] = (start, end, None)
 
 
 _I18N_PATTERNS_RE = re.compile(r"(?<![\w.])i18n_patterns\s*\(")
@@ -1202,32 +1240,98 @@ def _skip_space(content: str, i: int) -> int:
     return i
 
 
-def _url_list_at(content: str, i: int) -> tuple[int, int] | None:
-    """The span of the URL list ``include(`` takes at *i*, or None."""
+def django_inert(content: str, offset: int) -> bool:
+    """Whether *offset* falls in a ``#`` comment or a string literal, as
+    Python's tokenizer reads *content*: no code there runs. False for a file
+    it cannot read."""
+    starts, ends = _inert_spans(content)
+    i = bisect_right(starts, offset) - 1
+    return i >= 0 and offset < ends[i]
+
+
+#: Tokens whose text never runs: comments, strings, f-string text.
+_INERT_TOKENS = frozenset(
+    t for t in (tokenize.COMMENT, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", None)) if t
+)
+
+
+@lru_cache(maxsize=8)
+def _inert_spans(content: str) -> tuple[list[int], list[int]]:
+    """Start and end offsets of each comment and string in *content*, in order."""
+    line_starts = [0]
+    line_starts += (m.end() for m in re.finditer("\n", content))
+    starts: list[int] = []
+    ends: list[int] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+            if tok.type in _INERT_TOKENS:
+                starts.append(line_starts[tok.start[0] - 1] + tok.start[1])
+                ends.append(line_starts[tok.end[0] - 1] + tok.end[1])
+    except (tokenize.TokenError, SyntaxError):
+        return [], []
+    return starts, ends
+
+
+def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
+    """``(start, end, followed, named)`` of the URL list ``include(`` takes at
+    *i*, or None when it takes none.
+
+    A list written inline is followed. A module-level name bound once to a
+    list and otherwise only included (as often as it is: each include serves
+    the whole list under its own prefix) is followed too; one named anywhere
+    else may be served elsewhere as well, so its span is returned unfollowed
+    and its entries publish no route.
+    """
     if content.startswith("(", i):  # include(([...], "app_name"))
         i = _skip_space(content, i + 1)
     if content.startswith("[", i):
         close = match_paren(content, i, quotes="'\"", hash_comments=True)
-        return (i, close) if close != -1 else None
+        return (i, close, True, False) if close != -1 else None
     name = _PY_NAME_RE.match(content, i)
     after = _skip_space(content, name.end()) if name else -1
-    if name is None or not content.startswith((")", ","), after):
+    if name is None or not content.startswith((")", ","), after) or name.group() == "urlpatterns":
         return None
-    uses = re.findall(rf"(?<![\w.]){name.group()}\b", content)
     binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
-    if binding is None or len(uses) != 2:
+    if binding is None:
         return None
     close = match_paren(content, binding.end() - 1, quotes="'\"", hash_comments=True)
-    return (binding.end() - 1, close) if close != -1 else None
+    if close == -1:
+        return None
+    uses = _live(content, rf"(?<![\w.]){name.group()}\b")
+    included = _live(content, rf"(?<![\w.])include\s*\(\s*\(?\s*{name.group()}\s*[,)]")
+    return binding.end() - 1, close, uses == included + 1, True
+
+
+def _live(content: str, pattern: str) -> int:
+    """How many matches of *pattern* sit outside a comment."""
+    return sum(1 for m in re.finditer(pattern, content) if not django_inert(content, m.start()))
+
+
+def django_nestings(
+    lists: Iterable[tuple[int, int, str | None]], offset: int
+) -> list[list[str]] | None:
+    """The prefixes of the :func:`django_url_lists` around *offset*, outermost
+    first, once per way the entry is served (a list included under several
+    prefixes serves it under each); None when one of them is a regex this
+    cannot read as a path."""
+    spans: dict[tuple[int, int], list[str | None]] = {}
+    for s, e, p in lists:
+        if s < offset < e:
+            spans.setdefault((s, e), []).append(p)
+    chains: list[list[str]] = [[]]
+    for span in sorted(spans):
+        prefixes = list(dict.fromkeys(spans[span]))
+        if None in prefixes:
+            return None
+        chains = [[*chain, p] for chain in chains for p in prefixes if p is not None]
+    return chains
 
 
 def django_nesting(lists: Iterable[tuple[int, int, str | None]], offset: int) -> list[str] | None:
-    """The prefixes of the :func:`django_url_lists` around *offset*, outermost
-    first; None when one of them is a regex this cannot read as a path."""
-    around = sorted((s, p) for s, e, p in lists if s < offset < e)
-    if any(p is None for _, p in around):
-        return None
-    return [p for _, p in around if p is not None]
+    """The one chain of :func:`django_nestings` around *offset*, or None when
+    it is served under a regex or under more than one prefix."""
+    chains = django_nestings(lists, offset)
+    return chains[0] if chains is not None and len(chains) == 1 else None
 
 
 # ---------------------------------------------------------------------------

@@ -569,6 +569,9 @@ class _Module:
     rebound: frozenset[str]
     #: Module-level functions, for the URL rewrite a forwarding ``Api`` method calls.
     functions: dict[str, _Function] = field(default_factory=dict)
+    #: Names the module's own statements bind (an assignment, a loop
+    #: variable): such a name may not be its import or its ``def``.
+    assigned: frozenset[str] = frozenset()
 
 
 def _rebound(tree: ast.Module) -> frozenset[str]:
@@ -596,7 +599,28 @@ def _module_of(file_path: str, text: str) -> _Module | None:
         return None
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     functions = {n.name: n for n in tree.body if isinstance(n, _Function)}
-    return _Module(classes, imports_of(tree, file_path), _rebound(tree), functions)
+    assigned = _module_assigned(tree)
+    return _Module(classes, imports_of(tree, file_path), _rebound(tree), functions, assigned)
+
+
+def _module_assigned(tree: ast.Module) -> frozenset[str]:
+    """Names the module's own statements store, under ``if`` or ``try`` too,
+    with a ``def`` or ``class`` there (not inside a function or class body)."""
+    out: set[str] = set()
+    top = set(map(id, tree.body))
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if id(node) not in top:
+                out.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            out.add(node.id)
+        stack.extend(ast.iter_child_nodes(node))
+    return frozenset(out)
 
 
 @dataclass
