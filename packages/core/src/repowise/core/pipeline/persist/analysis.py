@@ -174,9 +174,14 @@ async def _governance_then_queue(
         logger.debug("governance_findings_skipped", error=str(_gov_err))
         governed = False
     if fold_queue:
-        # Its own savepoint: a failure leaves no half-reconciled queue behind.
-        async with session.begin_nested():
-            await finalize_refactoring_opportunities(
-                session, repo_id, analyzed_commit=analyzed_commit
-            )
+        # Its own savepoint: a failure leaves the stored queue as it was and is
+        # reported as a skipped step, as the governance pass's own fold was.
+        try:
+            async with session.begin_nested():
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=analyzed_commit
+                )
+        except Exception as exc:
+            logger.warning("refactoring_queue_not_folded", error=str(exc))
+            return False
     return governed
