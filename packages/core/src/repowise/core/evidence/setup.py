@@ -28,11 +28,13 @@ from .runtime_setup import (
     ARGS_PLACEHOLDER,
     CLASS_ORDER,
     EVIDENCE_STATUS_COMMAND,
+    PERF_PROFILE,
     RuntimeInputs,
     evidence_ingest_line,
     is_offered,
     offered_targets,
     runtime_targets,
+    stores_run,
     timed_target,
 )
 
@@ -48,8 +50,6 @@ COVERAGE_STATUS_COMMAND = "repowise coverage status"
 DOCTOR_COMMAND = "repowise doctor"
 #: Brings an index written by an older repowise up to date.
 UPDATE_COMMAND = "repowise update"
-#: Profiles a command and stores the run in one step.
-PERF_PROFILE = "repowise perf profile"
 
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
 _GLOB = re.compile(r"[*?\[\]{}]")
@@ -246,7 +246,8 @@ def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") ->
         "steps": [
             *({**cwd, "run": p} for p in target["prerequisites"]),
             {**cwd, "run": target["command"]},
-            _step(repo_root, "", _just_ran(target["ingest"])),
+            # A ``perf profile`` command stores its run itself: no ingest line.
+            *([_step(repo_root, "", _just_ran(target["ingest"]))] if target["ingest"] else []),
             _step(repo_root, "", EVIDENCE_STATUS_COMMAND),
         ],
     }
@@ -273,7 +274,7 @@ def _waiting_entry_points(
         for t in u.get("runtime", ())
         if t["class"] == "entry_point"
         and t["command"]
-        and t["ingest"]
+        and is_offered(t)
         and t["reason"]
         and not _entry_measured(t, done)
     ]
@@ -576,14 +577,17 @@ def _optional_entry_points(
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
-    workloads = [t["workload"] for t in _waiting_entry_points(planned, done) if t is not led]
-    if not workloads:
+    waiting = [t for t in _waiting_entry_points(planned, done) if t is not led]
+    if not waiting:
         return None
+    stores = (
+        " (a perf profile command stores its run itself)" if any(map(stores_run, waiting)) else ""
+    )
     return {
         "purpose": f"Fill {ARGS_PLACEHOLDER} of these entry points (units[].runtime) with a "
         "representative run, or send a server representative requests while it runs, then run "
-        "each command and its ingest line.",
-        "workloads": workloads,
+        f"each command and its ingest line{stores}.",
+        "workloads": [t["workload"] for t in waiting],
     }
 
 
@@ -673,7 +677,7 @@ def _without_lead(
 def _offers_entry_point(planned: Sequence[dict[str, Any]]) -> bool:
     """Whether any unit lists an entry point with an ingest line, measured here or not."""
     return any(
-        t["class"] == "entry_point" and t["ingest"] for u in planned for t in u.get("runtime", ())
+        t["class"] == "entry_point" and is_offered(t) for u in planned for t in u.get("runtime", ())
     )
 
 

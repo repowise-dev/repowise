@@ -449,3 +449,22 @@ def test_rust_unit_with_nextest_config_says_how_tests_write_timings(tmp_path: Pa
         + "a" * 40,
     }
 
+
+def test_a_wsgi_app_leads_with_one_perf_profile_step_that_stores_the_run(tmp_path: Path) -> None:
+    _python(tmp_path)
+    (tmp_path / "wsgi.py").write_text("from app import create_app\napp = create_app()\n")
+
+    plan = evidence_setup(
+        tmp_path, indexed=True, head="a" * 40, runtime=RuntimeInputs(entry_files=("wsgi.py",))
+    )
+
+    steps = [s["run"] for s in plan["next_call"]["steps"]]
+    # perf profile stores the run: the lead call has no evidence add step after it.
+    assert steps[-2:] == [
+        'repowise perf profile --duration 60 --class entry_point --workload "serve wsgi:app" '
+        "-- gunicorn wsgi:app",
+        "repowise evidence status",
+    ]
+    assert "stores the run itself" in plan["next_call"]["purpose"]
+    optional = plan["next_call"]["optional"]
+    assert "a perf profile command stores its run itself" in optional["purpose"]

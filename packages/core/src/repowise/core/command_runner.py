@@ -11,6 +11,7 @@ Only a command the caller typed is ever run. Nothing here builds one.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -19,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -125,6 +126,9 @@ class CommandRun:
     #: CPU seconds (user + system) the command and the processes it started
     #: used; ``None`` unless asked for, or when the platform cannot say.
     cpu_seconds: float | None = None
+    #: The run was stopped (Ctrl-C, SIGTERM or *stop_after*), and its process
+    #: group sent SIGINT, as Ctrl-C in its own terminal would.
+    stopped: bool = False
 
     @property
     def ok(self) -> bool:
@@ -140,6 +144,8 @@ def run_command(
     tail_lines: int = 20,
     clock: Callable[[], float] = time.perf_counter,
     measure_cpu: bool = False,
+    stoppable: bool = False,
+    stop_after: float | None = None,
 ) -> CommandRun:
     """Run *command* through the shell once and time it.
 
@@ -159,10 +165,28 @@ def run_command(
 
     *measure_cpu* adds the CPU time of the whole process tree; see
     :class:`_TreeCpu` for how each platform counts it.
+
+    *stoppable* lets a run that does not end by itself (a server) be stopped
+    and still finish: the first Ctrl-C (or SIGTERM) sends SIGINT to the
+    command's process group, which runs in a session of its own and so never
+    sees the terminal's Ctrl-C, then waits for it to exit (``stopped``). A
+    profiler writes its profile on SIGINT. A second Ctrl-C kills the tree and
+    raises as before. *stop_after* sends the same SIGINT after that many
+    seconds. On Windows the console already delivers Ctrl-C to the command
+    too, so the run is only waited for; Windows cannot send SIGINT to one
+    process group, so *stop_after* is POSIX only.
     """
+    if stop_after is not None and os.name == "nt":
+        raise ValueError("stop_after needs SIGINT, which Windows cannot send to one process group")
     full_env = None if env is None else {**os.environ, **env}
     meter = _TreeCpu.start() if measure_cpu else None
     with tempfile.TemporaryFile() as out:
+        stoppable = stoppable or stop_after is not None
+        if stoppable and os.name != "nt":
+            # dash dies of the SIGINT once its program exits, reporting -2 for a
+            # program that exited 0; a trap (reset to default in the program) keeps
+            # the program's own exit code.
+            command = f"trap : INT\n{command}"
         start = clock()
         try:
             proc = _spawn(command, cwd, full_env, out, meter)
@@ -170,8 +194,10 @@ def run_command(
             if meter is not None:
                 meter.close()
             raise
+        stop = _Stop(proc) if stoppable else None
         try:
-            exit_code, timed_out, end = _wait(proc, timeout, clock)
+            with _stopping(stop, stop_after):
+                exit_code, timed_out, end = _wait(proc, timeout, clock, stop)
         except BaseException:
             # Ctrl-C or any other interruption must not leave the run behind.
             _kill_tree(proc)
@@ -179,13 +205,18 @@ def run_command(
             if meter is not None:
                 meter.close()
             raise
+        stopped = stop is not None and stop.sent
+        if stopped and os.name != "nt":
+            # A child that outlived the stopped command (a server's worker)
+            # must not hold its port for the next run.
+            _kill_tree(proc)
         seconds = end - start
         cpu = meter.finish() if meter is not None else None
         out.seek(0, os.SEEK_END)
         out.seek(max(0, out.tell() - _TAIL_BYTES))
         text = out.read().decode("utf-8", errors="replace")
     tail = "\n".join(text.splitlines()[-tail_lines:]) if tail_lines > 0 else ""
-    return CommandRun(exit_code, seconds, timed_out, tail, cpu)
+    return CommandRun(exit_code, seconds, timed_out, tail, cpu, stopped)
 
 
 def _spawn(
@@ -222,7 +253,10 @@ def _spawn(
 
 
 def _wait(
-    proc: subprocess.Popen[bytes], timeout: float | None, clock: Callable[[], float]
+    proc: subprocess.Popen[bytes],
+    timeout: float | None,
+    clock: Callable[[], float],
+    stop: _Stop | None = None,
 ) -> tuple[int | None, bool, float]:
     """Block until *proc* exits, killing its tree at *timeout*: (exit code, timed out,
     *clock* when it was reaped).
@@ -236,10 +270,14 @@ def _wait(
 
     A run that exits on its own in the instant the watchdog fires keeps its
     exit code: only a run the kill ended (a negative return code) timed out.
+
+    With *stop*, the first Ctrl-C stops the run (:class:`_Stop`) and the wait
+    goes on, *timeout* still counted from the start.
     """
     if os.name == "nt" or timeout is None:
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            exit_code = proc.wait(timeout=timeout)
+            exit_code = _until_exit(lambda: _wait_until(proc, deadline, stop is not None), stop)
             return exit_code, False, clock()
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
@@ -257,7 +295,7 @@ def _wait(
     guard = threading.Thread(target=watchdog, name="repowise-run-timeout", daemon=True)
     guard.start()
     try:
-        exit_code = proc.wait()
+        exit_code = _until_exit(proc.wait, stop)
         end = clock()
     finally:
         done.set()
@@ -265,6 +303,83 @@ def _wait(
     if fired.is_set() and exit_code < 0:
         return None, True, end
     return exit_code, False, end
+
+
+#: How often a stoppable run on Windows looks for Ctrl-C: a wait on a process
+#: handle is not interrupted by it, so the wait is cut into steps.
+_CTRL_C_POLL_S = 0.25
+
+
+def _wait_until(proc: subprocess.Popen[bytes], deadline: float | None, polled: bool) -> int:
+    """*proc*'s exit code, raising ``TimeoutExpired`` at *deadline* (``time.monotonic``).
+    *polled* waits in short steps, so a Ctrl-C on Windows is raised while it waits."""
+    while True:
+        left = None if deadline is None else max(0.0, deadline - time.monotonic())
+        if not polled or os.name != "nt":
+            return proc.wait(timeout=left)
+        step = _CTRL_C_POLL_S if left is None else min(left, _CTRL_C_POLL_S)
+        try:
+            return proc.wait(timeout=step)
+        except subprocess.TimeoutExpired:
+            if left is not None and left <= step:
+                raise
+
+
+def _until_exit(wait: Callable[[], int], stop: _Stop | None) -> int:
+    """*wait*'s exit code; the first Ctrl-C stops the run and waits on, any other raises."""
+    while True:
+        try:
+            return wait()
+        except KeyboardInterrupt:
+            if stop is None or not stop():
+                raise
+
+
+class _Stop:
+    """Stops a run once, as Ctrl-C in its own terminal would: SIGINT to its process group."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self._proc = proc
+        self._lock = threading.Lock()
+        self.sent = False
+
+    def __call__(self) -> bool:
+        """True when this call stopped the run; False when it was stopped already."""
+        with self._lock:
+            if self.sent:
+                return False
+            self.sent = True
+        if os.name != "nt":
+            # Windows: the console delivered the Ctrl-C to the command already.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self._proc.pid, signal.SIGINT)
+        return True
+
+
+def _interrupt(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _stopping(stop: _Stop | None, stop_after: float | None) -> Iterator[None]:
+    """While a stoppable run waits: SIGTERM counts as Ctrl-C (POSIX, main thread
+    only, where Python delivers signals), and *stop_after* stops the run."""
+    if stop is None:
+        yield
+        return
+    timer = threading.Timer(stop_after, stop) if stop_after is not None else None
+    handles_term = os.name != "nt" and threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, _interrupt) if handles_term else None
+    if timer is not None:
+        timer.daemon = True
+        timer.start()
+    try:
+        yield
+    finally:
+        if timer is not None:
+            timer.cancel()
+        if handles_term:
+            signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL)
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:

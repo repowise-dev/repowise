@@ -12,6 +12,7 @@ It installs nothing: a missing profiler is named with its install line.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -120,6 +121,14 @@ _FINE_BUDGET_S = 30.0
     help="Seconds one run may take before it is killed.",
 )
 @click.option(
+    "--duration",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    metavar="SECONDS",
+    help="Stop the run after this many seconds, as Ctrl-C would, and store what it profiled: "
+    "for a server you send requests to while it runs. Not on Windows: stop it with Ctrl-C.",
+)
+@click.option(
     "--check",
     metavar="CMD",
     help="A behaviour check (the tests of the code you will change), run once before "
@@ -135,6 +144,7 @@ def perf_profile_command(
     no_baseline: bool,
     runs: int,
     timeout: float,
+    duration: float | None,
     check: str | None,
     fmt: str,
     command: tuple[str, ...],
@@ -148,6 +158,7 @@ def perf_profile_command(
         repowise perf profile -- node bin/cli.js build
         repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
         repowise perf profile -- cargo run --release -- build
+        repowise perf profile --duration 60 -- gunicorn app:app
         <fix the code>
         repowise perf measure --against before -- mytool build
 
@@ -167,6 +178,15 @@ def perf_profile_command(
     printed perf measure --against line says Faster, Slower or Noise. An
     existing baseline of the same command is kept unless --save names one.
 
+    A run that does not end by itself (a server) is stopped with Ctrl-C, with
+    SIGTERM, or after --duration seconds: the program gets SIGINT, as Ctrl-C
+    in its own terminal would, its profiler writes the profile, and the run is
+    stored as it stands, without its exit code checked, a stored command or a
+    baseline. A second Ctrl-C aborts and stores nothing. A profiler that writes
+    only when the program exits (node --cpu-prof) needs a program that exits
+    cleanly on SIGINT. On Windows the console sends Ctrl-C to the program itself
+    and --duration is refused.
+
     Exit codes: 0 stored (and the baseline saved, kept or skipped); 1 the
     profile was read but nothing was stored; 2 nothing could run (a usage
     error, no index, a missing profiler, a run that failed) or the baseline
@@ -178,6 +198,8 @@ def perf_profile_command(
     tokens = command_tokens(command)
     if isinstance(tokens, ProfileRefusal):
         _refused(tokens, fmt)
+    if duration is not None and (why := _duration_refusal(duration, timeout)):
+        _refused(ProfileRefusal("usage", why), fmt)
     here = Path.cwd().resolve()
     root = _repo_root(here)
     checkout = find_checkout(here)
@@ -199,13 +221,28 @@ def perf_profile_command(
     plan = _plan(tokens, root, profiler, workload, workload_class)
     if isinstance(plan, ProfileRefusal):
         _refused(plan, fmt)
-    _Profile(plan, root, here, (checkout.root, head), fmt, timeout).run(
+    _Profile(plan, root, here, (checkout.root, head), fmt, timeout, duration).run(
         check=check,
         save_name=save_name,
         no_baseline=no_baseline,
         runs=runs,
         class_inferred=workload_class is None,
     )
+
+
+def _duration_refusal(duration: float, timeout: float) -> str | None:
+    """Why --duration *duration* cannot run, or None."""
+    if os.name == "nt":
+        return (
+            "--duration stops the run with SIGINT, which Windows cannot send to one program: "
+            "leave it out and stop the run with Ctrl-C"
+        )
+    if duration >= timeout:
+        return (
+            f"--duration ({duration:g} s) must be shorter than --timeout ({timeout:g} s): the "
+            "program needs time after it is stopped to exit and write its profile"
+        )
+    return None
 
 
 def _plan(
@@ -327,10 +364,13 @@ class _Profile:
         checkout: tuple[Path, str],
         fmt: str,
         timeout: float,
+        duration: float | None = None,
     ) -> None:
         self.plan, self.root, self.here = plan, root, here
         self.checkout, self.head = checkout
-        self.fmt, self.timeout = fmt, timeout
+        self.fmt, self.timeout, self.duration = fmt, timeout, duration
+        #: The profiled run was stopped (Ctrl-C, SIGTERM or --duration), not run to its end.
+        self.stopped = False
         self.notices = notice_console(fmt)
         self.notes: list[str] = list(plan.notes)
         self.command = stored_command(plan.timed)
@@ -360,7 +400,8 @@ class _Profile:
             job.refuse_failing_base(check, self.here)
         try:
             seconds = self._profile(profiled)
-            if not self._sample_threads():
+            # A stopped run (a server) is not run again: it would wait to be stopped too.
+            if not self.stopped and not self._sample_threads():
                 self._sample_finely(seconds)
         finally:
             # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
@@ -385,7 +426,9 @@ class _Profile:
         measured = self._measured(payload.get("run_id"))
         doc["measured"] = measured
         baseline, retry = (
-            (None, None) if no_baseline else self._baseline(job, save_name, seconds, runs)
+            (None, None)
+            if no_baseline or self.stopped
+            else self._baseline(job, save_name, seconds, runs)
         )
         doc["baseline"] = baseline
         doc["next_call"] = _next_call(self.here, baseline, retry, self.plan.timed)
@@ -425,27 +468,53 @@ class _Profile:
             f'as {plan.workload_class} "{escape(plan.workload)}"'
         )
         self.started = datetime.now(UTC)
-        run = run_command(profiled, cwd=self.here, timeout=self.timeout)
+        run = run_command(
+            profiled,
+            cwd=self.here,
+            timeout=self.timeout,
+            stoppable=True,
+            stop_after=self.duration,
+        )
+        self.stopped = run.stopped
         if run.timed_out:
             self.fail(
                 "timed_out",
-                f"the run did not finish within {self.timeout:g} s; nothing was stored. Raise --timeout",
+                f"the run did not exit within --timeout ({self.timeout:g} s) after it was "
+                "stopped; nothing was stored"
+                if run.stopped
+                else f"the run did not finish within {self.timeout:g} s; nothing was stored. "
+                "Raise --timeout, or stop a server with Ctrl-C or --duration",
                 run,
             )
-        code = self._exit_code(run)
-        if code != 0:
-            self.fail(
-                "command_failed",
-                f"the command exited {code}; a failed run is never stored. Fix it, then profile again",
-                run,
+        if run.stopped:
+            # Stopped by hand, the program ends however SIGINT ends it: no exit code to judge.
+            if plan.exit_file:
+                Path(plan.exit_file).unlink(missing_ok=True)
+            self.notes.append(
+                f"The run was stopped after {run.seconds:.0f} s and stored as it stands: its "
+                "exit code is not checked, and a stopped run stores no command and times no "
+                "baseline, since it has no end to time."
             )
+        else:
+            code = self._exit_code(run)
+            if code != 0:
+                self.fail(
+                    "command_failed",
+                    f"the command exited {code}; a failed run is never stored. Fix it, then "
+                    "profile again",
+                    run,
+                )
         if plan.convert:
             self._convert(run)
         if not self._wrote_profile():
             self.fail(
                 "no_profile",
-                f"{plan.profiler} wrote no profile at {plan.profile}: the program may have handed "
-                "its work to another process, or the profiler could not read it",
+                f"{plan.profiler} wrote no profile at {plan.profile} after the run was stopped: "
+                "it writes one only when the program exits on its own, so make the program exit "
+                "cleanly on SIGINT"
+                if run.stopped
+                else f"{plan.profiler} wrote no profile at {plan.profile}: the program may have "
+                "handed its work to another process, or the profiler could not read it",
                 run,
             )
         if read_head_commit(self.checkout) != self.head:
@@ -781,7 +850,8 @@ class _Profile:
             detect_environment,
         )
 
-        command: str | None = self.command
+        # A stopped run (a server) has no end for a verify line to time.
+        command: str | None = None if self.stopped else self.command
         try:
             check_options(
                 self.plan.workload,
