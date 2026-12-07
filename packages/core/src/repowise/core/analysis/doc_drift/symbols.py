@@ -63,6 +63,10 @@ _SAFETY_SECONDS = 300.0
 # saves on a long history. The ceiling: the git index already wrote this
 # graph and deleted it; handing that one through would make it free.
 _GRAPH_MIN_DOCUMENTS = 32
+# The write comes out of the blames' own time budget, so it may spend at most
+# this share of what is left: a history too long to graph in time (ClickHouse,
+# 321k commits, takes 460-570 s) costs that much and blames as before.
+_GRAPH_BUDGET_SHARE = 0.25
 _RENAME_RATIO = 0.8
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -203,6 +207,9 @@ class _Budget:
     def timed_out(self) -> bool:
         return time.monotonic() > self.deadline
 
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
 
 def resolve_symbols(
     refs: Sequence[DocReference],
@@ -270,7 +277,9 @@ class _Run:
 
     def blame(self, by_doc: Mapping[str, list[int]]) -> dict[str, list[int]]:
         """References grouped by the commit that last wrote their line."""
-        graph = _history_graph(self.root, min(len(by_doc), _MAX_DOCUMENTS))
+        graph = _history_graph(
+            self.root, min(len(by_doc), _MAX_DOCUMENTS), self.budget.remaining() * _GRAPH_BUDGET_SHARE
+        )
         try:
             return self._blame_docs(by_doc, graph.env or {})
         finally:
@@ -405,13 +414,14 @@ def _commit_mentions(
     return out
 
 
-def _history_graph(root: Path, documents: int) -> BlameGraph:
-    """A scratch commit-graph for *documents* blames, or an empty one below the bar.
+def _history_graph(root: Path, documents: int, seconds: float) -> BlameGraph:
+    """A scratch commit-graph for *documents* blames, written within *seconds*.
 
-    Blame output is the same with or without it; the graph only lets git skip work.
+    Empty below the bar, or when the write does not finish in time. Blame output
+    is the same with or without it; the graph only lets git skip work.
     """
     target = BlameGraph.target_at(root) if documents >= _GRAPH_MIN_DOCUMENTS else None
-    return BlameGraph.write(*target) if target is not None else BlameGraph()
+    return BlameGraph.write(*target, timeout=seconds) if target is not None else BlameGraph()
 
 
 def _blame(

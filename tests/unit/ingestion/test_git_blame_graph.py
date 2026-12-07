@@ -191,5 +191,24 @@ def test_a_path_names_the_same_target_as_the_repository(tmp_path: Path) -> None:
     assert BlameGraph.target_at(tmp_path) == (working_dir, objects.resolve())
 
 
+def test_a_path_with_spaces_has_its_target(tmp_path: Path) -> None:
+    root = tmp_path / "my repo"
+    root.mkdir()
+    _build_repo(root)
+    target = BlameGraph.target_at(root)
+    assert target is not None
+    assert target[1] == (root / ".git" / "objects").resolve()
+
+
+def test_a_write_out_of_time_leaves_nothing_behind(tmp_path: Path) -> None:
+    import tempfile
+
+    _build_repo(tmp_path)
+    before = set(Path(tempfile.gettempdir()).glob("repowise-graph-*"))
+    graph = BlameGraph.write(*BlameGraph.target_at(tmp_path), timeout=0)
+    assert graph.env is None
+    assert set(Path(tempfile.gettempdir()).glob("repowise-graph-*")) == before
+
+
 def test_a_path_outside_a_repository_has_no_target(tmp_path: Path) -> None:
     assert BlameGraph.target_at(tmp_path) is None

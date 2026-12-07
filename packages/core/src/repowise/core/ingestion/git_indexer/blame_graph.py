@@ -82,14 +82,20 @@ class BlameGraph:
             proc = run_git(["rev-parse", "--is-shallow-repository", "--git-common-dir"], str(root))
         except (OSError, subprocess.TimeoutExpired):
             return None
-        lines = proc.stdout.split() if proc.returncode == 0 else []
+        # One answer per line: a path may hold spaces.
+        lines = proc.stdout.splitlines() if proc.returncode == 0 else []
         if len(lines) != 2 or lines[0] != "false":
             return None
         return str(root), (root / lines[1]).resolve() / "objects"
 
     @classmethod
-    def write(cls, working_dir: str, objects: Path) -> BlameGraph:
-        """Write the graph for every commit reachable from a ref; best effort."""
+    def write(
+        cls, working_dir: str, objects: Path, timeout: float = _WRITE_TIMEOUT_SECS
+    ) -> BlameGraph:
+        """Write the graph for every commit reachable from a ref; best effort.
+
+        Past *timeout* seconds the write is abandoned and an empty graph returned.
+        """
         scratch = tempfile.mkdtemp(prefix="repowise-graph-")
         alternates = [str(objects)]
         if os.environ.get(_ALTERNATES_ENV):
@@ -106,7 +112,7 @@ class BlameGraph:
                 ],
                 working_dir,
                 env={**os.environ, **env},
-                timeout=_WRITE_TIMEOUT_SECS,
+                timeout=timeout,
             )
             error = (proc.stderr.strip() or f"exit {proc.returncode}") if proc.returncode else ""
         except (OSError, subprocess.TimeoutExpired) as exc:

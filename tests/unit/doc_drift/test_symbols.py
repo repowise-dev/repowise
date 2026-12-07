@@ -238,8 +238,10 @@ def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatc
     written: list[object] = []
     write = symbols_mod.BlameGraph.write
 
-    def _write(*args):
-        graph = write(*args)
+    def _write(*args, **kwargs):
+        # A share of the blames' own 300 s budget, never the 30 min default.
+        assert 0 < kwargs["timeout"] <= 75
+        graph = write(*args, **kwargs)
         written.append(graph)
         return graph
 
@@ -251,6 +253,16 @@ def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatc
     scratch = Path(written[0].env["GIT_OBJECT_DIRECTORY"])
     assert not scratch.exists()
     assert not (history / ".git" / "objects" / "info" / "commit-graph").exists()
+
+
+@git_required
+def test_a_graph_that_does_not_finish_in_time_leaves_the_blames_as_before(
+    history: Path, monkeypatch
+):
+    plain = _outcomes(history)
+    monkeypatch.setattr(symbols_mod, "_GRAPH_MIN_DOCUMENTS", 1)
+    monkeypatch.setattr(symbols_mod, "_GRAPH_BUDGET_SHARE", 0.0)
+    assert _outcomes(history) == plain
 
 
 @git_required
