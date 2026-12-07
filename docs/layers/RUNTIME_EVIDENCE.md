@@ -289,7 +289,7 @@ read, a program with no profiler flag).
 - A WSGI app, a Flask app built at module level (`app = Flask(__name__)`) or
   the `app` or `application` a `wsgi.py` builds (Django's
   `get_wsgi_application()`, a factory's `create_app()`), is served by gunicorn
-  under `repowise perf profile --duration 60 --class load_test --workload
+  under `repowise perf profile --duration 60 --workload
   "serve wsgi:app" -- gunicorn wsgi:app` (with `uv run`, and `--with gunicorn`
   when the unit does not declare it). py-spy samples the server and its
   workers. The command stores the run itself, so the target has no `ingest`

@@ -189,7 +189,8 @@ def run_command(
             command = f"trap : INT\n{command}"
         start = clock()
         try:
-            proc = _spawn(command, cwd, full_env, out, meter)
+            with _sigint_default_in_child(stoppable):
+                proc = _spawn(command, cwd, full_env, out, meter)
         except BaseException:
             if meter is not None:
                 meter.close()
@@ -361,13 +362,40 @@ def _interrupt(signum: int, frame: Any) -> None:
 
 
 @contextlib.contextmanager
+def _sigint_default_in_child(stoppable: bool) -> Iterator[None]:
+    """Spawn a stoppable command with SIGINT at its default, even when this process
+    ignores it (started in the background by a non-interactive shell, or under
+    nohup): an ignored signal stays ignored across exec, so the stop would reach
+    nothing. A Python handler, unlike SIG_IGN, is reset to the default in the child."""
+    swap = (
+        stoppable
+        and os.name != "nt"
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    )
+    if swap:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        if swap:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+@contextlib.contextmanager
 def _stopping(stop: _Stop | None, stop_after: float | None) -> Iterator[None]:
     """While a stoppable run waits: SIGTERM counts as Ctrl-C (POSIX, main thread
     only, where Python delivers signals), and *stop_after* stops the run."""
     if stop is None:
         yield
         return
-    timer = threading.Timer(stop_after, stop) if stop_after is not None else None
+    # Only a run still going is stopped: one reaped as the timer fires keeps its exit code.
+    proc = stop._proc
+    timer = (
+        threading.Timer(stop_after, lambda: proc.returncode is None and stop())
+        if stop_after is not None
+        else None
+    )
     handles_term = os.name != "nt" and threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGTERM, _interrupt) if handles_term else None
     if timer is not None:

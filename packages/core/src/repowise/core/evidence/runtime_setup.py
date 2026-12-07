@@ -653,7 +653,10 @@ _ASGI_APP = re.compile(
 _FLASK_APP = re.compile(r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:flask\.)?Flask\s*\(")
 #: The application a ``wsgi.py`` builds at module level, by the names gunicorn and
 #: Django use: Django's ``get_wsgi_application()``, a factory's ``create_app()``.
-_WSGI_FILE_APP = re.compile(r"(?m)^(app|application)\s*(?::[^=\n]+)?=")
+#: Only a call: ``app = None`` builds nothing to serve.
+_WSGI_FILE_APP = re.compile(
+    r"(?m)^(app|application)\s*(?::[^=\n]+)?=\s*[A-Za-z_][\w.]*\s*\("
+)
 _SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     "load tool or the app's own scripts), then stop it with Ctrl-C; an idle server measures only "
@@ -664,7 +667,8 @@ _SERVE_S = 60
 _PROFILE_SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     f"load tool or the app's own scripts); it stops after {_SERVE_S} s (or at Ctrl-C) and the "
-    "command stores the run itself, as a load test. An idle server measures only its startup."
+    "command stores the run itself, as a load test: its rows are checked by sending the same load "
+    "again. An idle server measures only its startup."
 )
 
 
@@ -789,8 +793,7 @@ def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) ->
     )
     server = " ".join([*prefix, "gunicorn", app])
     command = (
-        f'{PERF_PROFILE} --duration {_SERVE_S} --class load_test --workload "{workload}" '
-        f"-- {server}"
+        f'{PERF_PROFILE} --duration {_SERVE_S} --workload "{workload}" -- {server}'
     )
     target = _target(
         "entry_point",

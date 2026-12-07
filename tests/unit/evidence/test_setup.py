@@ -461,10 +461,10 @@ def test_a_wsgi_app_leads_with_one_perf_profile_step_that_stores_the_run(tmp_pat
     steps = [s["run"] for s in plan["next_call"]["steps"]]
     # perf profile stores the run: the lead call has no evidence add step after it.
     assert steps[-2:] == [
-        'repowise perf profile --duration 60 --class load_test --workload "serve wsgi:app" '
+        'repowise perf profile --duration 60 --workload "serve wsgi:app" '
         "-- gunicorn wsgi:app",
         "repowise evidence status",
     ]
     assert "stores the run itself" in plan["next_call"]["purpose"]
     optional = plan["next_call"]["optional"]
-    assert "a perf profile command stores its run itself" in optional["purpose"]
+    assert optional["purpose"].endswith("its ingest line, where it has one.")

@@ -580,9 +580,7 @@ def _optional_entry_points(
     waiting = [t for t in _waiting_entry_points(planned, done) if t is not led]
     if not waiting:
         return None
-    stores = (
-        " (a perf profile command stores its run itself)" if any(map(stores_run, waiting)) else ""
-    )
+    stores = ", where it has one" if any(map(stores_run, waiting)) else ""
     return {
         "purpose": f"Fill {ARGS_PLACEHOLDER} of these entry points (units[].runtime) with a "
         "representative run, or send a server representative requests while it runs, then run "

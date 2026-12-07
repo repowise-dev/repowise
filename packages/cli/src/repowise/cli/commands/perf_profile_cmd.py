@@ -487,8 +487,8 @@ class _Profile:
         if run.timed_out:
             self.fail(
                 "timed_out",
-                f"the run did not exit within --timeout ({self.timeout:g} s) after it was "
-                "stopped; nothing was stored"
+                f"the run was stopped but had not exited when --timeout ({self.timeout:g} s from "
+                "its start) ended; nothing was stored"
                 if run.stopped
                 else f"the run did not finish within {self.timeout:g} s; nothing was stored. "
                 "Raise --timeout, or stop a server with Ctrl-C or --duration",

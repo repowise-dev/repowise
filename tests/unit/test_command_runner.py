@@ -211,3 +211,20 @@ def test_a_run_that_ends_by_itself_is_not_stopped() -> None:
 def test_stop_after_is_refused_on_windows() -> None:
     with pytest.raises(ValueError):
         run_command(_python("pass"), stop_after=1)
+
+
+@posix_only
+def test_a_stop_reaches_a_program_even_when_the_runner_ignores_sigint() -> None:
+    # Started in the background by a non-interactive shell, repowise inherits
+    # SIGINT ignored; the program it starts must not, or --duration stops nothing.
+    code = (
+        "import signal, sys\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "from repowise.core.command_runner import run_command\n"
+        "run = run_command('sleep 30', timeout=20, stop_after=0.5)\n"
+        "assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN\n"
+        "print(run.stopped, run.timed_out, run.seconds < 10)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+
+    assert done.stdout.split() == ["True", "False", "True"], done.stderr

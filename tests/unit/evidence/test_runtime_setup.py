@@ -834,7 +834,7 @@ def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) ->
 
     assert (serve["class"], serve["workload"]) == ("entry_point", "serve app.main:app")
     assert serve["command"] == (
-        'repowise perf profile --duration 60 --class load_test --workload "serve app.main:app" '
+        'repowise perf profile --duration 60 --workload "serve app.main:app" '
         "-- gunicorn app.main:app"
     )
     # perf profile stores the run itself: no ingest line, and the plan still offers it.
@@ -860,6 +860,15 @@ def test_a_wsgi_file_serves_the_app_it_builds(tmp_path: Path) -> None:
     # gunicorn is declared, so uv brings nothing more and nothing is installed.
     assert served["serve wsgi:app"]["command"].endswith("-- uv run gunicorn wsgi:app")
     assert served["serve wsgi:app"]["prerequisites"] == []
+
+
+def test_a_wsgi_file_that_builds_nothing_is_not_served(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "wsgi.py").write_text("app = None\napplication: object = settings.APP\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("wsgi.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
 
 
 def test_uv_brings_gunicorn_when_the_unit_does_not_declare_it(tmp_path: Path) -> None:
