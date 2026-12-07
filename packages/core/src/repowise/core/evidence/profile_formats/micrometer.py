@@ -144,11 +144,30 @@ def _fold(
     return routes, dict(Counter(skipped.values()))
 
 
+def _bucket_sample(match: re.Match[str]) -> tuple[tuple[str, str], float, float] | None:
+    """``((method, uri), le, count)`` of one ``_bucket`` sample, or None when
+    the sample names no bound or no route: a client-side percentile gauge (a
+    ``quantile`` label) covers a decaying window that does not match the
+    counts and is left out."""
+    labels = _labels(match.group("labels"))
+    value = _value(match.group("value"))
+    if labels is None or value is None or "quantile" in labels:
+        return None
+    method, uri, le = labels.get("method"), labels.get("uri"), labels.get("le")
+    if not method or uri is None or le is None:
+        return None
+    try:
+        bound = float(le)
+    except ValueError:
+        return None
+    if not (math.isfinite(bound) and bound >= 0) and bound != math.inf:
+        return None
+    return (method, uri), bound, value
+
+
 def _bucket_rows(text: str) -> dict[tuple[str, str], dict[float, float]]:
     """``le``-bounded cumulative counts per ``(method, uri)``, summed over the
-    series that fold into one entry exactly as ``_fold`` sums counts. A
-    client-side percentile gauge (a ``quantile`` label) covers a decaying
-    window that does not match the counts and is left out."""
+    series that fold into one entry exactly as ``_fold`` sums counts."""
     rows: dict[tuple[str, str], dict[float, float]] = {}
     for line in text.splitlines():
         if not line.startswith(_METRIC):
@@ -156,19 +175,10 @@ def _bucket_rows(text: str) -> dict[tuple[str, str], dict[float, float]]:
         match = _SAMPLE_RE.match(line)
         if match is None or match.group("name") != f"{_METRIC}_bucket":
             continue
-        labels = _labels(match.group("labels"))
-        value = _value(match.group("value"))
-        if labels is None or value is None or "quantile" in labels:
+        sample = _bucket_sample(match)
+        if sample is None:
             continue
-        method, uri, le = labels.get("method"), labels.get("uri"), labels.get("le")
-        if not method or uri is None or le is None:
-            continue
-        try:
-            bound = float(le)
-        except ValueError:
-            continue
-        if not (math.isfinite(bound) and bound >= 0) and bound != math.inf:
-            continue
+        (method, uri), bound, value = sample
         row = rows.setdefault((method, uri), {})
         row[bound] = row.get(bound, 0.0) + value
     return rows
