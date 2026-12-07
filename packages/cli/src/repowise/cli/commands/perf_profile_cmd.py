@@ -182,7 +182,7 @@ def perf_profile_command(
     SIGTERM, or after --duration seconds: the program gets SIGINT, as Ctrl-C
     in its own terminal would, its profiler writes the profile, and the run is
     stored as it stands, without its exit code checked, a stored command or a
-    baseline. A second Ctrl-C aborts and stores nothing. A profiler that writes
+    baseline, and as a load test unless --class names a class. A second Ctrl-C aborts and stores nothing. A profiler that writes
     only when the program exits (node --cpu-prof) needs a program that exits
     cleanly on SIGINT. On Windows the console sends Ctrl-C to the program itself
     and --duration is refused.
@@ -408,6 +408,14 @@ class _Profile:
             # outlives the run, converted or not.
             for rel in self.plan.scratch if self.plan.convert else ():
                 (self.root / rel).unlink(missing_ok=True)
+        if self.stopped and class_inferred and self.plan.workload_class == "entry_point":
+            # A program stopped by hand is a server under the load it was sent: its
+            # rows are checked by running that load again, not by timing a command.
+            self.plan = replace(self.plan, workload_class="load_test")
+            self.notes.append(
+                "Stored as a load test: a server's rows are checked by profiling the same load "
+                "again after the change. Pass --class to choose another."
+            )
         payload = self._ingest()
         doc: dict[str, Any] = {
             "status": "profiled" if payload.get("stored") else "not_stored",

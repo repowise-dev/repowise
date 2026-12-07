@@ -1705,7 +1705,8 @@ repowise perf measure --against before -- mytool build
   command's process group, as Ctrl-C in its own terminal would; py-spy, `perf record` and JDK
   Flight Recorder write their profile then. The run is stored as it stands: its exit code is not checked, no
   command is stored for a verify line, it is not run again (no 1 ms or every-thread re-run) and no baseline
-  is timed, since a stopped run has no end to time. A program still running when `--timeout` ends is killed
+  is timed, since a stopped run has no end to time. Without `--class`, a stopped run that would be an
+  entry point is stored as a `load_test`: its rows are checked by sending the load again. A program still running when `--timeout` ends is killed
   and nothing is stored. A second Ctrl-C aborts at once and stores nothing. A profiler that writes only when
   the program exits on its own (`node --cpu-prof`, `go test -cpuprofile`, gperftools) needs a program that
   exits cleanly on SIGINT (Node: `process.on('SIGINT', () => process.exit())`), else nothing is stored. On

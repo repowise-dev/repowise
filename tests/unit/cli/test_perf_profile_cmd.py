@@ -146,9 +146,21 @@ def test_a_stopped_server_is_stored_as_it_stands_without_a_baseline(repo, monkey
     assert doc["baseline"] is None and doc["next_call"] is None
     assert not (repo / ".repowise" / "perf" / "before.json").exists()
     assert any(n.startswith("The run was stopped after") for n in doc["notes"])
-    # Nor a command for a verify line to time.
+    # Nor a command for a verify line to time: a server's rows are checked by its load again.
     (run,), _ = _stored(repo)
     assert run.workload_command is None
+    assert doc["class"] == run.workload_class == "load_test"
+
+
+def test_a_stopped_run_keeps_the_class_it_was_given(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    _stopped(monkeypatch)
+
+    doc = json.loads(
+        _profile("--class", "entry_point", "--format", "json", "--", "app", "build").stdout
+    )
+
+    assert doc["class"] == "entry_point" and doc["class_inferred"] is False
 
 
 def test_a_stopped_run_whose_profiler_wrote_nothing_says_to_exit_on_sigint(

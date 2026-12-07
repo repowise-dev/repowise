@@ -834,7 +834,7 @@ def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) ->
 
     assert (serve["class"], serve["workload"]) == ("entry_point", "serve app.main:app")
     assert serve["command"] == (
-        'repowise perf profile --duration 60 --class entry_point --workload "serve app.main:app" '
+        'repowise perf profile --duration 60 --class load_test --workload "serve app.main:app" '
         "-- gunicorn app.main:app"
     )
     # perf profile stores the run itself: no ingest line, and the plan still offers it.

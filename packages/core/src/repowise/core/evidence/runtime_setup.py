@@ -664,7 +664,7 @@ _SERVE_S = 60
 _PROFILE_SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     f"load tool or the app's own scripts); it stops after {_SERVE_S} s (or at Ctrl-C) and the "
-    "command stores the run itself. An idle server measures only its startup."
+    "command stores the run itself, as a load test. An idle server measures only its startup."
 )
 
 
@@ -766,7 +766,9 @@ def _served_apps(
 
 def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) -> dict[str, Any]:
     """WSGI *app* (``module:name``) served by gunicorn under ``perf profile``,
-    stopped after :data:`_SERVE_S` seconds, which stores the run itself.
+    stopped after :data:`_SERVE_S` seconds, which stores the run itself as a
+    ``load_test``: its rows are checked by sending the load again, not by timing
+    a command.
 
     py-spy samples the server and its workers from outside, so nothing is
     installed in the app's environment but gunicorn, when the unit does not
@@ -787,7 +789,7 @@ def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) ->
     )
     server = " ".join([*prefix, "gunicorn", app])
     command = (
-        f'{PERF_PROFILE} --duration {_SERVE_S} --class entry_point --workload "{workload}" '
+        f'{PERF_PROFILE} --duration {_SERVE_S} --class load_test --workload "{workload}" '
         f"-- {server}"
     )
     target = _target(

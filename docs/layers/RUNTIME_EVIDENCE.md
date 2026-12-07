@@ -158,8 +158,9 @@ repowise perf measure --against before -- mytool build
 
 A server runs until it is stopped: Ctrl-C (or SIGTERM) sends SIGINT to the
 program, its profiler writes the profile, and the run is stored as it stands,
-with no baseline. `--duration 60` stops it after 60 seconds (not on Windows),
-so an agent can start it, send it requests, and read the rows when it ends:
+with no baseline, as a `load_test` unless `--class` says otherwise.
+`--duration 60` stops it after 60 seconds (not on Windows), so an agent can
+start it, send it requests, and read the rows when it ends:
 
 ```bash
 repowise perf profile --duration 60 -- gunicorn app:app
@@ -288,11 +289,11 @@ read, a program with no profiler flag).
 - A WSGI app, a Flask app built at module level (`app = Flask(__name__)`) or
   the `app` or `application` a `wsgi.py` builds (Django's
   `get_wsgi_application()`, a factory's `create_app()`), is served by gunicorn
-  under `repowise perf profile --duration 60 --class entry_point --workload
+  under `repowise perf profile --duration 60 --class load_test --workload
   "serve wsgi:app" -- gunicorn wsgi:app` (with `uv run`, and `--with gunicorn`
   when the unit does not declare it). py-spy samples the server and its
   workers. The command stores the run itself, so the target has no `ingest`
-  line. Its `reason` asks for representative requests while it runs. gunicorn
+  line; as a load test, its rows are checked by sending the load again. Its `reason` asks for representative requests while it runs. gunicorn
   serves on Linux and macOS only.
 - A Python coverage command adds `-n auto` when the printed install brings
   pytest-xdist and the config sets no worker count. When two requirements
