@@ -10,7 +10,7 @@
  * Adding a language is three steps — see `packages/web/I18N.md`.
  */
 
-export const LOCALES = ["en", "zh-CN"] as const;
+export const LOCALES = ["en", "zh-CN", "ar"] as const;
 
 export type Locale = (typeof LOCALES)[number];
 
@@ -42,4 +42,13 @@ export function resolveLocale(value: unknown): Locale {
 export const LOCALE_LABELS: Record<Locale, string> = {
   en: "English",
   "zh-CN": "中文",
+  ar: "العربية",
 };
+
+/** Locales written right to left. Every other locale reads left to right. */
+const RTL_LOCALES: ReadonlySet<Locale> = new Set<Locale>(["ar"]);
+
+/** The `dir` the `<html>` element takes for a locale. */
+export function localeDirection(locale: Locale): "ltr" | "rtl" {
+  return RTL_LOCALES.has(locale) ? "rtl" : "ltr";
+}

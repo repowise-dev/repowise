@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getTimeZone, getTranslations } from "next-intl/server";
+import { localeDirection, resolveLocale } from "@/i18n/config";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
 import { Lora } from "next/font/google";
@@ -53,7 +54,8 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   // The locale the request resolved to (cookie `NEXT_LOCALE`, else English).
-  // Read here so `<html lang>` and every server-rendered string agree.
+  // Read here so `<html lang>`, `<html dir>` and every server-rendered string
+  // agree.
   const locale = await getLocale();
   // The viewer's zone, from the same request config (cookie, else UTC).
   const timeZone = await getTimeZone();
@@ -82,6 +84,7 @@ export default async function RootLayout({
   return (
     <html
       lang={locale}
+      dir={localeDirection(resolveLocale(locale))}
       suppressHydrationWarning
       className={`${GeistSans.variable} ${GeistMono.variable} ${lora.variable}`}
     >

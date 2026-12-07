@@ -26,6 +26,7 @@ import {
   LOCALE_COOKIE,
   LOCALE_LABELS,
   LOCALE_STORAGE_KEY,
+  localeDirection,
   resolveLocale,
   type Locale,
 } from "@/i18n/config";
@@ -37,6 +38,7 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 const SHORT_LABEL: Record<Locale, string> = {
   en: "EN",
   "zh-CN": "中文",
+  ar: "عربي",
 };
 
 export interface LanguageSwitcherProps {
@@ -74,6 +76,7 @@ export function LanguageSwitcher({ compact, className }: LanguageSwitcherProps) 
     if (cookieAlreadySet || target === active) return;
     document.cookie = cookieFor(target);
     document.documentElement.lang = target;
+    document.documentElement.dir = localeDirection(target);
     startTransition(() => router.refresh());
     // `active` is intentionally excluded: this is a one-shot restore, not a
     // reaction to the locale the server just rendered.
@@ -89,9 +92,10 @@ export function LanguageSwitcher({ compact, className }: LanguageSwitcherProps) 
     } catch {
       /* localStorage unavailable — the cookie still carries the choice. */
     }
-    // Keep <html lang> right immediately; the refresh below re-renders it
-    // from the server value anyway.
+    // Keep <html lang> and <html dir> right immediately; the refresh below
+    // re-renders them from the server value anyway.
     document.documentElement.lang = next;
+    document.documentElement.dir = localeDirection(next);
     toast.success(t("switched", { language: LOCALE_LABELS[next] }));
     startTransition(() => router.refresh());
   };
