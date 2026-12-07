@@ -477,6 +477,32 @@ def _cleared_edits(
     return cleared
 
 
+def html_config_refusal(
+    changed: dict[str, Any], config_reads: Collection[str], root: Path
+) -> str | None:
+    """Why an edited HTML page may be another step's input, or ``None``.
+
+    A page edit patches as the page's own parse (its ``src`` and ``href``
+    references), so a step that reads the file as config would keep a stale
+    view: a ``tsconfig`` ``extends`` naming it (*config_reads*), a file some
+    step opens by name or directory (``META-INF/services``), or a response
+    file a compile database passes with ``@``. Response files are not
+    recorded, so any compile database refuses every page edit. Ceiling: that
+    keeps C/C++ repos with HTML on the full build; upgrade by recording the
+    response files the database expands.
+    """
+    pages = sorted(path for path, parsed in changed.items() if parsed.file_info.language == "html")
+    for path in pages:
+        if presence_read(path) or path in config_reads:
+            return f"{path}: a graph step reads this html file as config"
+    if pages:
+        from repowise.core.ingestion.cpp_active_arms import database_signature
+
+        if database_signature(root):
+            return f"{pages[0]}: a compile database may pass it as a response file"
+    return None
+
+
 def plan_non_source_changes(
     *,
     unparsed: Collection[str],

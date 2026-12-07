@@ -2135,3 +2135,49 @@ def test_a_script_added_under_a_page_re_resolves_the_page(
     assert patched.patch_plan.eligible, patched.patch_plan.reason
     assert "web/index.html" in patched.patch_plan.scope
     _assert_equals_full(tree, patched, tmp_path / "html-oracle")
+
+
+_PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["web/greet.js"]}}}\n'
+
+
+@pytest.mark.parametrize(
+    ("extra", "rel", "text", "reason"),
+    [
+        # tsconfig ``extends`` follows an explicit suffix, whatever it is.
+        pytest.param(
+            {"tsconfig.json": '{"extends": "./base.html"}\n', "base.html": _PAGE_AS_CONFIG},
+            "base.html",
+            _PAGE_AS_CONFIG.replace("greet.js", "main.js"),
+            "base.html: a graph step reads this html file as config",
+            id="tsconfig-extends",
+        ),
+        # The SPI reader opens every file under META-INF/services.
+        pytest.param(
+            {"src/main/resources/META-INF/services/com.acme.html": "com.acme.First\n"},
+            "src/main/resources/META-INF/services/com.acme.html",
+            "com.acme.Second\n",
+            "src/main/resources/META-INF/services/com.acme.html: a graph step reads this html file as config",
+            id="service-descriptor",
+        ),
+        # A compile database can pass any file with ``@``.
+        pytest.param(
+            {"compile_commands.json": "[]\n"},
+            "web/index.html",
+            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
+            "web/index.html: a compile database may pass it as a response file",
+            id="compile-database",
+        ),
+    ],
+)
+def test_an_html_file_a_step_reads_as_config_still_rebuilds(
+    tmp_path: Path, extra: dict[str, str], rel: str, text: str, reason: str
+) -> None:
+    tree = tmp_path / "html"
+    _write(tree, {**_HTML_TREE, **extra})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / rel).write_text(text)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.reason == reason
+    _assert_equals_full(tree, patched, tmp_path / "html-oracle")
