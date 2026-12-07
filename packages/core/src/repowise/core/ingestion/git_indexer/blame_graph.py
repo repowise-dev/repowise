@@ -169,7 +169,12 @@ def _in_repo_allowed(index_root: str | Path) -> bool:
 
 
 def _write(working_dir: str, env: dict[str, str], *split: str) -> _WriteError:
-    """Run one graph write; ``None`` when it succeeded, else why it did not."""
+    """Run one graph write; ``None`` when it succeeded, else why it did not.
+
+    ``--reachable`` covers what a ref reaches. Ceiling: commits only a
+    detached HEAD reaches stay outside the graph, so blame reads them the
+    slow way (with the same result) until a ref points past them.
+    """
     try:
         proc = run_git(
             [
