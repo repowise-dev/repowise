@@ -128,14 +128,17 @@ class _Position:
 
 
 def _decode(
-    text: str, map_path: str, exists: Callable[[str], bool] | None = None
+    text: str,
+    map_path: str,
+    exists: Callable[[str], bool] | None = None,
+    bundle_lines: int | None = None,
 ) -> list[list[_Position]]:
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
         raise _refuse(f"{map_path} is not valid JSON") from None
     if isinstance(data, dict) and data.get("version") == 3 and "sections" in data:
-        return _decode_sections(data, map_path, exists)
+        return _decode_sections(data, map_path, exists, bundle_lines)
     return _decode_map(data, map_path, exists)
 
 
@@ -158,7 +161,10 @@ def _decode_map(
 
 
 def _decode_sections(
-    data: dict[str, object], map_path: str, exists: Callable[[str], bool] | None
+    data: dict[str, object],
+    map_path: str,
+    exists: Callable[[str], bool] | None,
+    bundle_lines: int | None = None,
 ) -> list[list[_Position]]:
     """An indexed map (``sections``, what Turbopack writes) as one map's lines.
 
@@ -169,7 +175,9 @@ def _decode_sections(
     section's start, so a column before the section's first mapping is
     unmapped rather than read as the section before it. Sections must come
     in order and each must hold its map inline: a ``url`` section, a nested
-    index, or a ``mappings`` beside ``sections`` is refused.
+    index, a ``mappings`` beside ``sections``, or an offset past the
+    bundle's *bundle_lines* is refused. Lines a section's map covers with no
+    mapping stay in the map, as a flat map's trailing empty lines do.
     """
     sections = data["sections"]
     if "mappings" in data or not isinstance(sections, list):
@@ -183,6 +191,8 @@ def _decode_sections(
         at = (offset.get("line"), offset.get("column"))
         if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in at):
             raise _refuse("invalid indexed map offset")
+        if bundle_lines is not None and at[0] >= bundle_lines:
+            raise _refuse("an indexed map section starts past the bundle's end")
         if offsets and at <= offsets[-1]:
             raise _refuse("indexed map sections are not ordered")
         offsets.append(at)  # type: ignore[arg-type]
@@ -191,17 +201,21 @@ def _decode_sections(
     for i, ((line, column), inner) in enumerate(zip(offsets, maps, strict=True)):
         end = offsets[i + 1] if i + 1 < len(offsets) else None
         decoded = _decode_map(inner, map_path, exists)
-        while len(lines) <= line:
+        # The rows this section covers: its map's lines, up to the next section's line.
+        last = line + max(len(decoded), 1) - 1
+        if end is not None:
+            last = min(last, end[0])
+        while len(lines) <= last:
             lines.append([])
-        lines[line].append(_Position(column))
-        for k, positions in enumerate(decoded):
+        if not (decoded and decoded[0] and decoded[0][0].column == 0):
+            # Marks the section's start where its first mapping is later on the line.
+            lines[line].append(_Position(column))
+        for k, positions in enumerate(decoded[: last - line + 1]):
             row = line + k
             for position in positions:
                 at = position.column + (column if k == 0 else 0)
                 if end is not None and (row, at) >= end:
                     break
-                while len(lines) <= row:
-                    lines.append([])
                 lines[row].append(replace(position, column=at))
     return lines
 
@@ -265,7 +279,7 @@ def _read_map(
     map_lines = read_lines(map_path)
     if map_lines is None:
         raise _refuse(f"{map_path} is missing")
-    return map_path, _decode("\n".join(map_lines), map_path, exists)
+    return map_path, _decode("\n".join(map_lines), map_path, exists, len(lines or ()))
 
 
 def _position(line: int, column: int | None, lines: list[list[_Position]]) -> _Position | None:

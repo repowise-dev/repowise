@@ -568,3 +568,29 @@ def test_turbopack_sources_name_no_checkout_file():
     ]}), ".next/server/chunks/x.js.map")
     assert _position(1, 1, lines).source == ".next/server/chunks/<turbopack module>"
     assert _position(2, 1, lines).source == ".next/src/lib/a.ts"
+
+
+def test_a_columnless_frame_on_a_sections_first_line_reads_its_one_mapping():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA"), _section(1, 0, ["b.ts"], "AAAA"),
+    ]}), "chunk.js.map")
+    assert _position(2, None, lines).source == "b.ts"
+
+
+def test_a_sections_unmapped_trailing_lines_stay_in_the_map():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [_section(0, 0, ["a.ts"], "AAAA;;;")]}),
+                    "chunk.js.map")
+    assert len(lines) == 4
+    assert _position(4, 1, lines) is None
+
+
+def test_a_section_offset_past_the_bundle_is_refused():
+    from repowise.core.evidence.source_maps import _decode
+
+    text = json.dumps({"version": 3, "sections": [_section(10**9, 0, ["a.ts"], "AAAA")]})
+    with pytest.raises(EvidenceFormatError, match="past the bundle"):
+        _decode(text, "chunk.js.map", bundle_lines=3)
