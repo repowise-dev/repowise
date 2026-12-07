@@ -620,7 +620,9 @@ class GitIndexer:
         def _write() -> BlameGraph:
             with timed(timings, "git.blame_graph"), _step(progress, "git.blame_index") as on_count:
                 on_count(0, None)
-                return BlameGraph.prepare(*target, files=files)
+                return BlameGraph.prepare(
+                    *target, files=files, in_repo=BlameGraph.allowed_in_repo(self.repo_path)
+                )
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-graph")
         try:
@@ -892,7 +894,10 @@ class GitIndexer:
         from repowise.core.pipeline.phase_timing import timed
 
         with timed(timings, "rebuild.git.blame_graph"):
-            return await asyncio.to_thread(BlameGraph.prepare, *target, files=files)
+            in_repo = BlameGraph.allowed_in_repo(self.repo_path)
+            return await asyncio.to_thread(
+                BlameGraph.prepare, *target, files=files, in_repo=in_repo
+            )
 
     def _wants_idle_refresh(
         self, idle_decay_sink: dict[str, dict] | None, all_files: set[str] | None

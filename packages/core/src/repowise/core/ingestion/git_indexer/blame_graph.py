@@ -58,6 +58,7 @@ _WRITE_TIMEOUT_SECS = 1800
 # later runs. Appending to one already there costs far less and is never held
 # to this count.
 _MIN_FILES_TO_WRITE = 100
+_CLOCK_TICK_SECS = 0.1
 _CHUNK_ID_BYTES = 4
 _CHUNK_ENTRY_BYTES = 12
 
@@ -105,20 +106,16 @@ class BlameGraph:
             return None
 
     @classmethod
-    def prepare(
-        cls, working_dir: str, objects: Path, *, files: int, in_repo: bool | None = None
-    ) -> BlameGraph:
+    def prepare(cls, working_dir: str, objects: Path, *, files: int, in_repo: bool) -> BlameGraph:
         """The graph for a run that blames *files* files; best effort, never fetches.
 
         In the repository, a graph whose every layer has filters gets this
         run's new commits appended; any other gets a whole graph written, when
-        *files* is enough to pay for it. *in_repo* ``None`` reads
-        the ``commit_graph`` setting for *working_dir*.
+        *files* is enough to pay for it. *in_repo* is
+        :meth:`allowed_in_repo` for the index root.
         """
         if files <= 0:
             return cls()
-        if in_repo is None:
-            in_repo = _in_repo_allowed(working_dir)
         if in_repo:
             if _has_changed_paths(objects):
                 # Only this run's new commits; a failure leaves the older layers in use.
@@ -148,17 +145,22 @@ class BlameGraph:
             return cls()
         return cls(env, scratch)
 
+    @staticmethod
+    def allowed_in_repo(index_root: str | Path) -> bool:
+        """The ``commit_graph`` setting of the index at *index_root* (a module's own, in a module index)."""
+        return _in_repo_allowed(index_root)
+
     def close(self) -> None:
         """Delete a scratch directory once the per-file pass is over."""
         if self._cleanup is not None:
             self._cleanup()
 
 
-def _in_repo_allowed(working_dir: str) -> bool:
+def _in_repo_allowed(index_root: str | Path) -> bool:
     from repowise.core.settings.writers import current
 
     try:
-        return bool(current(working_dir, _SETTING).value)
+        return bool(current(index_root, _SETTING).value)
     # A config file that does not parse (RepoConfigError, a ValueError) or
     # cannot be read is reported by the run's own config read; here it only
     # means the default.
@@ -208,16 +210,17 @@ def _clear_abandoned_write(objects: Path, started: float) -> None:
 
     Git deletes its lock as it exits, but a killed process cannot, and a lock
     left in place makes git refuse every later graph write (``git gc``
-    included). Only a lock taken after *started* goes: an older one was not
-    this write's. Ceiling: a graph write another git process began during
-    ours would lose its lock too, and with it that write (git renames the
-    lock into place, so nothing is corrupted). A temp graph file a killed
-    write leaves is only disk, and stays.
+    included). Only a lock taken after *started* goes, less one clock tick
+    (a file time can read up to ~16 ms behind ``time.time()`` on Windows): an
+    older one was not this write's. Ceiling: a graph write another git
+    process began during ours would lose its lock too, and with it that write
+    (git renames the lock into place, so nothing is corrupted). A temp graph
+    file a killed write leaves is only disk, and stays.
     """
     info = objects / "info"
     for path in (info / "commit-graph.lock", info / "commit-graphs" / "commit-graph-chain.lock"):
         with contextlib.suppress(OSError):
-            if path.stat().st_mtime >= started - 1:
+            if path.stat().st_mtime >= started - _CLOCK_TICK_SECS:
                 path.unlink()
 
 

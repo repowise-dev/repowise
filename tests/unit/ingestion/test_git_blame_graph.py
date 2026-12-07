@@ -48,7 +48,7 @@ def _repo(path: Path):
     return Repo(path)
 
 
-def _build(repo, *, files: int = _MANY, in_repo: bool | None = False) -> BlameGraph:
+def _build(repo, *, files: int = _MANY, in_repo: bool = False) -> BlameGraph:
     target = BlameGraph.target(repo)
     return BlameGraph.prepare(*target, files=files, in_repo=in_repo) if target else BlameGraph()
 
@@ -109,6 +109,7 @@ def test_a_graph_already_there_gets_new_commits_appended(tmp_path, monkeypatch) 
     repo = _repo(tmp_path)
     try:
         _build(repo, in_repo=True)
+        before = _info_listing(tmp_path)
         _commit(tmp_path, 99)
         calls: list[tuple[str, ...]] = []
         real_write = blame_graph._write
@@ -123,6 +124,8 @@ def test_a_graph_already_there_gets_new_commits_appended(tmp_path, monkeypatch) 
         repo.close()
     assert graph.in_repo
     assert calls == [("--split",)]
+    # The new commit landed in a new or merged layer.
+    assert _info_listing(tmp_path) != before
     assert blame_graph._has_changed_paths(_objects(tmp_path))
     subprocess.run(["git", "commit-graph", "verify"], cwd=tmp_path, check=True)
 
@@ -183,7 +186,7 @@ def test_setting_off_keeps_the_repository_untouched(tmp_path: Path) -> None:
     (tmp_path / ".repowise" / "config.yaml").write_text("commit_graph: false\n")
     repo = _repo(tmp_path)
     try:
-        graph = _build(repo, in_repo=None)
+        graph = _build(repo, in_repo=BlameGraph.allowed_in_repo(tmp_path))
         assert graph.env is not None and not graph.in_repo
         scratch = Path(graph.env["GIT_OBJECT_DIRECTORY"])
         assert (scratch / "info" / "commit-graph").is_file()
@@ -271,6 +274,9 @@ def test_a_write_that_runs_out_of_time_leaves_no_lock(tmp_path, monkeypatch) -> 
     older = graphs / "other.lock"
     older.write_text("")
     os.utime(older, (time.time() - 600, time.time() - 600))
+    just_before = graphs.parent / "commit-graph.lock"
+    just_before.write_text("")
+    os.utime(just_before, (time.time() - 0.5, time.time() - 0.5))
     scratches: list[str] = []
 
     def _hang(args, cwd=None, **kwargs):
@@ -290,6 +296,8 @@ def test_a_write_that_runs_out_of_time_leaves_no_lock(tmp_path, monkeypatch) -> 
     # No scratch write after a timeout: it would take as long again.
     assert scratches == []
     assert sorted(p.name for p in graphs.iterdir()) == ["other.lock", "tmp_graph_abc123"]
+    # Taken by someone else half a second before this write began: not ours.
+    assert just_before.is_file()
 
 
 async def test_full_index_rows_match_without_the_graph(tmp_path, monkeypatch) -> None:
@@ -301,6 +309,56 @@ async def test_full_index_rows_match_without_the_graph(tmp_path, monkeypatch) ->
     monkeypatch.setattr(indexer_mod.GitIndexer, "_start_blame_graph", lambda *_: None)
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.commitGraph=false'")
     _summary, without = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("r")
+
+    def _comparable(rows: list[dict]) -> dict[str, dict]:
+        out = {}
+        for row in rows:
+            row = dict(row)
+            blame = row.pop("blame_index", None)
+            row["blame_lines"] = sorted(blame.lines.items()) if blame else None
+            out[row["file_path"]] = row
+        return out
+
+    assert _comparable(with_graph) == _comparable(without)
+    assert _comparable(with_graph)["a.py"]["blame_lines"]
+
+
+async def test_a_module_index_reads_its_own_setting(tmp_path, monkeypatch) -> None:
+    """A module index keeps its config under the module, not at the git root."""
+    _build_repo(tmp_path)
+    module = tmp_path / "module"
+    module.mkdir()
+    (module / "m.py").write_text("x = 1\n")
+    _commit(tmp_path, 50)
+    import git as gitpython
+
+    git_repo = gitpython.Repo(tmp_path)
+    git_repo.index.add(["module/m.py"])
+    git_repo.index.commit("feat: module")
+    git_repo.close()
+    (module / ".repowise").mkdir()
+    (module / ".repowise" / "config.yaml").write_text("commit_graph: false\n")
+    monkeypatch.setattr(blame_graph, "_MIN_FILES_TO_WRITE", 1)
+    await GitIndexer(module, tier=GitIndexTier.FULL).index_repo("m")
+    assert _info_listing(tmp_path) == []
+
+
+async def test_update_rows_match_without_the_graph(tmp_path, monkeypatch) -> None:
+    _build_repo(tmp_path)
+    repo = _repo(tmp_path)
+    try:
+        _build(repo, in_repo=True)
+    finally:
+        repo.close()
+    _commit(tmp_path, 99)
+    with_graph = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        ["a.py", "b.py"]
+    )
+    monkeypatch.setattr(blame_graph, "_has_changed_paths", lambda _objects: False)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.commitGraph=false'")
+    without = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        ["a.py", "b.py"]
+    )
 
     def _comparable(rows: list[dict]) -> dict[str, dict]:
         out = {}
