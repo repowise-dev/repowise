@@ -154,6 +154,7 @@ from .performance import (
     performance_file_rollups,
     performance_headline,
     rows_driven_by,
+    run_cost_shares,
 )
 from .refactoring import (
     count_refactoring_suggestions,
@@ -281,6 +282,7 @@ __all__ = [
     "route_costs",
     "route_join_status",
     "rows_driven_by",
+    "run_cost_shares",
     "save_coverage_files",
     "save_dead_code_findings",
     "save_evidence_run",

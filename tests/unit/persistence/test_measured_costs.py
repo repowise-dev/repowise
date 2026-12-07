@@ -2065,6 +2065,86 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
 
 
+async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_session) -> None:
+    """``run_cost_shares``: self and inclusive shares of a profile run, as a
+    ranked row carries them; none for a run that is not a profile, a run that
+    counts calls, a function the run stores no cost for, or a stale body."""
+    from repowise.core.persistence.crud import run_cost_shares
+
+    repo = await insert_repo(async_session, head_commit="c" * 40)
+    old = _run(repo.id, "r2")
+    old.commit_sha = "d" * 40
+    counted = _run(repo.id, "r3")
+    async_session.add_all([_run(repo.id, "r1"), _route_run(repo.id, "w1"), old, counted])
+
+    def cost(run_id: str, name: str = "handler", **over) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id=run_id, symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=80.0, total_value=430.0, **over,
+        )
+
+    def under(caller: str, share: float) -> str:
+        return json.dumps([{"symbol": f"{APP}::{caller}", "share": share}])
+
+    async_session.add_all([
+        cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9),
+        cost("r1", "render", drivers_json=under("handler", 1.0)),
+        cost("r1", "count", drivers_json=under("render", 1.0)),
+        cost("r1", "shared", drivers_json=under("handler", 0.4)),
+        cost("r1", "below_shared", drivers_json=under("shared", 1.0)),
+        # A template line it drives, and a function that line drives (stored by
+        # the line's path and ``<path>:<line>`` name only).
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id="app/list.html::<template>:27", repository_id=repo.id,
+            self_value=0.0, total_value=80.0, drivers_json=under("handler", 1.0),
+        ),
+        cost("r1", "count_officers", drivers_json=json.dumps(
+            [{"name": "app/list.html:27", "path": "app/list.html", "share": 1.0}]
+        )),
+    ])
+    await async_session.flush()
+
+    def shares(run_id: str, name: str = "handler"):
+        return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}", whole=0.999)
+
+    # The functions it drives whole, hop by hop: not one it shares, nor below that.
+    assert await shares("r1") == (
+        0.08,
+        0.43,
+        {
+            f"{APP}::render": 0.08,
+            f"{APP}::count": 0.08,
+            "app/list.html::<template>:27": 0.0,
+            f"{APP}::count_officers": 0.08,
+        },
+    )
+    assert await shares("r1", "other") is None
+    assert await shares("w1") is None
+    assert await shares("gone") is None
+    # A tracer's run only orders its rows.
+    assert await shares("r3") is None
+    # Not at the indexed commit, and no body digest says the body is the same.
+    assert await shares("r2") is None
+    # Not at the indexed commit with the same bodies: read, but the walk stops at
+    # a body changed since the run.
+    old2 = _run(repo.id, "r4")
+    old2.commit_sha = "d" * 40
+    async_session.add(old2)
+    async_session.add_all([
+        FunctionFact(repository_id=repo.id, symbol_id=f"{APP}::{n}", execution_role="sync",
+                     body_digest=n[0] * 32)
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
+        cost("r4", body_digest="h" * 32),
+        cost("r4", "render", drivers_json=under("handler", 1.0), body_digest="x" * 32),
+        cost("r4", "count", drivers_json=under("render", 1.0), body_digest="c" * 32),
+        cost("r4", "direct", drivers_json=under("handler", 1.0), body_digest=None),
+    ])
+    await async_session.flush()
+    assert await shares("r4") == (0.08, 0.43, {})
+
+
 async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
     async_session,
 ) -> None:

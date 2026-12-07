@@ -2241,7 +2241,25 @@ regressed benchmark ran; time never gates. The other gates: [Repowise in CI](../
   template line it drives reads through to that relationship's lazy load)
   and a function it names; without a route, a function it names, then a file it names kept among the 3, with the runs
   they came from (`verify`, and the run `note` when repo code barely explains
-  its time). `answer` opens with the rows by name and share, an HTTP verb
+  its time). `answer` opens with the rows by name and share; on a route
+  question it then says how much of the route's time those rows explain
+  (``In profile run `385719d7`, named rows explain about 48% of this route's
+  handler time; other functions under it hold about 35% more.``, or, when
+  those hold under 5% and 5% or more is left, ``...; the rest is not
+  attributed to a function named here.``; the run named as the rows name it):
+  the handler's self time plus the self time of each listed row the handler
+  drives whole, then the self time of every other function the run stores
+  that the handler drives whole (ranked or not; down measured callers that
+  each drove all of a function's time, hop by hop, a template line's
+  driver read as its row), over the handler's time
+  with callees, all read from the stored costs of one profile run of the
+  route window's workload (the run the listed rows come from, or with none
+  listed the one profile run of that workload; a run that counts calls, or
+  a body changed since the run, gives no share). Nothing is said when that is
+  not sound (more than one route asked, several handlers, or a route asked that its windows did not
+  serve, or served that were not asked, a profile of another workload, rows
+  from several runs or from a statement window, a row the handler does not
+  drive whole, or no cost the run stores for the handler). An HTTP verb
   written before a path, and that path, are not read as symbol names, and a verify step on a
   file retrieval only guessed, or on another function of the top row's file, points at
   the top row's function instead. When the newest
