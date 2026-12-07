@@ -56,16 +56,17 @@ _LINES_PER_BLAME = 400
 _GIT_TIMEOUT_SECONDS = 60
 #: A safety net only; the count limits above decide every normal run.
 _SAFETY_SECONDS = 300.0
-# From this many documents to blame, a scratch changed-path commit-graph is
-# written first: each blame then skips the commits that did not touch its
-# document. On a 25k-file repo (82k commits) the graph took 12 s and cut the
-# blames from 249 s to 39 s. Below it, the write could cost more than it
-# saves on a long history. The ceiling: the git index already wrote this
-# graph and deleted it; handing that one through would make it free.
-_GRAPH_MIN_DOCUMENTS = 32
-# The write comes out of the blames' own time budget, so it may spend at most
-# this share of what is left: a history too long to graph in time (ClickHouse,
-# 321k commits, takes 460-570 s) costs that much and blames as before.
+# When the first blames show the rest cannot finish inside the budget, a
+# scratch changed-path commit-graph is written before them: each blame then
+# skips the commits that did not touch its document. On a 25k-file repo (82k
+# commits) the graph took 12 s and cut the blames from 249 s to 39 s. A run
+# whose blames fit is never touched, so its result is unchanged. The ceiling:
+# the git index already wrote this graph and deleted it; handing that one
+# through would make it free.
+_GRAPH_PROBE_DOCUMENTS = 8
+# The write comes out of the blames' own budget, so it may spend at most this
+# share of what is left: a history too long to graph in time (ClickHouse, 321k
+# commits, takes 460-570 s) costs that much and blames as before.
 _GRAPH_BUDGET_SHARE = 0.25
 _RENAME_RATIO = 0.8
 
@@ -277,22 +278,27 @@ class _Run:
 
     def blame(self, by_doc: Mapping[str, list[int]]) -> dict[str, list[int]]:
         """References grouped by the commit that last wrote their line."""
-        graph = _history_graph(
-            self.root, min(len(by_doc), _MAX_DOCUMENTS), self.budget.remaining() * _GRAPH_BUDGET_SHARE
-        )
+        held: list[BlameGraph] = []
         try:
-            return self._blame_docs(by_doc, graph.env or {})
+            return self._blame_docs(by_doc, held)
         finally:
-            graph.close()
+            for graph in held:
+                graph.close()
 
     def _blame_docs(
-        self, by_doc: Mapping[str, list[int]], env: Mapping[str, str]
+        self, by_doc: Mapping[str, list[int]], held: list[BlameGraph]
     ) -> dict[str, list[int]]:
+        """The blames; *held* collects the graph written on the way, for the caller to close."""
         by_commit: dict[str, list[int]] = {}
+        docs = min(len(by_doc), _MAX_DOCUMENTS)
+        started = time.monotonic()
         for n, (doc, idxs) in enumerate(sorted(by_doc.items())):
             if n >= _MAX_DOCUMENTS or self.budget.timed_out():
                 self.settle(idxs, DriftVerdict.UNCHECKABLE, _OVER_BUDGET)
                 continue
+            if n == _GRAPH_PROBE_DOCUMENTS and _overruns(started, n, docs, self.budget):
+                held.append(_history_graph(self.root, self.budget.remaining()))
+            env = held[0].env if held else None
             shas = _blame(self.root, doc, sorted({self.refs[i].line for i in idxs}), env)
             if shas is None:
                 self.settle(idxs, DriftVerdict.UNCHECKABLE, "git-failed")
@@ -414,13 +420,21 @@ def _commit_mentions(
     return out
 
 
-def _history_graph(root: Path, documents: int, seconds: float) -> BlameGraph:
-    """A scratch commit-graph for *documents* blames, written within *seconds*.
+def _overruns(started: float, done: int, docs: int, budget: _Budget) -> bool:
+    """Whether the blames left, at the pace of the *done* ones, outrun the budget."""
+    if done <= 0:
+        return False
+    pace = (time.monotonic() - started) / done
+    return pace * (docs - done) > budget.remaining()
 
-    Empty below the bar, or when the write does not finish in time. Blame output
-    is the same with or without it; the graph only lets git skip work.
+
+def _history_graph(root: Path, remaining: float) -> BlameGraph:
+    """A scratch commit-graph within a share of the *remaining* budget, or an empty one.
+
+    Blame output is the same with or without it; the graph only lets git skip work.
     """
-    target = BlameGraph.target_at(root) if documents >= _GRAPH_MIN_DOCUMENTS else None
+    seconds = remaining * _GRAPH_BUDGET_SHARE
+    target = BlameGraph.target_at(root, timeout=seconds) if seconds >= 1 else None
     return BlameGraph.write(*target, timeout=seconds) if target is not None else BlameGraph()
 
 

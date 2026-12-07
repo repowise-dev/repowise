@@ -231,10 +231,8 @@ def test_work_past_a_limit_is_over_budget(history: Path, monkeypatch):
     assert (res.verdict, res.detail) == (DriftVerdict.UNCHECKABLE, "over-budget")
 
 
-@git_required
-def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatch):
-    """Past the bar the blames run on a scratch changed-path graph; nothing else moves."""
-    plain = _outcomes(history)
+def _force_graph(monkeypatch) -> list[object]:
+    """Decide for a graph before the first blame; return the graphs written."""
     written: list[object] = []
     write = symbols_mod.BlameGraph.write
 
@@ -245,13 +243,21 @@ def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatc
         written.append(graph)
         return graph
 
-    monkeypatch.setattr(symbols_mod, "_GRAPH_MIN_DOCUMENTS", 1)
+    monkeypatch.setattr(symbols_mod, "_GRAPH_PROBE_DOCUMENTS", 0)
+    monkeypatch.setattr(symbols_mod, "_overruns", lambda *_a: True)
     monkeypatch.setattr(symbols_mod.BlameGraph, "write", staticmethod(_write))
+    return written
+
+
+@git_required
+def test_blames_through_a_commit_graph_answer_the_same(history: Path, monkeypatch):
+    """Blames that would outrun the budget run on a scratch changed-path graph."""
+    plain = _outcomes(history)
+    written = _force_graph(monkeypatch)
     assert _outcomes(history) == plain
     # One graph for the run, written into scratch storage and gone after it.
     assert len(written) == 1 and written[0].env is not None
-    scratch = Path(written[0].env["GIT_OBJECT_DIRECTORY"])
-    assert not scratch.exists()
+    assert not Path(written[0].env["GIT_OBJECT_DIRECTORY"]).exists()
     assert not (history / ".git" / "objects" / "info" / "commit-graph").exists()
 
 
@@ -260,19 +266,30 @@ def test_a_graph_that_does_not_finish_in_time_leaves_the_blames_as_before(
     history: Path, monkeypatch
 ):
     plain = _outcomes(history)
-    monkeypatch.setattr(symbols_mod, "_GRAPH_MIN_DOCUMENTS", 1)
+    monkeypatch.setattr(symbols_mod, "_GRAPH_PROBE_DOCUMENTS", 0)
+    monkeypatch.setattr(symbols_mod, "_overruns", lambda *_a: True)
     monkeypatch.setattr(symbols_mod, "_GRAPH_BUDGET_SHARE", 0.0)
     assert _outcomes(history) == plain
 
 
 @git_required
-def test_few_blames_write_no_graph(history: Path, monkeypatch):
-    def _never(*_args):
-        raise AssertionError("no graph below the bar")
+def test_blames_that_fit_the_budget_write_no_graph(history: Path, monkeypatch):
+    def _never(*_args, **_kwargs):
+        raise AssertionError("no graph while the blames fit")
 
+    monkeypatch.setattr(symbols_mod, "_GRAPH_PROBE_DOCUMENTS", 0)
     monkeypatch.setattr(symbols_mod.BlameGraph, "write", staticmethod(_never))
     res, _ = _outcomes(history)["load_items"]
     assert res.verdict is DriftVerdict.MISSING
+
+
+def test_the_pace_of_the_first_blames_decides_the_graph():
+    budget = symbols_mod._Budget()
+    budget.deadline = symbols_mod.time.monotonic() + 100
+    started = symbols_mod.time.monotonic() - 8  # 8 blames took 8 s
+    assert symbols_mod._overruns(started, 8, 200, budget)  # 192 s left to blame
+    assert not symbols_mod._overruns(started, 8, 50, budget)  # 42 s left
+    assert not symbols_mod._overruns(started, 0, 200, budget)
 
 
 @git_required

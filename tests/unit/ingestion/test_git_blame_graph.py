@@ -210,5 +210,7 @@ def test_a_write_out_of_time_leaves_nothing_behind(tmp_path: Path) -> None:
     assert set(Path(tempfile.gettempdir()).glob("repowise-graph-*")) == before
 
 
-def test_a_path_outside_a_repository_has_no_target(tmp_path: Path) -> None:
+def test_a_path_outside_a_repository_has_no_target(tmp_path: Path, monkeypatch) -> None:
+    # Stop discovery at tmp_path, which may sit inside a checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     assert BlameGraph.target_at(tmp_path) is None

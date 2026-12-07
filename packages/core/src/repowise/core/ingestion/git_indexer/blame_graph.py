@@ -74,12 +74,16 @@ class BlameGraph:
             return None
 
     @staticmethod
-    def target_at(root: Path) -> tuple[str, Path] | None:
+    def target_at(root: Path, timeout: float = 60.0) -> tuple[str, Path] | None:
         """:meth:`target` for a caller with a path, not a repository object."""
         if os.environ.get(_OBJECT_DIR_ENV):
             return None
         try:
-            proc = run_git(["rev-parse", "--is-shallow-repository", "--git-common-dir"], str(root))
+            proc = run_git(
+                ["rev-parse", "--is-shallow-repository", "--git-common-dir"],
+                str(root),
+                timeout=timeout,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return None
         # One answer per line: a path may hold spaces.
@@ -96,11 +100,18 @@ class BlameGraph:
 
         Past *timeout* seconds the write is abandoned and an empty graph returned.
         """
-        scratch = tempfile.mkdtemp(prefix="repowise-graph-")
+        try:
+            scratch = tempfile.mkdtemp(prefix="repowise-graph-")
+        except OSError as exc:  # a full or unwritable temp directory: blame as before
+            logger.debug("blame_graph_skipped", error=str(exc))
+            return cls()
         alternates = [str(objects)]
         if os.environ.get(_ALTERNATES_ENV):
             alternates.append(os.environ[_ALTERNATES_ENV])
         env = {_OBJECT_DIR_ENV: scratch, _ALTERNATES_ENV: os.pathsep.join(alternates)}
+        # An optimisation never fetches: in a partial clone the write fails and
+        # the caller blames without it.
+        no_fetch = {"GIT_NO_LAZY_FETCH": "1"}
         try:
             proc = run_git(
                 [
@@ -111,7 +122,7 @@ class BlameGraph:
                     "--changed-paths",
                 ],
                 working_dir,
-                env={**os.environ, **env},
+                env={**os.environ, **env, **no_fetch},
                 timeout=timeout,
             )
             error = (proc.stderr.strip() or f"exit {proc.returncode}") if proc.returncode else ""
