@@ -44,7 +44,9 @@ def _is_tool_config_path(target: str) -> bool:
     nothing but tooling), plus the specific files the issue names.
 
     A path in this set that DOES exist in the repo still resolves normally,
-    because the exact/relative checks above run first.
+    because the exact/relative checks above run first. Each file exemption
+    also matches at its exact documented depth: a same-named file nested
+    deeper is an ordinary repository path, so its deletion is still reported.
     """
     parts = target.split("/")
     first = parts[0]
@@ -52,16 +54,16 @@ def _is_tool_config_path(target: str) -> bool:
 
     if first in (".cursor", ".kiro"):
         return True
-    if base in ("AGENTS.md", "CLAUDE.md"):
+    if len(parts) == 1 and base in ("AGENTS.md", "CLAUDE.md"):
         return True
-    if first == ".vscode" and base in ("mcp.json", "settings.json"):
+    if first == ".vscode" and len(parts) == 2 and base in ("mcp.json", "settings.json"):
         return True
     if first == ".github":
-        if base == "copilot-instructions.md":
+        if len(parts) == 2 and base == "copilot-instructions.md":
             return True
         # `.github/instructions/<name>.instructions.md`
         if (
-            len(parts) >= 3
+            len(parts) == 3
             and parts[1] == "instructions"
             and base.endswith(".instructions.md")
         ):

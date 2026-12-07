@@ -152,6 +152,32 @@ def test_tool_config_paths_are_uncheckable(target: str):
     assert res.detail == "tool-config"
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "docs/CLAUDE.md",
+        "docs/AGENTS.md",
+        ".claude/CLAUDE.md",
+        ".vscode/nested/mcp.json",
+        ".github/deep/copilot-instructions.md",
+        ".github/instructions/deep/nested/x.instructions.md",
+    ],
+)
+def test_nested_tool_config_names_keep_the_normal_verdict(target: str):
+    """A same-named file at a deeper path is an ordinary repository path: if
+    it was deleted, the drift must still be reported, not swallowed as
+    tool-config. Each file exemption therefore matches at its exact depth.
+    """
+    tree = TREE | {
+        ".vscode/launch.json",
+        ".claude/settings.local.json",
+        ".github/workflows/ci.yml",
+    }
+    res = resolve(_index(tree=tree), _ref(target))
+    assert res.verdict is DriftVerdict.MISSING
+    assert res.detail == "no-candidate"
+
+
 def test_present_tool_config_path_still_resolves():
     """#3175: a tool-config path that DOES exist resolves normally, so real
     drift on the repo's own `.github/copilot-instructions.md` is still caught.
