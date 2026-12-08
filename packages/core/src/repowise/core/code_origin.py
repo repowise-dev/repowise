@@ -1570,17 +1570,29 @@ def code_origin(
         _is_generated_path(name, dirs) or (header and _is_generated_content(name, dirs, header))
     ):
         return "generated"
-    if vendored is None and (
+    if vendored is None and _is_vendored(normalized, name, dirs, header, project, repo_root):
+        return "vendored"
+    return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
+
+
+def _is_vendored(
+    normalized: str,
+    name: str,
+    dirs: list[str],
+    header: str,
+    project: str | None,
+    repo_root: str | os.PathLike[str] | None,
+) -> bool:
+    """Whether the path, the head or the checkout shows a copied library."""
+    return (
         _is_vendored_path(name.lower(), dirs)
         or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
         or _in_vendored_project(normalized, dirs, repo_root)
-        or (header and _named_license_beside(normalized, header, repo_root))
-    ):
-        return "vendored"
-    return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
+        or bool(header and _named_license_beside(normalized, header, repo_root))
+    )
 
 
 def _copied_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
