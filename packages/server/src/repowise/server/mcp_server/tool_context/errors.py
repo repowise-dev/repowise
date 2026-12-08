@@ -48,38 +48,55 @@ async def attach_errors(
     """Give each card in *wanted* (``{card: ("symbol" | "file", key)}``) its
     ``errors`` line, and with *listed* its ``error_groups``. One read for the
     call; any failure leaves every card as it was."""
-    if not wanted:
+    read = await _read_cards(session, repository_id, wanted, listed=listed) if wanted else None
+    if read is None:
         return
+    per_card, runs, tests = read
+    for name, groups in per_card.items():
+        if groups:
+            kind, key = wanted[name]
+            _fill(cards[name], kind, key, groups, runs, tests if listed else None)
+
+
+async def _read_cards(
+    session: Any, repository_id: str, wanted: Mapping[str, tuple[str, str]], *, listed: bool
+) -> tuple[dict[str, list[Mapping[str, Any]]], dict[str, Any], dict[str, Any]] | None:
+    """Each card's groups, the runs by id and, with *listed*, the tests of the
+    groups it lists; None when no group is any card's or the read fails."""
     symbols = {key for kind, key in wanted.values() if kind == "symbol"}
     files = {key for kind, key in wanted.values() if kind == "file"}
     try:
         found = await _read(session, repository_id, symbols, files)
         if not found or not found["groups"]:
-            return
-        runs = {r["run_id"]: r for r in found["runs"]}
+            return None
         per_card = {
             name: _groups_for(kind, key, found["groups"]) for name, (kind, key) in wanted.items()
         }
-        tests = (
-            await tests_of(session, repository_id, [g for gs in per_card.values() for g in gs])
-            if listed
-            else {}
-        )
+        shown = [g for gs in per_card.values() for g in gs[:LISTED_PER_CARD]]
+        tests = await tests_of(session, repository_id, shown) if listed else {}
     except Exception:  # A store without the table, or a failed read: no line.
         _log.debug("get_context: error groups read failed", exc_info=True)
+        return None
+    return per_card, {r["run_id"]: r for r in found["runs"]}, tests
+
+
+def _fill(
+    card: dict[str, Any],
+    kind: str,
+    key: str,
+    groups: Sequence[Mapping[str, Any]],
+    runs: Mapping[str, Any],
+    tests: Mapping[str, Any] | None,
+) -> None:
+    """The card's ``errors`` line; with *tests* (``include=["errors"]``) its groups too."""
+    card["errors"] = errors_line(kind, key, groups, runs, pointer=tests is None)
+    if tests is None:
         return
-    for name, groups in per_card.items():
-        if not groups:
-            continue
-        kind, key = wanted[name]
-        cards[name]["errors"] = errors_line(kind, key, groups, runs, pointer=not listed)
-        if listed:
-            cards[name]["error_groups"] = [
-                group_brief(g, tests.get(g["raised_in"]), runs=runs)
-                for g in groups[:LISTED_PER_CARD]
-            ]
-            if len(groups) > LISTED_PER_CARD:
-                cards[name]["error_groups_total"] = len(groups)
+    card["error_groups"] = [
+        group_brief(g, tests.get(g["raised_in"]), runs=runs) for g in groups[:LISTED_PER_CARD]
+    ]
+    if len(groups) > LISTED_PER_CARD:
+        card["error_groups_total"] = len(groups)
 
 
 async def _read(

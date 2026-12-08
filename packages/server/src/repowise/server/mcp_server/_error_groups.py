@@ -77,7 +77,20 @@ def group_brief(
         out["users"] = group["users"]
     if group.get("handled") is False:
         out["unhandled"] = True
-    out["raised_in"] = group["raised_in"]
+    out.update(_where(group))
+    out.update(_stack(group.get("on_stack") or []))
+    if tests is not None and tests.tests is not None:
+        out["tests"] = tests.tests
+        out["tests_basis"] = tests.basis
+    if runs is not None and len(runs) > 1:
+        out["workload"] = (runs.get(group["run_id"]) or {}).get("workload")
+    return out
+
+
+def _where(group: Mapping[str, Any]) -> dict[str, Any]:
+    """Where it was raised (or why no function is named), its route, the
+    route's handler when that is another function, and the sample's release."""
+    out: dict[str, Any] = {"raised_in": group["raised_in"]}
     if group["raised_in"] is None:
         out["reason"] = group["raised_reason"]
     elif group.get("raised_line"):
@@ -89,17 +102,16 @@ def group_brief(
         out["handler"] = group["handler"]
     if group.get("sample_commit"):
         out["release"] = group["sample_commit"][:12]
-    stack = group.get("on_stack") or []
-    if stack:
-        out["on_stack"] = stack[:ON_STACK_SHOWN]
-        if len(stack) > ON_STACK_SHOWN:
-            out["on_stack_more"] = len(stack) - ON_STACK_SHOWN
-    if tests is not None and tests.tests is not None:
-        out["tests"] = tests.tests
-        out["tests_basis"] = tests.basis
-    if runs is not None and len(runs) > 1:
-        run = runs.get(group["run_id"]) or {}
-        out["workload"] = run.get("workload")
+    return out
+
+
+def _stack(stack: Sequence[str]) -> dict[str, Any]:
+    """The first :data:`ON_STACK_SHOWN` other functions on the stack, the rest counted."""
+    if not stack:
+        return {}
+    out: dict[str, Any] = {"on_stack": list(stack[:ON_STACK_SHOWN])}
+    if len(stack) > ON_STACK_SHOWN:
+        out["on_stack_more"] = len(stack) - ON_STACK_SHOWN
     return out
 
 

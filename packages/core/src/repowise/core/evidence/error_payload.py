@@ -55,12 +55,11 @@ def _on_stack(frames_json: str | None, raised: str | None) -> list[str]:
         frames = json.loads(frames_json or "[]")
     except ValueError:
         return []
-    out: list[str] = []
-    for frame in frames if isinstance(frames, list) else ():
-        sid = frame.get("symbol_id") if isinstance(frame, dict) else None
-        if isinstance(sid, str) and sid != raised and sid not in out:
-            out.append(sid)
-    return out
+    if not isinstance(frames, list):
+        return []
+    ids = (f.get("symbol_id") for f in frames if isinstance(f, dict))
+    # dict keeps stack order and drops repeats (a recursive frame).
+    return list(dict.fromkeys(s for s in ids if isinstance(s, str) and s != raised))
 
 
 def error_group(row: Any) -> dict[str, Any]:

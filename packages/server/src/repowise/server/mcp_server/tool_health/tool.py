@@ -56,7 +56,7 @@ from repowise.server.mcp_server.tool_health.details import (
     _note_inapplicable_controls,
     _selector_conflict,
 )
-from repowise.server.mcp_server.tool_health.errors import errors_block
+from repowise.server.mcp_server.tool_health.errors import attach_errors
 from repowise.server.mcp_server.tool_health.loading import HealthData, load_health_data
 from repowise.server.mcp_server.tool_health.paging import (
     Pager,
@@ -263,9 +263,7 @@ async def get_health(
         else:
             result, mode_totals = build_dashboard(data, req, pager)
         add_optional_blocks(result, data, req, pager, str(ctx.path))
-        if "errors" in req.include_set:
-            files = list(data.pop.target_paths or ()) if data.pop.scoped else None
-            result["errors"] = await errors_block(session, repository, req, files)
+        await attach_errors(result, session, repository, req, data.pop)
         result = _finish(result, data, req, pager, mode_totals)
         await _cite_linked_issues(session, repository.id, result)
 

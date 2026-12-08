@@ -2017,6 +2017,8 @@ async def error_groups(
     tally = await error_group_tally(session, [r.id for r in kept])
     where = _error_group_filter(symbols, files)
     groups: list[dict[str, Any]] = []
+    # One keyed statement per run, so each run's cut is its own most-users
+    # first; ``evidence.errors.max_workloads`` (20) bounds the runs.
     for run in kept:
         query = select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id == run.id)
         if where is not None:

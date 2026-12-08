@@ -31,6 +31,16 @@ ERRORS_PAGE_CAP = 25
 SUSPECTS_PER_GROUP = 3
 
 
+async def attach_errors(
+    result: dict[str, Any], session: Any, repository: Any, req: Any, pop: Any
+) -> None:
+    """``result["errors"]`` when ``include`` asks for it; a targeted call reads its files only."""
+    if "errors" not in req.include_set:
+        return
+    files = list(pop.target_paths or ()) if pop.scoped else None
+    result["errors"] = await errors_block(session, repository, req, files)
+
+
 async def errors_block(
     session: Any, repository: Any, req: Any, files: Sequence[str] | None
 ) -> dict[str, Any]:
@@ -97,4 +107,4 @@ async def _suspects(session: Any, repository: Any, group: Mapping[str, Any]) -> 
     return {"suspects": found["suspects"], "note": found["note"]}
 
 
-__all__ = ["ERRORS_CAP", "ERRORS_PAGE_CAP", "errors_block"]
+__all__ = ["ERRORS_CAP", "ERRORS_PAGE_CAP", "attach_errors", "errors_block"]
