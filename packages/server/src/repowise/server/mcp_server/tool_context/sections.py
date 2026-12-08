@@ -399,7 +399,7 @@ async def _ownership_section(card: CardState) -> None:
 
 
 def _commit_leaders(
-    top_authors_json: str | None, recent_owner: str | None, contributors: int = 0
+    top_authors_json: str | list | None, recent_owner: str | None, contributors: int = 0
 ) -> dict[str, str]:
     """Who made the most commits to a file, all time and in the last 90 days.
 
@@ -410,13 +410,14 @@ def _commit_leaders(
     newest indexed commit. Bots never reach ``top_authors_json``. Each file
     keeps its top 50 authors, so a longer tail marks its total with ``+``.
     Empty when the stored authors carry no commit counts; only the all-time
-    line when they carry no 90-day counts.
+    line when they carry no 90-day counts. *top_authors_json* is the stored
+    JSON text, or the list it decodes to when a store hands rows back parsed.
     """
-    try:
-        authors = json.loads(top_authors_json or "[]")
-    except (TypeError, ValueError):
-        return {}
-    rows = [a for a in authors if isinstance(a, dict) and isinstance(a.get("commit_count"), int)]
+    rows = [
+        a
+        for a in _stored_authors(top_authors_json)
+        if isinstance(a, dict) and isinstance(a.get("commit_count"), int)
+    ]
     if not rows:
         return {}
     more = "+" if contributors > len(rows) else ""
@@ -427,6 +428,17 @@ def _commit_leaders(
     if recent:
         leaders["last_90d"] = recent
     return leaders
+
+
+def _stored_authors(value: str | list | None) -> list:
+    """``top_authors_json`` as a list: decoded text, or the list as given; ``[]`` if neither."""
+    if isinstance(value, list):
+        return value
+    try:
+        authors = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return authors if isinstance(authors, list) else []
 
 
 def _recent_leader(rows: list[dict], recent_owner: str | None, more: str) -> str | None:

@@ -692,3 +692,22 @@ def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monk
         "REPOWISE_TEST_DUP=first\nREPOWISE_TEST_DUP=last\n", encoding="utf-8"
     )
     assert repo_environ(tmp_path)["REPOWISE_TEST_DUP"] == "first"
+
+
+def test_cursor_for_is_the_rule_ledger_cursor_applies(installed) -> None:
+    from repowise.core.source_sync import cursor_for, ledger_cursor
+
+    (planned,) = [p for p in plan_sources({}) if p.name == "synctest"]
+    fp = planned.settings_fp
+    cases = [
+        {"cursor": "7", "settings_fp": fp},
+        {"cursor": "7", "settings_fp": "another"},
+        {"cursor": "7"},
+        {"cursor": 7, "settings_fp": fp},
+        {"settings_fp": fp},
+        {},
+    ]
+    for entry in cases:
+        expected = ledger_cursor(entry, planned)
+        assert cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned) == expected
+    assert [ledger_cursor(e, planned) for e in cases] == ["7", None, None, None, None, None]

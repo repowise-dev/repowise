@@ -141,3 +141,21 @@ def test_string_rows_name_the_file_without_a_line():
 def test_unrelated_words_sharing_a_prefix_do_not_match():
     assert _same_word("parses", "parse") and _same_word("summaries", "summary")
     assert not _same_word("retries", "retrieve")
+
+
+def test_rows_naming_their_file_by_source_path_anchor_like_path_rows():
+    by_path = {
+        "answer": "x",
+        "citations": [{"path": "src/a.py"}],
+        "retrieval": [{"path": "src/a.py", "key_symbols": [{"name": "run", "start_line": 10}]}],
+    }
+    by_source = {
+        "answer": "x",
+        "citations": [{"source_path": "src/a.py"}],
+        "retrieval": [
+            {"source_path": "src/a.py", "key_symbols": [{"name": "run", "start_line": 10}]}
+        ],
+    }
+    expected = Anchor("src/a.py", "run", 10)
+    assert answer_anchor(by_path, "how does run work") == expected
+    assert answer_anchor(by_source, "how does run work") == expected
