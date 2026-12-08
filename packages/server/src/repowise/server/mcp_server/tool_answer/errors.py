@@ -328,19 +328,23 @@ def _on_routes(
     (``/api/users/{id}``); a route asked without a verb takes any. A route
     stored as written wins over a template that would also take it
     (``/users/me`` over ``/users/{id}``)."""
-    routed = [(g, r.partition(" ")) for g in groups if (r := route_of(g))]
-    written = [
-        g for g, (m, _, p) in routed if any(p == aw and am in (None, m) for am, _, aw in asked)
-    ]
-    if written:
-        return written
-    keyed = [(g, _route_key(f"{m} {p}").partition(" ")) for g, (m, _, p) in routed]
-    exact = [g for g, (m, _, p) in keyed if any(p == ap and am in (None, m) for am, ap, _ in asked)]
-    if exact:
-        return exact
-    return [
-        g for g, (m, _, p) in keyed if any(am in (None, m) and _takes(p, ap) for am, ap, _ in asked)
-    ]
+    rows = []
+    for g in groups:
+        if r := route_of(g):
+            method, _, written = r.partition(" ")
+            rows.append((g, method, written, _route_key(r).partition(" ")[2]))
+    tiers = (
+        lambda row, a: row[2] == a[2],
+        lambda row, a: row[3] == a[1],
+        lambda row, a: _takes(row[3], a[1]),
+    )
+    for same in tiers:
+        found = [
+            row[0] for row in rows if any(a[0] in (None, row[1]) and same(row, a) for a in asked)
+        ]
+        if found:
+            return found
+    return []
 
 
 def _takes(template: str, concrete: str) -> bool:
