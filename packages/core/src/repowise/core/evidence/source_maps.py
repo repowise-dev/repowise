@@ -470,6 +470,54 @@ def _chained_map(
     return [len(line.encode("utf-16-le")) // 2 for line in text], mapping[1]
 
 
+def _generated_position(
+    frame: ProfileFrame,
+    lines: list[list[_Position]],
+    bundle: Sequence[str] | None,
+    rel: str,
+    executing: bool,
+) -> _Position | None:
+    """The original position of *frame*'s place in bundle *rel*, or None.
+
+    A column past the end of the bundle's line is no position the bundle
+    has: the map would hand it the line's last segment, so it places
+    nowhere. A frame the map cannot place refuses a profile, which names
+    function starts, and skips an error frame alone.
+    """
+    if 1 <= frame.line <= len(lines) and _past_line_end(bundle, frame.line, frame.column):
+        return None  # a row the map has and the bundle does not, or past the line's end
+    try:
+        return _position(frame.line, frame.column, lines)
+    except EvidenceFormatError as exc:
+        if not executing:
+            raise _named(exc, rel) from None
+        return None  # one error frame the map cannot place: skipped, the rest still map
+
+
+#: What ends a line of script, as engines and source maps count lines.
+_SCRIPT_LINE_END_RE = re.compile("\r\n|[\n\r  ]")
+
+
+def _script_lines(text: Sequence[str] | None) -> list[str] | None:
+    """*text* split where a script's lines end: U+2028 and U+2029 too, which
+    V8 and every map count and a checkout reader does not."""
+    if text is None:
+        return None
+    return _SCRIPT_LINE_END_RE.split("\n".join(text))
+
+
+def _past_line_end(bundle: Sequence[str] | None, line: int, column: int | None) -> bool:
+    """Whether *line*, or 1-based *column* (UTF-16 units) on it, lies past the
+    end of *bundle*: a line the bundle lacks, or a column beyond the one just
+    after the line's last character (where a module wrapper on an empty line
+    starts), as :func:`_inside` reads an inner bundle."""
+    if bundle is None:
+        return False
+    if not 1 <= line <= len(bundle):
+        return True
+    return column is not None and column > len(bundle[line - 1].encode("utf-16-le")) // 2 + 1
+
+
 def remap_profile(
     run: ProfileRun,
     *,
@@ -483,7 +531,8 @@ def remap_profile(
 
     A column-less format can use a line only when it has one mapped segment;
     otherwise it cannot distinguish functions on that line and is refused.
-    A frame at a position the map leaves unmapped is skipped as ``not_indexed``.
+    A frame at a position the map leaves unmapped, or at a column past the
+    end of the bundle's line, is skipped as ``not_indexed``.
     Generated files with a usable map are included; vendored files stay libraries.
 
     *executing* maps positions that ran (an error's stack) rather than
@@ -525,6 +574,7 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
+    scripts: dict[str, list[str] | None] = {}
     # A position that ran need not be where a function starts, but it must exist.
     starts_at = _in_source if executing else _starts_function_at
     frames: list[ProfileFrame] = []
@@ -544,12 +594,9 @@ def remap_profile(
         map_path, lines = mapping
         if is_dirty(rel) or is_dirty(map_path):
             raise _refuse("the bundle or map differs from the indexed commit")
-        try:
-            position = _position(frame.line, frame.column, lines)
-        except EvidenceFormatError as exc:
-            if not executing:
-                raise _named(exc, rel) from None
-            position = None  # one error frame the map cannot place: skipped, the rest still map
+        if rel not in scripts:
+            scripts[rel] = _script_lines(original(rel))
+        position = _generated_position(frame, lines, scripts[rel], rel, executing)
         if position is not None:
             position = _follow(position, load_chained)
         if (
