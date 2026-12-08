@@ -226,8 +226,6 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     snapshot stores. The rows are read once and serve both the KPIs and the
     defect-accuracy line.
     """
-    from sqlalchemy.exc import SQLAlchemyError
-
     from repowise.cli.errors import reasoned_error
     from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.ranking import deduction_by_path
@@ -264,12 +262,28 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
         kpis = compute_kpis(metrics, hotspots, deductions=deduction_by_path(findings))
         return SimpleNamespace(metrics=metrics, findings=findings, kpis=kpis), hotspots, languages
 
+    return _read_store(_do())
+
+
+def _read_store(read: Any) -> Any:
+    """``run_async(read)``, with a store that cannot answer as one line naming the repair.
+
+    Locked, damaged or missing a table: not the same answer as "nothing
+    stored", and a raw SQLAlchemy traceback says neither what failed nor what
+    to run.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli.errors import reasoned_error
+
     try:
-        return run_async(_do())
+        return run_async(read)
     except SQLAlchemyError as exc:
-        # Locked or damaged: not the same answer as "nothing stored".
+        cause = getattr(exc, "orig", None) or type(exc).__name__
         raise reasoned_error(
-            f"Could not read the stored health analysis: {exc}", reason="store_unreadable"
+            f"Could not read the stored health analysis ({cause}). Run `repowise update` "
+            "to repair the index, or pass --recompute to analyze without it.",
+            reason="store_unreadable",
         ) from exc
 
 
