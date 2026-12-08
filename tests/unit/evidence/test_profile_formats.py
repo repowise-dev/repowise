@@ -21,7 +21,8 @@ from repowise.core.evidence.profile_formats import (
     profile_formats,
     speedscope,
 )
-from repowise.core.frame_resolver import ProfileFrame, checkout_reader
+from repowise.core.evidence.profile_formats.pprof import refuse_trimmed_paths
+from repowise.core.frame_resolver import ProfileFrame, anchor_module_frames, checkout_reader
 from repowise.core.workspace.repo_index import IndexedSymbol
 
 ROOT = "C:\\work\\repo"
@@ -511,10 +512,45 @@ def test_frames_outside_the_root_and_unsymbolized_addresses_are_outside() -> Non
     assert conv.document["skipped"] == {"outside_repo": 2}
 
 
-def test_a_trimpath_build_or_a_memory_profile_is_refused() -> None:
-    read = profile_formats.get("pprof").read
+def test_a_trimpath_build_reads_and_joins_only_through_the_repos_own_module() -> None:
+    # The same test run as cpu.pprof, built with -trimpath: files named by import path.
+    run = profile_formats.get("pprof").read((PPROF_DIR / "trimpath.pprof").read_bytes())
+    assert {f.path for f in run.frames if f.language == "go"} >= {"example.com/pprofgo/calc/calc.go"}
+    # No go.mod here declares the module: refused at conversion, with the reason.
     with pytest.raises(EvidenceFormatError, match="-trimpath"):
-        read((PPROF_DIR / "trimpath.pprof").read_bytes())
+        refuse_trimmed_paths(run.frames)
+    with pytest.raises(EvidenceFormatError, match="-trimpath"):
+        refuse_trimmed_paths(
+            anchor_module_frames(run.frames, root=GO_ROOT, modules={"example.com/other": ""})
+        )
+    # The fixture's go.mod declares example.com/pprofgo at the checkout's top.
+    for root in (GO_ROOT, "/app"):
+        anchored = anchor_module_frames(run.frames, root=root, modules={"example.com/pprofgo": ""})
+        refuse_trimmed_paths(anchored)
+        conv = convert_profile(
+            replace(run, frames=tuple(anchored)), root=root, symbols_by_file=_go_symbols()
+        )
+        got = _entries(conv)
+        assert got["calc.isPrime"]["self_samples"] == got["calc.isPrime"]["total_samples"] > 0
+        assert set(got) >= {"calc.isPrime", "calc.Primes", "calc.TestPrimes"}
+        # testing/testing.go is the standard library's, never the repo's.
+        assert conv.document["skipped"] == {"outside_repo": 1}
+
+
+def test_a_go_profile_built_elsewhere_joins_under_its_runtime_root_only() -> None:
+    run = profile_formats.get("pprof").read((PPROF_DIR / "cpu.pprof").read_bytes())
+    moved = replace(run, frames=tuple(
+        replace(f, path=f.path.replace("D:/src/pprofgo", "/app")) for f in run.frames
+    ))
+    at_app = _entries(convert_profile(moved, root="/app", symbols_by_file=_go_symbols()))
+    assert at_app == _entries(_go_convert(run))
+    # Read under the checkout's own path, the container's frames are another checkout's.
+    elsewhere = convert_profile(moved, root=GO_ROOT, symbols_by_file=_go_symbols())
+    assert _entries(elsewhere) == {}
+
+
+def test_a_memory_profile_or_a_broken_one_is_refused() -> None:
+    read = profile_formats.get("pprof").read
     heap = _pprof(
         samples=[([1], [1, 512])],
         locations={1: [(1, 8)]},

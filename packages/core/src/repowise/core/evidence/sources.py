@@ -142,6 +142,9 @@ class SourceBatch:
     #: One sentence for whoever ran the sync about this run, such as that it is
     #: a baseline; printed after the line that says what was stored. Never a credential.
     note: str | None = None
+    #: The directory the code in *data* ran from as the runtime saw it (a
+    #: container's ``/app``), when not the checkout: ``evidence add --runtime-root``.
+    runtime_root: str | None = None
 
 
 @runtime_checkable

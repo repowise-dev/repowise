@@ -10,8 +10,9 @@ Kept apart from :mod:`repowise.core.stack_trace` on purpose. That module reads
 pasted traces and matches a frame to a repo file by path suffix, which is right
 for a trace copied from anywhere and wrong for a profile: a profile can carry
 frames from another checkout of the same project, and a suffix match would
-attach them here. This module accepts a frame only under the checkout root the
-caller names.
+attach them here. This module accepts a frame only under the root the caller
+names: the checkout, or the directory the code ran from (a container's
+``/app``), whose files the checkout holds.
 """
 
 from __future__ import annotations
@@ -230,8 +231,10 @@ def resolve_frames(
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
-    *root* is the checkout the profile ran in, as the profiler saw it (an OS
-    path; ``file://`` URLs in frames are decoded). *symbols_by_file* holds the
+    *root* is the directory the profiled code ran from, as the runtime saw it
+    (an OS path; ``file://`` URLs in frames are decoded): the checkout by default, or the directory a container or deploy ran it from
+    (``/app``), whose files are the checkout's. *read_lines* reads the
+    checkout, so the two need not be one directory. *symbols_by_file* holds the
     indexed commit's symbols per repo-relative file; an indexed file with no
     symbols maps to an empty sequence. *dirty_paths* are repo-relative files
     that differ from that commit. *origins* is the stored ``code_origin`` per
@@ -401,11 +404,113 @@ def anchor_relative_frames(
     return out
 
 
+def anchor_module_frames(
+    frames: Iterable[ProfileFrame], *, root: str, modules: Mapping[str, str]
+) -> list[ProfileFrame]:
+    """*frames* with each Go file named by its import path put under *root*.
+
+    A Go binary built with ``-trimpath`` names a file by its module path and
+    its path inside the module (``example.com/api/users/handler.go``), under
+    no directory. *modules* maps each module path a ``go.mod`` of the
+    repository declares (its ``go`` build units) to that module's
+    repo-relative directory. A file of one of them is put under *root* in
+    that directory, the longest module path deciding (a nested module owns
+    its files). Any other path (the standard library, a dependency, this
+    module at a released version, ``example.com/api@v1.2.0/...``) is left as
+    it is and stays outside every root. The module path is the one ``go.mod``
+    declares, never a suffix of it; the resolver still checks each frame's
+    start line, so a frame that records none is skipped.
+    """
+    base = posixpath.normpath(root.replace("\\", "/"))
+    longest_first = sorted(modules.items(), key=lambda item: (-len(item[0]), item[0]))
+    out: list[ProfileFrame] = []
+    for frame in frames:
+        rel = _module_relative(frame, longest_first)
+        out.append(frame if rel is None else replace(frame, path=posixpath.join(base, rel)))
+    return out
+
+
+def _module_relative(frame: ProfileFrame, modules: Sequence[tuple[str, str]]) -> str | None:
+    """*frame*'s repo-relative path when it is a Go file named by one of *modules*' import paths."""
+    path = frame.path
+    if frame.language != "go" or not path or "\\" in path or "://" in path:
+        return None
+    if path.startswith("/") or _DRIVE_RE.match(path):
+        return None
+    for module, directory in modules:
+        if path.startswith(module + "@"):
+            return None  # this module at a released version: a dependency's copy
+        if path.startswith(module + "/"):
+            return _module_file(path[len(module) + 1 :], directory)
+    return None
+
+
+def _module_file(inner: str, directory: str) -> str | None:
+    """*inner*, a path inside a module, under the module's repo-relative *directory*."""
+    if "@" in inner:
+        return None  # another module's copy at a version (``.../v2@v2.0.0/...``)
+    inner = posixpath.normpath(inner)
+    if inner in (".", "..") or inner.startswith("../"):
+        return None
+    return posixpath.join(directory, inner) if directory else inner
+
+
+#: Directories a Python package is installed into: a copy of the code, never the checkout's.
+_INSTALL_DIRS = frozenset({*PYTHON_ENV_DIRS, "dist-packages"})
+
+
+def python_runtime_path(
+    filename: str | None, abs_path: str | None, *, in_app: bool | None, root: str
+) -> str | None:
+    """The path a Python frame an error tracker reported is resolved by, or None to skip it.
+
+    Sentry and similar trackers give a frame both an absolute ``abs_path`` and
+    a ``filename`` relative to the ``sys.path`` entry it was imported from.
+    A frame marked not in-app is a library's: None. So is one whose
+    ``abs_path`` lies in an installed copy (``site-packages``,
+    ``dist-packages``, a venv), even of this repository's own package: its
+    relative name reads like a checkout file, but the code is the copy's. An
+    absolute ``abs_path`` is the path, and the runtime root *root* decides
+    whether it is the repository's: one outside it stays outside, never
+    re-read by its relative name. Only a frame with no absolute ``abs_path``
+    falls back to its relative ``filename``, and only when marked in-app, for
+    :func:`anchor_relative_frames` to put under the root when the index holds
+    that file. Nothing is matched by suffix.
+    """
+    if in_app is False:
+        return None
+    absolute = (abs_path or "").replace("\\", "/")
+    if any(part in _INSTALL_DIRS for part in absolute.split("/")):
+        return None
+    if absolute.startswith("/") or _DRIVE_RE.match(absolute):
+        return abs_path
+    if in_app and filename and _relative_path(ProfileFrame(filename, 0, "python")) is not None:
+        return filename
+    return None
+
+
+def app_url_path(path: str, *, root: str) -> str:
+    """*path* with an ``app:///`` URL put under the runtime root *root*.
+
+    Sentry's JavaScript SDKs (``RewriteFrames``, Node and the browser) write a
+    file relative to the app's root as ``app:///<path>``: the root the code ran
+    from, which *root* names. Only for a frame such an SDK reported; a
+    profile never names one. A URL that climbs out, or names nothing, and
+    any other path are returned as they are, and stay outside the root.
+    """
+    if path[:7].lower() != "app:///":
+        return path
+    rel = posixpath.normpath(path[len("app:///") :])
+    if rel in (".", "..") or rel.startswith(("../", "/")):
+        return path
+    return posixpath.join(posixpath.normpath(root.replace("\\", "/")), rel)
+
+
 def _relative_path(frame: ProfileFrame) -> str | None:
     if frame.language != "python":
         return None
     path = frame.path.replace("\\", "/")
-    if not path or path.startswith("/") or re.match(r"[A-Za-z]:|file://", path, re.IGNORECASE):
+    if not path or path.startswith("/") or re.match(r"[A-Za-z]:|[A-Za-z][\w+.-]*://", path):
         return None
     path = posixpath.normpath(path)
     return None if path in (".", "..") or path.startswith("../") else path
@@ -2692,7 +2797,7 @@ def _read_once(
 
 
 class _PathMap:
-    """Frame paths to repo-relative ones, under one checkout root only.
+    """Frame paths to repo-relative ones, under one root only (the runtime root).
 
     A Windows root compares without case, and the relative part then takes
     the index's spelling when exactly one indexed file matches it.
@@ -2759,7 +2864,9 @@ __all__ = [
     "ResolvedFrame",
     "SkipReason",
     "WorkingTreeFile",
+    "anchor_module_frames",
     "anchor_relative_frames",
+    "app_url_path",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",
@@ -2772,6 +2879,7 @@ __all__ = [
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "python_runtime_path",
     "relative_frame_paths",
     "resolve_frames",
 ]

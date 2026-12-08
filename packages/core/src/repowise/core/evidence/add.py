@@ -29,6 +29,7 @@ import hashlib
 import json
 import logging
 import math
+import posixpath
 import re
 import subprocess
 import sys
@@ -36,7 +37,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.git_sha import is_full_sha
@@ -103,6 +104,9 @@ class PreparedEvidence:
     report_dir: str = ""
     #: When the run was measured, as the file records it (:func:`_file_time`); None when it does not.
     measured_at: datetime | None = None
+    #: The directory the profiled code ran from, as the runtime saw it, when
+    #: not the checkout (``--runtime-root``, :func:`runtime_root_option`).
+    runtime_root: str | None = None
 
 
 @dataclass(frozen=True)
@@ -543,6 +547,7 @@ def prepare_evidence_files(
     value_kind: str | None = None,
     max_file_mb: float | None = None,
     report_dir: str = "",
+    runtime_root: str | None = None,
 ) -> PreparedEvidence:
     """*files* (display name or local path, bytes) read as one run.
 
@@ -556,6 +561,8 @@ def prepare_evidence_files(
     (:func:`_junit_reports_as_one`). The merged run does not depend on the
     order the files are named in. *report_dir* is the repo-relative
     directory the files were read from (:func:`evidence_report_dir`).
+    *runtime_root* is the directory a profile's code ran from, when not the
+    checkout (:func:`runtime_root_option`).
     """
     from .profile_convert import merge_runs
 
@@ -584,7 +591,7 @@ def prepare_evidence_files(
         for name, data in ordered
     ]
     if len(parts) == 1:
-        return replace(parts[0], report_dir=report_dir)
+        return _with_runtime_root(replace(parts[0], report_dir=report_dir), runtime_root)
     formats = sorted({p.format for p in parts})
     if len(formats) > 1:
         raise EvidenceRefusedError(
@@ -614,7 +621,48 @@ def prepare_evidence_files(
     # The earliest process started the run; known only when every profile says when it started.
     times = [p.measured_at for p in parts]
     started = None if None in times else min(t for t in times if t is not None)
-    return replace(parts[0], run=run, profiles=len(parts), measured_at=started)
+    return _with_runtime_root(
+        replace(parts[0], run=run, profiles=len(parts), measured_at=started), runtime_root
+    )
+
+
+def runtime_root_option(value: str | None) -> str | None:
+    """``--runtime-root`` as given, ``/``-separated, or None when not given.
+
+    The directory the profiled code ran from, as the runtime saw it (a
+    container's ``/app``), whose files are the checkout's. It is a path on
+    another machine, so it is never read; it must be absolute.
+    """
+    if value is None:
+        return None
+    path = value.strip().replace("\\", "/")
+    if not (path.startswith("/") or re.match(r"[A-Za-z]:/", path)):
+        raise _bad_option(
+            "--runtime-root",
+            f"{value!r} is not an absolute path; name the directory the code ran from "
+            "as the runtime saw it, such as /app",
+        )
+    return posixpath.normpath(path)
+
+
+def _runtime_fields(prepared: PreparedEvidence) -> dict[str, str]:
+    """The runtime root a run's frames were placed under, in its document and so
+    in its key; none for the checkout, so such a run keeps its bytes and key."""
+    return {} if prepared.runtime_root is None else {"runtime_root": prepared.runtime_root}
+
+
+def _with_runtime_root(prepared: PreparedEvidence, runtime_root: str | None) -> PreparedEvidence:
+    """*prepared* placing its frames under *runtime_root*; refused for a file with no frames."""
+    root = runtime_root_option(runtime_root)
+    if root is None:
+        return prepared
+    if prepared.run is None:
+        raise _bad_option(
+            "--runtime-root",
+            f"a {prepared.format} file names its files already; only a profile's frames "
+            "are placed under the runtime root",
+        )
+    return replace(prepared, runtime_root=root)
 
 
 def evidence_report_dir(paths: Sequence[Path], checkout_root: Path) -> str:
@@ -831,9 +879,9 @@ async def store_evidence(
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
         conversion, changed, code = await _convert(
-            session, repo.id, prepared.run, root, code, prepared.value_kind
+            session, repo.id, prepared, root, code
         )
-        text = json.dumps(conversion.document, sort_keys=True)
+        text = json.dumps({**conversion.document, **_runtime_fields(prepared)}, sort_keys=True)
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
@@ -1434,6 +1482,7 @@ async def ingest_evidence(
     expect_kind: str | None = None,
     require_checkout: bool = True,
     command: str | None = None,
+    runtime_root: str | None = None,
 ) -> dict[str, Any]:
     """Read *data*, join it to the index of *repo* and store the run; what ``evidence add`` does.
 
@@ -1442,7 +1491,9 @@ async def ingest_evidence(
     *repo* is the repository row (None reads as ``no_index``), *repo_path*
     the checkout its index was built from; *checkout_root* is the checkout
     the run used (default *repo_path*), whose source places a profile's
-    frames. The other options
+    frames; *runtime_root* the directory the code ran from as the runtime saw
+    it (default the checkout), the root a frame's path is read under
+    (:func:`runtime_root_option`). The other options
     are ``evidence add``'s; *max_file_mb* and *caps* default to the
     repository's ``evidence`` settings. Returns the result ``evidence add
     --format json`` prints. Raises :class:`EvidenceRefusedError` for a file or
@@ -1474,6 +1525,7 @@ async def ingest_evidence(
         input_format_name=input_format_name,
         value_kind=value_kind,
         max_file_mb=max_file_mb,
+        runtime_root=runtime_root,
     )
     read_kind = prepared.doc.kind if prepared.doc is not None else "profile"
     if expect_kind is not None and read_kind != expect_kind:
@@ -1571,6 +1623,7 @@ async def ingest_batch(
                 expect_kind=batch.kind,
                 # prepare_evidence refuses profile bytes with no checkout itself.
                 require_checkout=False,
+                runtime_root=batch.runtime_root,
             )
     except EvidenceRefusedError as exc:
         field = _BATCH_FIELDS.get(exc.option or "")
@@ -1595,6 +1648,7 @@ _BATCH_FIELDS = {
     "--commit": "commit",
     "--environment": "environment",
     "--input-format": "format",
+    "--runtime-root": "runtime_root",
     "--value-kind": "value_kind",
     "--workload": "workload",
 }
@@ -1603,14 +1657,16 @@ _BATCH_FIELDS = {
 async def _convert(
     session: Any,
     repo_id: str,
-    run: Any,
+    prepared: PreparedEvidence,
     root: Path,
     code: _CodeState,
-    value_kind: str | None,
 ) -> tuple[Any, frozenset[str]]:
-    """*run*'s frames joined to the index at *root*, as a v1 document (or a
-    refusal), and *code*'s changed files less those the resolver checked
-    function by function (:func:`_working_tree_files`)."""
+    """*prepared*'s profile run, its frames joined to the index at *root*, as a
+    v1 document (or a refusal), and *code*'s changed files less those the
+    resolver checked function by function (:func:`_working_tree_files`).
+
+    A frame's path is read under the runtime root (*prepared*'s, else *root*);
+    its source always from the checkout at *root*."""
     from repowise.core.frame_resolver import (
         checkout_reader,
         frame_paths,
@@ -1626,6 +1682,8 @@ async def _convert(
     from .profile_convert import convert_profile
     from .source_maps import remap_profile
 
+    run, value_kind = prepared.run, prepared.value_kind
+    seen = prepared.runtime_root or str(root)
     changed = code.changed
     from_disk: set[str] = set()
     reader = (
@@ -1634,39 +1692,40 @@ async def _convert(
     # Read at the commit that ran, a bundle and its map place frames as they
     # ran; the functions they land on are checked like any other.
     map_dirty = changed if code.reason is None else ()
-    run = await _anchor_relative(session, repo_id, run, root)
+    run = await _anchor_relative(session, repo_id, run, seen)
+    run = _anchor_modules(run, root, seen, prepared.format)
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
-        run = replace(run, frames=place_jvm_frames(run.frames, root=str(root), files=files))
+        run = replace(run, frames=place_jvm_frames(run.frames, root=seen, files=files))
     if any(f.language == "csharp" for f in run.frames):
         # A dotnet-trace export names types, not files: put each frame on its type's file.
         cs_symbols = await load_clr_symbols(session, repo_id)
-        run = replace(run, frames=place_clr_frames(run.frames, root=str(root), symbols_by_file=cs_symbols))
+        run = replace(run, frames=place_clr_frames(run.frames, root=seen, symbols_by_file=cs_symbols))
     if any(f.language in ("c", "cpp") and not f.path for f in run.frames):
         # A collapsed C++ stack names functions, not files: put each frame on its definition.
         cpp_symbols = await load_cpp_symbols(session, repo_id)
         run = replace(
             run,
             frames=place_cpp_frames(
-                run.frames, root=str(root), symbols_by_file=cpp_symbols, read_lines=reader
+                run.frames, root=seen, symbols_by_file=cpp_symbols, read_lines=reader
             ),
         )
     symbols, origins = await load_frame_symbols(
         session,
         repo_id,
-        frame_paths(run.frames, root=str(root)),
-        fold_case=sys.platform == "win32",
+        frame_paths(run.frames, root=seen),
+        fold_case=_folds_case(seen),
     )
     try:
-        mapped = remap_profile(run, root=str(root), read_lines=reader,
+        mapped = remap_profile(run, root=seen, read_lines=reader,
                                origins=origins, dirty_paths=map_dirty or ())
         code = _maps_from_disk(code, from_disk, mapped.frames != run.frames)
         # Load original sources as well as the bundle paths in the profile.
-        extra = frame_paths(mapped.frames, root=str(root)) - frame_paths(run.frames, root=str(root))
+        extra = frame_paths(mapped.frames, root=seen) - frame_paths(run.frames, root=seen)
         if extra:
             original_symbols, original_origins = await load_frame_symbols(
-                session, repo_id, extra, fold_case=sys.platform == "win32",
+                session, repo_id, extra, fold_case=_folds_case(seen),
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
@@ -1674,7 +1733,7 @@ async def _convert(
         jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code, reader)
         conversion = convert_profile(
             mapped,
-            root=str(root),
+            root=seen,
             symbols_by_file=symbols,
             dirty_paths=changed or (),
             origins=origins,
@@ -1690,7 +1749,7 @@ async def _convert(
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
 
 
-async def _anchor_relative(session: Any, repo_id: str, run: Any, root: Path) -> Any:
+async def _anchor_relative(session: Any, repo_id: str, run: Any, root: str) -> Any:
     """*run* with each relative frame path the index holds read from *root*.
 
     py-spy without ``--full-filenames`` names files relative to the
@@ -1709,11 +1768,55 @@ async def _anchor_relative(session: Any, repo_id: str, run: Any, root: Path) -> 
     if not relative:
         return run
     found, _ = await load_frame_symbols(
-        session, repo_id, relative, fold_case=sys.platform == "win32"
+        session, repo_id, relative, fold_case=_folds_case(root)
     )
     if not found:
         return run
-    return replace(run, frames=anchor_relative_frames(run.frames, root=str(root), indexed=found))
+    return replace(run, frames=anchor_relative_frames(run.frames, root=root, indexed=found))
+
+
+def _anchor_modules(run: Any, checkout: Path, root: str, fmt: str) -> Any:
+    """*run* with each Go file named by one of the repository's module paths put under *root*.
+
+    A ``-trimpath`` build names files by import path; the checkout's
+    ``go.mod`` files (and their local ``replace`` targets) say which modules
+    are this repository's and where they sit, read as ``go-bench`` output's
+    packages are (:func:`~repowise.core.ingestion.resolvers.go.read_go_modules`).
+    A module path two directories declare names neither, so its files stay
+    outside (:func:`~repowise.core.frame_resolver.anchor_module_frames`). A
+    pprof profile with no Go file left under a directory names none of them
+    and is refused with the reason (:func:`~.profile_formats.pprof.refuse_trimmed_paths`).
+    """
+    from repowise.core.frame_resolver import anchor_module_frames
+    from repowise.core.ingestion.resolvers.go import read_go_modules
+
+    from .profile_formats.pprof import refuse_trimmed_paths
+
+    if any(f.language == "go" and f.path and not _rooted_path(f.path) for f in run.frames):
+        dirs: dict[str, set[str]] = {}
+        for module_dir, module_path in read_go_modules(checkout):
+            dirs.setdefault(module_path, set()).add(module_dir)
+        modules = {path: next(iter(found)) for path, found in dirs.items() if len(found) == 1}
+        if modules:
+            run = replace(run, frames=anchor_module_frames(run.frames, root=root, modules=modules))
+    if fmt == "pprof":
+        try:
+            refuse_trimmed_paths(run.frames)
+        except EvidenceFormatError as exc:
+            raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+    return run
+
+
+def _rooted_path(path: str) -> bool:
+    """Whether *path* names a file under some directory (a POSIX or Windows absolute path)."""
+    return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+
+
+def _folds_case(root: str | Path) -> bool:
+    """Whether paths under *root* compare without case: a Windows host, or a
+    Windows runtime root (a drive or a share) wherever the run is added."""
+    path = str(root).replace("\\", "/")
+    return sys.platform == "win32" or bool(re.match(r"[A-Za-z]:(?:/|$)", path)) or path.startswith("//")
 
 
 def _working_tree_files(

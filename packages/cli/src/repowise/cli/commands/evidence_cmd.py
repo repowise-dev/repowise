@@ -136,6 +136,13 @@ def evidence_group() -> None:
     help="The checkout the run used. Defaults to the repository root.",
 )
 @click.option(
+    "--runtime-root",
+    default=None,
+    help="The directory a profile's code ran from, as the runtime saw it, when not the "
+    "checkout: a container's /app, a deploy's /srv/api. Frames are read under it and "
+    "joined to the checkout's files. Defaults to the checkout.",
+)
+@click.option(
     "--dirty/--clean",
     default=None,
     help="Whether the tree had uncommitted changes when measured. Defaults to the "
@@ -198,6 +205,7 @@ def evidence_add(
     workload_class: str | None,
     commit: str | None,
     checkout_root: Path | None,
+    runtime_root: str | None,
     dirty: bool | None,
     environment: str | None,
     input_format: str | None,
@@ -226,7 +234,8 @@ def evidence_add(
     Gradle report directory, or a quoted glob such as '**/target/surefire-reports/*.xml'
     for one directory per module) read as one run; other files beside them are left out.
     A profile's frames join to the indexed functions only under the checkout
-    root, each checked by a second signal; the rest are counted by reason.
+    root (or --runtime-root, where the code ran), each checked by a second
+    signal; the rest are counted by reason.
     v1 entries name their function (path, qualified name, line) and match
     exactly. Evidence from another commit than HEAD keeps its commit and
     reads as stale; it is never re-mapped. The production class is set only
@@ -240,6 +249,7 @@ def evidence_add(
         repowise evidence add prof.speedscope.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add prof.speedscope.json --workload "format" --command "black src" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
+        repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "go bench" --class benchmark --format json
         repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
@@ -271,6 +281,7 @@ def evidence_add(
             workload_class=workload_class,
             commit=commit,
             checkout_root=checkout_root,
+            runtime_root=runtime_root,
             dirty=dirty,
             environment=named_environment,
             input_format=input_format,
@@ -309,6 +320,7 @@ def add_run(
     measured_at: datetime | None = None,
     ran_at: datetime | None = None,
     window: tuple[datetime, datetime] | None = None,
+    runtime_root: str | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
@@ -317,7 +329,8 @@ def add_run(
     *environment* is the one named, None for the detected one. *measured_at*
     is the run's time as said; else the time the file records, else *ran_at*
     (:func:`~repowise.core.evidence.add.store_evidence`). *window* is the
-    wall-clock window the run covers, for a file that states none."""
+    wall-clock window the run covers, for a file that states none. *runtime_root*
+    is the directory the profiled code ran from, when not the checkout."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -333,6 +346,7 @@ def add_run(
     prepared = _read_run(
         files, root, max_file_mb,
         commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
+        runtime_root=runtime_root,
     )
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
@@ -369,6 +383,7 @@ def _read_run(
     dirty: bool | None,
     input_format: str | None,
     value_kind: str | None,
+    runtime_root: str | None = None,
 ) -> PreparedEvidence:
     """Read and check *files* as one run, each refused by size before it is read."""
     try:
@@ -392,6 +407,7 @@ def _read_run(
         value_kind=value_kind,
         # Again on the bytes read, which a file replaced since the check can change.
         max_file_mb=max_file_mb,
+        runtime_root=runtime_root,
     )
 
 
