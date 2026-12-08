@@ -41,13 +41,18 @@ from repowise.server.mcp_server._helpers import (
     escape_like,
     filter_dicts_by_key,
     filter_path_list,
+    is_excluded,
     no_source_field,
     serves_no_source,
 )
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
 from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
-from repowise.server.mcp_server._symbol_lookup import spotlight_owners
+from repowise.server.mcp_server._symbol_lookup import (
+    is_header_declaration,
+    match_note,
+    spotlight_owners,
+)
 from repowise.server.mcp_server.tool_context.enrichment import _MIN_CALL_CONFIDENCE
 from repowise.server.mcp_server.tool_context.files import files_section
 from repowise.server.mcp_server.tool_context.preview import (  # noqa: F401  (re-exported)
@@ -499,6 +504,11 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
                 card.session, card.repo_id, sym_node_id, card.query.exclude_spec
             )
         )
+    if sym_matches and (note := match_note(card.query.target, sym, len(sym_matches))):
+        docs["match_note"] = note
+    if sym_matches and is_header_declaration(sym.file_path, sym.kind, sym.language):
+        if definition := await _source_definition(card, sym):
+            docs["definition"] = definition
     # Candidates
     if len(sym_matches) > 1:
         docs["candidates"] = filter_dicts_by_key(
@@ -514,6 +524,35 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
             "file_path",
             card.query.exclude_spec,
         )
+
+
+async def _source_definition(card: CardState, sym: Any) -> str | None:
+    """The id of the C/C++ source definition a header declaration *sym* names.
+
+    The call graph attaches callers to the definition, so the declaration's own
+    callers read empty; this points at the symbol that holds them.
+    """
+    res = await card.session.execute(
+        select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
+        .where(
+            WikiSymbol.repository_id == card.repo_id,
+            WikiSymbol.name == sym.name,
+            WikiSymbol.parent_name.is_(None)
+            if sym.parent_name is None
+            else WikiSymbol.parent_name == sym.parent_name,
+            WikiSymbol.language.in_(("c", "cpp")),
+        )
+        .order_by(WikiSymbol.file_path, WikiSymbol.symbol_id)
+    )
+    found = [
+        symbol_id
+        for symbol_id, path, kind, language in res.all()
+        if not is_header_declaration(path, kind, language)
+        and not is_excluded(path, card.query.exclude_spec)
+    ]
+    # Several bodies (platform variants, same-named statics) are not one
+    # definition; the candidates list already serves those.
+    return symbol_identity(found[0]) if len(found) == 1 else None
 
 
 async def _symbol_documentation(

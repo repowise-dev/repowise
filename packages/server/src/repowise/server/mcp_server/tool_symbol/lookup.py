@@ -19,6 +19,7 @@ from repowise.server.mcp_server._symbol_lookup import (
     parse_symbol_id,
     resolve_symbol_rows,
     symbol_id_variants,
+    symbol_rank_key,
 )
 
 # Rows read when matching a name across files. A scan that fills it is not
@@ -53,13 +54,29 @@ async def _symbols_named(
         return [], True
     bare = _bare_name(name) if qualified else name
     res = await session.execute(
-        select(WikiSymbol.symbol_id, WikiSymbol.file_path)
+        select(WikiSymbol)
         .where(WikiSymbol.repository_id == repo_id, WikiSymbol.name == bare)
         .order_by(WikiSymbol.symbol_id)
         .limit(_NAME_SCAN_CAP)
     )
-    rows = res.all()
-    ids = [sid for sid, fpath in rows if sid and not _pkg.is_excluded(fpath, exclude_spec)]
+    rows = list(res.scalars().all())
+    # Best first, so the suggestions an agent retries lead with production code.
+    ranked = sorted(
+        rows,
+        key=lambda r: symbol_rank_key(
+            name,
+            name=r.name,
+            qualified_name=r.qualified_name,
+            kind=r.kind,
+            path=r.file_path,
+            language=r.language,
+        ),
+    )
+    ids = [
+        r.symbol_id
+        for r in ranked
+        if r.symbol_id and not _pkg.is_excluded(r.file_path, exclude_spec)
+    ]
     return list(dict.fromkeys(ids)), len(rows) < _NAME_SCAN_CAP
 
 

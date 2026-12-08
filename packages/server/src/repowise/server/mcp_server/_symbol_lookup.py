@@ -22,6 +22,7 @@ from typing import Any
 
 from sqlalchemy import func, or_, select
 
+from repowise.core.code_origin import path_origin
 from repowise.core.exclusion import is_excluded
 from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
@@ -32,8 +33,6 @@ from repowise.core.ingestion.symbol_identity import (
 )
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
-from repowise.core.support_paths import is_support_path
-from repowise.core.test_paths import is_test_path
 
 # Separators used between name segments AFTER the file path.
 NAME_SEPARATORS = (".", "::", "/")
@@ -137,6 +136,45 @@ def _dotted(name: str) -> str:
     return name
 
 
+def _names_query(query: str, name: str | None, qualified_name: str | None) -> bool | None:
+    """True when the symbol is exactly what *query* names, False when only the
+    case differs, None when it names something else.
+
+    ``qualified_name`` is module-prefixed, so ``Class.method`` names a symbol
+    whose qualified name ends with it on a segment boundary.
+    """
+    q = _dotted(query.strip())
+    if not q:
+        return None
+    qualified = _dotted(qualified_name or "")
+    for fold in (False, True):
+        a = q.lower() if fold else q
+        candidates = (name or "", qualified)
+        if fold:
+            candidates = tuple(c.lower() for c in candidates)
+        if a in candidates or (bool(qualified) and candidates[1].endswith("." + a)):
+            return not fold
+    return None
+
+
+# C/C++ headers. A function or method in one is usually the declaration, and
+# the call graph attaches its callers to the definition in the source file.
+_C_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".h++")
+
+
+def is_header_declaration(path: str | None, kind: str | None, language: str | None) -> bool:
+    """A C/C++ callable sitting in a header: the declaration, not the body.
+
+    Ceiling: an inline body in a header reads as a declaration too; it ranks
+    after a same-named source definition, which is the body callers bind to.
+    """
+    return (
+        (language or "") in ("c", "cpp")
+        and (kind or "") in ("function", "method")
+        and (path or "").lower().endswith(_C_HEADER_SUFFIXES)
+    )
+
+
 def symbol_rank_key(
     query: str,
     *,
@@ -146,34 +184,44 @@ def symbol_rank_key(
     path: str | None,
     language: str | None = None,
     centrality: float = 0.0,
+    by_origin: bool = True,
 ) -> tuple:
     """Sort key (ascending) for symbols competing for one name, best first.
 
-    Exact case, then exact name, then kind (class > interface > function >
-    method > variable), then code over test/docs/examples paths, then file
-    centrality, then the shorter path. Shared by every surface that picks
-    among same-named symbols, so they agree on which one a name means.
+    Exact case, then exact name (a ``Class.method`` query matches the tail of
+    a module-prefixed qualified name), then production code over test,
+    docs-example and other origins (``code_origin``), then kind (class >
+    interface > function > method > variable), then a C/C++ definition over
+    its header declaration, then file centrality, then the shorter path. Shared by every surface that picks among same-named symbols,
+    so they agree on which one a name means. ``by_origin=False`` puts kind
+    before origin, for a search whose query asks for tests.
     """
-    q = _dotted(query.strip())
-    names = (name or "", _dotted(qualified_name or ""))
+    match = _names_query(query, name, qualified_name)
     path = path or ""
+    not_production = path_origin(path) != "production"
     return (
-        q not in names,
-        q.lower() not in {n.lower() for n in names},
+        match is not True,
+        match is None,
+        not_production and by_origin,
         _KIND_RANK.get(kind or "", _OTHER_KIND_RANK),
-        is_test_path(path, language) or is_support_path(path),
+        not_production,
+        is_header_declaration(path, kind, language),
         -(centrality or 0.0),
         len(path),
         path,
     )
 
 
-def order_candidates(rows: list[WikiSymbol], queried_file_path: str | None) -> list[WikiSymbol]:
+def order_candidates(
+    rows: list[WikiSymbol], queried_file_path: str | None, query: str | None = None
+) -> list[WikiSymbol]:
     """Deterministically order a candidate list, best match first.
 
     Priority for the head slot:
       1. file_path matches the file_path embedded in the queried symbol_id
-      2. deterministic tiebreak on the (id) primary key (ascending)
+      2. with *query*, :func:`symbol_rank_key` (exact case, production code,
+         a C/C++ definition over its header declaration)
+      3. deterministic tiebreak on the (id) primary key (ascending)
 
     Ambiguous lookups (len > 1) are NOT collapsed here — the caller decides
     whether to serve every candidate or just the head. The remainder is
@@ -184,7 +232,19 @@ def order_candidates(rows: list[WikiSymbol], queried_file_path: str | None) -> l
 
     def _head_key(r: WikiSymbol) -> tuple:
         file_match = 0 if (queried_file_path and r.file_path == queried_file_path) else 1
-        return (file_match, r.id or "")
+        rank = (
+            symbol_rank_key(
+                query,
+                name=r.name,
+                qualified_name=r.qualified_name,
+                kind=r.kind,
+                path=r.file_path,
+                language=r.language,
+            )
+            if query
+            else ()
+        )
+        return (file_match, rank, r.id or "")
 
     head = min(rows, key=_head_key)
     rest = sorted(
@@ -238,7 +298,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         if base_symbol_id(row.symbol_id) in variants or untyped_symbol_id(row.symbol_id) in variants
     ]
     if rows:
-        return order_candidates(rows, file_path)
+        return order_candidates(rows, file_path, name)
 
     variants = name_variants(name)
 
@@ -253,7 +313,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path)
+            return order_candidates(rows, file_path, name)
 
         # 3. Match on (file_path, name) — last segment of qualified name.
         res = await session.execute(
@@ -265,7 +325,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path)
+            return order_candidates(rows, file_path, name)
 
     # 4. Suffix file-path match — the caller passed a bare filename or partial
     #    path ("answer.py::get_answer") instead of the full indexed path.
@@ -286,7 +346,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path)
+            return order_candidates(rows, file_path, name)
 
     # 5. A qualified name with no file ("Client.send", "Command::Find"): the
     #    head is a class, not a path, so match the qualified_name tail
@@ -305,7 +365,11 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 ),
             )
         )
-        return order_candidates(list(res.scalars().all()), None)
+        rows = list(res.scalars().all())
+        # SQL LIKE folds ASCII case on SQLite, so ``Service.Search`` also
+        # reads ``service.Search``; an exact-case hit is the one asked for.
+        exact = [r for r in rows if _names_query(dotted, None, r.qualified_name)]
+        return order_candidates(exact or rows, None, dotted)
 
     return []
 
@@ -475,3 +539,25 @@ async def spotlight_owners(
         if key in keys:
             owners.setdefault(key, row)
     return owners
+
+
+def match_note(target: str, served: Any, match_count: int) -> str | None:
+    """One line saying the served symbol is not the one exact, unique match.
+
+    None when *served* is exactly what *target* names and nothing else does;
+    otherwise names the case difference, a different name, or how many
+    symbols matched, so a substitution is never silent.
+    """
+    query = parse_symbol_id(target)[1] or target
+    parts: list[str] = []
+    named = _names_query(query, served.name, served.qualified_name)
+    if named is None:
+        parts.append(f"No symbol is named {query!r}; this is the closest name, {served.name!r}.")
+    elif named is False:
+        parts.append(f"No symbol matches {query!r} in its exact case; this one differs in case.")
+    if match_count > 1:
+        parts.append(
+            f"{match_count} symbols match; the best ranked (production code first) is "
+            "served, others are in candidates."
+        )
+    return " ".join(parts) or None
