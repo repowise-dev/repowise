@@ -436,6 +436,20 @@ class TestOutcomeClassification:
         assert props["status"] == "error"
         assert props["failure_reason"] == "not_found"
 
+    def test_a_usage_error_with_a_reason_reports_it(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            bad = click.BadParameter("not a ref", param_hint="REF")
+            bad.reason = "invalid_args"
+            raise bad
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "usage_error"
+        assert props["failure_reason"] == "invalid_args"
+
     def test_a_clean_exit_reports_no_reason(self, monkeypatch: pytest.MonkeyPatch):
         """Only a failure carries a reason: exit 0 is success whatever it holds."""
         from repowise.cli.errors import failed_exit

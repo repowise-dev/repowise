@@ -287,8 +287,13 @@ def workspace_remove(alias: str) -> None:
     is_default = alias == ws_config.default_repo
 
     removed = ws_config.remove_repo(alias)
-    if removed is None:  # _require_alias found it above
-        raise AssertionError("unreachable")
+    if removed is None:
+        # Gone between the check above and the write, e.g. the file was edited.
+        raise reasoned_error(
+            f"No repo in this workspace has the alias '{alias}' any more.",
+            reason="unknown_alias",
+            next_step="repowise workspace list",
+        )
 
     ws_config.save(ws_root)
     console.print(f"[green]✓[/green] Removed repo '{alias}' from workspace.")
