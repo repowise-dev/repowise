@@ -33,7 +33,7 @@ from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server._basis import call_resolution_bases
+from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
 from repowise.server.mcp_server._helpers import (
@@ -180,7 +180,8 @@ async def get_dead_code(
     """Unused exports, unreachable files, zombie packages — tiered by confidence.
 
     For a cleanup sweep, not a targeted fix. Production code only; the
-    summary counts the rest by origin.
+    summary counts the rest by origin. Unbound call sites are not counted;
+    summary.call_resolution_basis names languages with 10%+ guessed edges.
 
     Args:
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
@@ -417,13 +418,33 @@ def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
     return line + "."
 
 
+#: A language whose call edges are at least this share guesses is listed in
+#: ``summary.call_resolution_basis``. Measured over the per-language call
+#: graphs of 40 local indexes: Python, Go, TypeScript and PHP sit at 0 to 0.09,
+#: while the graphs where name matches carry real weight (C++ 0.11 to 0.49,
+#: Java 0.24, some JavaScript 0.20 to 0.81, C# 0.60) all start at 0.1.
+MATERIAL_GUESSED_SHARE = 0.1
+
+
 def _attach_resolution_basis(summary: dict[str, Any], bases: list[dict[str, Any]]) -> None:
-    """Per-language call-graph basis, with a note every language shares said once."""
-    notes = {entry.get("note") for entry in bases}
-    if len(notes) == 1 and None not in notes:
-        summary["call_resolution_note"] = notes.pop()
-        bases = [{k: v for k, v in entry.items() if k != "note"} for entry in bases]
-    summary["call_resolution_basis"] = bases
+    """Per-language call-graph basis, for the languages it should warn about.
+
+    A finding rests on resolved edges only, and unbound call sites are never
+    counted; the tool description says so once instead of every reply. A
+    language with no resolved edge, or with a material guessed share, is
+    still listed, so an agent is warned exactly where a finding is weak.
+    """
+    material = [
+        {
+            k: v
+            for k, v in entry.items()
+            if k != "unresolved_call_sites" and (k, v) != ("note", RESOLVED_NOTE)
+        }
+        for entry in bases
+        if entry.get("guessed_share") is None or entry["guessed_share"] >= MATERIAL_GUESSED_SHARE
+    ]
+    if material:
+        summary["call_resolution_basis"] = material
 
 
 def _drop_empty_tier_descriptions(tiers: dict[str, Any]) -> None:

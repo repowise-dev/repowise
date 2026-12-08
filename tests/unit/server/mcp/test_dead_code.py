@@ -230,17 +230,46 @@ async def test_get_dead_code_lists_no_private_symbols_by_default(setup_mcp):
     assert "unused_internal" not in kinds
 
 
-def test_shared_basis_note_is_said_once():
+def test_basis_lists_only_languages_with_material_guesses():
+    """The shared note lives in the tool description; the table warns where it matters."""
+    from repowise.server.mcp_server._basis import NO_EDGES_NOTE, RESOLVED_NOTE
     from repowise.server.mcp_server.tool_dead_code import _attach_resolution_basis
 
-    note = "Call sites the resolver could not bind are not counted."
+    def entry(language, share, note=RESOLVED_NOTE, edges=10):
+        return {
+            "language": language,
+            "resolved_call_edges": edges,
+            "guessed_share": share,
+            "unresolved_call_sites": None,
+            "note": note,
+        }
+
     summary: dict = {}
     _attach_resolution_basis(
         summary,
-        [{"language": "python", "note": note}, {"language": "typescript", "note": note}],
+        [
+            entry("cpp", 0.46),
+            entry("java", 0.1),
+            entry("python", 0.09),
+            entry("go", 0.0),
+            entry("ruby", None, NO_EDGES_NOTE, 0),
+        ],
     )
-    assert summary["call_resolution_note"] == note
-    assert summary["call_resolution_basis"] == [{"language": "python"}, {"language": "typescript"}]
+    assert "call_resolution_note" not in summary
+    assert summary["call_resolution_basis"] == [
+        {"language": "cpp", "resolved_call_edges": 10, "guessed_share": 0.46},
+        {"language": "java", "resolved_call_edges": 10, "guessed_share": 0.1},
+        {
+            "language": "ruby",
+            "resolved_call_edges": 0,
+            "guessed_share": None,
+            "note": NO_EDGES_NOTE,
+        },
+    ]
+
+    clean: dict = {}
+    _attach_resolution_basis(clean, [entry("python", 0.02), entry("typescript", 0.01)])
+    assert clean == {}
 
 
 @pytest.mark.asyncio

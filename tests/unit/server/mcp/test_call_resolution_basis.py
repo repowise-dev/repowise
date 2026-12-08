@@ -175,10 +175,10 @@ async def test_dead_code_summary_carries_the_basis(setup_mcp, session):
     await _seed(session, setup_mcp)
 
     result = await get_dead_code()
-    bases = result["summary"]["call_resolution_basis"]
-    assert isinstance(bases, list)
-    assert {b["language"] for b in bases} == {"python"}
-    assert bases[0]["guessed_share"] == 0.5
+    assert result["summary"]["call_resolution_basis"] == [
+        {"language": "python", "resolved_call_edges": 4, "guessed_share": 0.5}
+    ]
+    assert "call_resolution_note" not in result["summary"]
 
 
 @pytest.mark.asyncio

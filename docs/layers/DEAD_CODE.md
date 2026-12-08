@@ -288,8 +288,9 @@ There is no allowlist file for dead-code findings; use the dashboard status.
   (build scripts, manifests and runtime loaders read files by path), so they
   are never marked `safe_to_delete`.
 - Unused-export confidence is only as good as the graph's call and import
-  resolution for that language. `get_dead_code` reports this per language in
-  `summary.call_resolution_basis`.
+  resolution for that language. `get_dead_code` lists a language in
+  `summary.call_resolution_basis` when 10% or more of its call edges are name
+  matches instead of resolved bindings, or when it has no resolved call edge.
 - Languages without dynamic-import markers get no dynamic-import cap.
 - Rust private items are never reported: rustc's `dead_code` lint covers them
   with type and macro information this analysis lacks.
