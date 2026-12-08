@@ -504,12 +504,17 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
         "repowise config set plugins.sentry.runtime_root <path>",
         "repowise sources sync --source sentry",
     ]
-    assert errors["steps"][-1]["env"] == {"REPOWISE_PLUGIN_SENTRY_TOKEN": "<token>"}
+    # The token comes from .repowise/.env: a placeholder in the step would win over it.
+    assert "env" not in errors["steps"][-1]
     assert (
         "repowise evidence add event.json --workload <service> --runtime-root <path>"
         in errors["purpose"]
     )
     assert "leave that step out when the app runs from this checkout" in errors["purpose"]
+    # The person saves the token; the agent never asks for it in the chat or invents one.
+    assert "save it themselves as REPOWISE_PLUGIN_SENTRY_TOKEN=<token>" in errors["purpose"]
+    assert "Never ask for the token in the chat and never make one up" in errors["purpose"]
+    assert "SENTRY_RELEASE=<sha>" in errors["purpose"]
     assert set(errors) == {"purpose", "steps"}
     assert plan["reason"] is None
 
@@ -540,6 +545,17 @@ def test_opentelemetry_is_offered_through_the_collector_file_exporter(tmp_path: 
     assert [s["run"] for s in errors["steps"]] == [
         "repowise evidence add traces.json --runtime-root <path>"
     ]
+
+
+def test_the_opentelemetry_offer_says_how_to_report_the_deployed_commit(tmp_path: Path) -> None:
+    runtime = RuntimeInputs(error_reporters=(("opentelemetry", "go.mod"),))
+
+    purpose = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)["next_call"][
+        "purpose"
+    ]
+
+    assert "OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=<sha>" in purpose
+    assert purpose.endswith("tell the person when it does not.")
 
 
 def test_sentry_wins_when_both_trackers_are_declared(tmp_path: Path) -> None:
