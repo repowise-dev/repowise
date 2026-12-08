@@ -531,6 +531,23 @@ class TestOutcomeClassification:
         assert props["status"] == "ok"
         assert props["pipe_closed"] is True
 
+    def test_closed_pipe_caught_by_rich_is_ok(self, monkeypatch: pytest.MonkeyPatch):
+        # On POSIX rich's console catches the BrokenPipeError itself and raises
+        # SystemExit(1) while handling it (``Console.on_broken_pipe``), so the
+        # pipe error only reaches the group as the exit's context.
+        def body() -> None:
+            try:
+                raise BrokenPipeError(32, "Broken pipe")
+            except BrokenPipeError:
+                raise SystemExit(1)  # noqa: B904 - rich's exact form
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "ok"
+        assert props.get("error_type") is None
+        assert props["pipe_closed"] is True
+
     @pytest.mark.parametrize(
         ("platform", "filename", "status"),
         [
