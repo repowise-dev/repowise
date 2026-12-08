@@ -64,8 +64,8 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
 | `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
-`failure_reason` codes include `store_open_failed`, `db_url_unreachable` and
-`workspace_default_failed` for `mcp`, and `no_index`, `no_sync_base`,
+`failure_reason` codes include `store_open_failed`, `db_url_unreachable`,
+`workspace_default_failed` and `missing_dependency` for `mcp`, and `no_index`, `no_sync_base`,
 `no_provider_configured` and `embed_failed` for `update`. An `mcp` run also
 reports `served_no_index` (`true` when it serves a directory with no index),
 and an `update` that defers to one already running reports `outcome: deferred`.
