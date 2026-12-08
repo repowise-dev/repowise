@@ -6,8 +6,9 @@ Inside :func:`using_authority` every authority read takes the host's log
 instead of the stored table: the acceptance join, pins, grant times and recent
 decisions all read :func:`acceptances`. The records' legacy ``status`` column
 is projected from the same log, the way the engine's own writers keep it in
-step: a record loaded through the ORM carries the projected value, and SQL
-that filters on status uses :func:`record_status`.
+step, through the status overlay finding triage uses
+(``persistence.finding_status``): every read of ``decision_records`` on a
+SQLite store sees the projected status, ORM and SQL alike.
 
 The host's log replaces the stored one for the block, it does not merge with
 it: a decision the host has no row for is a candidate, as it would be in a
@@ -26,8 +27,11 @@ The block is meant to hold the sessions it reads through, as each tool call
 opens its own: a record loaded before the block keeps the stored values, and
 one loaded inside keeps the projected ones after it.
 
+Ceiling: the status overlay is SQLite's (TEMP views), so a Postgres store
+reads the host's authority but its stored statuses.
+
 Nothing injected, nothing changes: :func:`acceptances` is the mapped class and
-:func:`record_status` the stored column, so every query compiles as before.
+no overlay is laid, so every query compiles and reads as before.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import String, cast, event, false, func, null, select, values
+from sqlalchemy import cast, event, false, null, select, values
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql import column
@@ -62,7 +66,6 @@ __all__ = [
     "DecisionAuthority",
     "acceptances",
     "current_authority",
-    "record_status",
     "regranted_fields",
     "using_authority",
 ]
@@ -191,15 +194,6 @@ class DecisionAuthority:
         return aliased(DecisionAcceptance, cte, adapt_on_names=True)
 
     @cached_property
-    def status_source(self) -> Any:
-        """The projected statuses as a ``(decision_id, status)`` CTE."""
-        return _literal_cte(
-            "host_decision_status",
-            [column("decision_id", String), column("status", String)],
-            sorted(self.statuses.items()),
-        )
-
-    @cached_property
     def statuses(self) -> dict[str, str]:
         """The ``decision_records.status`` the engine's writers would have left, by id.
 
@@ -237,9 +231,12 @@ _authority: ContextVar[DecisionAuthority | None] = ContextVar(
 @contextmanager
 def using_authority(authority: DecisionAuthority | None) -> Iterator[None]:
     """Read decision authority from *authority* inside the block; ``None`` reads the store."""
+    from ..finding_status import decision_status_overlay
+
     token = _authority.set(authority)
     try:
-        yield
+        with decision_status_overlay(authority.statuses if authority else None):
+            yield
     finally:
         _authority.reset(token)
 
@@ -255,16 +252,6 @@ def acceptances() -> Any:
     return DecisionAcceptance if authority is None else authority.entity
 
 
-def record_status() -> Any:
-    """``DecisionRecord.status`` for a SQL filter, projected from the host's log when one is set."""
-    authority = _authority.get()
-    if authority is None or not authority.statuses:
-        return DecisionRecord.status
-    s = authority.status_source
-    projected = select(s.c.status).where(s.c.decision_id == DecisionRecord.id).scalar_subquery()
-    return func.coalesce(projected, DecisionRecord.status)
-
-
 def regranted_fields(decision_id: str) -> Mapping[str, Any]:
     """The record fields a host grant rewrote for *decision_id*, empty when none did."""
     authority = _authority.get()
@@ -272,15 +259,14 @@ def regranted_fields(decision_id: str) -> Mapping[str, Any]:
 
 
 def _project_record(target: DecisionRecord, *_args: Any) -> None:
-    """Give a record loaded inside :func:`using_authority` what its host log projects."""
+    """Give a record loaded inside :func:`using_authority` the fields a host grant rewrote.
+
+    Its status needs nothing here: the status overlay already reads it projected.
+    """
     authority = _authority.get()
     if authority is None:
         return
-    fields = dict(authority.regranted.get(target.id, {}))
-    status = authority.statuses.get(target.id)
-    if status is not None:
-        fields["status"] = status
-    for name, value in fields.items():
+    for name, value in authority.regranted.get(target.id, {}).items():
         # Only a column this load or refresh filled: reading an unloaded one
         # would lazy-load, which an async session refuses.
         if name in target.__dict__ and target.__dict__[name] != value:

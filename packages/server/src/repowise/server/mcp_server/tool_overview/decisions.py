@@ -8,7 +8,6 @@ from typing import Any
 from sqlalchemy import select
 
 from repowise.core.persistence.crud import accepted_predicate
-from repowise.core.persistence.crud.host_authority import record_status
 from repowise.core.persistence.models import DecisionEdge, DecisionRecord
 from repowise.server.mcp_server._helpers import decision_is_excluded
 
@@ -73,7 +72,7 @@ async def _build_key_decisions(
             select(DecisionRecord)
             .where(
                 DecisionRecord.repository_id == repository.id,
-                record_status() == "active",
+                DecisionRecord.status == "active",
                 accepted_predicate(),
             )
             .order_by(DecisionRecord.confidence.desc())

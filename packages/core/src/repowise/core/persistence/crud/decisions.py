@@ -49,7 +49,6 @@ from .decision_repairs import (  # noqa: F401
 )
 from .decision_review_meta import _write_candidate_meta
 from .decision_staleness import get_stale_decisions, recompute_decision_staleness  # noqa: F401
-from .host_authority import record_status
 
 # ---------------------------------------------------------------------------
 # DecisionRecord CRUD
@@ -322,14 +321,13 @@ async def list_decisions(
     * ``"recent"`` — the previous behaviour, newest first.
     """
     q = select(DecisionRecord).where(DecisionRecord.repository_id == repository_id)
-    stored_status = record_status()
     if status is not None:
-        q = q.where(stored_status == status)
+        q = q.where(DecisionRecord.status == status)
     else:
         if not include_dismissed:
-            q = q.where(stored_status != "dismissed")
+            q = q.where(DecisionRecord.status != "dismissed")
         if not include_proposed:
-            q = q.where(stored_status != "proposed")
+            q = q.where(DecisionRecord.status != "proposed")
     if source is not None:
         q = q.where(DecisionRecord.source == source)
     if tag is not None:
@@ -345,7 +343,7 @@ async def list_decisions(
     if accepted is False and status is None and not include_dismissed:
         # Same candidate set ``count_decisions_by_lane`` counts: a retired
         # candidate is history, not something to review.
-        q = q.where(stored_status.notin_(sorted(RETIRED_STATUSES)))
+        q = q.where(DecisionRecord.status.notin_(sorted(RETIRED_STATUSES)))
     order = decision_priority_order(sort)
     if accepted is False and sort != "recent":
         # A candidates page is a review queue, so it leads with the rows the
@@ -385,7 +383,7 @@ def decision_priority_order(sort: str = "priority") -> tuple[Any, ...]:
     """
     if sort == "recent":
         return (DecisionRecord.created_at.desc(),)
-    rank = case(_STATUS_RANK, value=record_status(), else_=len(DECISION_STATUS_ORDER))
+    rank = case(_STATUS_RANK, value=DecisionRecord.status, else_=len(DECISION_STATUS_ORDER))
     return (
         rank,
         DecisionRecord.confidence.desc(),

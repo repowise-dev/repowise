@@ -23,7 +23,6 @@ from repowise.core.persistence.crud.authority import (
 from repowise.core.persistence.crud.host_authority import (
     DecisionAuthority,
     acceptances,
-    record_status,
     using_authority,
 )
 from repowise.core.persistence.models import (
@@ -82,7 +81,9 @@ async def _move_review_to_host(session, repo_id: str) -> DecisionAuthority:
 
 def test_nothing_injected_reads_the_stored_table_and_column():
     assert acceptances() is DecisionAcceptance
-    assert record_status() is DecisionRecord.status
+    from repowise.core.persistence.finding_status import current_overlay
+
+    assert current_overlay() is None
     stored = (
         select(DecisionAcceptance.id)
         .where(DecisionAcceptance.decision_id == DecisionRecord.id)
@@ -193,14 +194,20 @@ def test_status_follows_what_the_engine_writers_leave():
 
 
 @pytest.mark.asyncio
-async def test_change_review_reads_status_from_the_host_log(session, setup_mcp):
+async def test_change_review_reads_status_from_the_host_log(session, factory, setup_mcp):
+    """get_change_risk's decision rows; a session opened inside the block, as a tool opens one."""
     from repowise.core.changes.collect import _decisions
 
     await _review_in_store(session)
     authority = await _move_review_to_host(session, setup_mcp)
-    before = {d["id"]: d for d in await _decisions(session, setup_mcp, [_FILE])}
+
+    async def rows() -> dict:
+        async with factory() as fresh:
+            return {d["id"]: d for d in await _decisions(fresh, setup_mcp, [_FILE])}
+
+    before = await rows()
     with using_authority(authority):
-        hosted = {d["id"]: d for d in await _decisions(session, setup_mcp, [_FILE])}
+        hosted = await rows()
     assert before["dec1"]["status"] == "proposed"
     assert before["dec1"]["authority"] == "candidate"
     assert hosted["dec1"]["status"] == "active"
@@ -270,7 +277,25 @@ async def test_a_large_log_stays_clear_of_the_parameter_limit(session, setup_mcp
         records = list((await session.execute(select(DecisionRecord))).scalars())
         currencies = await decision_currencies(session, setup_mcp, records)
         lanes = await count_decisions_by_lane(session, setup_mcp)
-        listed = await session.execute(select(DecisionRecord.id).where(record_status() == "active"))
+        listed = await session.execute(
+            select(DecisionRecord.id).where(DecisionRecord.status == "active")
+        )
     assert currencies == {"dec1": "active"}
     assert lanes["candidates"] == 1
     assert [r for (r,) in listed] == ["dec1"]
+
+
+def test_decision_statuses_sit_beside_a_finding_overlay_in_either_order():
+    from repowise.core.persistence.finding_status import overlaid_tables, status_overlay
+
+    log = DecisionAuthority(
+        repository_id="r", acceptances=[{"decision_id": "d", "seq": 1, "accepter": "x"}]
+    )
+    findings = {"health_findings": {"1": "dismissed"}}
+    for outer, inner in (
+        (using_authority(log), status_overlay(findings)),
+        (status_overlay(findings), using_authority(log)),
+    ):
+        with outer, inner:
+            assert overlaid_tables() == {"decision_records", "health_findings"}
+    assert overlaid_tables() == frozenset()

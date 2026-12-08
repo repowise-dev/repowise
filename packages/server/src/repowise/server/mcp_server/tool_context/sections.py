@@ -30,7 +30,6 @@ from repowise.core.persistence.crud import (
     get_kg_layers,
     get_kg_tour_steps,
 )
-from repowise.core.persistence.crud.host_authority import record_status
 from repowise.core.persistence.crud.issue_links import fix_issue_quotes
 from repowise.core.persistence.crud.tombstoned_pages import announces_deletion
 from repowise.core.persistence.decision_graph import get_governing_decisions
@@ -677,7 +676,7 @@ async def _decisions_section(card: CardState) -> None:
         select(DecisionRecord)
         .where(
             DecisionRecord.repository_id == card.repo_id,
-            or_(record_status().notin_(sorted(RETIRED_STATUSES)), accepted_predicate()),
+            or_(DecisionRecord.status.notin_(sorted(RETIRED_STATUSES)), accepted_predicate()),
         )
         .order_by(*decision_priority_order())
     )

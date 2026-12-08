@@ -846,7 +846,6 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
     from sqlalchemy import select
 
     from repowise.core.persistence.crud.authority import accepted_decision_ids
-    from repowise.core.persistence.crud.host_authority import record_status
     from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
 
     if not paths:
@@ -856,7 +855,7 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
             select(
                 DecisionRecord.id,
                 DecisionRecord.title,
-                record_status(),
+                DecisionRecord.status,
                 DecisionNodeLink.node_id,
             )
             .join(DecisionNodeLink, DecisionNodeLink.decision_id == DecisionRecord.id)

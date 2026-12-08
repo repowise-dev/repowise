@@ -70,7 +70,7 @@ from ..models import (
     _now_utc,
 )
 from ..sql import LIKE_ESCAPE, escape_like
-from .host_authority import acceptances, record_status, regranted_fields
+from .host_authority import acceptances, regranted_fields
 
 __all__ = [
     "ACCEPTED_SQL_PREDICATE",
@@ -159,7 +159,7 @@ def candidate_predicate() -> Any:
 
 def _not_retired() -> Any:
     """``status`` is not one a retirement wrote (dismissed, deprecated, superseded)."""
-    return record_status().notin_(sorted(RETIRED_STATUSES))
+    return DecisionRecord.status.notin_(sorted(RETIRED_STATUSES))
 
 
 #: The same predicate for the hook path, which opens the store with stdlib
