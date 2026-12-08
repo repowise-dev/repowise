@@ -563,18 +563,20 @@ def expand_scope(
     )
     if reason is not None:
         return PatchPlan(False, reason=reason)
-    return replace(plan, scope=tuple(sorted(scope)))
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)
 
 
 def files_calling_roots(
     parsed_files: dict[str, Any], resolutions: dict[str, tuple], roots: Collection[str], skip: Collection[str]
 ) -> set[str]:
-    """Files outside *skip* with calls and a package import rooted in one of *roots*.
+    """Files outside *skip* that call through a package import rooted in one of *roots*.
 
     Their package calls are refused or kept by whether the package's first
     segment is a repo top-level name (``ExternalCallsMixin._names_repo_code``),
-    so they resolve differently once *roots* appear or vanish. Read from the
-    saved resolutions, which hold every binding's ``external:`` source.
+    so they resolve differently once *roots* appear or vanish. A call goes
+    through a binding only when its receiver (or, bare, its name) starts with
+    the binding's local name, so an import no call spells is passed over. The
+    bindings' ``external:`` sources come from the saved resolutions.
     """
     from repowise.core.ingestion.call_external import module_root
     from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
@@ -585,17 +587,27 @@ def files_calling_roots(
         ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
         if ecosystem is None or path in skip or not parsed.calls:
             continue
-        sources = (s for _, bindings, _ in resolutions[path][1] for s in bindings)
-        if any(
-            s and s.startswith(_EXTERNAL_PREFIX) and module_root(ecosystem, s[len(_EXTERNAL_PREFIX) :]) in roots
-            for s in sources
-        ):
-            found.add(path)
+        heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
+        for imp, (_, sources, _) in zip(parsed.imports, resolutions[path][1], strict=True):
+            if any(
+                source
+                and source.startswith(_EXTERNAL_PREFIX)
+                and binding.local_name.split(".", 1)[0] in heads
+                and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
+                for binding, source in zip(imp.bindings, sources, strict=True)
+            ):
+                found.add(path)
+                break
     return found
 
 
 def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
-    """*plan* widened to the files whose package calls a top-level name change reaches."""
+    """*plan* widened to the files whose package calls a top-level name change reaches.
+
+    The widened plan refreshes: those files' git rows did not change, so their
+    ``co_changes`` edges must be set aside and put back, not dropped with the
+    rest of their edges.
+    """
     from .surface import PatchPlan
 
     if not plan.eligible or not plan.roots_changed:
@@ -609,4 +621,4 @@ def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tupl
     logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
     if reason is not None:
         return PatchPlan(False, reason=reason)
-    return replace(plan, scope=tuple(sorted(scope)))
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)

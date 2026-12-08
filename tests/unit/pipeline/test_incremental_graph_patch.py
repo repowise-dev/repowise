@@ -2226,6 +2226,8 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
 _PACKAGE_CALLER = {
     "cli.py": "import requests\n\n\ndef main():\n    return requests.get('x')\n",
     "util.py": "def f():\n    return 1\n",
+    # Imports the name but calls only another package: no call of it can move.
+    "other.py": "import requests\nimport httpx\n\n\ndef g():\n    return httpx.get('y')\n",
 }
 
 
@@ -2274,3 +2276,19 @@ def test_a_changed_top_level_name_re_resolves_the_package_calls_into_it(
     assert ("cli.py" in stored) == (not any(p.startswith("requests/") for p in full._parsed_files))
     assert _nodes(patched) == _nodes(full)
     assert _edges(patched) == _edges(full)
+
+
+def test_a_file_re_resolved_for_a_top_level_name_keeps_its_co_change_edges(tmp_path: Path) -> None:
+    """Its git rows did not change, so no git pass would draw them again."""
+    tree = tmp_path / "repo"
+    _write(tree, _PACKAGE_CALLER)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    co_change = {"edge_type": "co_changes", "co_change_count": 3}
+    seed["edges"].append(("cli.py", "util.py", dict(co_change)))
+    _add("requests/README.md", "# r\n")(tree)
+
+    patched = _patched(tree, seed)
+    patched.restore_co_change_edges()
+
+    assert "cli.py" in patched.patch_plan.scope
+    assert patched.graph()["cli.py"]["util.py"] == co_change
