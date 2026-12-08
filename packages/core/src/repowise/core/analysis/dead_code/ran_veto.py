@@ -21,7 +21,9 @@ raises a confidence and never turns ``safe_to_delete`` on.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
 from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
@@ -67,9 +69,12 @@ class RanIndex:
         cls,
         sightings: Mapping[str, str],
         nodes: Mapping[str, tuple[str, str | None, int | None]],
+        shared: AbstractSet[NodeKey] = frozenset(),
     ) -> RanIndex:
         """*sightings*: ``{symbol id: line}``, best first. *nodes*: the stored
-        graph node of each id that still exists, ``{id: (file, name, start)}``."""
+        graph node of each id that still exists, ``{id: (file, name, start)}``.
+        *shared*: keys two nodes share (overloads declared on one line); a
+        finding there cannot tell which one ran, so it is never matched."""
         by_node: dict[NodeKey, str] = {}
         by_file: dict[str, str] = {}
         for symbol_id, line in sightings.items():
@@ -81,7 +86,7 @@ class RanIndex:
                 if node is None:
                     continue
                 path, name, start = node
-                if name and start is not None:
+                if name and start is not None and (path, name, start) not in shared:
                     by_node.setdefault((path, name, start), line)
         return cls(by_node, by_file)
 
@@ -101,6 +106,17 @@ class RanIndex:
         return self.by_node.get((file_path, symbol_name, start_line))
 
 
+def stored_ran_line(evidence_json: str | None) -> str | None:
+    """The line a stored row's ``evidence_json`` carries from this rule, or None."""
+    if not evidence_json or RAN_LINE_PREFIX not in evidence_json:
+        return None
+    try:
+        lines = json.loads(evidence_json)
+    except (TypeError, ValueError):
+        return None
+    return next((x for x in lines if isinstance(x, str) and x.startswith(RAN_LINE_PREFIX)), None)
+
+
 def withheld(
     confidence: float, evidence: Iterable[str], line: str
 ) -> tuple[float, list[str]] | None:
@@ -117,5 +133,6 @@ __all__ = [
     "RanIndex",
     "enclosing_ids",
     "ran_line",
+    "stored_ran_line",
     "withheld",
 ]

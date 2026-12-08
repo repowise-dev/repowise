@@ -130,17 +130,20 @@ never deletion-ready, and one evidence line names what saw it, for example
 deletion-ready`.
 
 Only runs of the product as it ships count: a profile of a `production`,
-`entry_point` or `load_test` workload that measured the function at its
-current body, and the function an error in a production `error_event` run was
-raised in, or any repository frame on its stack. Unit-test and benchmark runs
-never count, because tests run dead code too. The match is by symbol id
-through the graph node the finding was raised on; a class matches when one of
-its methods ran, an unreachable file when one of its functions did, a zombie
-package when code under it did. A function renamed or deleted since the
-evidence was stored matches nothing. The rule applies when findings are
-written and again whenever such evidence is stored, so the order of
-`repowise update` and `repowise evidence add` does not matter. Evidence removed
-later lifts the cut once the dead-code pass writes the finding again.
+`entry_point` or `load_test` workload that measured the function under the
+same id and with the same body as now, and the function an error in a
+production `error_event` run was raised in, or any repository frame on its
+stack. Unit-test and benchmark runs never count, because tests run dead code
+too. The match is by symbol id through the graph node the finding was raised
+on; a class matches when one of its methods ran, an unreachable file when one
+of its functions did, a zombie package when code under it did. A function
+renamed, moved or deleted since the evidence was stored matches nothing, and
+neither do overloads declared on one line. The rule is checked after every
+profile store and error store and at the end of every `repowise update` or
+index that runs the health pass, so the order of `update` and `evidence add`
+does not matter. Evidence removed later lifts the cut once the dead-code pass
+writes the finding again. `get_dead_code` looked up by `finding_id` returns
+the line as `ran`.
 
 ### Exempt by construction
 

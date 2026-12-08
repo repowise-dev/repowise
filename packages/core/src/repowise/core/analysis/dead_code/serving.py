@@ -14,6 +14,7 @@ from dataclasses import field as dataclass_field
 from typing import Any, Protocol
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
@@ -406,6 +407,9 @@ def serialize_finding(
         for name in DETAIL_FIELDS:
             result.pop(name, None)
         return result
+    # Why a contradicted finding reads low and never safe: the run that saw it.
+    if ran := stored_ran_line(field(f, "evidence_json")):
+        result["ran"] = ran
     if git_meta_map:
         meaningful = last_meaningful_change(git_meta_map.get(result["file_path"]))
         if meaningful:

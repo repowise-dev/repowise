@@ -205,13 +205,18 @@ keep the confidence. Each adds a
 `cross_repo_note` and withdraws `safe_to_delete`.
 
 Runtime evidence acts on the stored rows instead, so every reader, not only
-`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids that a
-`symbol_hotness` row of a `production`, `entry_point` or `load_test` run (not
-`stale`) or a production `evidence_error_groups` row (`raised_symbol_id`,
-`frames_json`) names, looks each up in `graph_nodes`, and matches an open
-finding by its node's file, name and start line (or an enclosing node, the
-file, or a folder for a zombie package). A matched row gets confidence
-`* 0.3`, `safe_to_delete = False` and one evidence line; a row already
-carrying that line is left alone. It runs at the end of every dead-code write,
-after every `symbol_hotness` rebuild (profile ingest, index, update) and after
-an `error_event` run is stored.
+`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids an
+`evidence_symbol_costs` row of a `production`, `entry_point` or `load_test`
+profile names when its `body_digest` equals the current `function_facts` one
+(same id, same body; no lineage), and the `raised_symbol_id` and
+`frames_json` ids of production `evidence_error_groups`. It looks each up in
+`graph_nodes` and matches an open finding by its node's file, name and start
+line (or an enclosing node, the file, or a folder for a zombie package); a key
+two nodes share is never matched. A matched row gets confidence `* 0.3`,
+`safe_to_delete = False` and one evidence line, which a lookup by id serves as
+`ran`; a row already carrying it is left alone. It runs after every
+`symbol_hotness` rebuild (profile ingest, and the health step of an index or
+update, after `function_facts` are written), after the dead-code write of a
+full `update` (whose health step comes first) and after an `error_event` run is
+stored. An index that runs no health step does not re-check the rows it
+writes until the next of those.

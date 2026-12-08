@@ -2,12 +2,16 @@
 
 The rule is :mod:`repowise.core.analysis.dead_code.ran_veto`. It is applied to
 the stored rows, so every surface reading them (CLI, MCP, REST, the web, the
-reports) shows the same finding. Two moments can bring a finding and a
-sighting together, and both re-apply it: a dead-code write
-(:func:`~.dead_code.save_dead_code_findings`, ``replace_dead_code_findings``)
-and a store of evidence that can prove execution (the ``symbol_hotness``
-rebuild after a profile or an index, and an ``error_event`` run). With no such
-evidence stored, nothing is read past two indexed lookups and no row changes.
+reports) shows the same finding. It runs once the evidence it reads describes
+the code just indexed: after every ``symbol_hotness`` rebuild (profile ingest,
+and the health step of an index or update, which writes ``function_facts``
+first), after the dead-code write of a full ``update`` (whose health step runs
+before it) and after an ``error_event`` run is stored. With no such evidence
+stored, nothing is read past two indexed lookups and no row changes.
+
+Ceiling: an index or update that runs no health step does not re-check the
+findings it writes, since the function bodies the check compares are written
+by that step; the next evidence store or health run does.
 """
 
 from __future__ import annotations
@@ -16,12 +20,19 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.ran_veto import RanIndex, enclosing_ids, ran_line, withheld
 
-from ...models import DeadCodeFinding, EvidenceErrorGroup, EvidenceRun, GraphNode, SymbolHotness
+from ...models import (
+    DeadCodeFinding,
+    EvidenceErrorGroup,
+    EvidenceRun,
+    EvidenceSymbolCost,
+    FunctionFact,
+    GraphNode,
+)
 from .._shared import _BATCH_SIZE
 
 
@@ -60,7 +71,14 @@ def _frame_ids(frames_json: str | None) -> list[str]:
 
 
 async def _error_sightings(session: AsyncSession, repository_id: str) -> dict[str, str]:
-    """Functions on a stored production error's stack: raised in, then every joined frame."""
+    """Functions on a stored production error's stack: raised in, then every joined frame.
+
+    A frame joined only where the file was unchanged between the sample's
+    commit and the index it was stored against, and the id must still be in
+    the graph. Ceiling: no body digest is stored per frame, so a function
+    edited in place since keeps its sighting (withheld, never made safe);
+    storing the digest at the join is the upgrade.
+    """
     rows = await session.execute(
         select(
             EvidenceErrorGroup.raised_symbol_id,
@@ -100,35 +118,50 @@ async def _error_sightings(session: AsyncSession, repository_id: str) -> dict[st
 async def _profile_sightings(session: AsyncSession, repository_id: str) -> dict[str, str]:
     """Functions a production, entry-point or load-test profile measured at their current body.
 
-    Ceiling: ``symbol_hotness`` keeps one basis row per function, and a
-    unit-test run that ranks a function can be that basis over a leading run
-    that only measured it, so such a function is missed here. Reading every
-    leading run's costs through the lineage map is the upgrade if that shows up.
+    Read from every such run's costs, not from ``symbol_hotness``: hotness keeps
+    one basis row per function (a unit-test run can be it) and follows lineage
+    to a renamed function's new id. Here the measured id must be the current id
+    and the body digest stored at ingest must equal the indexed one, so an
+    edited, renamed or moved function is never matched.
     """
     from repowise.core.evidence.hotness import LEAD_CLASSES
 
     rows = await session.execute(
         select(
-            SymbolHotness.symbol_id,
-            SymbolHotness.workload_name,
-            SymbolHotness.workload_class,
-            SymbolHotness.measured_at,
+            EvidenceSymbolCost.symbol_id,
+            EvidenceRun.workload_name,
+            EvidenceRun.workload_class,
+            EvidenceRun.measured_at,
             EvidenceRun.ingested_at,
             EvidenceRun.window_start,
             EvidenceRun.window_end,
             EvidenceRun.commit_sha,
             EvidenceRun.base_commit_sha,
         )
-        .join(EvidenceRun, EvidenceRun.id == SymbolHotness.run_id)
-        .where(
-            SymbolHotness.repository_id == repository_id,
-            SymbolHotness.workload_class.in_(LEAD_CLASSES),
-            # A stale row measured another body: it says nothing about this one.
-            SymbolHotness.freshness.is_distinct_from("stale"),
+        .join(EvidenceRun, EvidenceRun.id == EvidenceSymbolCost.run_id)
+        .join(
+            FunctionFact,
+            (FunctionFact.repository_id == EvidenceSymbolCost.repository_id)
+            & (FunctionFact.symbol_id == EvidenceSymbolCost.symbol_id)
+            & (FunctionFact.body_digest == EvidenceSymbolCost.body_digest),
         )
-        .order_by(SymbolHotness.symbol_id)
+        .where(
+            EvidenceSymbolCost.repository_id == repository_id,
+            EvidenceRun.kind == "profile",
+            EvidenceRun.workload_class.in_(LEAD_CLASSES),
+        )
+        # Production first, then the newest run: the line a finding gets.
+        .order_by(
+            (EvidenceRun.workload_class != "production"),
+            EvidenceRun.measured_at.desc().nulls_last(),
+            EvidenceRun.id,
+        )
     )
-    return {row.symbol_id: _profile_line(row) for row in rows}
+    out: dict[str, str] = {}
+    for row in rows:
+        if row.symbol_id not in out:
+            out[row.symbol_id] = _profile_line(row)
+    return out
 
 
 async def _nodes(
@@ -153,6 +186,27 @@ async def _nodes(
     return out
 
 
+async def _shared_keys(
+    session: AsyncSession, repository_id: str, paths: Iterable[str]
+) -> set[tuple[str, str, int]]:
+    """``(file, name, start line)`` keys two symbol nodes of *paths* share (overloads on one line)."""
+    wanted = sorted(set(paths))
+    out: set[tuple[str, str, int]] = set()
+    for i in range(0, len(wanted), _BATCH_SIZE):
+        rows = await session.execute(
+            select(GraphNode.file_path, GraphNode.name, GraphNode.start_line)
+            .where(
+                GraphNode.repository_id == repository_id,
+                GraphNode.file_path.in_(wanted[i : i + _BATCH_SIZE]),
+                GraphNode.node_type == "symbol",
+            )
+            .group_by(GraphNode.file_path, GraphNode.name, GraphNode.start_line)
+            .having(func.count() > 1)
+        )
+        out.update((path, name, start) for path, name, start in rows)
+    return out
+
+
 async def withhold_ran_findings(session: AsyncSession, repository_id: str) -> int:
     """Withhold every open finding stored evidence saw run; returns how many changed."""
     # Production errors first: they name the deployed window a profile may not.
@@ -161,7 +215,9 @@ async def withhold_ran_findings(session: AsyncSession, repository_id: str) -> in
         sightings.setdefault(symbol_id, line)
     if not sightings:
         return 0
-    index = RanIndex.build(sightings, await _nodes(session, repository_id, sightings))
+    nodes = await _nodes(session, repository_id, sightings)
+    shared = await _shared_keys(session, repository_id, {node[0] for node in nodes.values()})
+    index = RanIndex.build(sightings, nodes, shared)
     if not index.by_file:
         return 0
     rows = await session.execute(
