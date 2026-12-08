@@ -42,7 +42,10 @@ async def test_a_role_named_word_the_question_does_not_pin_stays_out() -> None:
     defs = {"main": ["cmd/server/main.go", "cmd/edge-server/main.go", "tools/gen/main.go"]}
     q = "Where is the main function of the server command?"
     assert await role_named_symbols(_Session(defs), "r", q, set()) == set()
-    assert await role_named_symbols(_Session(_MAINS), "r", "What does the main function do?", set()) == set()
+    assert (
+        await role_named_symbols(_Session(_MAINS), "r", "What does the main function do?", set())
+        == set()
+    )
 
 
 @pytest.mark.asyncio
@@ -56,7 +59,15 @@ async def test_a_role_named_word_with_one_definition_joins() -> None:
 @pytest.mark.asyncio
 async def test_a_sentence_opening_capital_still_names_the_symbol() -> None:
     q = "Main function of the agentd daemon: what does it start?"
-    assert await role_named_symbols(_Session(_MAINS), "r", q, set()) == {"main"}
+    # The identifier extractor already holds ``Main``; the definition is ``main``.
+    assert await role_named_symbols(_Session(_MAINS), "r", q, {"Main"}) == {"main"}
+
+
+@pytest.mark.asyncio
+async def test_a_differently_cased_name_elsewhere_must_also_be_narrowed() -> None:
+    defs = {"main": ["cmd/agentd/main.go"], "Main": ["lib/model.py"]}
+    q = "Where is the main function of agentd?"
+    assert await role_named_symbols(_Session(defs), "r", q, set()) == {"main"}
 
 
 @pytest.mark.asyncio
@@ -65,11 +76,24 @@ async def test_no_role_noun_or_a_known_name_asks_nothing() -> None:
         async def execute(self, _stmt):  # pragma: no cover - must not run
             raise AssertionError("queried")
 
-    assert await role_named_symbols(_NoQuery(), "r", "How does tailscaled start up?", set()) == set()
+    assert await role_named_symbols(_NoQuery(), "r", "How does agentd start up?", set()) == set()
     # A word after the noun is a verb, never a name.
-    assert await role_named_symbols(_NoQuery(), "r", "Which class handles retries? How does the function validate input?", set()) == set()
     assert (
-        await role_named_symbols(_NoQuery(), "r", "How does the parse_args function work?", {"parse_args"})
+        await role_named_symbols(
+            _NoQuery(),
+            "r",
+            "Which class handles retries? How does the function validate input?",
+            set(),
+        )
+        == set()
+    )
+    assert (
+        await role_named_symbols(
+            _Session({"parse_args": ["a.py"]}),
+            "r",
+            "How does the parse_args function work?",
+            {"parse_args"},
+        )
         == set()
     )
 

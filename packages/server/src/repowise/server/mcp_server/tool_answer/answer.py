@@ -367,7 +367,7 @@ async def _run_retrieval_pipeline(
 
     # A speed question's `GET /path` names a route: the measured row answers it.
     question_ids = _extract_question_identifiers(question) - route_verbs(question)
-    # "the main function of tailscaled": a plain word typed as code by its noun,
+    # "the main function of agentd": a plain word typed as code by its noun,
     # kept only when the question's words pin it to one file.
     with contextlib.suppress(Exception):
         async with get_session(ctx.session_factory) as session:

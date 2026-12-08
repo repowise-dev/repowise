@@ -202,6 +202,7 @@ def test_a_not_found_answer_names_no_file_to_verify():
     assert answer_anchor(raw, "how are subscriptions handled") is None
     out = project_answer_payload(raw, question="how are subscriptions handled")
     assert out["next_action_hint"] == NOT_FOUND_STEP
+    assert "hint" not in out.get("_meta", {})
     assert "src/cli/schema.py" not in out["next_action_hint"]
 
 
@@ -220,6 +221,23 @@ def test_a_not_found_opener_that_names_a_file_still_answers():
     ):
         raw = {"answer": answer, "citations": ["src/b.py", "src/a.py"]}
         assert answer_anchor(raw, "where is it") == Anchor("src/a.py")
+
+
+def test_a_file_written_by_its_name_alone_counts_when_no_other_row_shares_it():
+    raw = {
+        "answer": "The plan is computed in `solver.py` and logged by `src/report.py`.",
+        "citations": ["src/report.py", "src/opt/solver.py"],
+    }
+    assert answer_anchor(raw, "how is the plan computed") == Anchor("src/opt/solver.py")
+
+
+def test_a_not_found_naming_only_a_symbol_or_in_markdown_is_still_not_found():
+    for answer in (
+        "Not found in the evidence for `Worker.run`.",
+        "**Not found** in the evidence.",
+    ):
+        raw = {"answer": answer, "citations": ["src/worker.py"]}
+        assert answer_anchor(raw, "how does the worker retry") is None
 
 
 def test_an_extensionless_cited_file_still_anchors():

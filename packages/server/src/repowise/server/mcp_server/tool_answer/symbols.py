@@ -139,18 +139,19 @@ _ROLE_NAMED_RE = re.compile(
 async def role_named_symbols(session, repo_id: str, question: str, known: set[str]) -> set[str]:
     """Plain words the question types as code that resolve to exactly one file.
 
-    "Where is the main function of the tailscaled daemon" names ``main``, which
-    is defined in ninety files; the question's other words (``tailscaled``)
+    "Where is the main function of the agentd daemon" names ``main``, which
+    is defined in ninety files; the question's other words (``agentd``)
     name one of them. A word only joins when its definitions are in one file,
     or its path words narrow them to one, so a role noun never turns an
     adjective ("the same function") or a common name into a union of bodies.
     """
-    seen = {k.lower() for k in known}
     words = {
-        w
+        w.lower()
         for m in _ROLE_NAMED_RE.finditer(question)
         for w in m.groups()
-        if w and len(w) >= 3 and w.lower() not in _STOPWORDS and w.lower() not in seen
+        if w
+        and len(w) >= 3
+        and w.lower() not in _STOPWORDS
         and not re.fullmatch(_ROLE_NOUNS, w, re.IGNORECASE)
     }
     if not words:
@@ -159,20 +160,26 @@ async def role_named_symbols(session, repo_id: str, question: str, known: set[st
     res = await session.execute(
         select(WikiSymbol.name, WikiSymbol.file_path).where(
             WikiSymbol.repository_id == repo_id,
-            func.lower(WikiSymbol.name).in_(sorted({w.lower() for w in words})),
+            func.lower(WikiSymbol.name).in_(sorted(words)),
             WikiSymbol.kind.in_(list(_ANCHOR_KINDS)),
         )
     )
-    files: dict[str, set[str]] = {}
+    # One group per folded word, so ``main`` and a class ``Main`` elsewhere are
+    # one name with two files, which the question's words must narrow to one.
+    files: dict[str, dict[str, set[str]]] = {}
     for name, path in res.all():
         if path:
-            files.setdefault(name, set()).add(path)
+            files.setdefault(name.lower(), {}).setdefault(path, set()).add(name)
     named: set[str] = set()
-    for name, paths in files.items():
-        ordered = sorted(paths)
-        pinned = paths_the_question_names(name, ordered, question, best_only=True)
-        if len(ordered) == 1 or len(pinned) == 1:
-            named.add(name)
+    for word, by_path in files.items():
+        ordered = sorted(by_path)
+        pinned = (
+            ordered
+            if len(ordered) == 1
+            else paths_the_question_names(word, ordered, question, best_only=True)
+        )
+        if len(pinned) == 1:
+            named |= by_path[pinned[0]] - known
     return named
 
 

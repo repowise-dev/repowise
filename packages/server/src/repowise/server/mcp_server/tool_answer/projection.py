@@ -717,8 +717,12 @@ def _set_next_step(payload: dict[str, Any], question: str, *, expanded: bool) ->
         return
     anchor = answer_anchor(payload, question)
     if anchor is None:
-        if not payload.get("degraded") and is_not_found(str(payload.get("answer") or "")):
+        if is_not_found(payload):
             payload.setdefault("next_action_hint", NOT_FOUND_STEP)
+            # One next step: the generic "read the top row" hint contradicts it.
+            meta = payload.get("_meta")
+            if isinstance(meta, dict) and meta.get("hint") in _GENERIC_META_HINTS:
+                meta.pop("hint")
         elif not expanded:
             step = _DEFAULT_NEXT_STEP.get(_shape_confidence(payload), _DEFAULT_NEXT_STEP["low"])
             payload.setdefault("next_action_hint", step)

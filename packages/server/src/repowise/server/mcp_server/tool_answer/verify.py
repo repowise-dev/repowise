@@ -167,11 +167,25 @@ def _openable(row: Any) -> bool:
     return bool(path) and ":" not in path
 
 
+def _written_at(path: str, rows: list[Any], answer: str) -> int | None:
+    """Where *answer* first writes *path*: whole, or by a file name no other row shares."""
+    found = re.search(rf"(?<![\w/.-]){re.escape(path)}(?![\w/-]|\.\w)", answer)
+    if found:
+        return found.start()
+    name = path.rsplit("/", 1)[-1]
+    if name == path or "." not in name:
+        return None
+    if sum(_path_of(r).rsplit("/", 1)[-1] == name for r in rows) != 1:
+        return None
+    found = re.search(rf"(?<![\w/.-]){re.escape(name)}(?![\w/-]|\.\w)", answer)
+    return found.start() if found else None
+
+
 def _first_named(rows: list[Any], answer: str) -> Any:
     """The cited row whose file the answer writes first, or None when it writes none.
 
     The order of citations is retrieval's; the answer leads with what it rests
-    on, and one that discounts a file ("only attributes the kWh") names its
+    on, and one that discounts a file ("only reports the total") names its
     subject before it. Counting mentions instead picks the file an answer
     explains its subject through ("it depends on lib.rs, which ..."). A
     directory counts only where it is written whole, not as the head of a file
@@ -180,10 +194,11 @@ def _first_named(rows: list[Any], answer: str) -> Any:
     at: dict[int, Any] = {}
     # Path-shaped rows only: a bare word (a repository's overview page,
     # ``myrepo``) is written by any prose naming the project.
-    for row in (r for r in rows if _is_readable_path(_path_of(r))):
-        found = re.search(rf"(?<![\w/.-]){re.escape(_path_of(row))}(?![\w/-]|\.\w)", answer)
-        if found:
-            at.setdefault(found.start(), row)
+    named = [r for r in rows if _is_readable_path(_path_of(r))]
+    for row in named:
+        pos = _written_at(_path_of(row), named, answer)
+        if pos is not None:
+            at.setdefault(pos, row)
     return at[min(at)] if at else None
 
 
@@ -209,11 +224,8 @@ def _lead(payload: dict[str, Any]) -> tuple[str | None, str | None]:
 # An answer that opens by saying the evidence holds nothing for the question.
 # Anchored at the start: "`X` was not found in the evidence" is a gap in an
 # answer that goes on to answer, not a not-found; so is a first sentence that
-# writes a path ("Not found: it is in `a.py`").
-_NOT_FOUND_RE = re.compile(
-    r"^(?:(?:this|that|it) (?:was|is) )?not found\b|^none of the (?:retrieved|provided)\b"
-)
-_PATH_SHAPED_RE = re.compile(r"\w/\w|\w\.[a-z][a-z0-9]{0,5}\b")
+# writes a cited file ("Not found: it is in `a.py`").
+_NOT_FOUND_RE = re.compile(r"^(?:(?:this|that|it) (?:was|is) )?not found\b")
 
 #: The next step for a not-found answer: no cited file supports it, so naming
 #: one sends the agent to read something unrelated.
@@ -223,11 +235,16 @@ NOT_FOUND_STEP = (
 )
 
 
-def is_not_found(answer: str) -> bool:
-    """Whether *answer* opens by saying nothing retrieved answers the question."""
-    first = re.split(r"(?<=[.!?])\s+|\n+", (answer or "").strip(), maxsplit=1)[0]
-    first = first.lower().replace("`", "")
-    return bool(_NOT_FOUND_RE.search(first)) and not _PATH_SHAPED_RE.search(first)
+def is_not_found(payload: dict[str, Any]) -> bool:
+    """Whether a written reply opens by saying nothing retrieved answers the question."""
+    if payload.get("degraded"):
+        return False
+    answer = str(payload.get("answer") or "").strip()
+    first = re.split(r"(?<=[.!?])\s+|\n+", answer, maxsplit=1)[0]
+    if not _NOT_FOUND_RE.search(re.sub(r"[*`_]+", "", first).lower()):
+        return False
+    rows = [r for r in payload.get("citations") or [] if _openable(r)]
+    return _first_named(rows, first) is None
 
 
 def answer_anchor(payload: dict[str, Any], question: str) -> Anchor | None:
@@ -237,7 +254,7 @@ def answer_anchor(payload: dict[str, Any], question: str) -> Anchor | None:
     listed symbol the question or answer points at. A not-found answer rests on
     nothing, so it has no anchor.
     """
-    if not payload.get("degraded") and is_not_found(str(payload.get("answer") or "")):
+    if is_not_found(payload):
         return None
     served = _served_anchor(payload)
     if served is not None:
