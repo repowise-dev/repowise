@@ -346,6 +346,23 @@ _NAMED_HEAD_RE = re.compile(
 _NAMED_TAIL_RE = re.compile(r"[\w$]+\s*(?:<[^()]*>\s*)?\(")
 
 
+def _in_source(lines: Sequence[str] | None, line: int, column: int) -> bool:
+    """Whether 1-based *line* and *column* (UTF-16 units, as maps count) lie in
+    the original source: a position an error's frame ran at, whatever starts
+    there. A stale map points past a line's end."""
+    if lines is None or not 1 <= line <= len(lines):
+        return False
+    return column >= 1 and (column - 1) * 2 <= len(lines[line - 1].encode("utf-16-le"))
+
+
+def _mapped_name(frame: ProfileFrame, mapped: str | None, executing: bool) -> str:
+    """A mapped frame's name: the map's name at a function's start, or the
+    frame's own for a position that ran (the map names the token there)."""
+    if executing:
+        return frame.function
+    return mapped or frame.function
+
+
 def _starts_function_at(lines: Sequence[str] | None, line: int, column: int) -> bool:
     """Whether a function can start at 1-based *line* and *column* of a script.
 
@@ -460,6 +477,7 @@ def remap_profile(
     read_lines: Callable[[str], Sequence[str] | None] | None,
     origins: Mapping[str, str] | None = None,
     dirty_paths: Collection[str] = (),
+    executing: bool = False,
 ) -> ProfileRun:
     """Map JavaScript frames without changing stack indices or weights.
 
@@ -467,6 +485,12 @@ def remap_profile(
     otherwise it cannot distinguish functions on that line and is refused.
     A frame at a position the map leaves unmapped is skipped as ``not_indexed``.
     Generated files with a usable map are included; vendored files stay libraries.
+
+    *executing* maps positions that ran (an error's stack) rather than
+    function starts: no function need start at the mapped position, and the
+    frame keeps its own name, which the resolver checks
+    (:func:`~repowise.core.frame_resolver.resolve_frames`); the map's name at
+    a position is the token there, not the function it runs in.
     """
     if read_lines is None:
         return run
@@ -501,6 +525,8 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
+    # A position that ran need not be where a function starts, but it must exist.
+    starts_at = _in_source if executing else _starts_function_at
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -521,7 +547,9 @@ def remap_profile(
         try:
             position = _position(frame.line, frame.column, lines)
         except EvidenceFormatError as exc:
-            raise _named(exc, rel) from None
+            if not executing:
+                raise _named(exc, rel) from None
+            position = None  # one error frame the map cannot place: skipped, the rest still map
         if position is not None:
             position = _follow(position, load_chained)
         if (
@@ -529,7 +557,7 @@ def remap_profile(
             and position.source is not None
             and position.source.lower().endswith(_SCRIPT_SUFFIXES)
             and frame.column is not None
-            and not _starts_function_at(original(position.source), position.line, position.original_column)
+            and not starts_at(original(position.source), position.line, position.original_column)
         ):
             position = None  # No function starts there: not this frame's function.
         base = root.replace("\\", "/").rstrip("/") + "/"
@@ -541,5 +569,5 @@ def remap_profile(
             continue
         frames.append(replace(frame, path=base + position.source,
                               line=position.line, column=position.original_column,
-                              function=position.name or frame.function))
+                              function=_mapped_name(frame, position.name, executing)))
     return replace(run, frames=tuple(frames))

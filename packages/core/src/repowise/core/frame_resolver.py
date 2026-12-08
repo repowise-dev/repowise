@@ -228,6 +228,7 @@ def resolve_frames(
     working_tree: Mapping[str, WorkingTreeFile] | None = None,
     changed_reason: SkipReason | None = None,
     jinja_setup: JinjaSetup | None = None,
+    executing: bool = False,
 ) -> FrameResolution:
     """Join *frames* to the symbols of one indexed commit.
 
@@ -308,6 +309,20 @@ def resolve_frames(
     name nested in that function, is skipped as ``nested_def`` and kept in
     :attr:`FrameResolution.nested` with the function it is written in: it gets
     no row of its own, but a caller chain may pass through it.
+
+    *executing* reads each frame as an error tracker reports it (Sentry,
+    OpenTelemetry): its line and column are where the code was running, not
+    where its function starts, and a Go frame may carry no start line. A
+    JavaScript frame then joins the innermost indexed function holding its
+    line whose name its own last name segment equals (``async``, ``new``
+    and `` [as x]`` cut); an anonymous one folds into the one function holding
+    the line, only when no indexed function starts on that line and nothing
+    before its column opens one (:func:`_javascript_executing`). A Go frame
+    with no start line joins the innermost function holding its line whose
+    receiver and name agree with the frame's (``(*T).M``, ``T.M``, ``F``
+    after the package path), a closure folding into it (:func:`_go_executing`).
+    Every other language reads its line as it does for a profile. The caller
+    passes only frames of code that reads here as it ran (a checked commit).
     """
     paths = _PathMap(root, symbols_by_file, dirty_paths)
     reader = _read_once(read_lines) if read_lines is not None else None
@@ -334,6 +349,7 @@ def resolve_frames(
             reader,
             working_tree or {},
             (jinja_modes, layouts),
+            executing,
         )
         if changed_reason is not None and outcome in ("dirty", "edited"):
             outcome = changed_reason
@@ -622,6 +638,7 @@ def _resolve(
     read_lines: Callable[[str], list[str] | None] | None,
     working_tree: Mapping[str, WorkingTreeFile],
     jinja: tuple[tuple[bool, ...], tuple[Layout, ...]] = ((), ALL_LAYOUTS),
+    executing: bool = False,
 ) -> tuple[str, _Hit | _Nested | _Template] | SkipReason:
     rel = _source_path(frame, paths)
     if rel is None:
@@ -667,11 +684,25 @@ def _resolve(
     def lines() -> list[str] | None:
         return read_lines(source) if read_lines is not None else None
 
+    outcome = _by_language(frame, rel, symbols, lines, executing)
+    if isinstance(outcome, str):
+        return outcome
+    return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _by_language(
+    frame: ProfileFrame,
+    rel: str,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+    executing: bool,
+) -> _Hit | _Nested | SkipReason:
+    """*frame* checked by its language's second signal against *symbols*, those of *rel*."""
     outcome: _Hit | _Nested | SkipReason
     if frame.language == "javascript":
-        outcome = _javascript(frame, symbols, lines)
+        outcome = (_javascript_executing if executing else _javascript)(frame, symbols, lines)
     elif frame.language == "go":
-        outcome = _go(frame, symbols)
+        outcome = _go_executing(frame, symbols) if executing and frame.start_line is None else _go(frame, symbols)
     elif frame.language in _JVM:
         outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
@@ -684,9 +715,7 @@ def _resolve(
         outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
-    if isinstance(outcome, str):
-        return outcome
-    return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+    return outcome
 
 
 def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
@@ -983,6 +1012,43 @@ def _go(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipRea
     ):
         return (symbol, True)
     return "second_signal_mismatch"
+
+
+def _go_executing(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A Go frame with no start line, as an error tracker reports it: the
+    innermost function holding its line, when the frame's receiver and name
+    agree with it (``pkg.(*T).M``, ``pkg.T.M``, ``pkg.F``; a closure,
+    ``F.func1``, folds into ``F``). The package path is not read: the file
+    was placed by its path already."""
+    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), frame.line)
+    name = _GO_TYPE_ARGS_RE.sub("", frame.function)
+    closure = _GO_CLOSURE_RE.search(name)
+    base = name[: closure.start()] if closure else name
+    if symbol is None:
+        package_init = re.fullmatch(r"[^.()]+\.init", base.rsplit("/", 1)[-1])
+        return (None, closure is not None) if package_init else "no_span"
+    if not base:
+        return "no_second_signal"
+    if not _go_name_agrees(base, symbol):
+        return "second_signal_mismatch"
+    return (symbol, closure is not None)
+
+
+def _go_name_agrees(name: str, symbol: IndexedSymbol) -> bool:
+    """Whether Go function *name* (``path/pkg.(*T).M``) names *symbol*: its
+    receiver type and name for a method, its name alone for a function."""
+    _package, dot, member = name.rsplit("/", 1)[-1].partition(".")
+    if not dot or not member:
+        return False
+    member = re.sub(r"^\(\*?([^()]+)\)", r"\1", member)
+    # A user ``func init()`` runs as ``init.0``, ``init.1``, ... in its file.
+    member = re.sub(r"^init\.\d+$", "init", member)
+    owner, _, own = member.rpartition(".")
+    if own != symbol.name:
+        return False
+    if not owner:
+        return symbol.kind == "function"
+    return symbol.kind == "method" and symbol.qualified_name.endswith(f".{owner}.{own}")
 
 
 # -- Python --------------------------------------------------------------------
@@ -2636,6 +2702,149 @@ def _javascript(
     if isinstance(outcome, str) and symbol_at(callables, frame.line) is None:
         return _js_wrapped(frame.line, frame.column, symbols, text) or outcome
     return outcome
+
+
+#: Names an engine gives a function it has no name for.
+_JS_ANONYMOUS = frozenset({"", "?", "anonymous", "<anonymous>"})
+#: A binding's value that is itself a function: ``async``, then ``function`` or an arrow's parameters.
+_JS_FUNCTION_VALUE = r"(?:async\s+)?(?:function\b|(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>)"
+#: What opens a function on a line: an arrow, or the ``function`` keyword.
+_JS_OPENS_FUNCTION_RE = re.compile(r"=>|\bfunction\b")
+
+
+def _javascript_executing(
+    frame: ProfileFrame,
+    symbols: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
+    """A JavaScript frame at the position that ran (an error's stack): the
+    innermost indexed function holding its line that its name names, or for
+    an anonymous frame, the one function holding the line when nothing on the
+    line before its column could start another (folded into it)."""
+    callables = [s for s in symbols if s.kind in _CALLABLE_KINDS]
+    holding = [s for s in callables if s.start_line <= frame.line <= s.end_line]
+    name = _js_frame_name(frame.function)
+    if name is None:
+        return _js_anonymous_executing(frame, holding, lines)
+    named = [s for s in holding if _js_names(frame.function, name, s)]
+    if not named:
+        # A function bound to a name (``const h = async () => ...``), only when no function holds it.
+        named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
+    outcome = _js_named_executing(frame.line, named, holding)
+    if isinstance(outcome, tuple) and _js_opens_before(frame, outcome[0], lines):
+        return "ambiguous"  # a function the index lacks opens on the line before the column
+    return outcome
+
+
+def _js_opens_before(
+    frame: ProfileFrame, symbol: IndexedSymbol | None, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a function other than *symbol* opens on the frame's line before
+    its column (the whole line without one): an unindexed callback, perhaps of
+    the same name, may be what ran. Unreadable source reads as one."""
+    text = lines()
+    if text is None or frame.line > len(text):
+        return True
+    # V8 counts columns in UTF-16 code units.
+    units = text[frame.line - 1].encode("utf-16-le")
+    known = frame.column is not None and frame.column >= 1
+    before = (units[: (frame.column - 1) * 2] if known else units).decode("utf-16-le", errors="replace")
+    own = 1 if symbol is not None and symbol.start_line == frame.line else 0
+    return len(_JS_OPENS_FUNCTION_RE.findall(before)) > own
+
+
+def _js_names(function: str, name: str, symbol: IndexedSymbol) -> bool:
+    """Whether a frame named *function* (last segment *name*) names *symbol*;
+    ``new Cart`` names only ``Cart``'s constructor."""
+    if symbol.name != name:
+        return False
+    if name != "constructor" or not function.strip().startswith("new "):
+        return True
+    cls = function.strip()[len("new ") :].strip().rsplit(".", 1)[-1]
+    return symbol.qualified_name.endswith(f".{cls}.constructor") or symbol.qualified_name == f"{cls}.constructor"
+
+
+def _js_named_executing(
+    line: int, named: Sequence[IndexedSymbol], holding: Sequence[IndexedSymbol]
+) -> _Hit | SkipReason:
+    """The one function among *named* (those the frame's name names that hold
+    *line*), when no other indexed function inside it holds the line."""
+    if len(named) > 1:
+        return "ambiguous"  # a function and a same-named one inside it, or twins
+    if not named:
+        return "second_signal_mismatch" if holding else "no_span"
+    (symbol,) = named
+    inner = [s for s in holding if s is not symbol and _js_inside(s, symbol)]
+    if any(s.start_line < line for s in inner):
+        return "second_signal_mismatch"  # the line is another indexed function's body
+    if inner:
+        return "ambiguous"  # a function starting on the line: the column is not read against it
+    return (symbol, False)
+
+
+def _js_anonymous_executing(
+    frame: ProfileFrame,
+    holding: Sequence[IndexedSymbol],
+    lines: Callable[[], list[str] | None],
+) -> _Hit | SkipReason:
+    """An anonymous frame folded into the one indexed function holding its line."""
+    enclosing = symbol_at(holding, frame.line)
+    if enclosing is None:
+        return "no_span"
+    if any(s.start_line == frame.line for s in holding):
+        return "ambiguous"
+    text = lines()
+    if text is None or frame.line > len(text):
+        return "no_source"
+    if not _in_body(frame.line, enclosing, text):
+        return "second_signal_mismatch"  # a signature or closing line: a callback may start there
+    if _js_opens_before(frame, None, lines):
+        return "ambiguous"
+    return (enclosing, True)
+
+
+def _js_frame_name(function: str) -> str | None:
+    """The name an engine gave a JavaScript frame, its last segment, or None when anonymous.
+
+    ``async UserService.getUser`` and ``Object.getUser [as get]`` read as
+    ``getUser``; ``new Cart`` as ``constructor``; a nested name an engine
+    makes up (``getUser/<``, ``<anonymous>``) as anonymous.
+    """
+    name = function.strip().split(" [as ", 1)[0]
+    if name.startswith("async "):
+        name = name[len("async ") :].strip()
+    if name.startswith("new "):
+        return "constructor"
+    if "<" in name or "/" in name or name in _JS_ANONYMOUS:
+        return None
+    last = name.rsplit(".", 1)[-1]
+    return None if last in _JS_ANONYMOUS else last
+
+
+def _js_bindings_at(
+    symbols: Sequence[IndexedSymbol], line: int, lines: Callable[[], list[str] | None]
+) -> list[IndexedSymbol]:
+    """The ``const``/``let``/``var`` bindings holding *line* whose first line
+    opens a function: a function bound to a name, never a plain value."""
+    bindings = [s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line]
+    text = lines() if bindings else None
+    if text is None:
+        return []
+    return [
+        s
+        for s in bindings
+        if s.start_line <= len(text)
+        and re.match(_JS_BINDING.format(name=re.escape(s.name)) + _JS_FUNCTION_VALUE, text[s.start_line - 1])
+    ]
+
+
+def _js_inside(inner: IndexedSymbol, outer: IndexedSymbol) -> bool:
+    """Whether *inner*'s span sits inside *outer*'s and is not the same span."""
+    return (
+        outer.start_line <= inner.start_line
+        and inner.end_line <= outer.end_line
+        and (inner.start_line, inner.end_line) != (outer.start_line, outer.end_line)
+    )
 
 
 def _js_module_body(frame: ProfileFrame) -> bool:
