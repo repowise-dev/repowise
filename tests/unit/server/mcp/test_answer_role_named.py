@@ -73,7 +73,7 @@ async def test_a_differently_cased_name_elsewhere_must_also_be_narrowed() -> Non
 @pytest.mark.asyncio
 async def test_no_role_noun_or_a_known_name_asks_nothing() -> None:
     class _NoQuery:
-        async def execute(self, _stmt):  # pragma: no cover - must not run
+        async def execute(self, _stmt):
             raise AssertionError("queried")
 
     assert await role_named_symbols(_NoQuery(), "r", "How does agentd start up?", set()) == set()
