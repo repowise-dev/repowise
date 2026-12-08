@@ -123,6 +123,56 @@ def _named_file_stems(question: str) -> set[str]:
     return {part for stem in stems for part in (stem, *stem.split("."))}
 
 
+# A plain word the noun beside it types as code: "the main function", "the run
+# method", "function main". The word alone is not identifier-shaped, so
+# :func:`_extract_question_identifiers` never sees it.
+_ROLE_NOUNS = r"(?:function|func|fn|method|procedure|routine|class|struct|interface|trait|enum)"
+_ROLE_NAMED_RE = re.compile(
+    rf"\b([A-Za-z_][A-Za-z0-9_]*)\s+{_ROLE_NOUNS}\b|\b{_ROLE_NOUNS}\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.IGNORECASE,
+)
+
+
+async def role_named_symbols(
+    session, repo_id: str, question: str, known: set[str]
+) -> set[str]:
+    """Plain words the question types as code that resolve to exactly one file.
+
+    "Where is the main function of the tailscaled daemon" names ``main``, which
+    is defined in ninety files; the question's other words (``tailscaled``)
+    name one of them. A word only joins when its definitions are in one file,
+    or its path words narrow them to one, so a role noun never turns an
+    adjective ("the same function") or a common name into a union of bodies.
+    """
+    seen = {k.lower() for k in known}
+    words = {
+        w
+        for m in _ROLE_NAMED_RE.finditer(question)
+        for w in m.groups()
+        if w and len(w) >= 3 and w.lower() not in _STOPWORDS and w.lower() not in seen
+        and not re.fullmatch(_ROLE_NOUNS, w, re.IGNORECASE)
+    }
+    if not words:
+        return set()
+    res = await session.execute(
+        select(WikiSymbol.name, WikiSymbol.file_path).where(
+            WikiSymbol.repository_id == repo_id,
+            WikiSymbol.name.in_(sorted(words)),
+            WikiSymbol.kind.in_(list(_ANCHOR_KINDS)),
+        )
+    )
+    files: dict[str, set[str]] = {}
+    for name, path in res.all():
+        if path:
+            files.setdefault(name, set()).add(path)
+    named: set[str] = set()
+    for name, paths in files.items():
+        ordered = sorted(paths)
+        if len(ordered) == 1 or len(paths_the_question_names(name, ordered, question, best_only=True)) == 1:
+            named.add(name)
+    return named
+
+
 def union_defers_to_synthesis(
     question: str, question_ids: set[str], union_groups: dict
 ) -> bool:

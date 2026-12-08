@@ -5,6 +5,7 @@ from __future__ import annotations
 from repowise.server.mcp_server._meta import answer_hint
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
 from repowise.server.mcp_server.tool_answer.verify import (
+    NOT_FOUND_STEP,
     Anchor,
     _same_word,
     answer_anchor,
@@ -159,3 +160,54 @@ def test_rows_naming_their_file_by_source_path_anchor_like_path_rows():
     expected = Anchor("src/a.py", "run", 10)
     assert answer_anchor(by_path, "how does run work") == expected
     assert answer_anchor(by_source, "how does run work") == expected
+
+
+def test_a_written_answer_rests_on_the_cited_file_it_writes_first():
+    # Retrieval ranked the attribution file first; the answer leads with the solver
+    # and says the other file only attributes the result.
+    raw = {
+        "answer": (
+            "The plan comes from `Solver.solve` in `src/opt/solver.py`. "
+            "`attribute` in `src/report/attribution.py` only splits the result per device."
+        ),
+        "confidence": "low",
+        "citations": ["src/report/attribution.py", "src/opt/solver.py"],
+    }
+    assert answer_anchor(raw, "how is the plan computed") == Anchor("src/opt/solver.py")
+
+
+def test_a_directory_counts_only_where_it_is_written_whole():
+    raw = {
+        "answer": "Providers live in `src/plugins/host.rs`; the trait is in `src/core.rs`.",
+        "citations": ["src/core.rs", "src/plugins"],
+    }
+    assert answer_anchor(raw, "where are providers") == Anchor("src/core.rs")
+
+
+def test_ids_that_are_not_paths_never_lead():
+    raw = {
+        "answer": "Covered by the overview (`myrepo`) and `src/a.py`.",
+        "citations": ["decision:3cd782f3", "myrepo", "src/a.py"],
+    }
+    assert answer_anchor(raw, "how does a work") == Anchor("src/a.py")
+
+
+def test_a_not_found_answer_names_no_file_to_verify():
+    raw = {
+        "answer": "This was not found in the evidence. The retrieved files cover `src/cli/schema.py`.",
+        "confidence": "low",
+        "citations": ["src/cli/schema.py"],
+        "_meta": {"hint": answer_hint("low")},
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None
+    out = project_answer_payload(raw, question="how are subscriptions handled")
+    assert out["next_action_hint"] == NOT_FOUND_STEP
+    assert "src/cli/schema.py" not in out["next_action_hint"]
+
+
+def test_a_gap_in_an_answer_that_goes_on_is_not_a_not_found():
+    raw = {
+        "answer": "`BOOT_MACRO` was not found in the evidence. The mode starts in `src/mode.cpp`.",
+        "citations": ["src/mode.cpp"],
+    }
+    assert answer_anchor(raw, "where does the mode start") == Anchor("src/mode.cpp")

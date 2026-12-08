@@ -28,7 +28,12 @@ from repowise.server.mcp_server.tool_answer.measured import attach_measured
 from repowise.server.mcp_server.tool_answer.origin import wants_origin
 from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
 from repowise.server.mcp_server.tool_answer.symbols import attach_truncation_contract
-from repowise.server.mcp_server.tool_answer.verify import answer_anchor, verify_line
+from repowise.server.mcp_server.tool_answer.verify import (
+    NOT_FOUND_STEP,
+    answer_anchor,
+    is_not_found,
+    verify_line,
+)
 from repowise.server.mcp_server.tool_answer.withheld import _parse_continuation
 
 _COLLECTIONS = (
@@ -712,7 +717,9 @@ def _set_next_step(payload: dict[str, Any], question: str, *, expanded: bool) ->
         return
     anchor = answer_anchor(payload, question)
     if anchor is None:
-        if not expanded:
+        if not payload.get("degraded") and is_not_found(str(payload.get("answer") or "")):
+            payload.setdefault("next_action_hint", NOT_FOUND_STEP)
+        elif not expanded:
             step = _DEFAULT_NEXT_STEP.get(_shape_confidence(payload), _DEFAULT_NEXT_STEP["low"])
             payload.setdefault("next_action_hint", step)
         return
