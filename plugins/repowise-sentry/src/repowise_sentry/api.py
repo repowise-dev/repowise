@@ -43,6 +43,7 @@ class SentryApi:
         #: Endpoint -> when its budget resets, once Sentry says this token spent it.
         #: Sentry limits each endpoint on its own.
         self._spent: dict[str, datetime] = {}
+        self._project_ids: dict[tuple[str, str], str] = {}
         self._http = httpx.Client(
             base_url=base_url.rstrip("/") + "/api/0/",
             headers={"Authorization": f"Bearer {token}"},
@@ -56,6 +57,8 @@ class SentryApi:
 
     def project_id(self, org: str, project: str) -> str:
         """The numeric id of *project*, which also proves the token can read it."""
+        if (org, project) in self._project_ids:
+            return self._project_ids[(org, project)]
         response = self._get("project", f"projects/{org}/{project}/", {})
         if response.status_code == 404:
             raise SourceRefused(
@@ -65,7 +68,8 @@ class SentryApi:
         body = _json(self._checked(response))
         if not isinstance(body, Mapping) or not str(body.get("id") or "").strip():
             raise SourceUnavailable("Sentry's project answer held no id; sync again later.")
-        return str(body["id"])
+        self._project_ids[(org, project)] = str(body["id"])
+        return self._project_ids[(org, project)]
 
     def issues(
         self, org: str, params: Mapping[str, Any], cap: int
@@ -80,9 +84,11 @@ class SentryApi:
             room = cap - len(kept)
             kept.extend(items[:room])
             left_out += max(0, len(items) - room)
-            url, more = _next_page(headers, self._http.base_url)
             if len(kept) >= cap:
-                return kept, _past_cap(headers, len(kept), left_out, more)
+                return kept, _past_cap(
+                    headers, len(kept), left_out, _next_link(headers) is not None
+                )
+            url = _next_page(headers, self._http.base_url)
             query = None  # the next link carries every parameter
         return kept, left_out
 
@@ -171,19 +177,21 @@ def _detail(response: httpx.Response) -> str:
     return str(detail)[:200] if detail else "no detail given"
 
 
-def _next_page(headers: Mapping[str, str], base: httpx.URL) -> tuple[str | None, bool]:
-    """The next page's URL when it has results, and whether there is one.
-
-    A next link on another host is not followed: the token goes to the
-    configured instance only.
-    """
+def _next_link(headers: Mapping[str, str]) -> str | None:
+    """The next page's URL when Sentry says it has results."""
     found = _NEXT.search(headers.get("Link", ""))
-    if found is None or found.group(2) != "true":
-        return None, False
-    url = httpx.URL(found.group(1))
+    return found.group(1) if found is not None and found.group(2) == "true" else None
+
+
+def _next_page(headers: Mapping[str, str], base: httpx.URL) -> str | None:
+    """The next page to read, refusing one on another host: the token goes to the instance only."""
+    link = _next_link(headers)
+    if link is None:
+        return None
+    url = httpx.URL(link)
     if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
         raise SourceUnavailable("Sentry's next page is on another host; it is not read.")
-    return found.group(1), True
+    return link
 
 
 def _past_cap(headers: Mapping[str, str], kept: int, seen_past: int, more: bool) -> int:

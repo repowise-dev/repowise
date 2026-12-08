@@ -83,9 +83,11 @@ Or set it in code:
 | `plugins.sentry.max_groups` | `500` | Most issues a sync reads per project and environment, most frequent first |
 
 Set the plain ones with `repowise config set plugins.sentry.<name> <value>`.
-The token and the instance URL come from your environment only, never from
-the repository's `.repowise/config.yaml` or `.repowise/.env`: a cloned
-repository cannot send your token somewhere else. A Sentry project that two
+The token is read from the environment (or the repository's
+`.repowise/.env`) and never written to a file or a message. The instance URL
+is read from the environment only, never from the repository's
+`.repowise/config.yaml` or `.repowise/.env`: a cloned repository cannot send
+your token somewhere else. A Sentry project that two
 repositories share is configured in each of them.
 
 ## What each sync stores

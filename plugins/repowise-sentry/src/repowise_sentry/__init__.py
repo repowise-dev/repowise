@@ -16,6 +16,7 @@ from the environment only; the rest live in ``.repowise/config.yaml`` under
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import fields
 from datetime import UTC, datetime
@@ -80,6 +81,7 @@ MAX_GROUPS = plugin_setting(
 
 SETTINGS = (TOKEN, ORG, PROJECTS, ENVIRONMENTS, BASE_URL, RUNTIME_ROOT, MAX_GROUPS)
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
+_SLUG = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class SentrySource:
@@ -104,6 +106,7 @@ class SentrySource:
             raise SourceRefused(
                 "set plugins.sentry.org, plugins.sentry.projects and plugins.sentry.environments"
             )
+        _check_slugs(org, projects)
         try:
             start, end = window(request.cursor, request.since, request.until, datetime.now(UTC))
         except NotDueError as exc:
@@ -211,6 +214,16 @@ def _instance(base_url: str) -> tuple[str, str]:
     default = 443 if parts.scheme == "https" else 80
     instance = host if parts.port in (None, default) else f"{host}:{parts.port}"
     return f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/"), instance
+
+
+def _check_slugs(org: str, projects: list[str]) -> None:
+    """Refuse a slug that is not one, so it never reaches another API path."""
+    for slug in (org, *projects):
+        if not _SLUG.fullmatch(slug) or set(slug) <= {"."}:
+            raise SourceRefused(
+                f"{slug!r} is not a Sentry slug; plugins.sentry.org and plugins.sentry.projects "
+                "take slugs such as acme and api."
+            )
 
 
 def _names(value: Any) -> list[str]:

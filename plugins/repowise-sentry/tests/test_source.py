@@ -305,3 +305,52 @@ def test_a_runtime_root_rides_on_every_batch_when_repowise_takes_one(sentry: Fak
     else:
         with pytest.raises(SourceRefused, match="upgrade repowise"):
             _fetch(sentry, request)
+
+
+def test_a_refused_or_limited_sample_call_fails_the_fetch_but_a_broken_one_keeps_the_issue(
+    sentry: FakeSentry,
+) -> None:
+    _api_with_two_issues(sentry)
+    sentry.events[("4212", "production")] = 502
+    (batch,) = _fetch(sentry, _request())
+    assert [i["sample"] is None for i in _doc(batch)["issues"]] == [False, True]
+    sentry.events[("4212", "production")] = 403
+    with pytest.raises(SourceRefused, match="event:read"):
+        _fetch(sentry, _request())
+    sentry.events[("4212", "production")] = 429
+    with pytest.raises(SourceUnavailable, match="rate limit"):
+        _fetch(sentry, _request())
+
+
+def test_each_project_is_looked_up_once_per_sync(sentry: FakeSentry) -> None:
+    _fetch(sentry, _request(**{ENVIRONMENTS.key: ["production", "staging"]}))
+    lookups = [r for r in sentry.requests if r.url.path.startswith("/api/0/projects/")]
+    assert len(lookups) == 1
+
+
+def test_a_slug_that_is_not_one_is_refused_before_any_request(sentry: FakeSentry) -> None:
+    for bad in (["../organizations"], ["a/b"], [".."]):
+        with pytest.raises(SourceRefused, match="is not a Sentry slug"):
+            _fetch(sentry, _request(projects=bad))
+    assert sentry.requests == []
+
+
+def test_an_unreadable_cursor_reads_as_a_first_sync_and_since_wins(sentry: FakeSentry) -> None:
+    (batch,) = _fetch(sentry, _request(cursor="not a time"))
+    assert _doc(batch)["window"]["start"] == "2026-11-29T00:00:00Z"
+    since = SourceRequest(
+        "r",
+        since=END - timedelta(hours=3),
+        until=END,
+        cursor=START.isoformat(),
+        settings={ORG.key: "acme", PROJECTS.key: ["api"]},
+        credentials={TOKEN.key: SECRET},
+    )
+    (batch,) = _fetch(sentry, since)
+    assert _doc(batch)["window"]["start"] == "2026-12-05T21:00:00Z"
+
+
+def test_a_default_port_and_a_bearer_prefix_are_normalised(sentry: FakeSentry) -> None:
+    request = _request(token=f"Bearer {SECRET}", **{BASE_URL.key: "https://Sentry.IO:443"})
+    (batch,) = _fetch(sentry, request)
+    assert _doc(batch)["instance"] == "sentry.io"
