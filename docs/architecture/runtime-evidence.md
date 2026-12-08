@@ -833,7 +833,7 @@ reason) on that run only.
 
 ```bash
 repowise evidence add event.json --workload "api" --runtime-root /srv/app        # one Sentry event
-repowise evidence add traces.jsonl --workload "otel:api" --runtime-root /app      # the collector's file exporter
+repowise evidence add traces.jsonl --runtime-root /app                            # the collector's file exporter, stored as otel:<service.name>
 ```
 
 | Format | Written by | What a group carries |

@@ -132,6 +132,11 @@ it never joins.
 repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
 ```
 
+Git Bash on Windows rewrites a POSIX path argument such as `/app` into a path
+under the Git install (`C:/Program Files/Git/app`), so every frame reads
+`outside_root`. Run the command as `MSYS_NO_PATHCONV=1 repowise evidence add ...`,
+or from PowerShell or cmd.
+
 ## Reading the results
 
 ### A measured row
@@ -318,7 +323,7 @@ window, and the stack of one sample event with that event's release and route.
 was raised in, the route's handler and every repository frame on the stack.
 
 ```bash
-repowise evidence add errors.json --workload "sentry:sentry.io/acme/api" --environment production
+repowise evidence add errors.json --environment production
 repowise evidence status
 # sentry:sentry.io/acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
 ```
@@ -332,6 +337,12 @@ The file can be what the tracker gives you, read as it is:
   exporter writes. Exceptions recorded on spans and logged with their
   `exception.*` attributes are read; each service is its own workload
   (`otel:<service.name>`).
+
+`--workload` is optional for a file that names one service (an
+OpenTelemetry `service.name`, a `repowise-sentry` export's project): the run is
+stored under that name (`otel:api`, `sentry:sentry.io/acme/api`). A file that
+names several needs `--workload` with one of them, and a Sentry event's JSON,
+which names none, needs it too.
 
 When the code ran from another directory than the checkout (a container's
 `/app`), pass it as `--runtime-root /app`. Set the SDK's release (or
@@ -482,7 +493,7 @@ With no token, any event's JSON (the event page's JSON link) works offline:
 
 OpenTelemetry, through the Collector's `file` exporter (add `file` to the
 exporters the traces pipeline already lists), then
-`repowise evidence add traces.json --workload <service.name> --runtime-root /app`:
+`repowise evidence add traces.json --runtime-root /app`:
 
 ```yaml
 exporters:

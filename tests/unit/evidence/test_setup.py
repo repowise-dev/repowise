@@ -538,7 +538,7 @@ def test_opentelemetry_is_offered_through_the_collector_file_exporter(tmp_path: 
     assert errors["collector"].splitlines()[0] == "exporters:"
     assert len(errors["collector"].splitlines()) == 6
     assert [s["run"] for s in errors["steps"]] == [
-        "repowise evidence add traces.json --workload <service> --runtime-root <path>"
+        "repowise evidence add traces.json --runtime-root <path>"
     ]
 
 

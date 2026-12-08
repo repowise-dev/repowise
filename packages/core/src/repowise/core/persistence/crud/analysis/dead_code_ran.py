@@ -57,7 +57,11 @@ def _error_line(row: Any) -> str:
     from repowise.core.utc import as_utc
 
     where = window_claim(
-        as_utc(row.window_start), as_utc(row.window_end), row.commit_sha, row.base_commit_sha
+        as_utc(row.window_start),
+        as_utc(row.window_end),
+        row.commit_sha,
+        row.base_commit_sha,
+        per_sample=True,
     )
     return ran_line(where, f"{row.exc_type} on its stack in '{row.workload_name}'")
 

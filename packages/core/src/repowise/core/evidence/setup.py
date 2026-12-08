@@ -75,9 +75,10 @@ _SENTRY_PURPOSE = (
 _OTEL_PURPOSE = (
     "Connect production errors from OpenTelemetry, so each error group names the function it "
     "was raised in. Add this file exporter to the Collector's config (keep the exporters its "
-    "traces pipeline already lists), copy the traces.json it writes here, replace <service> "
-    "with the service.name and <path> with the directory the service's code lives in (a "
-    "container's /app; leave --runtime-root out when it runs from this checkout)."
+    "traces pipeline already lists), copy the traces.json it writes here and replace <path> "
+    "with the directory the service's code lives in (a container's /app; leave "
+    "--runtime-root out when it runs from this checkout). The run is named after the "
+    "service.name the file holds."
 )
 
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
@@ -583,7 +584,7 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
             _step(
                 root,
                 "",
-                "repowise evidence add traces.json --workload <service> --runtime-root <path>",
+                "repowise evidence add traces.json --runtime-root <path>",
             )
         ],
     }

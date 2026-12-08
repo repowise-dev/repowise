@@ -2135,6 +2135,8 @@
       "showing": "显示 {shown, number} / {total, plural, other {# 个分组}}。",
       "showAll": "显示全部 {count, number} 个",
       "moreRuns": "另外 {count, plural, other {# 个工作负载}}",
+      "connect": "代码会向 {tracker} 上报错误，但尚未存储任何生产错误。连接后，每个错误分组都会标明抛出它的函数。",
+      "connectButton": "复制给智能体的提示词",
       "reasons": {
         "release_unknown": "未设置发布版本",
         "release_unreadable": "发布版本不在此克隆中",

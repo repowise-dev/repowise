@@ -1145,6 +1145,19 @@ function RunsGroup({
   );
 }
 
+/** Whether *view* holds no run, test time, window or error run to show. */
+function nothingStored(view: RuntimeEvidenceView): boolean {
+  return (
+    !view.run &&
+    !view.testRun &&
+    !view.tests &&
+    view.benchmarkRuns.length === 0 &&
+    view.statementRuns.length === 0 &&
+    view.routeRuns.length === 0 &&
+    !view.errors
+  );
+}
+
 /**
  * The runtime evidence block between the lede and the queue: why stored runs
  * rank nothing when they do not, the strip with the workload lens and the
@@ -1163,6 +1176,7 @@ export function RuntimeEvidenceSection({
   connectPrompt,
   lowSignalPrompt,
   errorsCopy,
+  errorsTracker,
 }: {
   view: RuntimeEvidenceView;
   adapter: PerformanceViewAdapter;
@@ -1176,22 +1190,15 @@ export function RuntimeEvidenceSection({
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
   /** The Production errors section's words; omitted, English. */
   errorsCopy?: ErrorsCopy | undefined;
+  /** The error tracker the code reports to while no error run is stored; omitted, silent. */
+  errorsTracker?: string | null | undefined;
 }) {
   const onOpenCause = canOpenCause ? openCause : undefined;
   const notices = runtimeNotices(view);
   const unranked = view.run ? null : overviewRun(view.runs, null, view.referenceCommit);
-  if (
-    !view.run &&
-    !unranked &&
-    !view.testRun &&
-    !view.tests &&
-    view.benchmarkRuns.length === 0 &&
-    view.statementRuns.length === 0 &&
-    view.routeRuns.length === 0 &&
-    !view.errors &&
-    notices.length === 0
-  )
-    return null;
+  // The tracker line only once the read says none is stored: never while loading or failed.
+  const tracker = view.noErrorRuns ? (errorsTracker ?? null) : null;
+  if (!unranked && notices.length === 0 && !tracker && nothingStored(view)) return null;
   const rows = { view, adapter, onOpenCause, onPrompt };
   return (
     <section aria-label="Runtime evidence" className="space-y-10">
@@ -1209,7 +1216,14 @@ export function RuntimeEvidenceSection({
       <LeadRun {...rows} lowSignalPrompt={lowSignalPrompt} />
       <WindowGroup runs={view.statementRuns} kind="statements" adapter={adapter} />
       <WindowGroup runs={view.routeRuns} kind="routes" adapter={adapter} />
-      <ErrorsGroup errors={view.errors} adapter={adapter} onPrompt={onPrompt} copy={errorsCopy} />
+      <ErrorsGroup
+        errors={view.errors}
+        adapter={adapter}
+        onPrompt={onPrompt}
+        copy={errorsCopy}
+        tracker={tracker}
+        connectPrompt={connectPrompt}
+      />
       <BenchmarksGroup view={view} adapter={adapter} />
       <div className="border-b border-[var(--color-border-default)]">
         <TestRunGroup {...rows} />

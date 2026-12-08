@@ -343,7 +343,7 @@ def test_the_collector_config_prints_with_its_call() -> None:
     text = console.export_text()
     assert "traces: {exporters: [file]}" in text
     assert "add to the Collector's config:" in text
-    assert "repowise evidence add traces.json --workload <service> --runtime-root <path>" in text
+    assert "repowise evidence add traces.json --runtime-root <path>" in text
 
 
 def test_an_unreadable_dependency_list_costs_only_the_error_offer(repo: Path, monkeypatch) -> None:

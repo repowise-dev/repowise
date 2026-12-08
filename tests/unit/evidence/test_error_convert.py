@@ -14,6 +14,7 @@ from repowise.core.evidence.error_convert import (
     cap_frames,
     cap_groups,
     convert_errors,
+    file_workload,
     sample_commit,
     select_series,
     transaction_route,
@@ -551,6 +552,15 @@ def test_series_one_per_run() -> None:
     unnamed = replace(a, environment=None)
     groups, env, cut = select_series(ErrorRun("otlp-json", (a, unnamed), WINDOW), "otel:api", None)
     assert groups == [a] and env == "production" and cut == {"other_environment": 1}
+
+
+def test_the_workload_a_file_names_is_its_one_service() -> None:
+    a = _group((), None, workload="otel:api", provider_id=None)
+    unnamed = replace(a, workload=None)
+    assert file_workload(ErrorRun("otlp-json", (a, unnamed), WINDOW)) == "otel:api"
+    assert file_workload(ErrorRun("sentry-event", (unnamed,), WINDOW)) is None
+    with pytest.raises(EvidenceFormatError, match="several workloads"):
+        file_workload(ErrorRun("otlp-json", (a, replace(a, workload="otel:web")), WINDOW))
 
 
 def test_frame_cap_prefers_app_frames_and_keeps_depth() -> None:

@@ -6,7 +6,9 @@ import type { ErrorGroup, ErrorRun, ErrorsResponse } from "@repowise-dev/types/r
 import { formatDate, formatDateWith, formatNumber } from "../../lib/format";
 import { FilePath } from "../../shared/file-path";
 import type { AiPromptRequest } from "../ai-prompt-action";
+import { AiPromptButton } from "../ai-prompt-button";
 import { buildErrorGroupPrompt, errorGroupQuestion, errorRoute } from "../ai-prompts/error-group-prompt";
+import { buildConnectEvidencePrompt } from "../ai-prompts/setup-prompt";
 import { RowPromptAction } from "../row-prompt-action";
 import type { PerformanceViewAdapter } from "./adapter";
 import { humanizeToken, symbolSubject } from "./presentation";
@@ -85,6 +87,10 @@ export interface ErrorsCopy {
   moreRuns: (count: number) => string;
   /** Plain words per `raised_reason` token; a token not listed is humanized. */
   reasons: Record<string, string>;
+  /** The line shown, with no error run stored, when the code reports to an error tracker. */
+  connect: (tracker: string) => string;
+  /** Its prompt button. */
+  connectButton: string;
 }
 
 const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -117,6 +123,10 @@ export const ERRORS_COPY: ErrorsCopy = {
   showAll: (n) => `Show all ${formatNumber(n)}`,
   moreRuns: (n) => `${plural(n, "more workload")}`,
   reasons: REASONS,
+  connect: (tracker) =>
+    `The code reports errors to ${tracker}, and no production error is stored. Connected, ` +
+    "each error group names the function it was raised in.",
+  connectButton: "Copy prompt for your agent",
 };
 
 const sha7 = (sha: string) => sha.slice(0, 7);
@@ -356,24 +366,52 @@ function ErrorsFooter({
   );
 }
 
+/** One quiet line and the connect-evidence prompt, for a tracker with no error run stored. */
+function ErrorsConnectLine({
+  tracker,
+  copy,
+  prompt,
+}: {
+  tracker: string;
+  copy: ErrorsCopy;
+  prompt: () => string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+      <p className="max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{copy.connect(tracker)}</p>
+      <AiPromptButton label={copy.connectButton} copyText={() => prompt()} />
+    </div>
+  );
+}
+
 /**
  * The Errors section: each newest run's line, then one list of groups across
  * them in the server's order (most users, then most events), with "Show all"
- * past the preview. Renders nothing without a stored error run.
+ * past the preview. Without a stored error run it renders nothing, or one
+ * line asking to connect the *tracker* the code reports to, when the host
+ * names one.
  */
 export function ErrorsGroup({
   errors,
   adapter,
   onPrompt,
   copy = ERRORS_COPY,
+  tracker = null,
+  connectPrompt = buildConnectEvidencePrompt,
 }: {
   errors: ErrorsResponse | null;
   adapter: PerformanceViewAdapter;
   onPrompt: (request: AiPromptRequest) => void;
   copy?: ErrorsCopy | undefined;
+  /** The error tracker the code reports to with no error run stored (a setup step's). */
+  tracker?: string | null | undefined;
+  /** The connect-evidence prompt its line copies; omitted, `repowise evidence setup`'s. */
+  connectPrompt?: (() => string) | undefined;
 }) {
   const [all, setAll] = useState(false);
-  if (!errors || errors.runs.length === 0) return null;
+  if (!errors || errors.runs.length === 0) {
+    return tracker ? <ErrorsConnectLine tracker={tracker} copy={copy} prompt={connectPrompt} /> : null;
+  }
   const runs = new Map(errors.runs.map((r) => [r.run_id, r]));
   const several = sharedWorkloads(errors.runs);
   const listed = errors.groups;

@@ -181,6 +181,15 @@ def _one_series(
     return [g for g in groups if getattr(g, attr) == chosen]
 
 
+def file_workload(run: ErrorRun) -> str | None:
+    """The one workload *run*'s groups name (an OpenTelemetry ``service.name``,
+    a ``repowise-sentry`` export's project), which its run is stored under when
+    the caller names none; None when they name none. Raises, as
+    :func:`select_series` does, when they name several."""
+    kept = _one_series(list(run.groups), "workload", None, "--workload")
+    return next((g.workload for g in kept if g.workload is not None), None)
+
+
 def sample_commit(sample: ErrorSample) -> str | None:
     """The full commit SHA the sample ran, or None: a release is one only when it is a full SHA."""
     for value in (sample.revision, sample.release):

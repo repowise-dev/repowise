@@ -129,6 +129,8 @@ export interface RuntimeEvidenceView {
    * when the read failed, so a page without error runs renders as before.
    */
   errors: ErrorsResponse | null;
+  /** The errors read answered that no error run is stored: not loading, not failed. */
+  noErrorRuns: boolean;
 }
 
 export interface TestsView {
@@ -201,5 +203,6 @@ export function useRuntimeEvidenceView(adapter: PerformanceViewAdapter): Runtime
           }
         : null,
     errors: errors?.status === "stored" ? errors : null,
+    noErrorRuns: errors?.status === "no_error_runs",
   };
 }

@@ -129,7 +129,7 @@ class StoredEvidence:
 
 
 def check_options(
-    workload: str,
+    workload: str | None,
     workload_class: str | None,
     environment: str,
     commit: str | None,
@@ -144,7 +144,8 @@ def check_options(
     :func:`~.ingest.run_class`). ``production`` passes only when *verified*:
     a host that checked who sent the run (CI with OIDC), never a flag.
     *command* (``--command``), when given, is one line of text
-    (:func:`_check_command`).
+    (:func:`_check_command`). *workload* None is named by the file, once it
+    is read (an error file's one service).
     """
     _check_command(command)
     if workload_class == "production" and not verified:
@@ -156,7 +157,7 @@ def check_options(
         raise _bad_option(
             "--class", f"{workload_class!r} is not one of {', '.join(FLAG_WORKLOAD_CLASSES)}."
         )
-    if not workload.strip():
+    if workload is not None and not workload.strip():
         raise _bad_option("--workload", "name the workload that ran.")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", environment):
         raise _bad_option("--environment", "one word of up to 32 letters, digits, '.', '_' or '-'.")
@@ -1551,6 +1552,9 @@ def _stack_summary(
         return []
     summary["frames_truncated"] = sum(e["frames_cut"] for e in doc.entries)
     groups = sum(n for reason, n in joined.unlinked.items() if reason in RELEASE_REASONS)
+    # A window spans deploys, so each sample is checked at its own release, never the
+    # run's: every kept group whose release was not refused (RELEASE_REASONS) was.
+    summary["samples_checked"] = len(joined.rows) - groups
     if not groups:
         return []
     return [
