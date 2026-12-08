@@ -11,6 +11,7 @@ from rich.console import Console
 
 from repowise.cli._helpers.paths import (
     STATE_FILENAME,
+    find_repowise_repo_root,
     find_workspace_root,
     get_repowise_dir,
     resolve_repo_path,
@@ -149,6 +150,16 @@ class CommandTarget:
                 f"[dim]\\[single-repo][/dim] {command} reads [cyan]{escape(repo.name)}[/cyan], "
                 f"a repo inside workspace [cyan]{escape(self.ws_root.name)}[/cyan]"
             )
+        else:
+            # Run from a folder inside an indexed repository (an agent's shell
+            # often sits in one): read the repository's index, not none.
+            indexed = find_repowise_repo_root(repo, within_checkout=True)
+            if indexed is not None and indexed != repo:
+                console_obj.print(
+                    f"[dim]\\[single-repo][/dim] {command} reads the index at "
+                    f"[cyan]{escape(str(indexed))}[/cyan]"
+                )
+                repo = indexed
         return repo
 
     # ------------------------------------------------------------------
@@ -195,6 +206,8 @@ class CommandTarget:
 
 class WorkspaceNotFound(click.ClickException):
     """Raised when ``--workspace`` was requested but no workspace was found."""
+
+    reason = "workspace_not_found"
 
 
 def resolve_command_target(

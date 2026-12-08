@@ -211,8 +211,14 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
 
     ``(report, hotspot paths, language by path)``, where the report carries the
     stored metrics and open findings and the KPIs computed over them as the
-    indexer computes its snapshot. ``None`` when no store or no analysis opens;
-    a store an older repowise wrote raises ``StaleIndexError`` from the session.
+    indexer computes its snapshot. ``None`` when no store opens; a store an
+    older repowise wrote raises ``StaleIndexError`` from the session.
+
+    An index with no metric rows is read two ways. When it holds no file health
+    scores (a repository of docs and config), the answer is an empty report, as
+    ``--recompute`` gives: the indexer writes nothing for a pass that scored
+    nothing. When it does hold such files, the analysis is missing, which is an
+    error that names the command that stores it.
 
     Not ``crud.get_health_summary``: that is the API's summary (open-finding
     counts, perf coverage) and carries no hotspot, production or worst-test
@@ -220,11 +226,12 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
     snapshot stores. The rows are read once and serve both the KPIs and the
     defect-accuracy line.
     """
-    import click
     from sqlalchemy.exc import SQLAlchemyError
 
+    from repowise.cli.errors import reasoned_error
     from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.ranking import deduction_by_path
+    from repowise.core.analysis.health.scope import scores_language
     from repowise.core.analysis.health.scoring import compute_kpis
     from repowise.core.persistence.crud import (
         get_file_language_map,
@@ -240,7 +247,16 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
             session, repo_id = opened
             metrics = await get_health_metrics(session, repo_id)
             if not metrics:
-                return None
+                languages = await get_file_language_map(session, repo_id)
+                if any(scores_language(lang) for lang in languages.values()):
+                    raise reasoned_error(
+                        "This index holds no health analysis. Run `repowise health "
+                        "--recompute` to analyze the working tree; a table run also "
+                        "stores the result for later reads.",
+                        reason="no_health_analysis",
+                    )
+                empty = compute_kpis([], set(), deductions={})
+                return SimpleNamespace(metrics=[], findings=[], kpis=empty), set(), languages
             # Every row the scores counted, withheld types included.
             findings = await get_health_findings(session, repo_id, include_withheld=True)
             hotspots = await get_hotspot_file_paths(session, repo_id)
@@ -252,7 +268,9 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
         return run_async(_do())
     except SQLAlchemyError as exc:
         # Locked or damaged: not the same answer as "nothing stored".
-        raise click.ClickException(f"Could not read the stored health analysis: {exc}") from exc
+        raise reasoned_error(
+            f"Could not read the stored health analysis: {exc}", reason="store_unreadable"
+        ) from exc
 
 
 def _load_recommendations(
