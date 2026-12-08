@@ -11,11 +11,23 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from repowise.core.analysis.next_call import ActionCommand
-from repowise.core.evidence.setup import EVIDENCE_SETUP, SETUP_COMMAND, coverage_ingest_line
+from repowise.core.evidence.setup import (
+    ERROR_TRACKERS,
+    EVIDENCE_SETUP,
+    SETUP_COMMAND,
+    coverage_ingest_line,
+    errors_reporter,
+)
 from repowise.core.source_sync import sync_command
 
 from ..model import Action, ActionDetail, RuleOutcome, WhyFact, fingerprint
-from ..setup import AGENT_CALLS_UNLOCK, NAMED_FILES, SYNCED_COMMITS_UNLOCK, SetupFacts
+from ..setup import (
+    AGENT_CALLS_UNLOCK,
+    NAMED_FILES,
+    SYNCED_COMMITS_UNLOCK,
+    FoundFile,
+    SetupFacts,
+)
 from ._text import code, plural
 
 SetupRule = Callable[[SetupFacts], RuleOutcome]
@@ -156,11 +168,18 @@ def evidence_found(facts: SetupFacts) -> RuleOutcome:
     rule = "evidence_found"
     if facts.runtime_stored is None:
         return _unknown(rule, facts, "runtime")
+    files = () if facts.runtime_stored else facts.evidence_files
+    if files:
+        return _files_found(rule, files)
+    if facts.error_reporters:
+        return _errors_found(rule, facts.error_reporters)
     if facts.runtime_stored:
         return RuleOutcome(rule, "evaluated", "Runtime evidence is ingested.")
-    files = facts.evidence_files
-    if not files:
-        return RuleOutcome(rule, "evaluated", "No profile or benchmark file on disk.")
+    return RuleOutcome(rule, "evaluated", "No profile or benchmark file on disk.")
+
+
+def _files_found(rule: str, files: tuple[FoundFile, ...]) -> RuleOutcome:
+    """Profiles and benchmark results on disk, not ingested yet."""
     words = sorted({_EVIDENCE_WORDS.get(f.kind, "profile") for f in files})
     if all(f.path.startswith(_BENCHMARK_DIR) for f in files):
         title = f"Connect the benchmark results in {code(_BENCHMARK_DIR)}"
@@ -178,13 +197,52 @@ def evidence_found(facts: SetupFacts) -> RuleOutcome:
         command=EVIDENCE_SETUP,
         marks=tuple(f.path for f in files),
         details=tuple(ActionDetail(f.path, reason=f.kind) for f in files),
+        commands=_SETUP_CALL,
+    )
+
+
+def _errors_found(rule: str, reporters: tuple[tuple[str, str], ...]) -> RuleOutcome:
+    """An error tracker the production code reports to, with no error run stored.
+
+    No details: the web's evidence row tells this step from found files by them.
+    """
+    source, declared = errors_reporter(reporters) or ("", [])
+    tracker = ERROR_TRACKERS[source]
+    return _step(
+        rule,
+        title=f"Connect production errors from {tracker}",
+        impact=(
+            f"The code reports errors to {tracker} and none is stored. Connected, each error "
+            "group names the function it was raised in and the route it broke."
+        ),
+        why=(WhyFact(f"{tracker} declared in", _named(declared)),),
+        surface="performance",
+        done_when="A production error run is stored.",
+        command=EVIDENCE_SETUP,
+        marks=("errors", source, *declared),
         commands=(
             ActionCommand(
-                "The exact collect and ingest steps for this repository, as a `next_call`",
+                "The steps that connect it, under `errors` (the plan's `next_call` once "
+                "nothing runnable is left)",
                 cli=SETUP_COMMAND,
             ),
         ),
     )
+
+
+def _named(paths: list[str]) -> str:
+    """The first three of *paths*, then how many more."""
+    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+    return ", ".join(paths[:3]) + more
+
+
+#: The evidence steps' structured call: the plan, as JSON, whose ``next_call`` an agent runs.
+_SETUP_CALL = (
+    ActionCommand(
+        "The exact collect and ingest steps for this repository, as a `next_call`",
+        cli=SETUP_COMMAND,
+    ),
+)
 
 
 def sources_unsynced(facts: SetupFacts) -> RuleOutcome:
