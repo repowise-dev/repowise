@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from repowise.cli.errors import failed_exit
+from repowise.cli.errors import failed_exit, with_reason
 from repowise.cli.helpers import find_repowise_repo_root
 
 
@@ -35,13 +35,14 @@ def expand_command(ref: str, query: str | None) -> None:
     normalized = normalize_ref(ref)
     if normalized is None:
         # A mis-invocation, so a usage error (exit 2, as before).
-        bad_ref = click.BadParameter(
-            f"{ref!r} is not an omission ref. Pass the 12 hex characters after "
-            "'repowise#' in a [repowise#<ref>: ...] marker.",
-            param_hint="REF",
+        raise with_reason(
+            click.BadParameter(
+                f"{ref!r} is not an omission ref. Pass the 12 hex characters after "
+                "'repowise#' in a [repowise#<ref>: ...] marker.",
+                param_hint="REF",
+            ),
+            "invalid_args",
         )
-        bad_ref.reason = "invalid_args"
-        raise bad_ref
     ref = normalized
 
     for db_path in _candidate_stores():

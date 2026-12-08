@@ -328,7 +328,6 @@ class InstrumentedGroup(click.Group):
             from repowise.cli._usage_hints import add_usage_hint
 
             add_usage_hint(exc)
-            _report_reason(exc)
             raise
         except click.ClickException as exc:
             status = "error"
