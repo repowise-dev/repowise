@@ -57,8 +57,9 @@ async def _call(session: Any, args: dict[str, Any]) -> tuple[float, str]:
     result = await session.call_tool("get_why", args)
     elapsed = time.perf_counter() - started
     text = "".join(getattr(c, "text", "") for c in result.content)
-    if result.isError:
-        # A timed error is not an answer: stop instead of recording it.
+    # A timed error is not an answer: stop instead of recording it. Repowise
+    # reports most failures (no index, unknown repo) in the payload itself.
+    if result.isError or "error" in json.loads(text or "{}"):
         raise RuntimeError(f"get_why({args}) failed: {text[:300]}")
     return elapsed, text
 
@@ -122,12 +123,12 @@ def main() -> int:
             lines.append(_row(label, "cold", [t for t, _ in timed], len(set(seen[label])) == 1))
     print("\n".join(lines))
 
+    # Compare before writing, so one file can be both without passing itself.
+    status = _compare(args.compare, seen) if args.compare else 0
     if args.outputs:
         first = {label: texts[0] for label, texts in seen.items()}
         args.outputs.write_text(json.dumps(first, indent=1), encoding="utf-8")
-    if args.compare:
-        return _compare(args.compare, seen)
-    return 0
+    return status
 
 
 def _compare(path: Path, seen: dict[str, list[str]]) -> int:
