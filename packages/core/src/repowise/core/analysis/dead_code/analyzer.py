@@ -155,9 +155,9 @@ _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 
 #: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
 #: ``'../lib/util'``): at least two segments, so a bare package name never matches.
-_UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@.-]+(?:/[\w@.-]+)+)["']""")
+_UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
 
-#: The ceiling for a finding in a file an unread file imports by path, such as
+#: The ceiling for a file an unread file imports by path, such as
 #: a generated registry index. Stronger evidence of use than a shared name
 #: (``RISK_CAP_CONFIDENCE``), so it drops below the default floor: listed with
 #: ``min_confidence`` 0, counted as hidden otherwise.
@@ -613,7 +613,12 @@ class DeadCodeAnalyzer:
             # every unrelated private `add` in the repo would clamp with it.
             if finding.kind is DeadCodeKind.UNUSED_INTERNAL:
                 continue
-            importer_path = self._unindexed_path_import(finding.file_path)
+            # Importing a file reaches the file, not each of its exports.
+            importer_path = (
+                self._unindexed_path_import(finding.file_path)
+                if finding.kind is DeadCodeKind.UNREACHABLE_FILE
+                else None
+            )
             if importer_path:
                 finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
                 finding.safe_to_delete = False

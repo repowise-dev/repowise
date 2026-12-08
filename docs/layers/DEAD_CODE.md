@@ -85,9 +85,9 @@ build files read are CMake targets, MSBuild `.vcxproj`, SCons
 them lists is reported at `0.30` at most, in the low tier, with the reason "No
 build file lists this source file".
 
-A finding in a file that a file Repowise could not index imports by path (a
+An unreachable file that a file Repowise could not index imports by path (a
 generated registry index, for example) is capped at `0.30` too, with an evidence
-line naming the import.
+line naming the import. Its unused exports keep their own confidence.
 
 Arguments of a linter, formatter or type checker in a `package.json` script
 (`eslint src/`, `prettier "src/**/*.ts"`, `tsc`) do not make files reachable:
