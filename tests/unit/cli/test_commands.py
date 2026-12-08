@@ -412,16 +412,64 @@ class TestRescoreFailureFingerprint:
             assert json.loads(state_file.read_text()).get("config_fingerprint") != "NEWFP"
 
 
-def test_config_generation_embedding_warning_is_fatal():
-    from repowise.cli.commands.update_cmd.command import _generation_warning_handler
+def _config_page(page_id: str):
+    from types import SimpleNamespace
 
-    degraded: list[str] = []
-    callback = _generation_warning_handler(degraded, require_embedding_success=True)
+    return SimpleNamespace(
+        page_id=page_id,
+        title=page_id,
+        page_type="file_page",
+        target_path=f"{page_id}.py",
+        summary="",
+        content="body",
+        metadata={},
+        digest=None,
+    )
 
-    with pytest.raises(RuntimeError, match="page embedding failed"):
-        callback("Embedding failed for 2 page(s)")
 
-    assert degraded == ["Embedding failed for 2 page(s)"]
+class _FailingStore:
+    async def embed_batch(self, items):
+        raise ConnectionError("embedder unreachable")
+
+
+def test_config_embed_failure_is_counted_not_raised():
+    """A config-driven re-embed that fails reports a count; the run carries on.
+
+    Raising here kept the sync pointer behind, so a broken embedder failed
+    every later update before anything was saved.
+    """
+    from repowise.cli.commands.update_cmd.command import _embed_config_pages
+
+    pages = [_config_page("a"), _config_page("b")]
+
+    assert _embed_config_pages(_FailingStore(), pages) == 2
+
+
+def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command
+
+    monkeypatch.setattr(command, "_build_update_vector_store", lambda *a, **k: _FailingStore())
+    monkeypatch.setattr(command, "_vector_refresh_required", lambda run: True)
+    run = SimpleNamespace(
+        config=SimpleNamespace(traversal_changed=False, generation_changed=True),
+        repo_path=None,
+        cfg={},
+        degraded=[],
+    )
+    pages = SimpleNamespace(
+        docs_deferred=False,
+        pages=[_config_page("a"), _config_page("b")],
+        render_stats={"embed_failed_pages": 1},
+    )
+
+    command._config_vector_store(run, pages)
+
+    # Not summed with the render step's count: both cover the same pages.
+    assert pages.render_stats["embed_failed_pages"] == 2
+    # Not degraded, which a config rebuild would turn into an abort.
+    assert run.degraded == []
 
 
 class TestBuildRepoGraph:

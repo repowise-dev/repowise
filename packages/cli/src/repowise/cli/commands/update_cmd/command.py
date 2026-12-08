@@ -49,6 +49,7 @@ from repowise.cli.helpers import (
     save_state,
     silence_logs_for_machine_output_until_close,
     try_acquire_update_lock,
+    warn,
     write_update_pending,
 )
 from repowise.cli.ui.mode_names import scope_line
@@ -83,7 +84,6 @@ from .incremental import (
 )
 from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
-from .page_generation import _generation_warning_handler as _generation_warning_handler
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
     _persist_index_only_update,
@@ -2284,7 +2284,13 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
-        _embed_config_pages(vector_store, pages.pages)
+        failed = _embed_config_pages(vector_store, pages.pages)
+        if failed:
+            # The render step embeds these same pages, so take the larger count
+            # rather than the sum. The run then exits through
+            # _fail_on_embed_failure once the index and state are saved.
+            stats = pages.render_stats
+            stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
     return vector_store
 
 
@@ -2300,7 +2306,14 @@ def _full_generation_page_ids(
     return None
 
 
-def _embed_config_pages(vector_store, pages: list) -> None:
+def _embed_config_pages(vector_store, pages: list) -> int:
+    """Re-embed every page a config change re-rendered; return how many failed.
+
+    A failure here is reported like any other failed embed rather than
+    aborting the run: the graph, pages and sync pointer still land, and
+    ``repowise reindex`` repairs the vectors. Aborting kept the sync pointer
+    behind, so a broken embedder failed every later update the same way.
+    """
     from repowise.core.persistence.vector_store import embed_item
 
     embed_items = [
@@ -2323,10 +2336,16 @@ def _embed_config_pages(vector_store, pages: list) -> None:
     try:
         run_async(vector_store.embed_batch(embed_items))
     except Exception as exc:
-        raise RuntimeError(
-            "Configuration-driven vector refresh failed; the previous "
-            "fingerprint was retained so the next update retries."
-        ) from exc
+        from rich.markup import escape
+
+        failed = len(getattr(exc, "failed_items", None) or embed_items)
+        warn(
+            f"Embedding failed for {failed} page(s) "
+            f"({escape(f'{type(exc).__name__}: {exc}')}). "
+            "Semantic search will miss them; run `repowise reindex` to repair."
+        )
+        return failed
+    return 0
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
