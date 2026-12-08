@@ -1703,8 +1703,10 @@ def _empty_module(source: str | None) -> bool:
         return False
     import ast
 
+    from ..pyparse import parse_python
+
     try:
-        body = ast.parse(source).body
+        body = parse_python(source).body
     except (SyntaxError, ValueError):
         return False
     return all(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) for n in body)

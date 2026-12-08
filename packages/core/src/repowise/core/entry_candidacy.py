@@ -21,11 +21,14 @@ data table — so every rule is unit-testable directly.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Mapping
 from functools import cache
 from pathlib import PurePosixPath
 from typing import Any
+
+from .pyparse import parse_python
 
 # Generic module stems that *dispatch or re-export* rather than start a program.
 # ``index`` (a JS/TS barrel or a per-language resolver shell) and ``mod`` (a Rust
@@ -297,10 +300,8 @@ _PYTHON_TARGET_NAMES: frozenset[str] = frozenset(
 def _python_names_a_target(path: str, text: str) -> bool:
     """Whether a declaration-only module still defines what a runner starts: a
     top-level function named like a target or like the module itself."""
-    import ast
-
     try:
-        body = ast.parse(text).body
+        body = parse_python(text).body
     except (SyntaxError, ValueError):
         return True
     names = _PYTHON_TARGET_NAMES | {PurePosixPath(path).stem}
@@ -319,18 +320,14 @@ def python_declares_only(text: str) -> bool:
     at module level is not. Unparseable source answers ``False``, so it is
     left to the name.
     """
-    import ast
-
     try:
-        body = ast.parse(text).body
+        body = parse_python(text).body
     except (SyntaxError, ValueError):
         return False
     return _declares_only(body)
 
 
 def _declares_only(body: list) -> bool:
-    import ast
-
     for node in body:
         if isinstance(
             node,
