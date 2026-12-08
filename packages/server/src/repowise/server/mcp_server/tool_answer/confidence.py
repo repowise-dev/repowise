@@ -1525,6 +1525,15 @@ _GRADE_GATES = (
 )
 
 
+def _run_gates(s: _GradeState) -> None:
+    """Run the cascade, keeping the name of the last gate that lowered the grade."""
+    for gate in _GRADE_GATES:
+        before, s.reason_hint = s.confidence, None
+        gate(s)
+        if s.confidence != before:
+            s.reason = s.reason_hint or gate.__name__.strip("_").removesuffix("_gate")
+
+
 def _start_reason(confidence: str, vouched: str | None, dominant: bool) -> str:
     """What set a grade no gate lowered: the start it kept, for telemetry."""
     if confidence == "high":
@@ -1613,11 +1622,7 @@ def _grade_answer(
         top_score=top_score,
         stop_reason=stop_reason,
     )
-    for gate in _GRADE_GATES:
-        before, s.reason_hint = s.confidence, None
-        gate(s)
-        if s.confidence != before:
-            s.reason = s.reason_hint or gate.__name__.strip("_").removesuffix("_gate")
+    _run_gates(s)
     # The specific dominance tier, not "dominant": gap and agreement fire near a
     # 1.0 ratio, so quoting the ratio would print a near tie as justification.
     # Under the floor the dominance tier did not vouch: the earned route did.
