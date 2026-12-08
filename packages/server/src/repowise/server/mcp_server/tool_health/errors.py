@@ -4,7 +4,7 @@ Never in a default response. Each error workload's newest run (``runs``,
 with how many of its groups name the function they were raised in) and its
 groups most users first (``crud.error_groups``, the reader every errors
 surface shares), :data:`ERRORS_CAP` of them, or ``limit`` up to
-:data:`ERRORS_PAGE_CAP`. A targeted call lists only the groups raised in, or
+:data:`ERRORS_PAGE_CAP` from ``cursor``. A targeted call lists only the groups raised in, or
 handled by, a function of its files.
 
 ``include=["errors", "suspects"]`` adds, per listed group, the changes worth
@@ -16,12 +16,15 @@ candidates; it never says a change caused the error.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from repowise.core.evidence.error_payload import NO_ERROR_RUNS, most_users
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.server.mcp_server._error_groups import group_brief, release_note, run_brief, tests_of
+from repowise.server.mcp_server._error_groups import group_brief, release_note, run_brief
+
+_log = logging.getLogger("repowise.mcp.health")
 
 #: Groups listed without ``limit``.
 ERRORS_CAP = 5
@@ -38,36 +41,49 @@ async def attach_errors(
     if "errors" not in req.include_set:
         return
     files = list(pop.target_paths or ()) if pop.scoped else None
-    result["errors"] = await errors_block(session, repository, req, files)
+    try:
+        # A savepoint: get_health reads on after this, and a failed statement
+        # (a store older than the table) must not abort its transaction.
+        async with session.begin_nested():
+            result["errors"] = await errors_block(session, repository, req, files)
+    except Exception:  # The response stands without the block.
+        _log.debug("get_health: error groups read failed", exc_info=True)
 
 
 async def errors_block(
     session: Any, repository: Any, req: Any, files: Sequence[str] | None
 ) -> dict[str, Any]:
     """The ``errors`` block, or ``{"status": "no_error_runs"}`` when no error run is stored."""
-    from repowise.core.persistence.crud import error_groups
+    from repowise.core.persistence.crud import error_groups, function_row_tests
 
     cap = min(req.limit, ERRORS_PAGE_CAP) if req.limit_explicit else ERRORS_CAP
+    # Each run read down to the page's end, so the page is the global ranking's.
     found = await error_groups(
-        session, repository.id, files=files, limit=None if files is not None else max(cap, 1)
+        session,
+        repository.id,
+        files=files,
+        limit=None if files is not None else max(req.cursor + cap, 1),
     )
     if found is None:
         return {"status": NO_ERROR_RUNS}
     ranked = sorted(found["groups"], key=most_users)
-    shown = ranked[:cap]
-    tests = await tests_of(session, repository.id, shown)
+    shown = ranked[req.cursor : req.cursor + cap]
+    raised = {g["raised_in"] for g in shown if g["raised_in"]}
+    # Not ``tests_of``: a swallowed failure here would leave the savepoint aborted.
+    tests = await function_row_tests(session, repository.id, raised) if raised else {}
     runs = {r["run_id"]: r for r in found["runs"]}
     groups = [group_brief(g, tests.get(g["raised_in"]), runs=runs) for g in shown]
     if "suspects" in req.include_set:
         for brief, group in zip(groups, shown, strict=True):
             brief["suspects"] = await _suspects(session, repository, group)
+    total = len(ranked) if files is not None else sum(r["groups"] for r in found["runs"])
     block: dict[str, Any] = {
         "runs": [run_brief(r) for r in found["runs"]],
         "groups": groups,
-        "groups_total": len(ranked)
-        if files is not None
-        else sum(r["groups"] for r in found["runs"]),
+        "groups_total": total,
     }
+    if shown and req.cursor + len(shown) < total:
+        block["next_cursor"] = req.cursor + len(shown)
     note = release_note(shown)
     if note:
         block["note"] = note

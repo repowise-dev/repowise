@@ -132,21 +132,24 @@ def errors_line(
 ) -> str:
     """``raised here: KeyError (812 events, 97 users); 1 more; handles GET
     /x: TimeoutError in fetch (40 events); production "sentry:acme/api"
-    over 2026-11-29 to 2026-12-06``. A file's line names the function each
-    was raised in."""
+    over 2026-11-29 to 2026-12-06``. A file's line says ``raised in this
+    file`` only of groups raised in one of its functions, naming each; the
+    groups it only handles follow under ``handles``."""
     if kind == "symbol":
         raised = [g for g in groups if g["raised_in"] == key]
-        handled = [g for g in groups if g["raised_in"] != key]
-        parts = []
-        if raised:
-            parts.append(f"raised here: {_items(raised, where=False)}")
-        if handled:
-            routes = sorted({r for g in handled if (r := route_of(g))})
-            parts.append(f"handles {', '.join(routes[:2])}: {_items(handled, where=True)}")
-        line = "; ".join(parts)
+        head = "raised here"
     else:
-        line = f"raised in this file: {_items(groups, where=True)}"
-    line = f"{line}; {_basis(groups, runs)}"
+        raised = [g for g in groups if g["raised_in"] and file_of_symbol(g["raised_in"]) == key]
+        head = "raised in this file"
+    handled = [g for g in groups if g not in raised]
+    parts = []
+    if raised:
+        parts.append(f"{head}: {_items(raised, where=kind != 'symbol')}")
+    if handled:
+        routes = sorted({r for g in handled if (r := route_of(g))})
+        served = ", ".join(routes[:2]) or "its route"
+        parts.append(f"handles {served}: {_items(handled, where=True)}")
+    line = f"{'; '.join(parts)}; {_basis(groups, runs)}"
     return f'{line}; include=["errors"] lists them' if pointer else line
 
 

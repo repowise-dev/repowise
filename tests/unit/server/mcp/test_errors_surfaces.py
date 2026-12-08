@@ -120,7 +120,7 @@ async def _seed_api(session, repo_id: str) -> None:
 def _wire(response: dict) -> str:
     response = json.loads(json.dumps(response, default=str))
     response.get("_meta", {}).pop("timing_ms", None)
-    return json.dumps(response, sort_keys=True)
+    return json.dumps(response)
 
 
 # -- the intent rule ----------------------------------------------------------
@@ -156,6 +156,8 @@ def test_error_questions_route(question):
         "How does the HTTP client retry 5xx responses?",
         "Does calculate_shipping raise ValueError for a negative weight according to the code?",
         "why is GET /api/v1/products slow",
+        "How do transactions roll back on error?",
+        "Why does the parser fail in the latest release?",
         "how does the auth service check a token",
         "",
     ],
@@ -413,7 +415,9 @@ async def test_health_lists_groups_only_when_asked(setup_mcp, session, monkeypat
     assert block["groups_total"] == 3
     assert block["runs"][0]["placed"] == 2
     one = (await get_health(include=["errors"], limit=1))["errors"]
-    assert len(one["groups"]) == 1 and one["groups_total"] == 3
+    assert len(one["groups"]) == 1 and one["groups_total"] == 3 and one["next_cursor"] == 1
+    page = (await get_health(include=["errors"], limit=1, cursor=2))["errors"]
+    assert [g["type"] for g in page["groups"]] == ["TimeoutError"] and "next_cursor" not in page
 
     scoped = (await get_health(targets=[MODELS], include=["errors"]))["errors"]
     assert scoped["groups"] == [] and scoped["groups_total"] == 0
@@ -433,3 +437,62 @@ async def test_health_lists_groups_only_when_asked(setup_mcp, session, monkeypat
     (symptom,) = seen
     assert symptom.files == (FILE,) and symptom.text == "KeyError"
     assert symptom.at == datetime(2026, 12, 5, 1, tzinfo=UTC)
+
+
+def test_a_file_line_says_raised_only_of_groups_raised_in_it():
+    elsewhere = _g(group_key="h", raised_in=f"{MODELS}::save", type="OSError")
+    line = errors_line("file", FILE, [_g(), elsewhere], {"e1": _RUN}, pointer=False)
+    assert line.startswith(
+        "raised in this file: KeyError in login (5 events, 1 user); "
+        "handles GET /api/users/{id}: OSError in save (5 events, 1 user); production"
+    )
+    no_route = _g(group_key="n", raised_in=None, route=None, method=None)
+    assert errors_line("symbol", SERVICE, [no_route], {"e1": _RUN}, pointer=False).startswith(
+        "handles its route: KeyError (function not placed)"
+    )
+
+
+_RUN = {"workload": "w", "environment": "production", "window": {}}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_error_read_leaves_get_health_whole(setup_mcp, session, monkeypatch):
+    from repowise.core.persistence import crud
+    from repowise.server.mcp_server import get_health
+
+    await _seed_api(session, setup_mcp)
+
+    async def boom(*a, **k):
+        raise RuntimeError("store older than the table")
+
+    monkeypatch.setattr(crud, "function_row_tests", boom)
+    result = await get_health(include=["errors"])
+    assert "errors" not in result and "_meta" in result
+
+
+@pytest.mark.parametrize(
+    ("question", "kept"),
+    [
+        ("Why does get /api/users/42 return 500 in production?", 1),
+        ("What fails in production for /api/orders?", 0),
+        ("What does `login` throw?", 1),
+        ("What does `refresh` throw in production?", 0),
+        ("What does OtherService.login throw in prod?", 0),
+        ("What does service.login throw in prod?", 1),
+    ],
+)
+def test_subjects_in_any_case_or_quoted_match_whole(question, kept):
+    assert wants_errors(question)
+    assert len(pick_groups(question, [_g()])) == kept
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How does GET /api/users/42 handle errors?",
+        "What errors can GET /api/users/42 return according to the code?",
+        "Why does GET /api/users/42 return 500 in staging but work in production?",
+    ],
+)
+def test_route_questions_about_code_or_staging_do_not_route(question):
+    assert not wants_errors(question)

@@ -27,7 +27,6 @@ from repowise.server.mcp_server._error_groups import (
     ERRORS_MORE,
     counts,
     group_brief,
-    leaf,
     release_note,
     route_of,
     runs_of,
@@ -57,8 +56,7 @@ _RUNTIME = (
     r"|\b(?:users?|people|customers)\s+(?:are\s+|were\s+|keep\s+)?(?:still\s+)?"
     r"(?:hit(?:ting)?|seeing|saw|affected|impacted|getting|running\s+into)\b"
     r"|\bsince\s+(?:the\s+|our\s+|last\s+|yesterday'?s\s+|today'?s\s+)?(?:deploy|release|rollout)\b"
-    r"|\b(?:deployed|current|latest|previous|new)\s+(?:release|deploy|version|instance)\b"
-    r"|\bcanary\b|\broll(?:ed)?[\s-]?back\b|\bstored\s+(?:error\s+)?groups?\b)"
+    r"|\bdeployed\s+(?:release|version|instance|build)\b|\bstored\s+(?:error\s+)?groups?\b)"
 )
 
 #: ``production`` naming a deploy target or a setting: not where something failed.
@@ -70,12 +68,32 @@ _NOT_RUNTIME = re.compile(
     re.IGNORECASE,
 )
 
-#: A question about code run somewhere else (a test, CI, a laptop): not production.
+#: A question about code run somewhere else (a test, CI, staging, a laptop):
+#: not production, even when it names production beside it ("500 in staging
+#: but not in production").
 _ELSEWHERE = re.compile(
     r"\b(?:tests?|testing|unit|integration|ci|pipeline|locally|local|staging|dev|"
-    r"development|mock(?:s|ed)?|lint(?:er)?|compiler|build)\b",
+    r"development|mock(?:s|ed)?|lint(?:er)?|compiler)\b",
     re.IGNORECASE,
 )
+
+#: What a route question needs to be about a failure: a status, a crash, a
+#: throw. ``errors`` alone stays out (``how does GET /x handle errors``).
+_ROUTE_FAIL = re.compile(
+    r"\b(?:5\d\ds?|5xx|fail(?:s|ed|ing|ures?)?|crash(?:es|ed|ing)?|throw(?:s|n|ing)?|threw"
+    r"|rais(?:e|es|ed|ing)|exceptions?|panic(?:s|ked|king)?)\b",
+    re.IGNORECASE,
+)
+
+#: A route a question writes, any verb case or none (``get /api/orders``, ``/api/orders``).
+_ROUTE = re.compile(
+    r"(?:\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(?<![\w.`/])"
+    r"(/[A-Za-z0-9_{}:<>\[\].-]+(?:/[A-Za-z0-9_{}:<>\[\].-]*)*)",
+    re.IGNORECASE,
+)
+
+#: A word written as code (``login``): it names a function whatever its shape.
+_QUOTED = re.compile(r"`([^`\s]+)`")
 
 #: A failure word, or an exception type the question names (``NullPointerException``).
 _FAIL_RE = re.compile(rf"\b{_FAIL}\b|\b[A-Z]\w*(?:Error|Exception)\b", re.IGNORECASE)
@@ -86,7 +104,7 @@ _RUNTIME_RE = re.compile(_RUNTIME, re.IGNORECASE)
 #: type, and a group leads only when one matches it.
 _THROWS = re.compile(
     r"\b(?:what|which|why)\b(?:\s+(?:exceptions?|errors?|kind\s+of\s+(?:errors?|exceptions?)))?"
-    r"\s+(?:does|do|did|can|could|might|will|would|is|are|was)\s+(?P<subject>[\w.:#]+(?:\s+[\w.:#]+)?)"
+    r"\s+(?:does|do|did|can|could|might|will|would|is|are|was)\s+(?P<subject>`?[\w.:#]+`?(?:\s+`?[\w.:#]+`?)?)"
     r"\s+(?:throw|raise|thrown|raised|throwing|raising|panic|fail\s+with)\b",
     re.IGNORECASE,
 )
@@ -116,14 +134,13 @@ def wants_errors(question: str) -> bool:
     or what a named function throws."""
     if not question:
         return False
-    runtime = bool(_RUNTIME_RE.search(_NOT_RUNTIME.sub(" ", question)))
-    if _ELSEWHERE.search(question) and not runtime:
+    if _ELSEWHERE.search(question):
         return False
     if _THROWS.search(question):
         return True
-    if not _FAIL_RE.search(question):
-        return False
-    return runtime or bool(_ROUTE_ASKED.search(question))
+    if _RUNTIME_RE.search(_NOT_RUNTIME.sub(" ", question)):
+        return bool(_FAIL_RE.search(question))
+    return bool(_ROUTE_ASKED.search(question) and _ROUTE_FAIL.search(question))
 
 
 def _last(name: str) -> str:
@@ -138,39 +155,46 @@ def _is_code_file(token: str) -> bool:
     return "." + token.rsplit(".", 1)[-1].lower() in REGISTRY.all_code_extensions()
 
 
-def _asked_routes(question: str) -> set[str]:
-    return {_route_key(f"{m} {p.rstrip('.?')}") for m, p in _ROUTE_ASKED.findall(question)}
+def _routes_in(text: str) -> tuple[set[tuple[str | None, str]], str]:
+    """Each route *text* writes, ``(METHOD or None, template)``, any verb case
+    (``get /api/orders``) or none (``/api/orders``), and *text* without them."""
+    found = {
+        ((m or "").upper() or None, _route_key(f"GET {p.rstrip('.?')}").partition(" ")[2])
+        for m, p in _ROUTE.findall(text)
+    }
+    return found, _ROUTE.sub(" ", text)
 
 
-def _asked(question: str) -> tuple[set[str], set[str]]:
-    """The paths and names *question* writes: each repository path, then
-    every identifier-shaped word and the subject of ``what does X throw``
-    whatever its shape. A route's path is neither."""
-    text = _ROUTE_ASKED.sub(" ", question)
-    files = [t for t in _FILE_TOKEN.findall(text) if _is_code_file(t)]
-    paths = {f.removeprefix("./") for f in files if "/" in f}
+def _asked(question: str) -> tuple[set[tuple[str | None, str]], set[str], set[str]]:
+    """The routes, paths and names *question* writes: each repository path
+    (a file the registry reads), each route, then every identifier-shaped or
+    backticked word and the subject of ``what does X throw`` whatever its
+    shape."""
+    files = [t for t in _FILE_TOKEN.findall(question) if _is_code_file(t)]
+    text = question
     for token in files:
         text = text.replace(token, " ")
+    routes, text = _routes_in(text)
     names = set(_IDENTIFIER.findall(text)) | set(_TYPE_SHAPED.findall(text))
+    names |= {w for quoted in _QUOTED.findall(text) for w in _WORD.findall(quoted)}
     for match in _THROWS.finditer(text):
         names.update(_WORD.findall(match.group("subject")))
-    return paths, names
+    paths = {f.strip("`").removeprefix("./") for f in files if "/" in f}
+    return routes, paths, names
 
 
 def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The groups that answer *question*, most users first.
 
-    Each subject it names must match: a route (``GET /x``) the sample's
-    route, a path the file of the function the error was raised in (or of
-    the route's handler), an exception type the group's, a function the one
-    it was raised in or its handler. A subject named and matched by no group
-    leaves nothing (another group never stands in for it). A question naming
-    no subject (``what fails in production``) is answered by every group."""
-    picked = list(groups)
-    routes = _asked_routes(question)
-    if routes:
-        picked = _on_routes(picked, routes)
-    paths, names = _asked(question)
+    Each subject it names must match: a route (``GET /x``, ``/x``) the
+    sample's route, a path the file of the function the error was raised in
+    (or of the route's handler), an exception type the group's, a function
+    the one it was raised in or its handler (a qualified name, ``Cart.add``,
+    by every part it writes). A subject named and matched by no group leaves
+    nothing (another group never stands in for it). A question naming no
+    subject (``what fails in production``) is answered by every group."""
+    routes, paths, names = _asked(question)
+    picked = _on_routes(groups, routes) if routes else list(groups)
     if paths:
         picked = [g for g in picked if _in_paths(g, paths)]
     stored = {_last(g["type"]) for g in groups}
@@ -178,7 +202,7 @@ def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapp
     if types:
         wanted = {_last(t) for t in types}
         picked = [g for g in picked if _last(g["type"]) in wanted]
-    named = {_last(n) for n in names - types}
+    named = names - types
     if named:
         # A function the question names is its subject: no group of it
         # answers nothing, whatever other groups the window holds.
@@ -186,27 +210,28 @@ def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapp
     return picked
 
 
-def _on_routes(groups: Sequence[Mapping[str, Any]], asked: set[str]) -> list[Mapping[str, Any]]:
+def _on_routes(
+    groups: Sequence[Mapping[str, Any]], asked: set[tuple[str | None, str]]
+) -> list[Mapping[str, Any]]:
     """The groups whose sample route is one *asked* writes: the same template,
-    or a concrete path (``GET /api/users/42``) a stored template's parameter
-    takes (``GET /api/users/{id}``). A route stored as written wins over a
-    template that would also take it (``/users/me`` over ``/users/{id}``)."""
-    keyed = [(g, _route_key(r)) for g in groups if (r := route_of(g))]
-    exact = [g for g, key in keyed if key in asked]
+    or a concrete path (``/api/users/42``) a stored template's parameter takes
+    (``/api/users/{id}``); a route asked without a verb takes any. A route
+    stored as written wins over a template that would also take it
+    (``/users/me`` over ``/users/{id}``)."""
+    keyed = [(g, _route_key(r).partition(" ")) for g in groups if (r := route_of(g))]
+    exact = [g for g, (m, _, p) in keyed if any(p == ap and am in (None, m) for am, ap in asked)]
     if exact:
         return exact
-    return [g for g, key in keyed if any(_takes(key, a) for a in asked)]
+    return [
+        g for g, (m, _, p) in keyed if any(am in (None, m) and _takes(p, ap) for am, ap in asked)
+    ]
 
 
 def _takes(template: str, concrete: str) -> bool:
-    """Whether route *template* (``METHOD /a/{param}``) takes *concrete*."""
-    method, _, path = template.partition(" ")
-    asked_method, _, asked_path = concrete.partition(" ")
-    ours, theirs = path.strip("/").split("/"), asked_path.strip("/").split("/")
-    return (
-        method == asked_method
-        and len(ours) == len(theirs)
-        and all(a == b or (a == "{param}" and b) for a, b in zip(ours, theirs, strict=True))
+    """Whether route path *template* (``/a/{param}``) takes *concrete*."""
+    ours, theirs = template.strip("/").split("/"), concrete.strip("/").split("/")
+    return len(ours) == len(theirs) and all(
+        a == b or (a == "{param}" and b) for a, b in zip(ours, theirs, strict=True)
     )
 
 
@@ -217,9 +242,22 @@ def _in_paths(group: Mapping[str, Any], paths: set[str]) -> bool:
 
 
 def _names(group: Mapping[str, Any], names: set[str]) -> bool:
-    """Whether *names* (lowercased last parts) name the function *group* was
-    raised in or its handler."""
-    return any(sid and _last(leaf(sid)) in names for sid in (group["raised_in"], group["handler"]))
+    """Whether one of *names* names the function *group* was raised in or its handler."""
+    return any(
+        sid and any(_name_of(sid, n) for n in names)
+        for sid in (group["raised_in"], group["handler"])
+    )
+
+
+def _name_of(symbol_id: str, name: str) -> bool:
+    """Whether *name* (``login``, ``AuthService.login``, ``service.login``)
+    names *symbol_id*: every part it writes is the id's own last parts, the
+    file's stem standing before a module-level function."""
+    path, _, qualified = symbol_id.partition("::")
+    stem = path.rsplit("/", 1)[-1].split(".", 1)[0]
+    held = [p.lower() for p in [stem, *_SEGMENTS.split(qualified)] if p]
+    asked = [p.lower() for p in _SEGMENTS.split(name) if p]
+    return bool(asked) and held[-len(asked) :] == asked
 
 
 def errors_block(
