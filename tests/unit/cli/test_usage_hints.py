@@ -57,7 +57,7 @@ def test_a_command_that_fails_to_load_leaves_the_usage_error_intact() -> None:
     from repowise.cli._usage_hints import add_usage_hint
 
     class Broken(click.Group):
-        def get_command(self, ctx, name):  # type: ignore[override]
+        def get_command(self, ctx, name):
             raise ImportError("broken plugin")
 
     group = Broken(name="g", commands={"status": click.Command("status")})

@@ -30,28 +30,31 @@ def add_usage_hint(exc: click.UsageError) -> None:
     if isinstance(exc, click.NoSuchOption):
         hint = _option_hint(ctx, exc.option_name)
         if hint:
-            exc.message = f"No such option: {exc.option_name}. {hint}"
-            # Click's spelling neighbours (``--json`` -> ``--scope``) would
-            # follow the exact answer and contradict it.
-            exc.possibilities = None  # type: ignore[misc]
+            _replace(exc, f"No such option: {exc.option_name}. {hint}")
         return
-    if isinstance(ctx.command, click.Group):
-        name = getattr(exc, "command_name", None)
-        if name is None:
-            match = _NO_SUCH_COMMAND.fullmatch(exc.message)
-            name = match.group(1) if match else None
-        if name is None:
-            return
-        # Matching resolves candidate commands, importing their modules and
-        # any plugins. A broken one must not replace the usage error.
-        try:
-            hint = _command_hint(ctx, name)
-        except Exception:
-            return
-        if hint:
-            exc.message = f"No such command {name!r}. {hint}"
-            if getattr(exc, "possibilities", None):
-                exc.possibilities = None  # type: ignore[misc]
+    name = getattr(exc, "command_name", None)
+    if name is None:
+        match = _NO_SUCH_COMMAND.fullmatch(exc.message)
+        name = match.group(1) if match else None
+    if name is None or not isinstance(ctx.command, click.Group):
+        return
+    # Matching resolves candidate commands, importing their modules and any
+    # plugins. A broken one must not replace the usage error.
+    try:
+        hint = _command_hint(ctx, name)
+    except Exception:
+        return
+    if hint:
+        _replace(exc, f"No such command {name!r}. {hint}")
+
+
+def _replace(exc: click.UsageError, message: str) -> None:
+    exc.message = message
+    # Click's spelling neighbours (``--json`` -> ``--scope``) would follow the
+    # exact answer and contradict it. Set through ``__dict__``: newer Click
+    # declares the attribute final.
+    if "possibilities" in vars(exc):
+        vars(exc)["possibilities"] = None
 
 
 def _option_hint(ctx: click.Context, option: str) -> str | None:
