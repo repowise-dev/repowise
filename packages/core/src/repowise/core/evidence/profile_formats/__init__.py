@@ -16,7 +16,10 @@ them. A format whose tool names a package rather than a file (Go) sets
 every other ``to_v1`` takes the bytes alone. When the run was measured is
 read from the file only where the tool records an instant: a profile's
 ``read`` puts it on the run (pprof ``time_nanos``), any other format's
-``run_time`` returns it (a JUnit suite's ``timestamp`` with its offset). A new format is one module plus one
+``run_time`` returns it (a JUnit suite's ``timestamp`` with its offset). An
+error format (Sentry events, OTLP traces and logs) has ``read_errors``: the
+whole file as an :class:`~.error_run.ErrorRun` (groups and raw frames,
+nothing joined), joined by :mod:`..error_convert`. A new format is one module plus one
 ``register`` call below. A plugin adds one the same way from its
 ``register()``::
 
@@ -50,19 +53,22 @@ from . import (
     jfr,
     junit,
     micrometer,
+    otlp_json,
     pg_stat_statements,
     pprof,
     pstats,
     pytest_benchmark,
+    sentry,
     speedscope,
     vitest_bench,
 )
+from .error_run import ErrorRun
 from .model import SNIFF_BYTES, ProfileRun, Stack, StackTally, frame_language
 
 
 @dataclass(frozen=True)
 class ProfileFormat:
-    """A format's sniffer and exactly one of its two readers.
+    """A format's sniffer and exactly one of its three readers.
 
     Readers raise ``EvidenceFormatError`` when the file cannot be read.
     """
@@ -81,10 +87,12 @@ class ProfileFormat:
     #: A ``to_v1`` format's run time, in UTC, when the file records it as an
     #: instant (never a time without its zone, never the file's mtime); None otherwise.
     run_time: Callable[[bytes], datetime | None] | None = None
+    #: An error format: the whole file as groups and raw frames, joined by :mod:`..error_convert`.
+    read_errors: Callable[[bytes], ErrorRun] | None = None
 
     def __post_init__(self) -> None:
-        if (self.read is None) == (self.to_v1 is None):
-            raise ValueError("a format has exactly one of read and to_v1")
+        if sum(r is not None for r in (self.read, self.to_v1, self.read_errors)) != 1:
+            raise ValueError("a format has exactly one of read, to_v1 and read_errors")
         if self.to_v1_from_path is not None and self.to_v1 is None:
             raise ValueError("a format with to_v1_from_path also needs to_v1")
         if self.run_time is not None and self.to_v1 is None:
@@ -155,6 +163,14 @@ profile_formats.register(
     ProfileFormat(criterion.sniff, to_v1=criterion.to_v1, to_v1_from_path=criterion.to_v1),
 )
 profile_formats.register("pstats", ProfileFormat(pstats.sniff, pstats.read))
+# The export before the event: each of its issues carries a sample event.
+profile_formats.register(
+    "sentry-issues", ProfileFormat(sentry.sniff_export, read_errors=sentry.read_export)
+)
+profile_formats.register(
+    "sentry-event", ProfileFormat(sentry.sniff_event, read_errors=sentry.read_events)
+)
+profile_formats.register("otlp-json", ProfileFormat(otlp_json.sniff, read_errors=otlp_json.read))
 
 
 def detect_profile_format(head: bytes) -> str | None:
@@ -165,6 +181,7 @@ def detect_profile_format(head: bytes) -> str | None:
 
 __all__ = [
     "SNIFF_BYTES",
+    "ErrorRun",
     "ProfileFormat",
     "ProfileRun",
     "Stack",

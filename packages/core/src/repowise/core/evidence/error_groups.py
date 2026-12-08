@@ -74,6 +74,15 @@ _OWN_REASONS = (
     "changed_since_release",
     "dirty_file",
     *RELEASE_REASONS,
+    # The error converter's (evidence/error_convert.py): an in-app frame in an
+    # installed copy, a module body, a template line, a Go frame that recovered a
+    # panic or one above two panics.
+    "installed_copy",
+    "panic_handler",
+    "nested_panic",
+    "capture_site",
+    "module_body",
+    "template",
 )
 
 

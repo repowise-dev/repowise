@@ -1618,3 +1618,21 @@ def test_runtime_root_reads_a_containers_profile_against_the_checkout(indexed) -
     relative = _add(*args, "--runtime-root", "app")
     assert relative.exit_code == 2
     assert "--runtime-root" in relative.stderr and "absolute" in relative.stderr
+
+
+def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None:
+    root, _ = indexed
+    trace = 'Traceback (most recent call last):\n  File "/app/src/app.py", line 1, in build\nKeyError: 1\n'
+    event = {"name": "exception", "timeUnixNano": "1765000000000000000", "attributes": [
+        {"key": "exception.type", "value": {"stringValue": "KeyError"}},
+        {"key": "exception.stacktrace", "value": {"stringValue": trace}},
+    ]}
+    resource = {"attributes": [{"key": "service.name", "value": {"stringValue": "api"}}]}
+    span = {"traceId": "t", "spanId": "s", "startTimeUnixNano": "1765000000000000000",
+            "endTimeUnixNano": "1765000001000000000", "events": [event]}
+    path = root / "traces.json"
+    path.write_text(json.dumps({"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": [span]}]}]}))
+    result = _add(str(path), "--workload", "otel:api", "--format", "json")
+    payload = _json(result)
+    assert payload["stored"] is True and payload["class"] == "production"
+    assert payload["input_format"] == "otlp-json" and payload["environment"] == "production"

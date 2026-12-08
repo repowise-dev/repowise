@@ -2731,9 +2731,154 @@ def _javascript_executing(
         # A function bound to a name (``const h = async () => ...``), only when no function holds it.
         named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
     outcome = _js_named_executing(frame.line, named, holding)
-    if isinstance(outcome, tuple) and _js_opens_before(frame, outcome[0], lines):
+    if not isinstance(outcome, tuple):
+        return outcome
+    if _js_opens_before(frame, outcome[0], lines):
         return "ambiguous"  # a function the index lacks opens on the line before the column
-    return outcome
+    return _js_own_position(frame, outcome, lines)
+
+
+#: Tree-sitter nodes that are a JavaScript or TypeScript function of their own.
+_JS_FUNCTION_NODES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "function",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    }
+)
+
+
+def _js_own_position(
+    frame: ProfileFrame, hit: _Hit, lines: Callable[[], list[str] | None]
+) -> _Hit | SkipReason:
+    """*hit* when the function the parse finds running the frame's position is
+    *hit*'s symbol's own: an inner ``function run()`` the index lacks, a
+    callback, or a method written later on one of the symbol's lines ran it
+    otherwise. Without a column, every function on the line must be the
+    symbol's own or one around it. A syntax error in the symbol's lines, where
+    the parse may have hidden a function, or no own function found, skips."""
+    symbol = hit[0]
+    text = lines()
+    if symbol is None or text is None:
+        return "ambiguous"
+    root = _js_tree(_js_grammar(symbol.file_path), "\n".join(text))
+    if root is None or _js_has_error(root, symbol.start_line - 1, symbol.end_line - 1):
+        return "ambiguous"
+    own = _js_own_node(root, symbol, text)
+    holders = _js_holders(root, text, frame.line, frame.column)
+    if own is None or holders is None:
+        return "ambiguous"
+    mine = any(_js_same(node, own) for node in holders)
+    if mine and all(_js_same(node, own) or _js_around(node, own) for node in holders):
+        return hit
+    return "second_signal_mismatch"
+
+
+def _js_function_node(node: Any) -> bool:
+    """A function of its own: not the ``function`` keyword's token."""
+    return bool(node.is_named) and node.type in _JS_FUNCTION_NODES
+
+
+def _js_same(a: Any, b: Any) -> bool:
+    return bool(a.start_byte == b.start_byte and a.end_byte == b.end_byte)
+
+
+def _js_around(outer: Any, inner: Any) -> bool:
+    return bool(outer.start_byte <= inner.start_byte and inner.end_byte <= outer.end_byte)
+
+
+def _js_rows(root: Any, first: int, last: int) -> Iterator[Any]:
+    """Every node any part of 0-based rows *first*..*last* lies in."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.start_point[0] <= last and first <= node.end_point[0]:
+            yield node
+            pending.extend(node.children)
+
+
+def _js_own_node(root: Any, symbol: IndexedSymbol, text: list[str]) -> Any:
+    """*symbol*'s own function node: the one outermost function starting on its
+    first line, or after its decorators only, that ends inside it; None when
+    none, or when two do."""
+    first = symbol.start_line - 1
+    last = first
+    while last < len(text) - 1 and text[last].lstrip().startswith("@"):
+        last += 1
+    candidates = [
+        node
+        for node in _js_rows(root, first, last)
+        if _js_function_node(node)
+        and first <= node.start_point[0] <= last
+        and node.end_point[0] <= symbol.end_line - 1
+    ]
+    # Only the outermost ones: a callback inside the symbol's own function is no rival.
+    outermost = [
+        node
+        for node in candidates
+        if not any(_js_around(other, node) and not _js_same(other, node) for other in candidates)
+    ]
+    # Two functions start there (a method and another object's method on one
+    # line): the line does not say which one is the symbol's.
+    return outermost[0] if len(outermost) == 1 else None
+
+
+def _js_holders(root: Any, text: list[str], line: int, column: int | None) -> list[Any] | None:
+    """The function nodes holding *line* and *column* (UTF-16 units), or
+    without a column every function node any part of the line lies in."""
+    if not 1 <= line <= len(text):
+        return None
+    if column is None or column < 1:
+        return [node for node in _js_rows(root, line - 1, line - 1) if _js_function_node(node)]
+    head = text[line - 1].encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    point = (line - 1, len(head.encode("utf-8")))
+    node = root.descendant_for_point_range(point, point)
+    out: list[Any] = []
+    while node is not None:
+        if _js_function_node(node):
+            out.append(node)
+        node = node.parent
+    return out
+
+
+def _js_has_error(root: Any, first: int, last: int) -> bool:
+    """Whether the parse recovered from a syntax error on 0-based rows *first*..*last*."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.has_error or node.end_point[0] < first or last < node.start_point[0]:
+            continue
+        if node.is_error or node.is_missing:
+            return True
+        pending.extend(node.children)
+    return False
+
+
+def _js_grammar(path: str) -> str:
+    """The tree-sitter grammar *path* is read with: TypeScript, TSX or JavaScript."""
+    lower = path.lower()
+    if lower.endswith(".tsx"):
+        return "tsx"
+    return "typescript" if lower.endswith((".ts", ".mts", ".cts")) else "javascript"
+
+
+@functools.lru_cache(maxsize=8)
+def _js_tree(grammar: str, source: str) -> Any:
+    """*source*'s tree root under *grammar*, or None when it cannot be parsed."""
+    try:
+        from tree_sitter import Parser
+
+        from repowise.core.ingestion.parser.grammars import _get_language
+    except ImportError:
+        return None
+    language = _get_language(grammar)
+    if language is None:
+        return None
+    return Parser(language).parse(source.encode("utf-8")).root_node
 
 
 def _js_opens_before(
