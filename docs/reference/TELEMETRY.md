@@ -127,7 +127,7 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 |---|---|---|
 | `properties.tool` | `get_answer`, `search_codebase` | Which tool was called |
 | `properties.status` | `ok` / `error` | Tool error rate |
-| `properties.error_reason` | `not_found` / `invalid_args` / `no_index` / `index_behind` / `server_stale` / `internal` / `other` | Why an `error` call failed, a fixed code |
+| `properties.error_reason` | `not_found` / `invalid_args` / `no_index` / `index_behind` / `server_stale` / `internal` / `git_unavailable` / `no_repository` / `timeout` / `no_provider` / `other` | Why an `error` call failed, a fixed code |
 | `properties.duration_ms` | `820` | Tool latency in the wild |
 | `properties.confidence` | `high` / `medium` / `low` | Answer confidence distribution |
 | `properties.retrieval_quality` | `high` / `partial` / `weak` | Retrieval quality distribution; sent only when the call asked for `include=["diagnostics"]` |
