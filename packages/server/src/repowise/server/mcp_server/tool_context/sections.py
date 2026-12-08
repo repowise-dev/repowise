@@ -413,16 +413,11 @@ def _commit_leaders(
     line when they carry no 90-day counts. *top_authors_json* is the stored
     JSON text, or the list it decodes to when a store hands rows back parsed.
     """
-    if isinstance(top_authors_json, list):
-        authors = top_authors_json
-    else:
-        try:
-            authors = json.loads(top_authors_json or "[]")
-        except (TypeError, ValueError):
-            return {}
-    if not isinstance(authors, list):
-        return {}
-    rows = [a for a in authors if isinstance(a, dict) and isinstance(a.get("commit_count"), int)]
+    rows = [
+        a
+        for a in _stored_authors(top_authors_json)
+        if isinstance(a, dict) and isinstance(a.get("commit_count"), int)
+    ]
     if not rows:
         return {}
     more = "+" if contributors > len(rows) else ""
@@ -433,6 +428,17 @@ def _commit_leaders(
     if recent:
         leaders["last_90d"] = recent
     return leaders
+
+
+def _stored_authors(value: str | list | None) -> list:
+    """``top_authors_json`` as a list: decoded text, or the list as given; ``[]`` if neither."""
+    if isinstance(value, list):
+        return value
+    try:
+        authors = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return authors if isinstance(authors, list) else []
 
 
 def _recent_leader(rows: list[dict], recent_owner: str | None, more: str) -> str | None:

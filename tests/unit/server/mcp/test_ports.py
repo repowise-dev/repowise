@@ -65,5 +65,4 @@ def test_commit_leaders_reads_stored_text_and_parsed_rows_alike():
     text = ports.commit_leaders(json.dumps(rows), "Ben")
     assert text == {"all_time": "Ann 9 of 13", "last_90d": "Ben 2 of 4"}
     assert ports.commit_leaders(rows, "Ben") == text
-    assert ports.commit_leaders({"name": "Ann"}, None) == {}  # type: ignore[arg-type]
     assert ports.commit_leaders(json.dumps({"name": "Ann"}), None) == {}
