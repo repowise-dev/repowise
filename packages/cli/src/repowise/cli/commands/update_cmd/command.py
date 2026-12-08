@@ -2769,25 +2769,33 @@ def run_update(
         refresh_git=refresh_git,
     )
     _validate_update_options(opts)
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     run = _start_run(opts)
     target = _resolve_target(opts)
-    if target.is_workspace:
-        return _update_workspace_target(opts, run, target)
+    try:
+        if target.is_workspace:
+            return _update_workspace_target(opts, run, target)
 
-    # --- Single-repo path from here on. ---
-    repo_path = target.repo_path
-    assert repo_path is not None  # single mode always sets repo_path
-    refuse_user_config_root(repo_path)
-    run.repo_path = repo_path
-    from repowise.cli.commands.sources_cmd import sync_after_update
+        # --- Single-repo path from here on. ---
+        repo_path = target.repo_path
+        assert repo_path is not None  # single mode always sets repo_path
+        refuse_user_config_root(repo_path)
+        run.repo_path = repo_path
+        from repowise.cli.commands.sources_cmd import sync_after_update
 
-    if not opts.dry_run:
-        sync_after_update(run.repo_path, before=True)
-    outcome = _update_single_repo(opts, run)
-    if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
-        sync_after_update(run.repo_path)
-        _sync_workspace_entry(run.repo_path)
-    return outcome
+        if not opts.dry_run:
+            sync_after_update(run.repo_path, before=True)
+        outcome = _update_single_repo(opts, run)
+        if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
+            sync_after_update(run.repo_path)
+            _sync_workspace_entry(run.repo_path)
+        return outcome
+    finally:
+        if not opts.dry_run:
+            warn_truncated_embed_pages()
 
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
