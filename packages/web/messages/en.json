@@ -329,7 +329,7 @@
       },
       "headline": {
         "unit": "{n, plural, one {commit made health better} other {commits made health better}}",
-        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving {resolved, plural, one {# finding} other {# findings}}.",
+        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving or improving {resolved, plural, one {# finding} other {# findings}}.",
         "mixed": "{worse, plural, one {# commit made it worse} other {# made it worse}}, {both} of them while also making something better. {neutral} had no health impact.",
         "quiet": "None of the {analysed, plural, one {# analysed commit} other {# analysed commits}} changed a health finding.",
         "empty": "No commits in this window.",
@@ -2756,7 +2756,7 @@
       "hotspots": "hotspots {score} ({delta})",
       "hotspotsSteady": "hotspots {score} (no change)",
       "firstWeek": "First week: changes show from next week.",
-      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
       "nothing": "Nothing changed this week."
     }
   },

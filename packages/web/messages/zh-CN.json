@@ -329,7 +329,7 @@
       },
       "headline": {
         "unit": "个提交改善了代码健康",
-        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决了 {resolved} 个问题。",
+        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决或改善了 {resolved} 个问题。",
         "mixed": "{worse} 个让健康变差，其中 {both} 个同时也改善了某些地方。{neutral} 个对健康没有影响。",
         "quiet": "已分析的 {analysed} 个提交都没有改变任何健康问题。",
         "empty": "此时间范围内没有提交。",
@@ -2569,7 +2569,7 @@
       "hotspots": "热点 {score}（{delta}）",
       "hotspotsSteady": "热点 {score}（无变化）",
       "firstWeek": "第一周：从下周开始显示变化。",
-      "findings": "{better, number} 个发现已解决，新增 {worse, number} 个",
+      "findings": "{better, number} 个发现已解决或改善，新增或恶化 {worse, number} 个",
       "nothing": "本周没有变化。"
     }
   },
