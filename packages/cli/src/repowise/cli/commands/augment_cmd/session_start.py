@@ -118,8 +118,9 @@ def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
 def _handle_claude_subagent_start(cwd: str) -> str | None:
     """Return the steer for a subagent, or None outside indexed repos.
 
-    An agent defined with ``omitClaudeMd`` never sees the CLAUDE.md block, and
-    a parent's brief may not pass the steer on, so this emits without checking
+    The built-in Explore, Plan and web-fetch agents never see the CLAUDE.md
+    block, nor does any agent defined with ``omitClaudeMd``, and a parent's
+    brief may not pass the steer on, so this emits without checking
     ``_has_agent_block``. Freshness, decisions and setup lines are
     omitted: the parent already has them, and every line costs subagent tokens.
     """
