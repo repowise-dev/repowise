@@ -1252,16 +1252,28 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
         await engine.dispose()
 
 
+async def _add_error_tallies(session: Any, workloads: list[dict[str, Any]]) -> None:
+    """Give each error run its groups, how many name a function, and the rest
+    by reason; every other run is left as it is. One read."""
+    from repowise.core.persistence.crud import error_group_tally
+
+    errors = [w for w in workloads if w["kind"] == "error_event"]
+    tally = await error_group_tally(session, [w["run_id"] for w in errors])
+    for workload in errors:
+        by_reason = tally.get(workload["run_id"], {})
+        workload["errors"] = {
+            "groups": sum(by_reason.values()),
+            "placed": by_reason.get(None, 0),
+            "unplaced": dict(sorted((k, v) for k, v in by_reason.items() if k)),
+        }
+
+
 async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare import comparison_payload
     from repowise.core.evidence.compare_history import load_comparisons
     from repowise.core.evidence.hotness import rank_floor
     from repowise.core.evidence.status import evidence_status
-    from repowise.core.persistence.crud import (
-        error_group_tally,
-        list_evidence_runs,
-        unranked_notes,
-    )
+    from repowise.core.persistence.crud import list_evidence_runs, unranked_notes
 
     async def read(session: Any, repo_row: Any) -> dict[str, Any]:
         runs = await list_evidence_runs(session, repo_row.id)
@@ -1277,18 +1289,7 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
             # Only a profile run that ranks nothing, so every other entry is unchanged.
             if workload["run_id"] in notes:
                 workload["unranked"] = notes[workload["run_id"]]
-        tally = await error_group_tally(
-            session, [w["run_id"] for w in out["workloads"] if w["kind"] == "error_event"]
-        )
-        for workload in out["workloads"]:
-            # Only an error run, so every other entry is unchanged.
-            if workload["kind"] == "error_event":
-                by_reason = tally.get(workload["run_id"], {})
-                workload["errors"] = {
-                    "groups": sum(by_reason.values()),
-                    "placed": by_reason.get(None, 0),
-                    "unplaced": dict(sorted((k, v) for k, v in by_reason.items() if k)),
-                }
+        await _add_error_tallies(session, out["workloads"])
         if compare:
             found = await load_comparisons(session, repo_row.id, repo_path)
             out["compare"] = [comparison_payload(c) for c in found]

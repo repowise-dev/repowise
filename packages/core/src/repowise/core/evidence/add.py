@@ -850,14 +850,13 @@ async def store_evidence(
     if stored_class is None:
         raise _bad_option("--class", why or "")
     spec = evidence_kinds[doc.kind]
-    if spec.join == "stack" and await _over_workload_cap(
-        session, repo.id, doc.kind, workload, environment, caps.max_error_workloads
-    ):
-        return StoredEvidence(_workload_cap_refusal(doc.kind, workload, environment, caps))
+    over_cap = await _workload_cap_refusal(session, repo.id, spec, workload, environment, caps)
+    if over_cap is not None:
+        return StoredEvidence(over_cap)
     doc = await _placed_tests(session, repo.id, doc, prepared.report_dir)
     # Caps before the join: what is cut is counted as truncated, never read.
     join_doc, cut = cap_entries(doc)
-    samples = _sample_code(root, join_doc, index_commit) if spec.join == "stack" else None
+    samples = _sample_code(spec, root, join_doc, index_commit)
     paths = entry_paths(join_doc)
     origins = await load_origins(session, repo.id, paths)
     joined = join_entries(
@@ -903,9 +902,7 @@ async def store_evidence(
         # An error group's frames are checked against its own sample's commit.
         if prepared.commit is None and spec.join != "stack":
             warnings.append(_DEPLOYED_COMMIT_UNKNOWN)
-    if spec.join == "stack":
-        summary["frames_truncated"] = sum(e["frames_cut"] for e in join_doc.entries)
-        warnings += _release_warnings(joined.unlinked)
+    warnings += _stack_summary(spec, summary, join_doc, joined)
     if warnings:
         summary["warnings"] = warnings
     refused = _not_stored(
@@ -1293,47 +1290,46 @@ def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | 
     return found if found and len(found) <= MAX_COMMAND_CHARS else None
 
 
-async def _over_workload_cap(
-    session: Any, repo_id: str, kind: str, workload: str, environment: str, cap: int
-) -> bool:
-    """Whether a run of a new (*workload*, *environment*) of *kind* would pass
-    *cap* workloads: retention keeps every workload's newest run, so only this
-    bounds the store."""
+async def _workload_cap_refusal(
+    session: Any, repo_id: str, spec: Any, workload: str, environment: str, caps: EvidenceCaps
+) -> dict[str, Any] | None:
+    """The result of an error run not stored because its (*workload*,
+    *environment*) would be one more than ``evidence.errors.max_workloads``;
+    None to store it. Retention keeps every workload's newest run, so only
+    this bounds the store."""
+    if spec.join != "stack":
+        return None
     from sqlalchemy import select
 
     from repowise.core.persistence.models import EvidenceRun
 
     result = await session.execute(
         select(EvidenceRun.workload_name, EvidenceRun.environment)
-        .where(EvidenceRun.repository_id == repo_id, EvidenceRun.kind == kind)
+        .where(EvidenceRun.repository_id == repo_id, EvidenceRun.kind == spec.name)
         .distinct()
     )
     stored = {(row.workload_name, row.environment) for row in result}
-    return (workload, environment) not in stored and len(stored) >= cap
-
-
-def _workload_cap_refusal(
-    kind: str, workload: str, environment: str, caps: EvidenceCaps
-) -> dict[str, Any]:
-    """The result of a run not stored because its workload is one too many."""
+    if (workload, environment) in stored or len(stored) < caps.max_error_workloads:
+        return None
     return {
-        "kind": kind,
+        "kind": spec.name,
         "workload": workload,
         "environment": environment,
         "stored": False,
         "reason": "max_workloads",
         "remedy": (
-            f"{caps.max_error_workloads} {kind} workloads are stored already: raise "
+            f"{caps.max_error_workloads} {spec.name} workloads are stored already: raise "
             "evidence.errors.max_workloads, or configure fewer projects or environments."
         ),
     }
 
 
 def _sample_code(
-    root: Path | None, doc: EvidenceDocument, index_commit: str | None
-) -> dict[str | None, Any]:
+    spec: Any, root: Path | None, doc: EvidenceDocument, index_commit: str | None
+) -> dict[str | None, Any] | None:
     """The :class:`~.error_groups.SampleCode` of each distinct sample commit of
-    an error document, compared with the indexed commit once per commit.
+    an error document, compared with the indexed commit once per commit; None
+    for a kind that joins no stack.
 
     Fail closed: no commit, a commit git cannot read here, or an index with no
     commit joins no frame. A production sample ran its commit's committed code,
@@ -1346,6 +1342,8 @@ def _sample_code(
         SampleCode,
     )
 
+    if spec.join != "stack":
+        return None
     out: dict[str | None, Any] = {None: SampleCode(refused=RELEASE_UNKNOWN)}
     for commit in {e["sample_commit"] for e in doc.entries} - {None}:
         if index_commit is None:
@@ -1362,12 +1360,18 @@ def _sample_code(
     return out
 
 
-def _release_warnings(unlinked: Mapping[str, int]) -> list[dict[str, Any]]:
-    """A warning when error groups name no function because their sample's
-    release could not be checked against the index."""
+def _stack_summary(
+    spec: Any, summary: dict[str, Any], doc: EvidenceDocument, joined: Any
+) -> list[dict[str, Any]]:
+    """For an error run: the frames cut in *summary*, and a warning when error
+    groups place no frame because their sample's release could not be checked
+    against the index. Nothing for any other kind."""
     from .error_groups import RELEASE_REASONS
 
-    groups = sum(n for reason, n in unlinked.items() if reason in RELEASE_REASONS)
+    if spec.join != "stack":
+        return []
+    summary["frames_truncated"] = sum(e["frames_cut"] for e in doc.entries)
+    groups = sum(n for reason, n in joined.unlinked.items() if reason in RELEASE_REASONS)
     if not groups:
         return []
     return [

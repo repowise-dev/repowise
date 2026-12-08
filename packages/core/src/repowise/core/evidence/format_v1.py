@@ -688,7 +688,7 @@ def _method(value: Any) -> str | None:
     return method if method is not None and _METHOD_RE.fullmatch(method) else None
 
 
-def _is_route_template(route: str) -> bool:
+def is_route_template(route: str) -> bool:
     """A template (``/users/:id``), never a URL someone requested: a query
     string, a fragment or a segment that reads as a value may carry what they
     typed or who they are."""
@@ -708,7 +708,7 @@ def route_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
     route, reason = _name(raw.get("route"))
     if route is None:
         return None, "no_route" if reason == "no_name" else reason
-    if not _is_route_template(route):
+    if not is_route_template(route):
         return None, "not_a_route_template"
     count = _count(raw.get("count"))
     if count is None:
@@ -763,18 +763,27 @@ def _seen(value: Any) -> datetime | None:
     return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
 
 
+def _frame_path(raw: dict[str, Any]) -> tuple[str | None, str | None]:
+    """A frame's repo-relative path, or None and why: the path refused, else
+    the converter's ``reason``, else ``unplaced``."""
+    given = raw.get("path")
+    path, reason = repo_relative_path(given) if given is not None else (None, None)
+    if path is not None and len(path) <= _LONG_TEXT:
+        return path, None
+    if path is not None:
+        return None, "bad_path"
+    if reason is not None:
+        return None, reason
+    said = raw.get("reason")
+    return None, said if isinstance(said, str) and _REASON_RE.fullmatch(said) else "unplaced"
+
+
 def _error_frame(raw: dict[str, Any], position: int) -> dict[str, Any]:
     """One frame of a sample stack. ``path`` repo-relative or None (with the
     converter's ``reason``, or why the path was refused); ``line`` the line
     that ran, ``start_line`` where its function starts; ``in_app`` true only
     when said, or when unsaid for a frame that names a repo path."""
-    given_path = raw.get("path")
-    path, reason = repo_relative_path(given_path) if given_path is not None else (None, None)
-    if path is not None and len(path) > _LONG_TEXT:
-        path, reason = None, "bad_path"
-    if path is None and reason is None:
-        given = raw.get("reason")
-        reason = given if isinstance(given, str) and _REASON_RE.fullmatch(given) else "unplaced"
+    path, reason = _frame_path(raw)
     in_app = raw.get("in_app")
     depth = _count(raw.get("depth"))
     return {
@@ -785,7 +794,7 @@ def _error_frame(raw: dict[str, Any], position: int) -> dict[str, Any]:
         "in_app": in_app if isinstance(in_app, bool) else path is not None,
         "chain": _count(raw.get("chain")) or 0,
         "depth": position if depth is None else depth,
-        "reason": reason if path is None else None,
+        "reason": reason,
     }
 
 
@@ -805,7 +814,7 @@ def _error_sample(sample: dict[str, Any]) -> dict[str, Any]:
     commit = commit.lower() if isinstance(commit, str) else None
     route, _ = _name(sample.get("route"))
     method = _method(sample.get("method"))
-    templated = route is not None and method is not None and _is_route_template(route)
+    templated = route is not None and method is not None and is_route_template(route)
     return {
         "sample_event": event if isinstance(event, str) and _EVENT_ID_RE.fullmatch(event) else None,
         "sample_commit": commit if is_full_sha(commit) else None,
@@ -814,10 +823,23 @@ def _error_sample(sample: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _error_identity(
+    raw: dict[str, Any], exc_type: str, frames: list[dict[str, Any]], event: str | None
+) -> tuple[str, str | None]:
+    """The entry's fingerprint (the converter's, else one over these frames)
+    and group key (:func:`.error_groups.group_key`)."""
+    from .error_groups import fingerprint, group_key
+
+    given = raw.get("fingerprint")
+    valid = isinstance(given, str) and _FINGERPRINT_RE.fullmatch(given)
+    fp = given if valid else fingerprint(exc_type, frames)
+    return fp, group_key(_name(raw.get("group"))[0], fp, any(f["in_app"] for f in frames), event)
+
+
 def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """An ``error_event`` entry: one error group over the run's window
     (:mod:`.error_groups`). No message, user, request or local is read."""
-    from .error_groups import MAX_FRAMES, fingerprint, group_key
+    from .error_groups import MAX_FRAMES
 
     exc_type, reason = _name(raw.get("type"))
     if exc_type is None:
@@ -828,11 +850,7 @@ def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
     raw_sample = raw["sample"] if isinstance(raw.get("sample"), dict) else {}
     sample = _error_sample(raw_sample)
     frames = _error_frames(raw_sample.get("frames"))
-    given = raw.get("fingerprint")
-    fp = given if isinstance(given, str) and _FINGERPRINT_RE.fullmatch(given) else fingerprint(exc_type, frames)
-    key = group_key(
-        _name(raw.get("group"))[0], fp, any(f["in_app"] for f in frames), sample["sample_event"]
-    )
+    fp, key = _error_identity(raw, exc_type, frames, sample["sample_event"])
     if key is None:
         return None, "no_group"
     handled, status = raw.get("handled"), raw.get("status")
@@ -868,6 +886,7 @@ __all__ = [
     "benchmark_entry",
     "error_entry",
     "is_import_row",
+    "is_route_template",
     "masked_statement",
     "parse_evidence",
     "profile_entry",
