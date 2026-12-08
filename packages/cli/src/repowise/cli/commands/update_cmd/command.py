@@ -67,7 +67,7 @@ from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.settings.model import flag
 
-from .config_changes import classify_config_changes
+from .config_changes import classify_config_changes, retain_stale_buckets
 from .decision_passes import _run_decision_evolution as _run_decision_evolution
 from .decision_passes import run_decision_passes
 from .incremental import (
@@ -2216,6 +2216,10 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         else persisted_paths(run.file_diffs, run.graph_builder)
     )
     config_vector_store = _config_vector_store(run, pages)
+    # Render-time embedding is off on a config run, so any count is the re-embed's.
+    config_embed_failed = bool(
+        config.generation_changed and pages.render_stats.get("embed_failed_pages")
+    )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
     _persist_index_only_update(
@@ -2267,8 +2271,14 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         # work the config edit asked for; only the generation bucket stays
         # stale, so the next run re-renders pages without re-indexing (#5944).
         stale_config_buckets=(
-            ("generation",) if (pages.docs_deferred and config.generation_changed) else ()
+            ("generation",)
+            if config.generation_changed and (pages.docs_deferred or config_embed_failed)
+            else ()
         ),
+        # A config re-embed that failed keeps the stored fingerprints, so the
+        # vectors are not read as current and the next update embeds again,
+        # while this run's sync and other work are still saved.
+        retain_config_fingerprint=config_embed_failed,
         timings=run.timings,
     )
 
@@ -2593,8 +2603,20 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # The DB total; regeneration upserts existing pages.
     state["total_pages"] = docs.db_total_pages
     record_wiki_rebuilt(run, clean=not docs.failed_steps)
-    state["config_fingerprint"] = config_fingerprint(repo_path)
-    state["config_dependency_fingerprints"] = run.config.curr_dependency_fps
+    # A config run whose page embeds failed keeps the stored fingerprints, as
+    # the index-only path does: the vectors are not current, so the next update
+    # must still read the config as changed and embed again.
+    config_embed_failed = bool(
+        (run.config.traversal_changed or run.config.generation_changed)
+        and docs.full_stats.get("embed_failed_pages")
+    )
+    if not config_embed_failed:
+        state["config_fingerprint"] = config_fingerprint(repo_path)
+    state["config_dependency_fingerprints"] = retain_stale_buckets(
+        state.get("config_dependency_fingerprints"),
+        run.config.curr_dependency_fps,
+        ("generation",) if config_embed_failed else (),
+    )
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")

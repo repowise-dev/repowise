@@ -627,6 +627,7 @@ def _persist_index_only_update(
     deferred_page_scope: str | None = None,
     deferred_page_paths: list[str] | None = None,
     stale_config_buckets: Collection[str] = (),
+    retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
     content_snapshot: dict[str, str] | None = None,
@@ -647,6 +648,11 @@ def _persist_index_only_update(
     not finish (a deferred-docs run leaves ``generation`` stale): their hashes
     are kept from the stored state so the next run sees exactly those buckets
     as changed, instead of the whole config (#5944).
+
+    ``retain_config_fingerprint`` keeps the stored broad config fingerprint
+    too: a config re-embed that failed leaves its work owed, so the next run
+    must still read the config as changed and embed again. Everything else
+    this run did, the sync pointer included, is saved.
 
     ``timings`` is the run's phase table. Its ``run`` row is closed here, at
     the state write, and the whole table lands in ``state.json`` as
@@ -743,7 +749,11 @@ def _persist_index_only_update(
         "last_full_rescore_at": last_full_rescore_at,
         "health_analyzer_version": health_analyzer_version,
         "security_scanner_version": security_scanner_version,
-        "config_fingerprint": config_fingerprint(repo_path),
+        "config_fingerprint": (
+            state.get("config_fingerprint")
+            if retain_config_fingerprint
+            else config_fingerprint(repo_path)
+        ),
         "config_dependency_fingerprints": stamped_dependency_fps,
         # Record the renderer this run rendered with. Without this an index-only
         # update that regenerated stale file pages leaves the stored fingerprint
