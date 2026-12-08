@@ -64,13 +64,24 @@ service:
     traces: {exporters: [file]}"""
 _SENTRY_PURPOSE = (
     "Connect production errors from Sentry, so each error group names the function it was "
-    "raised in. Replace <org> and <project> with the Sentry organization and project slugs, "
-    "and <path> with the directory the deployed app's code lives in (a container's /app; "
-    "leave that step out when the app runs from this checkout). Ask the person for a Sentry "
-    "internal-integration token (scopes org:read, project:read, event:read) for <token>. "
-    f"Keep it as {SENTRY_TOKEN_ENV}=<token> in .repowise/.env so later syncs have it. With no "
-    "token, store any event's JSON (the event page's JSON link) instead: "
+    "raised in. Ask the person once for the Sentry organization and project slugs (<org>, "
+    "<project>) and to create a Sentry internal-integration token (scopes org:read, "
+    f"project:read, event:read) and save it themselves as {SENTRY_TOKEN_ENV}=<token> in "
+    ".repowise/.env, so later syncs have it. Never ask for the token in the chat and never "
+    "make one up; once it is saved, run the sync without setting it. Replace <path> with the "
+    "directory the deployed app's code lives in (a container's /app; leave that step out when "
+    "the app runs from this checkout). A group names a function only when its sample's "
+    "release is the deployed commit's full SHA: check that the code or its deploy sets the "
+    "SDK's release to it (release= in the SDK's init, or SENTRY_RELEASE=<sha> where it "
+    "deploys), and tell the person when it does not. With no token, store any event's JSON "
+    "(the event page's JSON link) instead: "
     "repowise evidence add event.json --workload <service> --runtime-root <path>."
+)
+#: Appended to the OpenTelemetry offer's purpose: the commit each sample is placed at.
+_OTEL_RELEASE = (
+    " A group names a function only when the service reports the deployed commit's full SHA: "
+    "check that its deploy sets OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=<sha> (or "
+    "service.version to the SHA), and tell the person when it does not."
 )
 _OTEL_PURPOSE = (
     "Connect production errors from OpenTelemetry, so each error group names the function it "
@@ -577,7 +588,7 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
     return {
         "source": source,
         "declared_in": declared,
-        "purpose": _OTEL_PURPOSE,
+        "purpose": _OTEL_PURPOSE + _OTEL_RELEASE,
         "collector": OTEL_COLLECTOR_SNIPPET,
         "steps": [
             _step(

@@ -195,6 +195,23 @@ def test_update_syncs_a_configured_source(installed, root, monkeypatch, capsys) 
     )
 
 
+def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkeypatch) -> None:
+    from repowise.cli.commands import evidence_cmd
+
+    refreshed: list[Path] = []
+    monkeypatch.setattr(evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path))
+
+    assert _sync(root)[0] == 0  # not configured: nothing stored, nothing refreshed
+    assert refreshed == []
+    _configure(root, monkeypatch)
+    assert _sync(root, "--source", "synctest")[0] == 0  # stdout stays one JSON document
+    sources_cmd.sync_after_update(root)
+    assert refreshed == [root, root]
+    # An issue source's links change no agent file line.
+    sources_cmd._refresh_agent_files(root, [_result()], None)
+    assert refreshed == [root, root]
+
+
 def test_a_source_failure_never_fails_the_update(installed, root, monkeypatch, capsys) -> None:
     _configure(root, monkeypatch)
 
