@@ -315,7 +315,10 @@ def test_generated_banner_in_the_header() -> None:
             "/**\n * Copyright (c) Meta\n *\n * @generated SignedSource<<abc>>\n */\n"
             "export const q = 1;\n",
         ),
-        ("pkg/x.py", "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n"),
+        (
+            "pkg/x.py",
+            "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n",
+        ),
         (
             "src/api.ts",
             "/* eslint-disable */\n/**\n * Petstore API\n"
@@ -1527,10 +1530,16 @@ def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
         "\t'object' == typeof exports && 'object' == typeof module\n"
         "\t\t? (module.exports = o())\n"
     )
-    assert code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head) == "generated"
+    assert (
+        code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head)
+        == "generated"
+    )
     # Only as the file's opening comment: code that mentions it, or another note, stays ours.
     assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
-    assert code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n") == "production"
+    assert (
+        code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n")
+        == "production"
+    )
     # Only a script or stylesheet: a C file under the same comment is not a bundle.
     banner = "/*! For license information please see app.js.LICENSE.txt */\n"
     assert code_origin("src/main.c", banner + "int main(void) { return 0; }\n") == "production"
@@ -1628,3 +1637,32 @@ def test_unscored_origin_reads_the_generated_banner_from_the_checkout(tmp_path):
     # No checkout to read: the path alone decides.
     assert unscored_origin(rel, None) == "production"
     assert unscored_origin("src/missing.ts", tmp_path) == "production"
+
+
+def test_go_build_ignore_and_blank_import_tools_files_are_tooling() -> None:
+    gen_union = "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+    tidydeps = (
+        "//go:build for_go_mod_tidy_only\n\n"
+        "package deps\n\n"
+        "import (\n"
+        '\t_ "github.com/example/alpha"\n'
+        '\t_ "github.com/example/beta" // pin tool\n'
+        ")\n"
+    )
+    single_blank_import = (
+        '//go:build tools\n\npackage tools\n\nimport _ "golang.org/x/tools/cmd/stringer"\n'
+    )
+    legacy_ignore = "// +build ignore\n\npackage main\n\nfunc main() {}\n"
+    linux_code = "//go:build linux\n\npackage shape\n\nfunc Area() int { return 1 }\n"
+    tools_with_func = (
+        '//go:build tools\n\npackage tools\n\nimport _ "github.com/example/tool"\n\nfunc Run() {}\n'
+    )
+    unconstrained_blank_import = 'package deps\n\nimport _ "github.com/lib/pq"\n'
+
+    assert code_origin("shape/gen_union.go", gen_union) == "tooling"
+    assert code_origin("deps/tidydeps.go", tidydeps) == "tooling"
+    assert code_origin("deps/single.go", single_blank_import) == "tooling"
+    assert code_origin("shape/gen_legacy.go", legacy_ignore) == "tooling"
+    assert code_origin("shape/area.go", linux_code) == "production"
+    assert code_origin("pkg/tools_with_func.go", tools_with_func) == "production"
+    assert code_origin("deps/driver.go", unconstrained_blank_import) == "production"

@@ -911,9 +911,7 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # run the system (tooling below). Unlike ``support_paths`` these count only as
 # the first segment or under a docs root: ``src/pkg/examples/`` is as often
 # shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (
-    EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
-) | {"playground"}
+_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1076,9 +1074,7 @@ def _is_content_bank(folder: str) -> bool:
                 code += 1
                 languages.add(EXTENSION_TO_LANGUAGE.get(suffix, suffix))
     return (
-        code > 0
-        and code <= files * _DATA_MAX_CODE_SHARE
-        and len(languages) >= _DATA_MIN_LANGUAGES
+        code > 0 and code <= files * _DATA_MAX_CODE_SHARE and len(languages) >= _DATA_MIN_LANGUAGES
     )
 
 
@@ -1124,9 +1120,7 @@ _MIGRATION_DIR = "migrations"
 # (``src/django_test_migrations/``).
 _MIGRATION_DB_DIR = "db"
 _MIGRATION_DB_SUBDIR_SUFFIX = "_migrations"
-_MIGRATION_DIR_PAIRS = frozenset(
-    {("db", "migrate"), ("db", "migration"), ("alembic", "versions")}
-)
+_MIGRATION_DIR_PAIRS = frozenset({("db", "migrate"), ("db", "migration"), ("alembic", "versions")})
 # A singular ``migration/`` directory holds migrations when its entries are
 # numbered: TypeORM's ``src/migration/1700000000000-Init.ts``, a data
 # migration's ``migration/20240101_add_x/migration.ts``. A bare ``migration/``
@@ -1461,6 +1455,119 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
     return keyword is not None and _APEX_IS_TEST_RE.search(code, 0, keyword.start()) is not None
 
 
+_GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?$')
+_GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?$')
+_GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\($")
+
+
+def _strip_go_line_comment(line: str) -> str:
+    """Strip a trailing ``//`` comment outside quotes."""
+    in_double = False
+    in_backtick = False
+    escaped = False
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_backtick:
+            if ch == "`":
+                in_backtick = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "`":
+                in_backtick = True
+            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                return line[:i].strip()
+    return line.strip()
+
+
+def _is_go_tooling_content(name: str, header: str) -> bool:
+    """Whether a Go file's build constraint marks it non-shipped tooling.
+
+    A ``.go`` file is tooling when its build constraint before the ``package``
+    clause is ``ignore`` (e.g. ``go run gen.go``), or when it has a build
+    constraint and its body contains only blank imports (``import _ "..."``).
+    """
+    if not header or not name.lower().endswith(".go"):
+        return False
+    # Imported here: the ingestion package imports this module.
+    from .ingestion.resolvers.go_workspace import _BUILD_TAG_PREFIXES
+
+    has_constraint = False
+    is_ignore = False
+    seen_package = False
+    in_import_block = False
+    in_block_comment = False
+    blank_imports = 0
+
+    for raw in header.splitlines():
+        line = raw.strip()
+        if in_block_comment:
+            end = line.find("*/")
+            if end == -1:
+                continue
+            line = line[end + 2 :].strip()
+            in_block_comment = False
+        if not line:
+            continue
+        if not seen_package:
+            if line.startswith(_BUILD_TAG_PREFIXES):
+                has_constraint = True
+                for prefix in _BUILD_TAG_PREFIXES:
+                    if line.startswith(prefix):
+                        if line[len(prefix) :].strip() == "ignore":
+                            is_ignore = True
+                        break
+                continue
+            if line.startswith("/*"):
+                if "*/" not in line[2:]:
+                    in_block_comment = True
+                continue
+            if line.startswith("//"):
+                continue
+            if line.startswith("package "):
+                if is_ignore:
+                    return True
+                if not has_constraint:
+                    return False
+                seen_package = True
+                continue
+            return False
+
+        if line.startswith("/*"):
+            end = line.find("*/", 2)
+            if end == -1:
+                in_block_comment = True
+                continue
+            line = line[end + 2 :].strip()
+            if not line:
+                continue
+        code = _strip_go_line_comment(line)
+        if not code:
+            continue
+        if in_import_block:
+            if code in (")", ");"):
+                in_import_block = False
+            elif _GO_BLOCK_BLANK_IMPORT_RE.match(code):
+                blank_imports += 1
+            else:
+                return False
+        elif _GO_IMPORT_BLOCK_START_RE.match(code):
+            in_import_block = True
+        elif _GO_SINGLE_BLANK_IMPORT_RE.match(code):
+            blank_imports += 1
+        else:
+            return False
+
+    return seen_package and has_constraint and not in_import_block and blank_imports > 0
+
+
 def _maintained_origin(
     normalized: str,
     name: str,
@@ -1481,7 +1588,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(normalized, name, dirs):
+    if _is_tooling(normalized, name, dirs) or _is_go_tooling_content(name, header):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"
