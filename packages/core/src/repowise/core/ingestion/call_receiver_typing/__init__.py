@@ -1474,9 +1474,9 @@ class ReceiverTypingMixin(
         Go's package is its directory, and an unqualified name is in it.
         """
         if self._language_of(file_path) == "go":
-            qualifier, dot, name = type_name.partition(".")
-            if dot:
-                return self._go_imported_type(file_path, qualifier, name)
+            qualifier = type_qualifier(type_name)
+            if qualifier:
+                return self._go_imported_type(file_path, qualifier, bare_type_name(type_name))
             return self._go_package_type(file_path, type_name)
         scope = self._symbols_by_id.get(scope_id or "")
         written = type_name.rstrip("?")
