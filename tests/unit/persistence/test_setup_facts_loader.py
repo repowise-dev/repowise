@@ -225,6 +225,9 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
         # A Java service's pom.xml is a build file, yet its folder holds production code.
         ("io.sentry:sentry-spring-boot-starter", "maven", "svc/pom.xml", False),
         ("go.opentelemetry.io/otel/sdk", "go", "svc/go.mod", False),
+        # A C++ app's find_package(sentry), and the same in a test project's CMakeLists.
+        ("sentry", "cmake", "native/CMakeLists.txt", False),
+        ("sentry", "cmake", "tests/native/CMakeLists.txt", False),
         # A dev dependency, a test requirements file, an API-only package, and folders
         # holding no production file (a test fixture, an example): none reports from
         # production.
@@ -237,6 +240,8 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
     files = (
         ("app/main.py", "production"),
         ("svc/src/main/java/App.java", "production"),
+        ("native/src/main.cpp", "production"),
+        ("tests/native/crash_test.cpp", "test"),
         ("web/src/index.ts", "production"),
         ("tests/fixtures/app/main.py", "test"),
         ("examples/demo/src/Demo.java", "docs_example"),
@@ -267,6 +272,7 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
 
     reporters = (
         ("opentelemetry", "svc/go.mod"),
+        ("sentry", "native/CMakeLists.txt"),
         ("sentry", "requirements.txt"),
         ("sentry", "svc/pom.xml"),
     )

@@ -125,6 +125,8 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ),
     ),
     "cargo": (("sentry", re.compile(r"sentry(-(?!types$).+)?")),),
+    # ``find_package(sentry)``: sentry-native, the C and C++ SDK.
+    "cmake": (("sentry", re.compile(r"sentry")),),
 }
 
 

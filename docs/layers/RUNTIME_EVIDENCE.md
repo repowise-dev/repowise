@@ -356,7 +356,8 @@ run is stored, `repowise evidence setup` prints how to connect it (under
 error run is stored. A manifest counts only when its folder holds production
 code, so a test fixture's or an example's does not, and neither does a dev
 dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
-`package.json`, `go.mod`, Maven and Gradle builds, `.csproj` and `Cargo.toml`.
+`package.json`, `go.mod`, Maven and Gradle builds, `.csproj`, `Cargo.toml` and
+CMake's `find_package(sentry)`.
 OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
 `go.opentelemetry.io/otel`) do not count, since a library declares them and
 they send nothing by themselves.
@@ -401,6 +402,7 @@ and place no frame:
 | Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE`. Set it explicitly: unset, Spring Boot takes the commit from `git.properties`, which names the commit the jar was built from, not always the one deployed |
 | .NET | `options.Release = sha`, or `SENTRY_RELEASE` |
 | Rust | `ClientOptions { release: Some(sha.into()), .. }`, or `SENTRY_RELEASE` |
+| C and C++ (sentry-native) | `sentry_options_set_release(options, sha)`, or `SENTRY_RELEASE` |
 | OpenTelemetry | `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=$(git rev-parse HEAD)` |
 
 ### Other services
