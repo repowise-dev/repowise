@@ -2322,6 +2322,8 @@
       "showing": "Showing {shown, number} of {total, plural, one {# group} other {# groups}}.",
       "showAll": "Show all {count, number}",
       "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
+      "connect": "The code reports errors to {tracker}, and no production error is stored. Connected, each error group names the function it was raised in.",
+      "connectButton": "Copy prompt for your agent",
       "reasons": {
         "release_unknown": "release not set",
         "release_unreadable": "release not in this clone",

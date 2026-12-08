@@ -1620,22 +1620,93 @@ def test_runtime_root_reads_a_containers_profile_against_the_checkout(indexed) -
     assert "--runtime-root" in relative.stderr and "absolute" in relative.stderr
 
 
-def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None:
-    root, _ = indexed
+def _otlp_resource(service: str, version: str | None = None) -> dict:
     trace = 'Traceback (most recent call last):\n  File "/app/src/app.py", line 1, in build\nKeyError: 1\n'
     event = {"name": "exception", "timeUnixNano": "1765000000000000000", "attributes": [
         {"key": "exception.type", "value": {"stringValue": "KeyError"}},
         {"key": "exception.stacktrace", "value": {"stringValue": trace}},
     ]}
-    resource = {"attributes": [{"key": "service.name", "value": {"stringValue": "api"}}]}
+    attributes = [{"key": "service.name", "value": {"stringValue": service}}]
+    if version is not None:
+        attributes.append({"key": "service.version", "value": {"stringValue": version}})
     span = {"traceId": "t", "spanId": "s", "startTimeUnixNano": "1765000000000000000",
             "endTimeUnixNano": "1765000001000000000", "events": [event]}
+    return {"resource": {"attributes": attributes}, "scopeSpans": [{"spans": [span]}]}
+
+
+def _otlp(root: Path, *resources: dict) -> Path:
     path = root / "traces.json"
-    path.write_text(json.dumps({"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": [span]}]}]}))
+    path.write_text(json.dumps({"resourceSpans": list(resources)}))
+    return path
+
+
+def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api"))
     result = _add(str(path), "--workload", "otel:api", "--format", "json")
     payload = _json(result)
     assert payload["stored"] is True and payload["class"] == "production"
     assert payload["input_format"] == "otlp-json" and payload["environment"] == "production"
+    assert payload["samples"] == {"at_release": 0, "release_unknown": 1}
+
+
+def test_an_error_file_naming_one_service_needs_no_workload(indexed) -> None:
+    root, head = indexed
+    path = _otlp(root, _otlp_resource("api", version=head))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    (run,), _ = _stored(root)
+    assert run.workload_name == "otel:api"
+    out = " ".join((result.stdout + result.stderr).split())
+    # A window spans deploys: each sample is checked at its own release, never "unknown".
+    assert "1 sample checked at their own release." in out
+    assert "unknown deployed commit" not in out
+
+
+def test_an_error_sample_with_no_release_is_counted_as_release_unknown(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api", version="v1.2"))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "0 samples checked at their own release, 1 with none (release_unknown)." in out
+
+
+def test_an_error_file_naming_several_services_still_needs_a_workload(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api"), _otlp_resource("web"))
+
+    result = _add(str(path))
+
+    assert result.exit_code != 0
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "otel:api, otel:web" in out and "--workload" in out
+    assert _stored(root) == ([], [])
+
+
+def test_a_profile_still_needs_a_workload(indexed) -> None:
+    root, head = indexed
+
+    result = _add(str(_write(root)), "--class", "entry_point", "--commit", head)
+
+    assert result.exit_code == 2
+    assert "Missing option '--workload'." in result.stderr
+    assert _stored(root) == ([], [])
+
+
+def test_a_runtime_root_git_bash_rewrote_is_refused(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api"))
+
+    result = _add(str(path), "--runtime-root", "C:/Program Files/Git/app")
+
+    assert result.exit_code == 2
+    assert "MSYS_NO_PATHCONV=1" in result.stderr
+    assert _stored(root) == ([], [])
 
 
 def test_an_error_workload_past_the_cap_says_how_to_raise_it(indexed) -> None:

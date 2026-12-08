@@ -71,6 +71,8 @@ function useErrorsCopy(): ErrorsCopy {
       reasons: Object.fromEntries(
         Object.keys(ERRORS_COPY.reasons).map((token) => [token, t(`reasons.${token}`)]),
       ),
+      connect: (tracker) => t("connect", { tracker }),
+      connectButton: t("connectButton"),
     }),
     [t],
   );

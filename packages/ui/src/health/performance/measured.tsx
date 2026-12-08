@@ -1163,6 +1163,7 @@ export function RuntimeEvidenceSection({
   connectPrompt,
   lowSignalPrompt,
   errorsCopy,
+  errorsTracker,
 }: {
   view: RuntimeEvidenceView;
   adapter: PerformanceViewAdapter;
@@ -1176,6 +1177,8 @@ export function RuntimeEvidenceSection({
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
   /** The Production errors section's words; omitted, English. */
   errorsCopy?: ErrorsCopy | undefined;
+  /** The error tracker the code reports to while no error run is stored; omitted, silent. */
+  errorsTracker?: string | null | undefined;
 }) {
   const onOpenCause = canOpenCause ? openCause : undefined;
   const notices = runtimeNotices(view);
@@ -1209,7 +1212,14 @@ export function RuntimeEvidenceSection({
       <LeadRun {...rows} lowSignalPrompt={lowSignalPrompt} />
       <WindowGroup runs={view.statementRuns} kind="statements" adapter={adapter} />
       <WindowGroup runs={view.routeRuns} kind="routes" adapter={adapter} />
-      <ErrorsGroup errors={view.errors} adapter={adapter} onPrompt={onPrompt} copy={errorsCopy} />
+      <ErrorsGroup
+        errors={view.errors}
+        adapter={adapter}
+        onPrompt={onPrompt}
+        copy={errorsCopy}
+        tracker={errorsTracker}
+        connectPrompt={connectPrompt}
+      />
       <BenchmarksGroup view={view} adapter={adapter} />
       <div className="border-b border-[var(--color-border-default)]">
         <TestRunGroup {...rows} />

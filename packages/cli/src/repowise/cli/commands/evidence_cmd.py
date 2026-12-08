@@ -107,7 +107,14 @@ def evidence_group() -> None:
 
 @evidence_group.command("add")
 @click.argument("files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path))
-@click.option("--workload", "workload", required=True, help="What ran, e.g. 'cli build'.")
+@click.option(
+    "--workload",
+    "workload",
+    default=None,
+    help="What ran, e.g. 'cli build'. Required, except for an error file that names one "
+    "service (an OpenTelemetry service.name, a repowise-sentry export's project): its "
+    "name is used.",
+)
 @click.option(
     "--command",
     "command",
@@ -201,7 +208,7 @@ def evidence_group() -> None:
 @format_option()
 def evidence_add(
     files: tuple[Path, ...],
-    workload: str,
+    workload: str | None,
     command: str | None,
     workload_class: str | None,
     commit: str | None,
@@ -257,6 +264,7 @@ def evidence_add(
         repowise evidence add .repowise/node-app --workload "node app" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add target/surefire-reports --workload "maven tests" --class unit_test --commit $(git rev-parse HEAD)
         repowise evidence add statements.csv --workload "prod db"
+        repowise evidence add traces.json --runtime-root /app
 
     Exits 1 when nothing was stored, 2 on a usage error.
     """
@@ -307,7 +315,7 @@ def add_run(
     files: tuple[Path, ...],
     *,
     repo_path: Path,
-    workload: str,
+    workload: str | None,
     command: str | None,
     workload_class: str | None,
     commit: str | None,
@@ -331,7 +339,8 @@ def add_run(
     is the run's time as said; else the time the file records, else *ran_at*
     (:func:`~repowise.core.evidence.add.store_evidence`). *window* is the
     wall-clock window the run covers, for a file that states none. *runtime_root*
-    is the directory the profiled code ran from, when not the checkout."""
+    is the directory the profiled code ran from, when not the checkout.
+    *workload* None takes the one an error file names (:func:`_file_workload`)."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
@@ -349,6 +358,8 @@ def add_run(
         commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
         runtime_root=runtime_root,
     )
+    if workload is None:
+        workload = _file_workload(prepared)
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
     stored_class, why = run_class(read_kind(prepared), workload_class)
@@ -373,6 +384,25 @@ def add_run(
             window=window,
         )
     )
+
+
+def _file_workload(prepared: PreparedEvidence) -> str:
+    """The workload an error file names (its one service), for a run added with
+    no ``--workload``; every other file, and one naming none, needs the option."""
+    from repowise.core.evidence.error_convert import file_workload
+    from repowise.core.evidence.format_v1 import EvidenceFormatError
+
+    named = None
+    if prepared.errors is not None:
+        try:
+            named = file_workload(prepared.errors)
+        except EvidenceFormatError as exc:
+            raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+    if named is None:
+        raise click.MissingParameter(
+            ctx=click.get_current_context(silent=True), param_hint="'--workload'", param_type="option"
+        )
+    return named
 
 
 def _read_run(
@@ -752,12 +782,10 @@ def _report_stored(
 ) -> None:
     """Print what was stored, what was left out and whether it reads as current."""
     verb = "Restamped" if restamped else "Stored"
-    commit = summary["commit_sha"]
-    at = commit[:12] if commit else "an unknown deployed commit"
     notices.print(
         f"[green]{verb} {summary['kind']} evidence for {escape(summary['workload'])}[/green]"
         f"{escape(_production_window(summary))}: {stored} of {summary['entries']} entries "
-        f"stored at {at}."
+        f"{_stored_at(summary)}."
     )
     labels = (("Skipped", summary["skipped"]), ("Kept without a function", summary["unlinked"]))
     for label, counts in labels:
@@ -776,6 +804,20 @@ def _report_stored(
     if summary.get("low_signal"):
         notices.print(_low_signal_note(summary["low_signal"]).strip())
     _report_staleness(notices, summary, index_commit)
+
+
+def _stored_at(summary: dict[str, Any]) -> str:
+    """``stored at <commit>``; for an error run, which spans deploys, how many
+    samples were checked at their own release and how many named none."""
+    samples = summary.get("samples")
+    if samples is None:
+        commit = summary["commit_sha"]
+        return f"stored at {commit[:12] if commit else 'an unknown deployed commit'}"
+    checked = samples["at_release"]
+    words = f"stored; {checked} sample{'' if checked == 1 else 's'} checked at their own release"
+    if samples["release_unknown"]:
+        words += f", {samples['release_unknown']} with none (release_unknown)"
+    return words
 
 
 #: Skip reasons that mean the profiled code had uncommitted edits.
