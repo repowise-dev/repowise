@@ -442,16 +442,19 @@ def _module_relative(frame: ProfileFrame, modules: Sequence[tuple[str, str]]) ->
     for module, directory in modules:
         if path.startswith(module + "@"):
             return None  # this module at a released version: a dependency's copy
-        if not path.startswith(module + "/"):
-            continue
-        inner = path[len(module) + 1 :]
-        if "@" in inner:
-            return None  # another module's copy at a version (``.../v2@v2.0.0/...``)
-        inner = posixpath.normpath(inner)
-        if inner in (".", "..") or inner.startswith("../"):
-            return None
-        return posixpath.join(directory, inner) if directory else inner
+        if path.startswith(module + "/"):
+            return _module_file(path[len(module) + 1 :], directory)
     return None
+
+
+def _module_file(inner: str, directory: str) -> str | None:
+    """*inner*, a path inside a module, under the module's repo-relative *directory*."""
+    if "@" in inner:
+        return None  # another module's copy at a version (``.../v2@v2.0.0/...``)
+    inner = posixpath.normpath(inner)
+    if inner in (".", "..") or inner.startswith("../"):
+        return None
+    return posixpath.join(directory, inner) if directory else inner
 
 
 #: Directories a Python package is installed into: a copy of the code, never the checkout's.

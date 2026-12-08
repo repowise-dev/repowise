@@ -645,6 +645,12 @@ def runtime_root_option(value: str | None) -> str | None:
     return posixpath.normpath(path)
 
 
+def _runtime_fields(prepared: PreparedEvidence) -> dict[str, str]:
+    """The runtime root a run's frames were placed under, recorded with it; none
+    for the checkout, so such a run keeps its bytes and its key."""
+    return {} if prepared.runtime_root is None else {"runtime_root": prepared.runtime_root}
+
+
 def _with_runtime_root(prepared: PreparedEvidence, runtime_root: str | None) -> PreparedEvidence:
     """*prepared* placing its frames under *runtime_root*; refused for a file with no frames."""
     root = runtime_root_option(runtime_root)
@@ -875,11 +881,7 @@ async def store_evidence(
         conversion, changed, code = await _convert(
             session, repo.id, prepared, root, code
         )
-        document = conversion.document
-        if prepared.runtime_root is not None:
-            # Recorded with the run; a run placed under the checkout keeps its bytes.
-            document = {**document, "runtime_root": prepared.runtime_root}
-        text = json.dumps(document, sort_keys=True)
+        text = json.dumps({**conversion.document, **_runtime_fields(prepared)}, sort_keys=True)
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
@@ -920,8 +922,7 @@ async def store_evidence(
     summary = _summary(doc, provenance, joined, partial, index_commit, head_sha)
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
-    if prepared.runtime_root is not None:
-        summary["runtime_root"] = prepared.runtime_root
+    summary.update(_runtime_fields(prepared))
     warnings: list[dict[str, Any]] = []
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
