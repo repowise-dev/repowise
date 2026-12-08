@@ -32,12 +32,16 @@ from __future__ import annotations
 
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from repowise.core.precedent.store import TIER_STRUCTURAL
+
+if TYPE_CHECKING:
+    from repowise.core.analysis.decisions.landing import Landing
 
 __all__ = [
     "EPISODE_GIT_TIMEOUT_S",
@@ -181,17 +185,24 @@ def decision_commits_since(
     nodes: Sequence[str],
     evidence_commits: Sequence[str] = (),
     accepted_at: datetime | None = None,
+    landings: Mapping[str, Landing] | None = None,
 ) -> int | None:
     """The count :func:`describe_decision_currency` words, from the same anchor.
 
     ``None`` for an unscoped record or one with no birth date: with no scope,
     ``git rev-list`` would count the whole repository, which says nothing
     about the decision.
+
+    *landings* is one ``evidence_landings`` read over a set holding this
+    record's *evidence_commits*, for a caller counting several records: each
+    read walks the first-parent line, so one per record costs a walk per row.
     """
     scope = [n for n in nodes if n]
     if not scope or created_at is None:
         return None
-    since_commit, since_date, _ = _anchor(root, created_at, evidence_commits, accepted_at)
+    since_commit, since_date, _ = _anchor(
+        root, created_at, evidence_commits, accepted_at, landings
+    )
     return commits_since(root, since_commit=since_commit, since_date=since_date, nodes=scope)
 
 
@@ -200,6 +211,7 @@ def _anchor(
     created_at: datetime,
     evidence_commits: Sequence[str],
     accepted_at: datetime | None = None,
+    landings: Mapping[str, Landing] | None = None,
 ) -> tuple[str | None, datetime, str]:
     """The commit or date to count from and how to word it: the latest of the
     record's own date, the landing of a record written before it, and its
@@ -208,7 +220,8 @@ def _anchor(
     from repowise.core.analysis.decisions.landing import evidence_landings, record_landing
     from repowise.core.analysis.decisions.staleness import _as_aware_utc
 
-    landings = evidence_landings(root, evidence_commits, timeout=GIT_TIMEOUT_S)
+    if landings is None:
+        landings = evidence_landings(root, evidence_commits, timeout=GIT_TIMEOUT_S)
     landing = record_landing(evidence_commits, landings, created_at)
     start = _as_aware_utc(landing.at if landing else created_at)
     if accepted_at is not None and _as_aware_utc(accepted_at) > start:

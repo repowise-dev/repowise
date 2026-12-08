@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.analysis.decisions.landing import evidence_landings
 from repowise.server.mcp_server.tool_why.dashboard import _stale_row_currency
 
 _T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -88,3 +89,33 @@ def test_reports_served_files_that_are_gone(repo: Path) -> None:
 def test_omits_the_count_when_git_cannot_answer(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("a = 0\n", encoding="utf-8")
     assert _stale_row_currency(tmp_path, _decision(["a.py"]), ["a.py"]) == {}
+
+
+def _evidenced(files: list[str], commits: list[str]) -> SimpleNamespace:
+    return SimpleNamespace(
+        affected_files_json=json.dumps(files),
+        evidence_commits_json=json.dumps(commits),
+        created_at=_BORN,
+    )
+
+
+def test_one_landing_read_answers_every_row_as_its_own_read_would(repo: Path) -> None:
+    # Two records written before their evidence landed: one on a branch merged
+    # later, one committed straight to the line. A read shared across the rows
+    # must anchor each one where reading its own evidence alone did.
+    _git(repo, "checkout", "-q", "-b", "topic")
+    _commit(repo, "a.py", "a = 1\n", _T0)
+    branch = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "land topic", "topic", when=_LATER)
+    _commit(repo, "b.py", "b = 1\n", _LATER)
+    direct = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "a.py", "a = 2\n", _ACCEPTED)
+    _commit(repo, "b.py", "b = 2\n", _ACCEPTED)
+    rows = [_evidenced(["a.py"], [branch[:12]]), _evidenced(["b.py"], [direct])]
+    shared = evidence_landings(repo, [c for r in rows for c in json.loads(r.evidence_commits_json)])
+    for row in rows:
+        files = json.loads(row.affected_files_json)
+        alone = _stale_row_currency(repo, row, files)
+        assert _stale_row_currency(repo, row, files, landings=shared) == alone
+        assert alone == {"commits_since": 1}
