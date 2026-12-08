@@ -405,6 +405,10 @@ Where the groups show up (each reads every error workload's newest run):
 
 With no error run stored, every one of these is unchanged.
 
+<img src="../../.github/assets/evidence/production-errors-answer.webp" alt="An excerpt of a get_answer reply to what failed in production on GET /api/v1/snapshot: it leads with the stored groups, the first a JSONDecodeError raised in _CurrentSnapshotCache.get with its route, handler, release and the repository functions on its stack" width="100%" />
+
+<img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, its events, route and the function it was raised in, with its test count and handler where known" width="100%" />
+
 A group is **new** when the newest run of its workload and environment holds
 it and no earlier stored run of that workload and environment does. Only an
 unhandled group at error or fatal level, with at least 5 events or 2 users,
