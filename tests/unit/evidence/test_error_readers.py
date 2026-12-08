@@ -685,3 +685,86 @@ def test_sentry_go_list_form_exception_is_read() -> None:
     (group,) = _read("sentry-event", data).groups
     assert group.type == "*errors.errorString" and group.level == "fatal"
     assert group.sample.frames[0].function == "FindOneArticle"
+
+
+def _minidump_event(frames: list[dict]) -> dict:
+    return {
+        "event_id": "cd" * 16,
+        "platform": "native",
+        "level": "fatal",
+        "exception": {
+            "values": [
+                {
+                    "type": "SIGSEGV / SEGV_MAPERR / 0x4",
+                    "value": "Fatal Error: SIGSEGV / SEGV_MAPERR / 0x4",
+                    "mechanism": {"type": "minidump", "handled": False, "synthetic": True},
+                    "stacktrace": {"frames": frames},
+                }
+            ]
+        },
+    }
+
+
+def test_minidump_type_is_its_signal_and_unruled_in_app_flags_are_unsaid() -> None:
+    frames = [
+        {"function": "main", "abs_path": "/src/app/main.cpp", "lineno": 9, "in_app": False,
+         "package": "/out/app", "trust": "cfi"},
+        {"function": "crash", "abs_path": "/src/app/main.cpp", "lineno": 4, "in_app": False,
+         "package": "/out/app", "trust": "context"},
+    ]  # fmt: skip
+    (group,) = _read("sentry-event", _bytes(_minidump_event(frames))).groups
+    # The code and the faulting address (different every run) are not the type.
+    assert group.type == "SIGSEGV"
+    # With no stack trace rule, Sentry calls every native frame not in-app: unsaid.
+    leaf = group.sample.frames[0]
+    assert (leaf.function, leaf.in_app, leaf.package, leaf.trust) == (
+        "crash",
+        None,
+        "/out/app",
+        "context",
+    )
+    assert all(f.in_app is None for f in group.sample.frames)
+
+
+def test_minidump_with_an_in_app_frame_keeps_every_flag() -> None:
+    frames = [
+        {"function": "main", "abs_path": "/src/app/main.cpp", "lineno": 9, "in_app": True},
+        {"function": "abort", "package": "libc.so.6", "in_app": False},
+    ]
+    (group,) = _read("sentry-event", _bytes(_minidump_event(frames))).groups
+    assert [f.in_app for f in group.sample.frames] == [False, True]
+
+
+def test_export_minidump_issue_type_without_sample_is_its_signal() -> None:
+    doc = {
+        **EXPORT,
+        "issues": [{"id": "9", "count": 3, "type": "SIGABRT / SI_TKILL / 0x0", "sample": None}],
+    }
+    (group,) = _read("sentry-issues", _bytes(doc)).groups
+    assert group.type == "SIGABRT"
+
+
+def test_android_event_keeps_its_native_frames_flags() -> None:
+    frames = [
+        {"function": "onClick", "module": "com.acme.Main", "filename": "Main.java", "lineno": 9,
+         "in_app": True, "platform": "java"},
+        {"function": "crash", "package": "libacme.so", "in_app": False, "platform": "native"},
+    ]  # fmt: skip
+    event = {**_minidump_event(frames), "platform": "java"}
+    (group,) = _read("sentry-event", _bytes(event)).groups
+    assert [f.in_app for f in group.sample.frames] == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("SIGSEGV / SEGV_MAPERR / 0x4", "SIGSEGV"),
+        ("EXC_BAD_ACCESS / KERN_INVALID_ADDRESS / 0x10", "EXC_BAD_ACCESS"),
+        ("EXCEPTION_ACCESS_VIOLATION_READ / 0x0", "EXCEPTION_ACCESS_VIOLATION_READ"),
+        ("Acme.Errors.Bad / Worse", "Acme.Errors.Bad / Worse"),
+    ],
+)
+def test_only_a_crash_type_is_cut_to_its_signal(written: str, read: str) -> None:
+    doc = {**EXPORT, "issues": [{"id": "9", "count": 3, "type": written, "sample": None}]}
+    (group,) = _read("sentry-issues", _bytes(doc)).groups
+    assert group.type == read

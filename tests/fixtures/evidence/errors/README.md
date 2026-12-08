@@ -74,3 +74,34 @@ the framework's route template. `n5_bundle/` holds the minified bundle and its m
 | negative/n5_minified_with_map.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSF001 | positive_minified_with_map | express/server.js::sentryEventContext | GET /success |
 | negative/n6_shared_route_flask.json | sentry-demos/empower flask/ | 9b73ed2c87 | SFLASKB01 | positive | flask/src/main.py::checkout | POST /checkout |
 | negative/n6_shared_route_express.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSB01 | positive | express/server.js::<anonymous> (app.post /checkout handler) | POST /checkout |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF1 | positive | src/faults.cpp::crash_null | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF2 | positive | src/faults.cpp::check_invariant | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF3 | positive | src/faults.cpp::lookup_index | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF4 | positive | src/config.cpp::load_config | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF5 | positive | src/items.cpp::total_weight | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF6 | positive | src/legacy.c::cmp_records | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF7 | positive | src/legacy.c::parse_record | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF8 | positive | src/mathutil.h::checked_ratio | - |
+| sentry/events_native.jsonl | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF9 | positive | src/items.cpp::Inventory::restock | - |
+| sentry/event_native_unsymbolicated.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF3 | N_unsymbolicated | src/faults.cpp::lookup_index | - |
+| sentry/event_native_stripped.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF1 | N_stripped_binary | src/faults.cpp::crash_null | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF1 | positive | src/faults.cpp::crash_null | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF2 | positive | src/faults.cpp::check_invariant | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF3 | positive | src/faults.cpp::lookup_index | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF4 | positive | src/config.cpp::load_config | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF5 | positive | src/items.cpp::total_weight | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF6 | positive | src/legacy.c::cmp_records | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF7 | positive | src/legacy.c::parse_record | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF8 | positive | src/mathutil.h::checked_ratio | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF9 | positive | src/items.cpp::Inventory::restock | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF9-STRIPPED | N_stripped_binary | src/items.cpp::Inventory::restock | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF4-STRIPPED | N_stripped_binary | src/config.cpp::load_config | - |
+| sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF8-STRIPPED | N_stripped_binary | src/mathutil.h::checked_ratio | - |
+
+Native (C, C++): `native_app/` is the app's source at its fault commit (our own small app, built on Modal with
+sentry-native's crashpad backend at `-O2 -g`, run from `/src/native-app`, so pass `--runtime-root /src/native-app`).
+Its events were symbolicated by sentry.io from uploaded debug files, then fetched through the API
+(`events_native.jsonl`, one per fault) and through the repowise-sentry plugin (`issues_export_native.json`, org and
+project renamed). Trimmed to the exception entry and these tags; threads, debug images, contexts and the user are
+removed. `event_native_unsymbolicated.json` was sent before any debug file was uploaded,
+`event_native_stripped.json` by a stripped build whose debug files were never uploaded.
