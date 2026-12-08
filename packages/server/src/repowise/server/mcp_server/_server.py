@@ -917,7 +917,8 @@ class _RepowiseMCP(FastMCP):
                     # FastMCP would raise before any layer of ours ran: no
                     # telemetry, and pydantic's text as an isError result.
                     # Run the layers instead; the failure shield answers with
-                    # the invalid_args reply in place of the tool body.
+                    # the invalid_args reply in place of the tool body. With
+                    # no arguments, the layers file it under the default repo.
                     _argument_shapes.reject(name, rejected, tool.parameters)
                     return tool.fn_metadata.convert_result(await tool.fn())
             return await super().call_tool(name, arguments)

@@ -488,6 +488,37 @@ class TestArgumentValidation:
         assert calls[0]["error_reason"] == "invalid_args"
 
     @pytest.mark.asyncio
+    async def test_a_rejected_call_beside_a_valid_one_leaves_it_alone(self, setup_mcp):
+        import asyncio
+
+        rejected, ok = await asyncio.gather(
+            _call("get_symbol", {"symbol_id": "x", "depth": "two"}),
+            _call("search_codebase", {"query": "AuthService"}),
+        )
+
+        assert rejected["error"].startswith("get_symbol: `depth`")
+        assert ok["results"]
+
+    def test_a_constraint_failure_is_not_called_a_type_mismatch(self):
+        from repowise.server.mcp_server import _argument_shapes
+        from repowise.server.mcp_server._savings import interaction
+
+        error = {
+            "loc": ("depth",),
+            "type": "greater_than_equal",
+            "msg": "Input should be greater than or equal to 1",
+            "input": 0,
+        }
+        _argument_shapes.reject("t", [error], {"properties": {"depth": {"type": "integer"}}})
+        try:
+            with interaction.begin("t"):
+                reply = _argument_shapes.rejected_reply()
+        finally:
+            _argument_shapes.clear()
+
+        assert reply["error"] == "t: `depth`: Input should be greater than or equal to 1."
+
+    @pytest.mark.asyncio
     async def test_the_rejection_is_forgotten_after_the_call(self, setup_mcp):
         await _call("get_symbol", {"symbol_id": "x", "depth": "two"})
         result = await _call("search_codebase", {"query": "AuthService"})
@@ -519,6 +550,13 @@ class TestMissRemedies:
             'get_context(targets=["src/auth/service.py"], include=["symbols"]).'
         )
         assert listed["targets"]["src/auth/service.py"]["docs"]["symbols"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_symbol_in_an_unknown_file_names_the_search(self, setup_mcp):
+        result = await _call("get_symbol", {"symbol_id": "src/gone.py::Nope"})
+
+        assert "get_context" not in result["remedy"]
+        assert 'search_codebase(query="Nope")' in result["remedy"]
 
     @pytest.mark.asyncio
     async def test_bare_unknown_name_names_the_id_shape_and_the_search(self, setup_mcp):

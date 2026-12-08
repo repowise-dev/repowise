@@ -201,12 +201,15 @@ def rejected_reply() -> dict[str, Any] | None:
         if not name or name in retry:
             continue
         retry.append(name)
-        if err.get("type") == "missing":
+        kind = str(err.get("type", ""))
+        if kind == "missing":
             problems.append(f"`{name}` is required ({_kind(prop)}).")
-        else:
+        elif kind.endswith(("_type", "_parsing")):
             sent = _SENT.get(type(err.get("input")), "")
             got = f", got {_KINDS[sent]}" if sent else ""
             problems.append(f"`{name}` takes {_kind(prop)}{got}.")
+        else:  # a constraint on a value of the right type: pydantic's own line
+            problems.append(f"`{name}`: {err.get('msg', 'invalid value')}.")
     example = ", ".join(f"{n}={json.dumps(_example(properties.get(n, {})))}" for n in retry)
     return error_reply(
         "invalid_args",

@@ -388,8 +388,22 @@ async def _not_found_response(
     file_reply = await _bare_file_reply(ctx, repository, symbol_id, exclude_spec, t0)
     if file_reply is not None:
         return file_reply
+    file_part, name_part = _parse_symbol_id(symbol_id)
     async with get_session(ctx.session_factory) as session:
         suggestions = await _symbol_suggestions(session, repository.id, symbol_id, exclude_spec)
+        # The file's symbol list helps only when the path part names a file.
+        known_file = bool(name_part) and (
+            _bare_file_path(ctx, file_part, exclude_spec) is not None
+            or await session.scalar(
+                select(WikiSymbol.id)
+                .where(
+                    WikiSymbol.repository_id == repository.id,
+                    WikiSymbol.file_path == file_part,
+                )
+                .limit(1)
+            )
+            is not None
+        )
     if suggestions:
         return error_reply(
             "not_found",
@@ -407,14 +421,13 @@ async def _not_found_response(
                 ),
             },
         )
-    file_part, name_part = _parse_symbol_id(symbol_id)
     remedy = (
         "List the file's symbols: "
         + render_call("get_context", {"targets": [file_part], "include": ["symbols"]})
         + "."
-        if name_part
+        if known_file
         else "symbol_id takes 'path/to/file.py::Name'. "
-        + render_call("search_codebase", {"query": symbol_id})
+        + render_call("search_codebase", {"query": name_part or symbol_id})
         + " finds the path."
     )
     return error_reply(
