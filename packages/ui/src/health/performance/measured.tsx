@@ -1145,6 +1145,19 @@ function RunsGroup({
   );
 }
 
+/** Whether *view* holds no run, test time, window or error run to show. */
+function nothingStored(view: RuntimeEvidenceView): boolean {
+  return (
+    !view.run &&
+    !view.testRun &&
+    !view.tests &&
+    view.benchmarkRuns.length === 0 &&
+    view.statementRuns.length === 0 &&
+    view.routeRuns.length === 0 &&
+    !view.errors
+  );
+}
+
 /**
  * The runtime evidence block between the lede and the queue: why stored runs
  * rank nothing when they do not, the strip with the workload lens and the
@@ -1183,19 +1196,9 @@ export function RuntimeEvidenceSection({
   const onOpenCause = canOpenCause ? openCause : undefined;
   const notices = runtimeNotices(view);
   const unranked = view.run ? null : overviewRun(view.runs, null, view.referenceCommit);
-  if (
-    !view.run &&
-    !unranked &&
-    !view.testRun &&
-    !view.tests &&
-    view.benchmarkRuns.length === 0 &&
-    view.statementRuns.length === 0 &&
-    view.routeRuns.length === 0 &&
-    !view.errors &&
-    !(view.noErrorRuns && errorsTracker) &&
-    notices.length === 0
-  )
-    return null;
+  // The tracker line only once the read says none is stored: never while loading or failed.
+  const tracker = view.noErrorRuns ? (errorsTracker ?? null) : null;
+  if (!unranked && notices.length === 0 && !tracker && nothingStored(view)) return null;
   const rows = { view, adapter, onOpenCause, onPrompt };
   return (
     <section aria-label="Runtime evidence" className="space-y-10">
@@ -1218,8 +1221,7 @@ export function RuntimeEvidenceSection({
         adapter={adapter}
         onPrompt={onPrompt}
         copy={errorsCopy}
-        // Only once the read says none is stored: never while loading or after a failed read.
-        tracker={view.noErrorRuns ? errorsTracker : null}
+        tracker={tracker}
         connectPrompt={connectPrompt}
       />
       <BenchmarksGroup view={view} adapter={adapter} />
