@@ -435,6 +435,26 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     crowd = tuple(replace(recover, line=i + 1) for i in range(30))
     *_, joined = _frames(_convert(root, new, _group((*crowd, panic, frame), new)))
     assert joined["function"] == "handler"
+    # An app file under the runtime root named src/runtime/panic.go is no marker either.
+    inroot = replace(panic, abs_path=str(root / "src/runtime/panic.go"), in_app=None)
+    assert (
+        _frames(_convert(root, new, _group((inroot, frame), new)))[0]["reason"] != "panic_handler"
+    )
+    # A -trimpath frame of the module's own (no @version, a dot in its first
+    # segment) is never read as a library, even with /go/src/ in its name.
+    own_trim = RawFrame(
+        "example.com/go/src/lib.boom",
+        "",
+        "example.com/go/src/lib/boom.go",
+        "",
+        3,
+        None,
+        None,
+        0,
+        "go",
+    )
+    first = _frames(_convert(root, new, _group((recover, panic, own_trim, frame), new)))[2]
+    assert first["in_app"] is True and "path" not in first
     # A repository path that looks like a GOROOT still counts as the capture site.
     goroot_like = RawFrame(
         "main.capture", "", str(root / "go/src/app/main.go"), "", 4, None, True, 0, "go"

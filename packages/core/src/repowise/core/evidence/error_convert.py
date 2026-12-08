@@ -355,7 +355,12 @@ def _known_library(pf: ProfileFrame) -> bool:
     none) its JDK or .NET name (:func:`repowise.core.stack_trace.is_library_location`)."""
     from repowise.core.stack_trace import is_library_location
 
-    return is_library_location(pf.path.removeprefix("file://"), pf.function)
+    path = pf.path.removeprefix("file://")
+    if pf.language == "go" and path and not _absolute(path):
+        # A -trimpath name: the standard library has no dot in its first
+        # segment, a dependency carries its @version; a module's own does neither.
+        return "@" in path or "." not in path.split("/", 1)[0]
+    return is_library_location(path, pf.function)
 
 
 # --- frames to v1 -------------------------------------------------------------
@@ -580,12 +585,16 @@ def _runtime_panic_file(path: str) -> bool:
     return path == "runtime/panic.go" or path.endswith("/src/runtime/panic.go")
 
 
-def _is_go_panic(raw: RawFrame) -> bool:
-    return (
-        _is_go(raw)
-        and raw.function in _GO_PANIC_FUNCTIONS
-        and (raw.module == "runtime" or _runtime_panic_file(raw.abs_path or raw.path))
-    )
+def _is_go_panic(raw: RawFrame, runtime_root: str) -> bool:
+    """The runtime's ``panic`` frame; never a file under the runtime root (the app's own)."""
+    from repowise.core.frame_resolver import frame_paths
+
+    if not (_is_go(raw) and raw.function in _GO_PANIC_FUNCTIONS):
+        return False
+    if raw.module != "runtime" and not _runtime_panic_file(raw.abs_path or raw.path):
+        return False
+    pf = _bare_frame(raw)
+    return not (pf.path and frame_paths([pf], root=runtime_root))
 
 
 def _is_go(raw: RawFrame) -> bool:
@@ -599,7 +608,9 @@ def _recovery_frames(frames: Sequence[RawFrame], runtime_root: str) -> list[tupl
     """The reported exception's frames above Go's ``panic`` frame, with why they
     are not where it was raised: the recovery that recorded it, or, with two
     panics on the stack, a raising frame that cannot be told."""
-    panics = [i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
+    panics = [
+        i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw, runtime_root)
+    ]
     if not panics:
         return _capture_site(frames, runtime_root)
     if len(panics) > 1:
