@@ -479,7 +479,9 @@ def _classify_hook_efficacy(opts: UpdateOptions, run: UpdateRun) -> None:
 def _evolve_decisions(opts: UpdateOptions, run: UpdateRun, docs: DocsPass, provider: Any) -> None:
     # With no provider evolution still queues the governed pages a change
     # touched for regeneration; it only skips the judge that changes status.
-    assert run.base_ref is not None, "decision evolution needs the run's base"
+    if run.base_ref is None:
+        # A plain directory has no base commit for decisions to evolve from.
+        return
     try:
         evo = _run_decision_evolution(
             run.repo_path,
