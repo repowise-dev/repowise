@@ -28,7 +28,9 @@ def test_fixture_parses(path: Path) -> None:
 def test_every_fixture_has_ground_truth() -> None:
     rows = json.loads((ROOT / "ground_truth.json").read_text(encoding="utf-8"))
     labelled = {row["file"] for row in rows}
-    fixtures = {p.relative_to(ROOT).as_posix() for p in DATA} - {"ground_truth.json"}
+    # The index's symbols for the Kotlin and .NET apps are inputs to their tests, not captures.
+    inputs = {"ground_truth.json", "index_symbols_kotlin.json", "index_symbols_dotnet.json"}
+    fixtures = {p.relative_to(ROOT).as_posix() for p in DATA} - inputs
     assert labelled == fixtures
     assert all(row["commit"] and row["fault"] and row["case"] and "raised_in" in row for row in rows)
     keys = [(row["file"], row["fault"]) for row in rows]

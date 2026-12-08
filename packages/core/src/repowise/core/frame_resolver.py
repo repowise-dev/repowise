@@ -321,6 +321,9 @@ def resolve_frames(
     with no start line joins the innermost function holding its line whose
     receiver and name agree with the frame's (``(*T).M``, ``T.M``, ``F``
     after the package path), a closure folding into it (:func:`_go_executing`).
+    A .NET frame with a file and line joins the innermost function holding
+    its line when its type and method name it, a lambda, local function or
+    state machine folding into the method it is written in (:func:`_csharp_executing`).
     Every other language reads its line as it does for a profile. The caller
     passes only frames of code that reads here as it ran (a checked commit).
     """
@@ -706,7 +709,7 @@ def _by_language(
     elif frame.language in _JVM:
         outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
-        outcome = _csharp(frame, symbols)
+        outcome = (_csharp_executing if executing else _csharp)(frame, symbols)
     elif frame.language == "rust":
         outcome = _rust(frame, symbols, lines)
     elif frame.language == "pascal":
@@ -1430,8 +1433,11 @@ def place_jvm_frames(
     ``.kt``, and a Kotlin file class ``UtilKt`` -> ``.../Util.kt``. A line
     written into the name (``:42``) becomes the frame's line. With no such
     file, or more than one (two modules declaring one class), the frame keeps
-    its path and stays outside the checkout. Ceiling: a Kotlin class in a file
-    named otherwise, or outside its package directories, is not found.
+    its path and stays outside the checkout. A class found by neither name
+    whose frame names its source file (a Kotlin class in ``Rules.kt``, as the
+    class file's ``SourceFile`` records it) gets the one file of that name in
+    its package directories. Ceiling: a class outside its package directories
+    is not found.
     """
     by_name: dict[str, list[str]] = {}
     for rel in files:
@@ -1449,6 +1455,12 @@ def place_jvm_frames(
         if key not in placed:
             placed[key] = _class_file(name.package, outer, by_name)
         rel = placed[key]
+        named = frame.path.replace("\\", "/")
+        if rel is None and named.endswith(JVM_SOURCE_SUFFIXES):
+            key = (*name.package, "/" + named)
+            if key not in placed:
+                placed[key] = _class_file(name.package, outer, by_name, file_name=named)
+            rel = placed[key]
         if rel is None:
             out.append(frame)
             continue
@@ -1457,10 +1469,15 @@ def place_jvm_frames(
     return tuple(out)
 
 
-def _class_file(package: tuple[str, ...], outer: str, by_name: Mapping[str, Sequence[str]]) -> str | None:
-    """The one maintained indexed file of class *outer* in *package*, or None."""
+def _class_file(
+    package: tuple[str, ...], outer: str, by_name: Mapping[str, Sequence[str]], *, file_name: str = ""
+) -> str | None:
+    """The one maintained indexed file of class *outer* in *package*, or None;
+    with *file_name*, the one file of that name in *package*."""
     stems = [outer, outer[:-2]] if outer.endswith("Kt") and len(outer) > 2 else [outer]
     tails = ["/".join((*package, stem + ext)) for stem in stems for ext in JVM_SOURCE_SUFFIXES]
+    if file_name:
+        tails = ["/".join((*package, file_name))]
     found = {
         rel
         for tail in tails
@@ -2187,6 +2204,98 @@ def _csharp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | Ski
         return _name_join(callables, owner=owner, name=name.wanted, params=name.params, by_count=True)
     hit = _name_join(callables, owner=owner, name=name.wanted, params=None, by_count=True)
     return (hit[0], True) if isinstance(hit, tuple) else hit
+
+
+#: A lambda or local function the compiler names after the method it is written
+#: in: ``<Summarize>b__1_1``, ``<Quote>g__RateFor|0_0``.
+_CLR_WRITTEN_IN_RE = re.compile(r"<(?P<enclosing>[A-Za-z_]\w*)>[bg]__")
+#: An async or iterator state machine type: ``<CheckStockAsync>d__3`` (its method is ``MoveNext``).
+_CLR_MACHINE_TYPE_RE = re.compile(r"<(?P<enclosing>[A-Za-z_]\w*)>d__\d+")
+_CLR_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _csharp_executing(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A .NET frame as an error tracker reports it: a file (from the PDB) and the
+    line that ran. It joins the innermost indexed callable holding the line
+    when the frame's type and method name it (:func:`_clr_written`): a lambda,
+    local function or async state machine folds into the method it is written
+    in. A ``dotnet-trace`` name (``Module!Type.Method(...)``) reads as a profile's."""
+    if parse_clr_frame(frame.function) is not None:
+        return _csharp(frame, symbols)
+    written = _clr_written(frame.function)
+    if written is None:
+        return "no_second_signal"
+    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), frame.line)
+    if symbol is None:
+        return "no_span"
+    owner, method, folded = written
+    if symbol.name != method or not symbol.qualified_name.endswith(f".{owner}.{method}"):
+        return "second_signal_mismatch"
+    return (symbol, folded)
+
+
+def _clr_written(text: str) -> tuple[str, str, bool] | None:
+    """``(type, method, folded)`` a .NET error frame names, or None when it names
+    no source method (top-level statements' ``<Main>$``, a static initializer).
+
+    Two spellings: Sentry's (``async Task<int> InventoryService.CheckStockAsync(string sku)``,
+    a lambda or local function after ``+``: ``... Summarize(string region)+(SaleLine x) => { }``)
+    and the runtime's (``D1.Services.ReportService.<>c.<Summarize>b__1_1``,
+    ``Coerce[T]``, ``<CheckStockAsync>d__3.MoveNext``, a nested type after a dot).
+    """
+    text = text.strip()
+    folded = False
+    if ".cctor" in text:
+        return None
+    if "(" in text:
+        cut = text.find(")+")
+        if cut >= 0:
+            text, folded = text[: cut + 1], True
+        text = _clr_method_head(text)
+        if text is None:
+            return None
+    text = re.sub(r"\[[^\[\]]*\]", "", text)
+    while re.search(r"(?<=\w)<[^<>]*>", text):
+        text = re.sub(r"(?<=\w)<[^<>]*>", "", text)  # generic arguments: ``Coerce<T>``
+    parts = text.replace("..ctor", ".#ctor").split(".")
+    method, owners = parts[-1], parts[:-1]
+    machine = _CLR_MACHINE_TYPE_RE.fullmatch(owners[-1]) if owners and method == "MoveNext" else None
+    lambda_ = _CLR_WRITTEN_IN_RE.match(method)
+    if machine is not None:
+        method, owners = machine["enclosing"], owners[:-1]
+    elif lambda_ is not None:
+        method, folded = lambda_["enclosing"], True
+    owners = [o for o in owners if not o.startswith("<")]  # closure classes: ``<>c``, ``<>c__DisplayClass0_0``
+    if not owners:
+        return None
+    owner = owners[-1].rsplit("+", 1)[-1]
+    method = owner if method == "#ctor" else method
+    if not (_CLR_IDENTIFIER_RE.fullmatch(owner) and _CLR_IDENTIFIER_RE.fullmatch(method)):
+        return None
+    return owner, method, folded
+
+
+def _clr_method_head(text: str) -> str | None:
+    """``Type.Method`` from Sentry's ``[modifiers] ReturnType Type.Method(params)``:
+    the last word before the parameter list that closes the text."""
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(text[i], 0)
+        if depth == 0:
+            break
+    else:
+        return None
+    head, angle, start = text[:i], 0, 0
+    for j, ch in enumerate(head):
+        if ch == "<":
+            angle += 1
+        elif ch == ">" and angle:
+            angle -= 1
+        elif ch == " " and angle == 0:
+            start = j + 1
+    return head[start:] or None
 
 
 # -- Pascal --------------------------------------------------------------------

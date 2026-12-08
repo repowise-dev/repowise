@@ -586,6 +586,26 @@ def test_a_route_joins_no_handler_the_sample_release_cannot_vouch_for(samples) -
     assert row["handler_symbol_id"] is None
 
 
+@pytest.mark.parametrize(
+    ("service", "joined"),
+    [("src", True), ("other", False), (None, True)],
+    ids=["service_it_ran_in", "another_service", "one_service_repo"],
+)
+def test_a_route_handler_joins_only_in_a_service_the_error_ran_in(service, joined) -> None:
+    routes = [
+        SimpleNamespace(
+            method="GET",
+            path="/health",
+            handler_symbol_id=f"{service or 'x'}/h.py::health",
+            service=service,
+        )
+    ]
+    (row,) = _joined(
+        [_frame("src/app.py", "build")], routes=routes, method="GET", route="/health"
+    ).rows
+    assert (row["handler_symbol_id"] is not None) is joined
+
+
 def test_storing_an_error_run_withholds_a_dead_code_finding_on_its_stack(indexed) -> None:
     root, head = indexed
     db = sqlite3.connect(root / ".repowise" / "wiki.db")

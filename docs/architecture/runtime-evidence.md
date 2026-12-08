@@ -806,8 +806,11 @@ sample's frames are joined, and only at that sample's commit
   `no_app_frame`.
 - **Route**: the sample's `method` and `route` join their handler exactly as a
   `route_latency` row does, only for a sample whose commit was checked and
-  whose handler's file did not change since. The route table's fingerprint is
-  part of the run key.
+  whose handler's file did not change since. When the stored routes name
+  services (several in one repository), the handler's service must hold one
+  of the sample's joined frames: two services may serve one template, and the
+  one the index read need not be the one that failed. The route table's
+  fingerprint is part of the run key.
 - **Caps before the join**: 30 frames per sample (cut frames are counted in
   the add result's `frames_truncated`), 500 groups per run, most users then
   most events first (unknown users last, the rest counted as truncated), and
@@ -868,7 +871,14 @@ joins it, the same way for every format:
   (`installed_copy`). Every error frame is read as the line that ran
   (`resolve_frames(..., executing=True)`), not where its function starts: a
   JavaScript frame joins the innermost function holding that line whose name
-  agrees, a Go frame the one whose qualified name agrees.
+  agrees, a Go frame the one whose qualified name agrees, and a C# frame
+  with a file (from the portable PDB) the one whose type and method its name
+  gives, in Sentry's spelling (`async Task<int> Stock.CheckAsync(string sku)`)
+  or the runtime's (`Shop.Stock.<CheckAsync>d__3.MoveNext`). A lambda, local
+  function or state machine folds into the method it is written in, and
+  top-level statements' `<Main>$` places nothing. A JVM frame whose class has
+  no file of its name in its package directories is placed on the file of the
+  name its frame gives there (a Kotlin `TaxRules` in `Rules.kt`).
 - **Go stacks.** Frames above the runtime's `panic` frame ran the recovery
   that recorded the error and are passed over. With two panics on one stack,
   the first repository frame stops the search (`nested_panic`). A Go error
