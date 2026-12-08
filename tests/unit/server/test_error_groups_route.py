@@ -149,3 +149,24 @@ async def test_a_failed_tests_read_leaves_the_groups_whole(
     body = (await ev_client.get(f"/api/repos/{repo_id}/evidence/errors")).json()
     assert [g["group_key"] for g in body["groups"]] == ["g1", "g2"]
     assert all(g["tests"] is None and g["tests_basis"] is None for g in body["groups"])
+
+
+@pytest.mark.asyncio
+async def test_only_the_listed_groups_are_asked_for_tests(
+    ev_client: AsyncClient, session_factory, monkeypatch
+) -> None:
+    repo_id = (await create_test_repo(ev_client))["id"]
+    await _seed(session_factory, repo_id)
+    called = False
+
+    async def row_tests(*_a, **_k):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(crud, "function_row_tests", row_tests)
+    # limit=0 lists no group, so no function is read; a missing symbol reads null.
+    body = (await ev_client.get(f"/api/repos/{repo_id}/evidence/errors?limit=0")).json()
+    assert body["groups"] == [] and body["total"] == 2 and not called
+    (first, _) = (await ev_client.get(f"/api/repos/{repo_id}/evidence/errors")).json()["groups"]
+    assert called and (first["tests"], first["tests_basis"]) == (None, None)

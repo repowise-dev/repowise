@@ -54,7 +54,11 @@ function testsLine(group: ErrorGroup): string | null {
   if (group.tests == null) return null;
   if (group.tests.length === 0) return "Tests: none found for the function it was raised in.";
   const label =
-    group.tests_basis === "per_test_map" ? "Tests that ran it" : "Nearest tests by call graph";
+    group.tests_basis === "per_test_map"
+      ? "Tests that ran it"
+      : group.tests_basis === "call_graph"
+        ? "Nearest tests by call graph"
+        : "Tests";
   return `${label}: ${group.tests.map((t) => `\`${t}\``).join(", ")}`;
 }
 

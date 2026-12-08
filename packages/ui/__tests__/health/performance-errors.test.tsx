@@ -165,6 +165,20 @@ describe("Production errors section", () => {
     expect(screen.getByText(/Showing 12 of 30 groups/)).toBeTruthy();
   });
 
+  it("names each row's workload when more than one error run is listed", async () => {
+    const otel: ErrorRun = { ...RUN, run_id: "e2", workload: "otel:checkout", groups: 1, placed: 1, unplaced: {} };
+    const { a } = view({
+      ...STORED,
+      runs: [RUN, otel],
+      groups: [group(), group({ run_id: "e2", group_key: "o1", users: 3 })],
+      total: 4,
+    });
+    render(<PerformanceView adapter={a} />);
+    const [first, second] = within(await errorsList()).getAllByRole("listitem");
+    expect(within(first!).getByText("sentry:sentry.io/acme/api")).toBeTruthy();
+    expect(within(second!).getByText("otel:checkout")).toBeTruthy();
+  });
+
   it("renders the page exactly as before when no error run is stored", async () => {
     const before = view(null);
     const { container: plain } = render(<PerformanceView adapter={before.a} />);
