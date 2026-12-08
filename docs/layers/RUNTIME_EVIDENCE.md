@@ -376,7 +376,7 @@ release was unset, another commit, or not a SHA.
 | Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
 | Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
 | C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
-| Go (gin) | Sentry, OpenTelemetry traces |
+| Go (gin) | OpenTelemetry traces |
 | C and C++ | sentry-native |
 
 Counts and the stack are two claims. `count` and `users` are the group's
