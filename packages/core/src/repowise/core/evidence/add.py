@@ -888,8 +888,8 @@ async def store_evidence(
     commit is compared with the indexed one through it and git is never
     asked, and the index is taken as read from a clean clone. *read_text*
     reads the indexed code for such a host: a repo-relative ``/``-separated
-    path (a key, never URL-decoded) to the file's text at the indexed
-    commit, None when it holds no such file. Given, frames are placed on what
+    path (a key: never URL-decoded or passed as an argument) to the text at
+    the indexed commit, None when it holds no such file. Given, frames are placed on what
     it reads in place of the checkout's files (:func:`_indexed_reader`):
     the file as git holds it there, looked up by its exact name, never a
     build output git does not hold. With no checkout, :func:`ingest_evidence`
@@ -2014,7 +2014,9 @@ async def _convert(
             symbols.update(original_symbols)
             origins.update(original_origins)
         working_tree = _working_tree_files(root, symbols, code)
-        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code, reader)
+        jinja_setup = await _jinja_setup(
+            session, repo_id, mapped.frames, root, code, reader, indexed=indexed is not None
+        )
         conversion = convert_profile(
             mapped,
             root=seen,
@@ -2484,14 +2486,18 @@ async def _jinja_setup(
     root: Path,
     code: _CodeState,
     reader: Any,
+    *,
+    indexed: bool = False,
 ) -> Any:
     """The repo's Jinja whitespace settings, read from its Python as *code*
     ran it, for a run that rendered Jinja; None otherwise: a template frame
     then maps under all four. None too when git cannot list the files, or
     when a file read from disk differs from the commit (or git cannot say):
     the run may have had either text. Vendored and generated files are not
-    the app's settings."""
-    if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
+    the app's settings, and None when *reader* is a host's reader of the
+    indexed code (*indexed*): a settings file changed since reads as indexed,
+    not as the run had it."""
+    if indexed or not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
         return None
     from repowise.core.jinja_setup import read_jinja_setup
 
