@@ -2286,8 +2286,8 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
     if config.generation_changed and pages.pages and vector_store is not None:
         failed = _embed_config_pages(vector_store, pages.pages)
         if failed:
-            # The render step embeds these same pages, so take the larger count
-            # rather than the sum. The run then exits through
+            # The render step embeds a subset of these pages (structure pages),
+            # so take the larger count rather than the sum. The run then exits through
             # _fail_on_embed_failure once the index and state are saved.
             stats = pages.render_stats
             stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
