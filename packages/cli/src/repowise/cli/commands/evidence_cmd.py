@@ -1158,6 +1158,8 @@ def _status_line(run: dict[str, Any]) -> str:
     """One workload's newest run, in words; an unknown value says so, never 0."""
     from repowise.core.evidence.status import split_words
 
+    if run.get("errors") is not None:
+        return _errors_line(run)
     split = split_words(run)
     if split is None:
         # A profile stored before the split was recorded; other kinds have none.
@@ -1185,6 +1187,30 @@ def _status_line(run: dict[str, Any]) -> str:
         + (
             f"\n  [yellow]Ranks no function: {escape(run['unranked'])}.[/yellow]"
             if run.get("unranked")
+            else ""
+        )
+    )
+
+
+def _errors_line(run: dict[str, Any]) -> str:
+    """A production error run: its groups, its window, and how many name the
+    function they were raised in; how to set the release when samples have none."""
+    from repowise.core.evidence.error_groups import RELEASE_REASONS
+
+    errors = run["errors"]
+    window = run.get("window") or {}
+    start, end = (window.get(k) for k in ("start", "end"))
+    over = f" over {start[5:10]}..{end[5:10]}" if start and end else ""
+    unchecked = sum(n for reason, n in errors["unplaced"].items() if reason in RELEASE_REASONS)
+    return (
+        f"[bold]{escape(run['workload'])}[/bold] (errors, {escape(run['environment'])}): "
+        f"{errors['groups']:,} group{'' if errors['groups'] == 1 else 's'}{over}, "
+        f"{errors['placed']:,} placed on a function."
+        + (
+            f"\n  [yellow]{unchecked:,} {'group places' if unchecked == 1 else 'groups place'} "
+            "no frame: set the SDK's release to the "
+            "deployed commit SHA and fetch that commit here.[/yellow]"
+            if unchecked
             else ""
         )
     )
@@ -1231,7 +1257,11 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare_history import load_comparisons
     from repowise.core.evidence.hotness import rank_floor
     from repowise.core.evidence.status import evidence_status
-    from repowise.core.persistence.crud import list_evidence_runs, unranked_notes
+    from repowise.core.persistence.crud import (
+        error_group_tally,
+        list_evidence_runs,
+        unranked_notes,
+    )
 
     async def read(session: Any, repo_row: Any) -> dict[str, Any]:
         runs = await list_evidence_runs(session, repo_row.id)
@@ -1247,6 +1277,18 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
             # Only a profile run that ranks nothing, so every other entry is unchanged.
             if workload["run_id"] in notes:
                 workload["unranked"] = notes[workload["run_id"]]
+        tally = await error_group_tally(
+            session, [w["run_id"] for w in out["workloads"] if w["kind"] == "error_event"]
+        )
+        for workload in out["workloads"]:
+            # Only an error run, so every other entry is unchanged.
+            if workload["kind"] == "error_event":
+                by_reason = tally.get(workload["run_id"], {})
+                workload["errors"] = {
+                    "groups": sum(by_reason.values()),
+                    "placed": by_reason.get(None, 0),
+                    "unplaced": dict(sorted((k, v) for k, v in by_reason.items() if k)),
+                }
         if compare:
             found = await load_comparisons(session, repo_row.id, repo_path)
             out["compare"] = [comparison_payload(c) for c in found]

@@ -522,6 +522,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
+| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
@@ -530,11 +531,8 @@ The format is detected from the content, never the file name;
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
-retention and the workload classes it takes. Two more names are reserved,
-with a shape and no reader yet, so a document of either kind is refused:
-`error_event` (production errors: per error group its stack `frames` as
-locations leaf first, `count`, `users`, `first_seen` and `last_seen` in
-ISO 8601, and the `release` or `commit_sha` it was first seen in) and
+retention and the workload classes it takes. One more name is reserved,
+with a shape and no reader yet, so a document of that kind is refused:
 `executed_set` (production coverage: the `symbols` or `files` executed at
 least once over the run's `window`). A plugin kind stores into one of the
 built-in row tables; a kind with a table of its own waits for a core
@@ -753,6 +751,56 @@ deployed commit unknown" (`evidence status`, the REST `status`, `runs` and
 `measured` routes, and `get_health`'s measured `runs`). A run of any other
 class has no `window` key.
 
+#### Production errors
+
+`error_event` is a production kind too. One run is one workload (a Sentry
+project, an OpenTelemetry service), one environment and one window, never one
+per release, so the newest run of a workload holds every release the window
+saw. An entry is one error group: `count` and `users` are its totals over the
+window, and its stack, release and route come from one sample event. Only that
+sample's frames are joined, and only at that sample's commit
+(`evidence/error_groups.py`, the `stack` join):
+
+- **Each sample is checked at its own commit**, once per distinct commit
+  (`_code_state`, as a clean run of that commit). A sample with no commit
+  joins no frame (`release_unknown`), nor one git cannot read here
+  (`release_unreadable`), nor any sample against an index with no commit
+  (`index_commit_unknown`). A file that differs between the sample's commit
+  and the indexed commit joins nothing (`changed_since_release`; `dirty_file`
+  for an uncommitted edit at the indexed commit). The run's own `commit_sha`
+  is never read for the join, so no "deployed commit unknown" warning is
+  given. An `error_release_unchecked` warning counts the groups that placed no
+  frame for their release. A sample commit fetched later joins afresh when the
+  same file is added again (the commits that could not be read are part of
+  the run key).
+- **Frames** join by the exact lookup every location kind uses, by `path`,
+  `function` and `start_line`. A library frame (`in_app` false) never joins.
+- **Raised in** is the innermost frame of the exception reported (`chain` 0)
+  that is under the root and not library, vendored or generated code. When
+  that frame does not join, `raised_symbol_id` is empty with the frame's
+  reason (counted under `unlinked`). The frame above it is never named
+  instead. A group whose reported exception has no such frame reads
+  `no_app_frame`.
+- **Route**: the sample's `method` and `route` join their handler exactly as a
+  `route_latency` row does. The route table's fingerprint is part of the run
+  key.
+- **Caps before the join**: 30 frames per sample (cut frames are counted in
+  the add result's `frames_truncated`), 500 groups per run, most users then
+  most events first (unknown users last, the rest counted as truncated), and
+  `evidence.errors.max_workloads` (default 20) error workloads per repository.
+  A run of one more is not stored (`reason: max_workloads`), since every
+  workload keeps its newest run.
+- **Empty windows are stored**: a run with no group is a fact ("no errors over
+  12-05..12-06"), not a gap.
+- **Kept, not dropped**: a group that names no function keeps its row, with
+  its reason.
+
+`evidence status` gives an error run one line, `sentry:acme/api (errors,
+production): 41 groups over 11-29..12-06, 33 placed on a function.`, with a
+second line naming the groups whose release could not be checked and how to
+set it. Its JSON carries `errors: {groups, placed, unplaced}` (unplaced by
+reason) on that run only.
+
 #### Route latency from a Micrometer scrape
 
 A Spring Boot service with Actuator and Micrometer's Prometheus registry
@@ -846,8 +894,8 @@ they are joined.
 | Field | Required | Meaning |
 |---|---|---|
 | `format` | yes | `repowise-evidence-v1` |
-| `kind` | yes | `profile`, `benchmark`, `test_timing`, `query_count`, `route_latency` or `statement_stats` |
-| entry list | yes | `symbols`, `benchmarks`, `tests`, `queries`, `routes` or `statements`, by kind |
+| `kind` | yes | `profile`, `benchmark`, `test_timing`, `query_count`, `route_latency`, `statement_stats` or `error_event` |
+| entry list | yes | `symbols`, `benchmarks`, `tests`, `queries`, `routes`, `statements` or `errors`, by kind |
 | `value_kind` | profile | `cpu` or `wall` |
 | `unit` | profile | One word naming what every value counts: `samples`, `ns`, `ms`, `s` |
 | `total`, `explained` | no | The whole run's value, and the part with a production frame anywhere on the stack |
@@ -867,12 +915,25 @@ they are joined.
 | `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location, or no `site` and the statement's `query` text, which joins to the one function the statement sites name (else the entry is skipped as `ambiguous_statement` or `no_statement_site`); `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
 | `route_latency` | `method` (one word, stored upper case); `route` (the template the framework routes by, starting with `/`; one with a query string, a fragment or a segment that reads as a value (a number, an `@` handle, a long hex id or UUID) is skipped as `not_a_route_template`, so name such a segment `:id`); `count`; optional `p50_ms`, `p95_ms`, `total_ms`, `errors` |
 | `statement_stats` | `statement_fp` (a hex id or digest, 8 to 32 characters); `calls`; optional `query` (stored short and with every value masked, as above), `total_ms`, `mean_ms`, `rows` |
+| `error_event` | `type` (the exception type); `count` (events in the window); optional `group` (the provider's group id scoped by instance and project, `sentry:<host>/<org>/<project>:<id>`), `fingerprint` (64 hex), `users`, `handled`, `level` (`fatal`, `error`, `warning`, `info`, `debug`), `status`, `first_seen` and `last_seen` (ISO 8601), `seen_scope` (`window`, `lifetime` or `events`: what the counts and times cover); `sample`: `event` (its id), `commit_sha` (the full commit it ran; anything else reads as unknown), `method` and `route` (a template, as for `route_latency`, kept only together), `frames` (see below). No message, user, request, URL or local is read |
 
 - A **location** is `path` (repo-relative, forward slashes), `function` (the
   qualified name, or the symbol's id after its file as a test runner names it,
   `TestCache::test_get`) and `line` (where the function starts). `"exact": true`
   says `function` is the symbol's own name, so a bare name never links to a
   method that shares it.
+- An **error frame** is `{path, function, line, start_line, in_app, chain,
+  depth}`: `line` the line that ran, `start_line` where its function starts
+  (it narrows an ambiguous name), `chain` 0 for the exception reported and 1, 2
+  for its causes, `depth` its place in the original stack. Frames are listed
+  chain 0 first, innermost first; at most 30 are read. A frame with no `path`
+  carries a `reason` (`library`, `outside_repo`, or why a converter could not
+  place it) and says `in_app`; `in_app` left out reads true only when a path is
+  given.
+- An **error group** is keyed by `group`, else `fp:<fingerprint>` (sha256 of
+  the type and the in-app frames' `path`, `function` and `chain`, never lines;
+  `ERROR_FINGERPRINT_VERSION`), else, with no in-app frame, `event:<id>` of its
+  sample, so it is never merged with another.
 - **Units.** A test timing is in seconds (`wall`) and a query count in
   statements, route and statement times in milliseconds (`wall`), whatever the
   document says. Benchmarks carry a `unit` per entry.
@@ -2439,7 +2500,8 @@ answer is served at `GET /api/repos/{repo_id}/evidence/tests`.
 
 Evidence lives in the local index (`evidence_runs` and one table per kind:
 `evidence_symbol_costs`, `evidence_benchmark_results`, `evidence_test_timings`,
-`evidence_query_counts`, `evidence_route_latency`, `evidence_statement_stats`).
+`evidence_query_counts`, `evidence_route_latency`, `evidence_statement_stats`,
+`evidence_error_groups`).
 
 | Stored | Never stored |
 |---|---|
@@ -2451,6 +2513,7 @@ Evidence lives in the local index (`evidence_runs` and one table per kind:
 | Per route: method, route template, counts, p50, p95, total time | Requested URLs, query strings |
 | Per statement: its id, the text cut short with every value masked, calls, total and mean time, rows | Literal values, comments |
 | Per production run: its window and the commits deployed in it | |
+| Per error group: its key and fingerprint, type, handled, level, status, events and users, first and last seen, the sample's event id, commit, method and route template, the route's handler, the function it was raised in (or why none) and up to 30 frames as `{symbol_id, reason, depth, chain}` | Messages, users, request data, URLs, locals, breadcrumbs, raw stacks |
 
 Entry paths are repo-relative; the checkout root is stored as given, and not
 at all for a source batch of entries stored where there is no checkout. Retention is by kind: each workload and environment

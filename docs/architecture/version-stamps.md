@@ -116,6 +116,7 @@ differently say so.
 | `CLIENT_IDENTITY_MAPPING_VERSION` | `core/agents/identity.py` | Recorded on savings events, so events attributed under different alias rules stay distinguishable | The announced-name alias rules change |
 | `CHANGE_REVIEW_CONTRACT_VERSION` | `core/analysis/change_review/models.py` | Marks a serialized change-review bundle the previous reader cannot read | A field is removed, renamed or changes meaning |
 | `MANIFEST_VERSION` | `core/analysis/decisions/manifest.py` | An older reader refuses a `decisions.yaml` with a higher version | A change a previous reader could misread; additive optional keys do not bump |
+| `ERROR_FINGERPRINT_VERSION` | `core/evidence/error_groups.py` | Hashed into every error group's fingerprint, so a group no provider grouped (`fp:` key) gets a new key; stored runs keep theirs until a newer run of their workload replaces them | What the fingerprint reads changes: which frames count, or how a path or function is normalised |
 | `IDENTITY_VERSION` | `core/analysis/diff_risk/detect.py` | Hashed into every `drf_` diff-risk id, so every id changes. Nothing stores them | The identity inputs change |
 | `BASELINE_VERSION` | `core/ci/baseline.py` | Versions the CI findings baseline, which the doc-drift baseline also uses | The baseline file changes shape |
 | `EVIDENCE_SCHEMA_VERSION` | `core/changes/evidence.py` | Versions the change evidence checklist payload | A field is renamed, removed or changes meaning |

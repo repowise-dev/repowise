@@ -44,7 +44,7 @@ from repowise.core.utc import as_utc
 
 from .format_v1 import EVIDENCE_FORMAT, EvidenceDocument, EvidenceFormatError, parse_evidence
 from .ingest import PRODUCTION_FLAG_REFUSAL, EvidenceCaps, RunProvenance
-from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, evidence_kinds
+from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, ROUTE_JOINS, evidence_kinds
 
 if TYPE_CHECKING:
     from .sources import SourceBatch
@@ -337,6 +337,7 @@ def evidence_caps(config: Any) -> tuple[float, EvidenceCaps, list[str]]:
         max_rows_per_run=value("max_rows_per_run"),
         history_runs=value("history_runs"),
         max_runs=value("max_runs"),
+        max_error_workloads=value("errors.max_workloads"),
     )
     return max_file_mb, caps, problems
 
@@ -725,23 +726,30 @@ async def _statement_sites(session: Any, repo_id: str, doc: Any) -> list[Any]:
     return await list_statement_sites(session, repo_id)
 
 
-async def _join_stamp(session: Any, repo_id: str, doc: Any) -> str:
-    """The fingerprints of the stored sites and routes *doc*'s join reads, so the
-    same file joins afresh once they are read another way (``run_key``)."""
+async def _join_stamp(
+    session: Any, repo_id: str, doc: Any, samples: Mapping[str | None, Any] | None = None
+) -> str:
+    """The fingerprints of the stored sites and routes *doc*'s join reads, and
+    the sample commits an error document's frames could not join at, so the
+    same file joins afresh once they are read another way (``run_key``): a
+    sample commit fetched since joins its frames."""
     from repowise.core.persistence.crud.http_routes import stored_routes_fingerprint
     from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
 
     parts = []
     if _joins_sites(doc):
         parts.append(f"sites={await stored_sites_fingerprint(session, repo_id)}")
-    if evidence_kinds[doc.kind].join == "route":
+    if evidence_kinds[doc.kind].join in ROUTE_JOINS:
         parts.append(f"routes={await stored_routes_fingerprint(session, repo_id)}")
+    if samples:
+        refused = sorted(f"{c}={s.refused}" for c, s in samples.items() if s.refused and c)
+        parts.append("samples=" + ",".join(refused))
     return ";".join(parts)
 
 
 async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
     """The stored routes (``http_routes``), when *doc*'s entries join through them."""
-    if evidence_kinds[doc.kind].join != "route":
+    if evidence_kinds[doc.kind].join not in ROUTE_JOINS:
         return []
     from repowise.core.persistence.crud.http_routes import list_http_routes
 
@@ -803,6 +811,7 @@ async def store_evidence(
 
     from .hotness import refresh_symbol_hotness
     from .ingest import (
+        cap_entries,
         cap_rows,
         entry_paths,
         join_entries,
@@ -841,17 +850,27 @@ async def store_evidence(
     if stored_class is None:
         raise _bad_option("--class", why or "")
     spec = evidence_kinds[doc.kind]
+    if spec.join == "stack" and await _over_workload_cap(
+        session, repo.id, doc.kind, workload, environment, caps.max_error_workloads
+    ):
+        return StoredEvidence(_workload_cap_refusal(doc.kind, workload, environment, caps))
     doc = await _placed_tests(session, repo.id, doc, prepared.report_dir)
-    paths = entry_paths(doc)
+    # Caps before the join: what is cut is counted as truncated, never read.
+    join_doc, cut = cap_entries(doc)
+    samples = _sample_code(root, join_doc, index_commit) if spec.join == "stack" else None
+    paths = entry_paths(join_doc)
     origins = await load_origins(session, repo.id, paths)
     joined = join_entries(
-        doc,
+        join_doc,
         _template_files(doc, conversion) | await load_symbols(session, repo.id, paths),
         origins,
         changed or frozenset(),
         await _statement_sites(session, repo.id, doc),
         await _stored_routes(session, repo.id, doc),
+        samples,
     )
+    # A group cut before the join counts as one a cap cut after it would.
+    joined.matched += cut
     _recount_changed(joined.skipped, code)
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
@@ -881,15 +900,22 @@ async def store_evidence(
         warnings += await _conversion_warnings(session, repo.id, prepared, summary, outside)
     if stored_class == "production":
         summary["window"] = _window(doc)
-        if prepared.commit is None:
+        # An error group's frames are checked against its own sample's commit.
+        if prepared.commit is None and spec.join != "stack":
             warnings.append(_DEPLOYED_COMMIT_UNKNOWN)
+    if spec.join == "stack":
+        summary["frames_truncated"] = sum(e["frames_cut"] for e in join_doc.entries)
+        warnings += _release_warnings(joined.unlinked)
     if warnings:
         summary["warnings"] = warnings
-    refused = _not_stored(partial and not allow_partial, bool(joined.rows) or outside)
+    refused = _not_stored(
+        partial and not allow_partial, bool(joined.rows) or outside or spec.stores_empty
+    )
     if refused is not None:
         return await _refused(session, repo.id, prepared, summary, refused)
 
     rows, truncated = cap_rows(doc.kind, joined.rows, caps)
+    truncated += cut
     if doc.kind == "profile":
         await stamp_bodies(
             session,
@@ -907,7 +933,7 @@ async def store_evidence(
             doc.kind,
             index_commit,
             prepared.report_dir,
-            await _join_stamp(session, repo.id, doc),
+            await _join_stamp(session, repo.id, doc, samples),
         ),
         truncated=truncated,
         mapping_partial=partial,
@@ -1265,6 +1291,98 @@ def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | 
         return command.strip()
     found = prepared.run.command if prepared.run is not None else None
     return found if found and len(found) <= MAX_COMMAND_CHARS else None
+
+
+async def _over_workload_cap(
+    session: Any, repo_id: str, kind: str, workload: str, environment: str, cap: int
+) -> bool:
+    """Whether a run of a new (*workload*, *environment*) of *kind* would pass
+    *cap* workloads: retention keeps every workload's newest run, so only this
+    bounds the store."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import EvidenceRun
+
+    result = await session.execute(
+        select(EvidenceRun.workload_name, EvidenceRun.environment)
+        .where(EvidenceRun.repository_id == repo_id, EvidenceRun.kind == kind)
+        .distinct()
+    )
+    stored = {(row.workload_name, row.environment) for row in result}
+    return (workload, environment) not in stored and len(stored) >= cap
+
+
+def _workload_cap_refusal(
+    kind: str, workload: str, environment: str, caps: EvidenceCaps
+) -> dict[str, Any]:
+    """The result of a run not stored because its workload is one too many."""
+    return {
+        "kind": kind,
+        "workload": workload,
+        "environment": environment,
+        "stored": False,
+        "reason": "max_workloads",
+        "remedy": (
+            f"{caps.max_error_workloads} {kind} workloads are stored already: raise "
+            "evidence.errors.max_workloads, or configure fewer projects or environments."
+        ),
+    }
+
+
+def _sample_code(
+    root: Path | None, doc: EvidenceDocument, index_commit: str | None
+) -> dict[str | None, Any]:
+    """The :class:`~.error_groups.SampleCode` of each distinct sample commit of
+    an error document, compared with the indexed commit once per commit.
+
+    Fail closed: no commit, a commit git cannot read here, or an index with no
+    commit joins no frame. A production sample ran its commit's committed code,
+    so it is compared as a clean run (``dirty`` False).
+    """
+    from .error_groups import (
+        INDEX_COMMIT_UNKNOWN,
+        RELEASE_UNKNOWN,
+        RELEASE_UNREADABLE,
+        SampleCode,
+    )
+
+    out: dict[str | None, Any] = {None: SampleCode(refused=RELEASE_UNKNOWN)}
+    for commit in {e["sample_commit"] for e in doc.entries} - {None}:
+        if index_commit is None:
+            out[commit] = SampleCode(refused=INDEX_COMMIT_UNKNOWN)
+            continue
+        code, _ = _code_state(root, commit, index_commit, False)
+        if code.checked is False:
+            out[commit] = SampleCode(refused=RELEASE_UNREADABLE)
+        elif commit == index_commit:
+            # A file edited on disk since reads another body than the one deployed.
+            out[commit] = SampleCode(changed=code.changed or frozenset(), changed_reason="dirty_file")
+        else:
+            out[commit] = SampleCode(changed=code.changed or frozenset())
+    return out
+
+
+def _release_warnings(unlinked: Mapping[str, int]) -> list[dict[str, Any]]:
+    """A warning when error groups name no function because their sample's
+    release could not be checked against the index."""
+    from .error_groups import RELEASE_REASONS
+
+    groups = sum(n for reason, n in unlinked.items() if reason in RELEASE_REASONS)
+    if not groups:
+        return []
+    return [
+        {
+            "code": "error_release_unchecked",
+            "message": (
+                f"{groups} error group(s) placed no frame: the sample's release is not a "
+                "commit SHA, or git cannot read that commit here."
+            ),
+            "remedy": (
+                "Set the SDK's release to the deployed commit SHA (for example "
+                "release=$(git rev-parse HEAD)), and fetch that commit into this checkout."
+            ),
+        }
+    ]
 
 
 def _is_profile(prepared: PreparedEvidence) -> bool:

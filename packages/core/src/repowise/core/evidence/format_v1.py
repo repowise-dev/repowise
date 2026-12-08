@@ -28,8 +28,9 @@ into this; ``repowise evidence add`` reads it. One JSON object per run::
 
 The entry list is named by the kind (:mod:`.kinds` holds every kind):
 ``symbols`` (profile), ``benchmarks``, ``tests`` (test_timing), ``queries``
-(query_count), ``routes`` (route_latency) or ``statements``
-(statement_stats). The last two are production kinds: a ``route_latency``
+(query_count), ``routes`` (route_latency), ``statements``
+(statement_stats) or ``errors`` (error_event: one error group per entry,
+with one sample event's stack, :func:`error_entry`). The production kinds: a ``route_latency``
 entry is ``{method, route, count, p50_ms, p95_ms, total_ms, errors}`` (a
 route template, never a requested URL), a ``statement_stats`` entry is
 ``{statement_fp, query, calls, total_ms, mean_ms, rows}`` with ``query`` the
@@ -681,24 +682,33 @@ def masked_statement(value: Any) -> str | None:
     return text or None
 
 
+def _method(value: Any) -> str | None:
+    """An HTTP method, upper case; None for anything else."""
+    method = value.strip().upper() if isinstance(value, str) else None
+    return method if method is not None and _METHOD_RE.fullmatch(method) else None
+
+
+def _is_route_template(route: str) -> bool:
+    """A template (``/users/:id``), never a URL someone requested: a query
+    string, a fragment or a segment that reads as a value may carry what they
+    typed or who they are."""
+    return (
+        route.startswith("/")
+        and "?" not in route
+        and "#" not in route
+        and not any(_VALUE_SEGMENT_RE.fullmatch(part) for part in route.split("/"))
+    )
+
+
 def route_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """A ``route_latency`` entry: one route's requests over the run's window."""
-    method = raw.get("method")
-    method = method.strip().upper() if isinstance(method, str) else None
-    if method is None or not _METHOD_RE.fullmatch(method):
+    method = _method(raw.get("method"))
+    if method is None:
         return None, "bad_method"
     route, reason = _name(raw.get("route"))
     if route is None:
         return None, "no_route" if reason == "no_name" else reason
-    # A template (``/users/:id``), never a URL someone requested: a query
-    # string, a fragment or a segment that reads as a value may carry what
-    # they typed or who they are.
-    if (
-        not route.startswith("/")
-        or "?" in route
-        or "#" in route
-        or any(_VALUE_SEGMENT_RE.fullmatch(part) for part in route.split("/"))
-    ):
+    if not _is_route_template(route):
         return None, "not_a_route_template"
     count = _count(raw.get("count"))
     if count is None:
@@ -735,6 +745,115 @@ def statement_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
     }, None
 
 
+#: An error group's ``level``, as error trackers name it.
+ERROR_LEVELS = frozenset({"fatal", "error", "warning", "info", "debug"})
+#: What an entry's ``first_seen`` / ``last_seen`` / ``count`` cover: the run's window, the
+#: group's life, or the events the file held.
+SEEN_SCOPES = frozenset({"window", "lifetime", "events"})
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
+_EVENT_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def _seen(value: Any) -> datetime | None:
+    """An ISO 8601 time with its offset, in UTC; None for anything else (never a refusal)."""
+    try:
+        at = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
+
+
+def _error_frame(raw: dict[str, Any], position: int) -> dict[str, Any]:
+    """One frame of a sample stack. ``path`` repo-relative or None (with the
+    converter's ``reason``, or why the path was refused); ``line`` the line
+    that ran, ``start_line`` where its function starts; ``in_app`` true only
+    when said, or when unsaid for a frame that names a repo path."""
+    given_path = raw.get("path")
+    path, reason = repo_relative_path(given_path) if given_path is not None else (None, None)
+    if path is not None and len(path) > _LONG_TEXT:
+        path, reason = None, "bad_path"
+    if path is None and reason is None:
+        given = raw.get("reason")
+        reason = given if isinstance(given, str) and _REASON_RE.fullmatch(given) else "unplaced"
+    in_app = raw.get("in_app")
+    depth = _count(raw.get("depth"))
+    return {
+        "path": path,
+        "function": _name(raw.get("function"))[0],
+        "line": _line(raw.get("line")),
+        "start_line": _line(raw.get("start_line")),
+        "in_app": in_app if isinstance(in_app, bool) else path is not None,
+        "chain": _count(raw.get("chain")) or 0,
+        "depth": position if depth is None else depth,
+        "reason": reason if path is None else None,
+    }
+
+
+def _error_frames(raw: Any) -> list[dict[str, Any]]:
+    """A sample's frames, outermost exception (``chain`` 0) first, leaf first
+    within each exception, as the document orders them."""
+    items = raw if isinstance(raw, list) else ()
+    frames = [_error_frame(f, i) for i, f in enumerate(items) if isinstance(f, dict)]
+    return sorted(frames, key=lambda f: f["chain"])
+
+
+def _error_sample(sample: dict[str, Any]) -> dict[str, Any]:
+    """The sample event's id, commit, route and method: a commit that is not a
+    full SHA reads as unknown, a route that is not a template as none."""
+    event = sample.get("event")
+    commit = sample.get("commit_sha")
+    commit = commit.lower() if isinstance(commit, str) else None
+    route, _ = _name(sample.get("route"))
+    method = _method(sample.get("method"))
+    templated = route is not None and method is not None and _is_route_template(route)
+    return {
+        "sample_event": event if isinstance(event, str) and _EVENT_ID_RE.fullmatch(event) else None,
+        "sample_commit": commit if is_full_sha(commit) else None,
+        "method": method if templated else None,
+        "route": route if templated else None,
+    }
+
+
+def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """An ``error_event`` entry: one error group over the run's window
+    (:mod:`.error_groups`). No message, user, request or local is read."""
+    from .error_groups import MAX_FRAMES, fingerprint, group_key
+
+    exc_type, reason = _name(raw.get("type"))
+    if exc_type is None:
+        return None, "no_type" if reason == "no_name" else reason
+    count = _count(raw.get("count"))
+    if count is None:
+        return None, "no_value"
+    raw_sample = raw["sample"] if isinstance(raw.get("sample"), dict) else {}
+    sample = _error_sample(raw_sample)
+    frames = _error_frames(raw_sample.get("frames"))
+    given = raw.get("fingerprint")
+    fp = given if isinstance(given, str) and _FINGERPRINT_RE.fullmatch(given) else fingerprint(exc_type, frames)
+    key = group_key(
+        _name(raw.get("group"))[0], fp, any(f["in_app"] for f in frames), sample["sample_event"]
+    )
+    if key is None:
+        return None, "no_group"
+    handled, status = raw.get("handled"), raw.get("status")
+    return {
+        "group_key": key,
+        "fingerprint": fp,
+        "type": exc_type,
+        "handled": handled if isinstance(handled, bool) else None,
+        "level": _member(raw.get("level"), ERROR_LEVELS),
+        "status": status if isinstance(status, str) and _REASON_RE.fullmatch(status) else None,
+        "count": count,
+        "users": _count(raw.get("users")),
+        "first_seen": _seen(raw.get("first_seen")),
+        "last_seen": _seen(raw.get("last_seen")),
+        "seen_scope": _member(raw.get("seen_scope"), SEEN_SCOPES),
+        **sample,
+        "frames": frames[:MAX_FRAMES],
+        "frames_cut": max(len(frames) - MAX_FRAMES, 0),
+    }, None
+
+
 __all__ = [
     "EVIDENCE_FORMAT",
     "IMPORT_TIME",
@@ -747,6 +866,7 @@ __all__ = [
     "EvidenceDocument",
     "EvidenceFormatError",
     "benchmark_entry",
+    "error_entry",
     "is_import_row",
     "masked_statement",
     "parse_evidence",

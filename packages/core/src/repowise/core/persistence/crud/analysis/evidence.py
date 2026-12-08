@@ -25,6 +25,7 @@ from ....utc import as_utc
 from ...models import (
     Base,
     EvidenceBenchmarkResult,
+    EvidenceErrorGroup,
     EvidenceRouteLatency,
     EvidenceRun,
     EvidenceStatementStats,
@@ -1960,6 +1961,26 @@ def _basis_of(query: Any, repository_id: str, classes: frozenset[str] | None) ->
     return query.where(or_(SymbolHotness.run_id.is_(None), SymbolHotness.run_id.in_(runs)))
 
 
+async def error_group_tally(
+    session: AsyncSession, run_ids: Collection[str]
+) -> dict[str, dict[str | None, int]]:
+    """Error groups of each run in *run_ids*, by ``raised_reason`` (None: placed
+    on the function it was raised in). One grouped read."""
+    out: dict[str, dict[str | None, int]] = {}
+    if not run_ids:
+        return out
+    result = await session.execute(
+        select(
+            EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason, func.count()
+        )
+        .where(EvidenceErrorGroup.run_id.in_(list(run_ids)))
+        .group_by(EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason)
+    )
+    for run_id, reason, n in result:
+        out.setdefault(run_id, {})[reason] = n
+    return out
+
+
 def _refuse_repeated_keys(table: Table, rows: list[dict[str, Any]]) -> None:
     key = [column.name for column in table.primary_key.columns]
     seen: set[tuple[Any, ...]] = set()
@@ -1995,6 +2016,7 @@ __all__ = [
     "benchmark_results",
     "benchmark_runs",
     "delete_evidence_runs",
+    "error_group_tally",
     "evidence_row_table",
     "hotness_for_symbols",
     "hotness_inputs",

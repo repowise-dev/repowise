@@ -63,6 +63,7 @@ def test_every_kind_names_a_row_table_keyed_by_run() -> None:
         "query_count",
         "route_latency",
         "statement_stats",
+        "error_event",
     }
     for name, kind in evidence_kinds.items():
         table = Base.metadata.tables[kind.table]
@@ -74,7 +75,7 @@ def test_every_kind_names_a_row_table_keyed_by_run() -> None:
 def test_a_kind_cannot_take_a_reserved_name_or_a_table_of_its_own() -> None:
     base = evidence_kinds["statement_stats"]
     with pytest.raises(ValueError, match="reserved"):
-        register_kind(replace(base, name="error_event"))
+        register_kind(replace(base, name="executed_set"))
     with pytest.raises(ValueError, match="taken"):
         register_kind(base)
     with pytest.raises(ValueError, match="not an evidence row table"):

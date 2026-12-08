@@ -57,6 +57,15 @@ SETTINGS = (
         minimum=1,
     ),
     _s(
+        "evidence.errors.max_workloads",
+        "int",
+        20,
+        "Most production error workloads (a Sentry project or an OpenTelemetry service, per "
+        "environment) stored; a run of one more is not stored. Every workload keeps its newest "
+        "run, so this bounds the error store.",
+        minimum=1,
+    ),
+    _s(
         "evidence.rank_top_n",
         "int",
         10,
