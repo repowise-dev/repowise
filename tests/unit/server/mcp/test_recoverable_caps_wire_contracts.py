@@ -282,9 +282,9 @@ async def test_context_used_by_and_relations_recover_in_one_bounded_query_shape(
     # and the one layer read behind the scope hint. Both are cached per repo per
     # index commit, so the second call pays neither. The seeded caller is a
     # two-line forwarder, so the wrapper hop adds its fixed three reads.
-    # The relation call also pays the measured line's one keyed hotness read,
-    # constant per call.
-    assert relation_statements <= 26 and used_by_statements <= 20
+    # The relation call also pays the measured line's one keyed hotness read
+    # and the errors line's one read of the stored error runs, constant per call.
+    assert relation_statements <= 27 and used_by_statements <= 20
 
 
 @pytest.mark.asyncio
@@ -418,7 +418,12 @@ async def test_risk_real_adversarial_wire_recovers_each_directive_lane(
     async def sealed_tests(*_a: Any) -> ChangeTests:
         return ChangeTests(selection=selection)
 
+    async def no_unknown_paths(*_a: Any) -> list[str]:
+        return []
+
     monkeypatch.setattr(get_risk_mod, "_change_tests", sealed_tests)
+    # The changed paths are synthetic; the sealed selection stands for their tests.
+    monkeypatch.setattr(get_risk_mod, "_unknown_paths", no_unknown_paths)
     changed = [f"src/gap_{i}.py" for i in range(6)]
     result = await tool_middleware(get_risk)(
         ["src/auth/service.py"], changed_files=changed, include=["tests", "blast"]

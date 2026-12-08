@@ -5,7 +5,7 @@ method that fits your setup; they can be combined.
 
 | Method | Best for | Requires server? |
 |--------|----------|-----------------|
-| [Post-commit hook](#1-post-commit-git-hook-recommended) | Solo developers, local repos | No |
+| [Git hooks](#1-git-hooks-recommended) | Solo developers, local repos | No |
 | [File watcher](#2-file-watcher) | Local development, uncommitted work | No |
 | [GitHub webhook](#3-github-webhook) | Teams, a shared repowise server | Yes |
 | [GitLab webhook](#4-gitlab-webhook) | Teams, a shared repowise server | Yes |
@@ -19,14 +19,20 @@ responses carry a `stale_warning` when a file they served has changed.
 
 ---
 
-## 1. Post-Commit Git Hook (Recommended)
+## 1. Git Hooks (Recommended)
 
-Runs `repowise update` in the background after every local commit. Your
-terminal is never blocked. This hook is what updates the index; the agent
-hooks check freshness and flag stale results, and do not update it.
+Runs `repowise update` in the background whenever `HEAD` moves to new code: a
+commit (`post-commit`), a `git pull` or merge (`post-merge`), and a rebase or
+`git commit --amend` (`post-rewrite`). Your terminal is never blocked, and a
+commit that fires two of them runs one update. A branch switch does not start
+one: `repowise update` catches up when you want it to. These hooks are what
+update the index; the agent hooks check freshness and flag stale results, and
+do not update it.
 
-`repowise init` installs the hook by default (interactive runs ask first;
-`--no-hook` skips it). To manage it yourself:
+`repowise init` installs the hooks by default (interactive runs ask first;
+`--no-hook` skips them). An index set up before the `post-merge` and
+`post-rewrite` hooks existed gains them on its next `repowise update`. To
+manage them yourself:
 
 ```bash
 repowise hook install              # current repo
@@ -35,10 +41,10 @@ repowise hook status               # add --workspace to check every repo
 repowise hook uninstall            # add --workspace to remove from every repo
 ```
 
-The hook is marker-delimited, so it coexists with other tools' hooks in the
-same `post-commit` file.
+Each hook is marker-delimited, so it coexists with other tools' hooks in the
+same file.
 
-After each commit, `repowise update` diffs the new commit against the last
+After each commit, pull or rebase, `repowise update` diffs the new `HEAD` against the last
 synced one, refreshes the graph, git signals, dead code, health and decisions,
 and regenerates the wiki pages the change affects (when the repo was indexed
 with docs). See [How updates work](#how-updates-work).
@@ -305,6 +311,13 @@ Provider API keys, the database URL and the API token are listed in
 ## Troubleshooting
 
 **"No previous sync found"**: run `repowise init` first.
+
+**A directory with no git commits**: `update` still works. With no commit to
+diff from, it compares each file's content with what the last run recorded in
+`.repowise/content_baseline.json`. The history-derived signals stay empty, as
+they are after `init`. Once the folder is committed to git, the next `update`
+records that commit and diffs commits from then on. An index built this way
+by an older version has no baseline yet; run `repowise init` once to record it.
 
 **"Already up to date"**: the index is already at the latest commit.
 

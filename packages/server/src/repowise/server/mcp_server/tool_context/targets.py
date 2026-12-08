@@ -75,7 +75,6 @@ from repowise.server.mcp_server.tool_context.sections import (  # noqa: F401  (r
     CardSection,
     CardState,
     _agent_provenance,
-    _as_utc,
     _call_graph_section,
     _changes_section,
     _community_section,

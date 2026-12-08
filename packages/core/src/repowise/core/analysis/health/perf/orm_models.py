@@ -1,4 +1,9 @@
-"""Cross-file model index: SQLAlchemy relationships + Django FK/O2O/M2M.
+"""Cross-file model index for the static N+1 and table-scale checks.
+
+Django FK/O2O/M2M relations and custom managers are read here; SQLAlchemy
+models come from the one SQLAlchemy reader
+(:mod:`repowise.core.workspace.sqlalchemy_models`), keyed by where each class
+is declared, so two classes of one name keep their own relationships.
 
 Built once per :func:`..lazy_load.collect_lazy_loads` call from every parsed
 Python file of the repo (not only the changed ones an incremental update
@@ -8,46 +13,47 @@ declared in file B. Byte-prefiltered so a repo with no ORM pays nothing.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from ..complexity.ast_utils import _node_text
 from .reduction_idioms import field_text, ident, walk
+
+log = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from tree_sitter import Node
 
+    from repowise.core.workspace.sqlalchemy_models import Models, Relationship
+
     from ..source_reader import SourceReader
 
-# Byte prefilter: only a file mentioning one of these is worth parsing.
-_RELATION_HINTS: tuple[bytes, ...] = (
-    b"relationship(",
-    b"ForeignKey(",
-    b"OneToOneField(",
-    b"ManyToManyField(",
-    b"declared_attr",
-)
+# Byte prefilter: only a file mentioning one of these is worth parsing for Django.
+_RELATION_HINTS: tuple[bytes, ...] = (b"ForeignKey(", b"OneToOneField(", b"ManyToManyField(")
 
 # A manager or queryset class that eager-loads is found by these, even with no relation.
 _MANAGER_HINTS: tuple[bytes, ...] = (b"get_queryset",)
-# A file declaring SQLAlchemy columns is read for its tables' columns alone.
-_COLUMN_HINTS: tuple[bytes, ...] = (b"mapped_column(", b"Column(")
-_COLUMN_CALLS = frozenset({"mapped_column", "Column"})
 _EAGER_QUERYSET_CALLS = frozenset({"select_related", "prefetch_related"})
 
-_SA_LAZY_TRUE_STRINGS = frozenset({"select", "dynamic"})
-_SA_LAZY_FALSE_STRINGS = frozenset(
-    {"joined", "selectin", "subquery", "immediate", "raise", "raise_on_sql", "noload", "write_only"}
-)
-_MAPPED_LIST_HEADS = frozenset({"list", "List", "set"})
 _DJANGO_FORWARD_KIND = {
     "ForeignKey": "object",
     "OneToOneField": "object",
     "ManyToManyField": "collection",
 }
-_DECLARED_ATTR_HINT = "declared_attr"
+# SQLAlchemy ``lazy=`` values: loaded on first access (a query per row), or with the rows.
+_SA_LAZY = frozenset({"select", "dynamic", True})
+_SA_EAGER = frozenset(
+    {
+        "joined", "selectin", "subquery", "immediate", "raise", "raise_on_sql", "noload",
+        "write_only", False, None,
+    }
+)  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,16 +66,53 @@ class Relation:
 
 @dataclass(frozen=True, slots=True)
 class ModelIndex:
+    # Django models by class name, and their relations.
     relations: dict[str, dict[str, Relation]]
     models: frozenset[str]
     # Models whose ``objects`` manager (or queryset) class, defined in this repo, has a
     # ``get_queryset`` that select_related / prefetch_related: the caller's chain hides it.
     custom_managers: frozenset[str] = frozenset()
     # SQLAlchemy models by class name: their column names, ``__tablename__`` and the
-    # tables (or models) their ``ForeignKey`` columns point at, lower-cased.
+    # tables (or models) their ``ForeignKey`` columns point at, lower-cased. Two
+    # classes of one name pool what they declare: a loop names its tables by name.
     columns: dict[str, frozenset[str]] = field(default_factory=dict)
     table_names: dict[str, str] = field(default_factory=dict)
     foreign_tables: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The repo's SQLAlchemy models, or None when it declares none.
+    sqlalchemy: Models | None = None
+
+    def sqlalchemy_model(self, path: str, name: str) -> str | None:
+        """The key (``path::Class``) of the mapped class *name* spells in the
+        file at *path*: defined there, imported, or the one model of that name."""
+        if self.sqlalchemy is None:
+            return None
+        mod = self.sqlalchemy.repo.module(path)
+        model = self.sqlalchemy.named(mod, name) if mod is not None else None
+        return model.key if model is not None and model.mapped else None
+
+    def sqlalchemy_relations(self, key: str) -> dict[str, Relation]:
+        """The relationships an instance of the model at *key* has (its own,
+        its mixins' and its mapped bases'), the ones whose ``lazy=`` is read."""
+        if self.sqlalchemy is None:
+            return {}
+        out = {}
+        for attr, rel in self.sqlalchemy.relationships_of(key).items():
+            relation = _sa_relation(rel)
+            if relation is not None:
+                out[attr] = relation
+        return out
+
+
+def _sa_relation(rel: Relationship) -> Relation | None:
+    """The reader's relationship as a lazy-load relation; None for a ``lazy=`` not read."""
+    if rel.lazy in _SA_LAZY:
+        lazy = True
+    elif rel.lazy in _SA_EAGER:
+        lazy = False
+    else:
+        return None
+    kind = "object" if rel.scalar else "collection"
+    return Relation(target=rel.target, orm="sqlalchemy", kind=kind, lazy=lazy)
 
 
 @dataclass
@@ -78,9 +121,6 @@ class _RawClass:
     bases: list[str] = field(default_factory=list)
     manager_names: set[str] = field(default_factory=set)
     eager_queryset: bool = False
-    columns: set[str] = field(default_factory=set)
-    table: str | None = None
-    foreign_tables: set[str] = field(default_factory=set)
 
 
 # -- literal readers -----------------------------------------------------------
@@ -91,10 +131,6 @@ def _string_content(node: Node | None) -> str | None:
         return None
     parts = [c.text.decode("utf-8", "replace") for c in node.children if c.type == "string_content"]
     return "".join(parts) if parts else None
-
-
-def _is_true(node: Node | None) -> bool:
-    return node is not None and node.type == "true"
 
 
 def _target_name(node: Node | None) -> str | None:
@@ -143,150 +179,6 @@ def _class_bases(node: Node) -> list[str]:
         if text:
             out.append(text.rsplit(".", 1)[-1])
     return out
-
-
-# -- SQLAlchemy ------------------------------------------------------------------
-
-
-def _sa_lazy_mode(value: Node | None) -> bool | None:
-    """True/False for a recognized ``lazy=`` literal; ``None`` -> skip the relationship."""
-    if value is None:
-        return True
-    if value.type == "true":
-        return True
-    if value.type in ("false", "none"):
-        return False
-    text = _string_content(value)
-    if text is not None:
-        if text in _SA_LAZY_TRUE_STRINGS:
-            return True
-        if text in _SA_LAZY_FALSE_STRINGS:
-            return False
-    return None
-
-
-def _mapped_inner(node: Node | None) -> tuple[str | None, bool]:
-    if node is None:
-        return None, False
-    if node.type == "subscript":
-        value = node.child_by_field_name("value")
-        head = _node_text(value) if value is not None else ""
-        inner = node.child_by_field_name("subscript")
-        if head in _MAPPED_LIST_HEADS:
-            target, _ = _mapped_inner(inner)
-            return target, True
-        if head == "Optional":
-            return _mapped_inner(inner)
-        return None, False
-    return _target_name(node), False
-
-
-def _mapped_info(type_node: Node | None) -> tuple[bool, str | None, bool]:
-    """``(is_mapped, target, is_list)`` for a ``Mapped[...]`` annotation."""
-    if type_node is None or type_node.type != "subscript":
-        return False, None, False
-    value = type_node.child_by_field_name("value")
-    if value is None or _node_text(value) != "Mapped":
-        return False, None, False
-    target, is_list = _mapped_inner(type_node.child_by_field_name("subscript"))
-    return True, target, is_list
-
-
-def _sa_backref(kwargs: dict[str, Node]) -> tuple[str, bool] | None:
-    """``(attr name, lazy)`` from ``backref="x"`` / ``backref=backref("x", lazy=...)``."""
-    value = kwargs.get("backref")
-    if value is None:
-        return None
-    text = _string_content(value)
-    if text is not None:
-        return text, True
-    if value.type == "call" and _callee_last_segment(value) == "backref":
-        positional, bkwargs = _call_args(value)
-        name = _string_content(positional[0]) if positional else None
-        if name is None:
-            return None
-        lazy = _sa_lazy_mode(bkwargs.get("lazy"))
-        return (name, lazy) if lazy is not None else None
-    return None
-
-
-def _sa_relationship_call(
-    call: Node, type_node: Node | None, declaring: str
-) -> tuple[Relation, tuple[str, str, Relation] | None] | None:
-    positional, kwargs = _call_args(call)
-    lazy = _sa_lazy_mode(kwargs.get("lazy"))
-    if lazy is None:
-        return None
-    is_mapped, mapped_target, mapped_is_list = _mapped_info(type_node)
-    target = _target_name(positional[0]) if positional else mapped_target
-    uselist = kwargs.get("uselist")
-    if "secondary" in kwargs or (uselist is not None and _is_true(uselist)) or mapped_is_list:
-        kind = "collection"
-    elif (uselist is not None and not _is_true(uselist)) or (is_mapped and not mapped_is_list):
-        kind = "object"
-    else:
-        kind = "collection"
-    relation = Relation(target=target, orm="sqlalchemy", kind=kind, lazy=lazy)
-    pending = None
-    backref = _sa_backref(kwargs)
-    if backref is not None and target is not None:
-        attr_name, backref_lazy = backref
-        reverse = Relation(target=declaring, orm="sqlalchemy", kind="collection", lazy=backref_lazy)
-        pending = (target, attr_name, reverse)
-    return relation, pending
-
-
-def _sa_relation_from_assignment(
-    stmt: Node, declaring: str
-) -> tuple[str, Relation, tuple[str, str, Relation] | None] | None:
-    attr = ident(stmt.child_by_field_name("left"))
-    right = stmt.child_by_field_name("right")
-    if attr is None or right is None or right.type != "call":
-        return None
-    if _callee_last_segment(right) != "relationship":
-        return None
-    result = _sa_relationship_call(right, stmt.child_by_field_name("type"), declaring)
-    if result is None:
-        return None
-    relation, pending = result
-    return attr, relation, pending
-
-
-def _has_declared_attr_decorator(stmt: Node) -> bool:
-    decorators = [c for c in stmt.children if c.type == "decorator"]
-    return any(_DECLARED_ATTR_HINT in (_node_text(d) or "") for d in decorators)
-
-
-def _relationship_return(
-    body: Node, declaring: str
-) -> tuple[Relation, tuple[str, str, Relation] | None] | None:
-    """The resolved call of the first ``return relationship(...)`` in *body*, if any."""
-    for ret in walk(body):
-        if ret.type != "return_statement":
-            continue
-        value = next((c for c in ret.children if c.is_named), None)
-        if value is None or value.type != "call":
-            continue
-        if _callee_last_segment(value) == "relationship":
-            return _sa_relationship_call(value, None, declaring)
-    return None
-
-
-def _sa_declared_attr(
-    stmt: Node, declaring: str
-) -> tuple[str, Relation, tuple[str, str, Relation] | None] | None:
-    """A ``@declared_attr`` method whose body returns a ``relationship(...)`` call."""
-    if not _has_declared_attr_decorator(stmt):
-        return None
-    fn = stmt.child_by_field_name("definition")
-    if fn is None or fn.type != "function_definition":
-        return None
-    name = field_text(fn, "name")
-    body = fn.child_by_field_name("body")
-    if not name or body is None:
-        return None
-    result = _relationship_return(body, declaring)
-    return (name, *result) if result is not None else None
 
 
 # -- Django ------------------------------------------------------------------------
@@ -340,47 +232,6 @@ def _django_relation_from_assignment(
     return attr, relation, pending
 
 
-# -- SQLAlchemy columns ------------------------------------------------------------
-
-
-def _foreign_target(call: Node) -> str | None:
-    """``ForeignKey("repositories.id")`` -> ``repositories``; ``ForeignKey(Repo.id)`` -> ``repo``."""
-    positional, _ = _call_args(call)
-    arg = positional[0] if positional else None
-    text = _string_content(arg)
-    if text is None and arg is not None and arg.type == "attribute":
-        text = _node_text(arg)
-    parts = (text or "").split(".")
-    return parts[-2].lower() if len(parts) >= 2 and parts[-2] else None
-
-
-def _record_column(stmt: Node, rc: _RawClass) -> None:
-    """``__tablename__ = "t"``, ``name = Column(...)``, ``name: Mapped[str] =
-    mapped_column(...)`` or a bare ``name: Mapped[str]`` into *rc*."""
-    attr = ident(stmt.child_by_field_name("left"))
-    right = stmt.child_by_field_name("right")
-    if attr == "__tablename__":
-        rc.table = _string_content(right) or rc.table
-    elif attr is None:
-        return
-    elif right is None:
-        if _mapped_info(stmt.child_by_field_name("type"))[0]:
-            rc.columns.add(attr)
-    elif right.type == "call" and _callee_last_segment(right) in _COLUMN_CALLS:
-        positional, _ = _call_args(right)
-        rc.columns.add((_string_content(positional[0]) if positional else None) or attr)
-        rc.foreign_tables.update(_foreign_targets(right))
-
-
-def _foreign_targets(column: Node) -> set[str]:
-    return {
-        target
-        for node in walk(column)
-        if node.type == "call" and _callee_last_segment(node) == "ForeignKey"
-        if (target := _foreign_target(node))
-    }
-
-
 # -- per-file scan + cross-file merge ---------------------------------------------
 
 
@@ -399,8 +250,7 @@ def _has_eager_get_queryset(node: Node) -> bool:
         fn.type == "function_definition"
         and field_text(fn, "name") == "get_queryset"
         and any(
-            c.type == "call" and _callee_last_segment(c) in _EAGER_QUERYSET_CALLS
-            for c in walk(fn)
+            c.type == "call" and _callee_last_segment(c) in _EAGER_QUERYSET_CALLS for c in walk(fn)
         )
         for fn in walk(body)
     )
@@ -417,17 +267,12 @@ def _scan_class_body(node: Node, name: str, is_django_file: bool, pending: list)
             if raw_stmt.type == "expression_statement"
             else raw_stmt
         )
-        result = None
-        if stmt.type == "assignment":
-            _record_column(stmt, rc)
-        if stmt.type == "assignment" and (names := _manager_names(stmt)):
+        if stmt.type != "assignment":
+            continue
+        if names := _manager_names(stmt):
             rc.manager_names |= names
-        elif stmt.type == "assignment":
-            result = _sa_relation_from_assignment(stmt, name) or _django_relation_from_assignment(
-                stmt, name, is_django_file
-            )
-        elif stmt.type == "decorated_definition":
-            result = _sa_declared_attr(stmt, name)
+            continue
+        result = _django_relation_from_assignment(stmt, name, is_django_file)
         if result is None:
             continue
         attr, relation, added = result
@@ -463,9 +308,6 @@ def _scan_file(
             existing.bases.extend(rc.bases)
             existing.manager_names |= rc.manager_names
             existing.eager_queryset |= rc.eager_queryset
-            existing.columns |= rc.columns
-            existing.table = existing.table or rc.table
-            existing.foreign_tables |= rc.foreign_tables
     return classes
 
 
@@ -512,8 +354,8 @@ def _resolve_inherited(
 
 def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) -> ModelIndex:
     raw: dict[str, list[_RawClass]] = {}
-    schema: dict[str, list[_RawClass]] = {}
     pending: list[tuple[str, str, Relation]] = []
+    paths: dict[str, str] = {}
     for pf in parsed_files:
         info = pf.file_info
         if info.language != "python":
@@ -521,71 +363,722 @@ def build_model_index(parsed_files: Iterable[Any], read_source: SourceReader) ->
         source = read_source(info.abs_path)
         if source is None:
             continue
-        # Only a file with relations or managers feeds the lazy-load index; one that
-        # only declares columns feeds the schema.
-        related = any(h in source for h in _RELATION_HINTS + _MANAGER_HINTS)
-        if not related and not any(h in source for h in _COLUMN_HINTS):
+        paths[info.path] = info.abs_path
+        if not any(h in source for h in _RELATION_HINTS + _MANAGER_HINTS):
             continue
         try:
             classes = _scan_file(info.abs_path, info.language, source, pending)
         except Exception:  # one unreadable model file costs its own classes only
             classes = None
-        if classes is None:
-            continue
-        for name, rc in classes.items():
-            if related:
-                raw.setdefault(name, []).append(rc)
-            if rc.columns or rc.table:
-                schema.setdefault(name, []).append(rc)
+        for name, rc in (classes or {}).items():
+            raw.setdefault(name, []).append(rc)
     for target, attr, relation in pending:
         for rc in raw.get(target, ()):
             rc.relations.setdefault(attr, relation)
     merged = _merge_collisions(raw)
     cache: dict[str, dict[str, Relation]] = {}
     resolved = {name: _resolve_inherited(name, merged, cache) for name in merged}
+    sqlalchemy = _sqlalchemy_models(_Sources(paths, read_source))
     return ModelIndex(
         relations=resolved,
         models=frozenset(merged),
         custom_managers=_with_custom_manager(raw, merged),
-        **_schema_maps(schema),
+        sqlalchemy=sqlalchemy,
+        **_schema_maps(sqlalchemy),
     )
 
 
-def _inherited(
-    name: str, own: dict[str, set[str]], bases: dict[str, set[str]], seen: set[str]
-) -> set[str]:
-    """What *name* and the bases it reaches declare in *own*; cycle-safe."""
-    seen.add(name)
-    found = set(own.get(name, ()))
-    for base in bases.get(name, ()):
-        if base not in seen:
-            found |= _inherited(base, own, bases, seen)
+# -- Django schema: what a model's statements say (statement sites) ----------------
+
+#: Django field classes with exactly one column of their own, named ``<attr>``
+#: (or ``db_column=``). Any other ``...Field`` class (a library's, a custom
+#: one) may add columns or none, so its model's column list stays open.
+_DJANGO_COLUMN_FIELDS = frozenset(
+    {
+        "AutoField", "BigAutoField", "SmallAutoField", "BigIntegerField", "BinaryField",
+        "BooleanField", "CharField", "DateField", "DateTimeField", "DecimalField",
+        "DurationField", "EmailField", "FileField", "FilePathField", "FloatField",
+        "GenericIPAddressField", "IPAddressField", "ImageField", "IntegerField", "JSONField",
+        "NullBooleanField", "PositiveBigIntegerField", "PositiveIntegerField",
+        "PositiveSmallIntegerField", "SlugField", "SmallIntegerField", "TextField",
+        "TimeField", "URLField", "UUIDField", "ArrayField", "HStoreField",
+    }
+)  # fmt: skip
+#: Relation fields whose column is ``<attr>_id`` (or ``db_column=``).
+_DJANGO_KEY_FIELDS = frozenset({"ForeignKey", "OneToOneField"})
+#: Field classes with no column of their own on the model's table.
+_DJANGO_NO_COLUMN = frozenset({"ManyToManyField", "GenericForeignKey", "GenericRelation"})
+#: ``django.contrib.auth`` bases: a model, with columns this reader does not list.
+_DJANGO_LIBRARY_MODELS = frozenset({"AbstractUser", "AbstractBaseUser"})
+#: Bases that add nothing to a model.
+_PLAIN_BASES = frozenset({"object", "Generic", "Protocol"})
+#: PostgreSQL's identifier limit: Django shortens a longer default name with a hash.
+_MAX_NAME = 63
+
+
+@dataclass(frozen=True, slots=True)
+class DjangoField:
+    """One field a Django class body declares (``attr = models.X(...)``)."""
+
+    attr: str
+    ctor: str
+    line: int
+    #: Its column on the model's table; None for none (M2M, generic) or unread.
+    column: str | None
+    #: A relation's target class name (``"self"`` resolved); None otherwise or unread.
+    target: str | None = None
+    #: ``related_name=`` as written; None when not given, ``"?"`` when not a literal.
+    related_name: str | None = None
+    #: A ``ManyToManyField``'s ``through=`` class name.
+    through: str | None = None
+    unique: bool = False
+    primary: bool = False
+    #: Its columns are not known (an unknown field class, a ``db_column`` that
+    #: is not a literal): the model's column list stays open.
+    unread: bool = False
+    #: The class is spelled ``models.X`` (a model field, never a form's).
+    model_field: bool = False
+    #: ``limit_choices_to=``: a form or the admin lists only some target rows.
+    limited: bool = False
+    #: ``to_field=``: the key points at that target column, not its primary key.
+    to_field: bool = False
+
+
+@dataclass
+class DjangoClass:
+    """A class body as the Django reader read it (a model or not: see :class:`DjangoModels`)."""
+
+    name: str
+    path: str
+    line: int
+    bases: list[str]
+    fields: list[DjangoField] = field(default_factory=list)
+    #: ``class Meta`` assignments read as literals; ``"?"`` for one not read.
+    meta: dict[str, Any] = field(default_factory=dict)
+    #: ``attr -> every name in its value`` for ``attr = SomeManager()`` style assignments.
+    managers: dict[str, frozenset[str]] = field(default_factory=dict)
+    methods: frozenset[str] = frozenset()
+    #: The file imports Django.
+    django_file: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"{self.path}::{self.name}"
+
+
+_FIELD_FLAGS = ("unique", "primary_key")
+
+
+def _literal_value(node: Node | None) -> Any:
+    """A string, ``True``/``False``, or a list or tuple of strings; ``"?"`` otherwise."""
+    if node is None:
+        return "?"
+    text = _string_content(node)
+    if text is not None:
+        return text
+    if node.type in ("true", "false"):
+        return node.type == "true"
+    if node.type in ("list", "tuple"):
+        values = [_string_content(c) for c in node.children if c.is_named]
+        return tuple(v for v in values if v is not None) if None not in values else "?"
+    return "?"
+
+
+def _django_field(stmt: Node, declaring: str) -> DjangoField | None:
+    """The field ``attr = <X>Field(...)`` declares; None for any other assignment."""
+    assigned = _assigned_call(stmt)
+    if assigned is None:
+        return None
+    attr, right = assigned
+    ctor = _callee_last_segment(right) or ""
+    qualified = field_text(right, "function")
+    known = ctor in _DJANGO_COLUMN_FIELDS | _DJANGO_KEY_FIELDS | _DJANGO_NO_COLUMN
+    if not known and not ctor.endswith(("Field", "Key")):
+        return None
+    positional, kwargs = _call_args(right)
+    flags = {f: _literal_value(kwargs.get(f)) is True for f in _FIELD_FLAGS}
+    column, unread = _django_column(attr, ctor, kwargs, known)
+    target, related, through = _django_relation_names(ctor, positional, kwargs, declaring)
+    return DjangoField(
+        attr, ctor, stmt.start_point[0] + 1, None if unread else column, target, related,
+        through, flags["unique"] or ctor == "OneToOneField", flags["primary_key"], unread,
+        qualified.startswith("models.") or ctor in _DJANGO_KEY_FIELDS,
+        "limit_choices_to" in kwargs, "to_field" in kwargs,
+    )  # fmt: skip
+
+
+def _assigned_call(stmt: Node) -> tuple[str, Node] | None:
+    """``attr = <call>``: the name and the call; None for any other assignment."""
+    attr = ident(stmt.child_by_field_name("left"))
+    right = stmt.child_by_field_name("right")
+    if attr is None or right is None or right.type != "call":
+        return None
+    return attr, right
+
+
+def _django_column(
+    attr: str, ctor: str, kwargs: dict[str, Node], known: bool
+) -> tuple[str | None, bool]:
+    """A field's own column (``db_column=`` or its attribute's), and whether
+    its columns are unread (an unknown field class, a ``db_column`` not a literal)."""
+    db_column = kwargs.get("db_column")
+    named = _string_content(db_column) if db_column is not None else None
+    unread = not known or (db_column is not None and named is None)
+    column: str | None = None
+    if ctor in _DJANGO_COLUMN_FIELDS:
+        column = named or attr
+    elif ctor in _DJANGO_KEY_FIELDS:
+        column = named or f"{attr}_id"
+    return column, unread
+
+
+def _django_relation_names(
+    ctor: str, positional: list[Node], kwargs: dict[str, Node], declaring: str
+) -> tuple[str | None, str | None, str | None]:
+    """A relation field's target, ``related_name`` and ``through`` as written;
+    all None for any other field."""
+    if not (ctor in _DJANGO_KEY_FIELDS or ctor == "ManyToManyField"):
+        return None, None, None
+    target = _django_target(positional, kwargs, declaring)
+    related = (_string_content(kwargs["related_name"]) or "?") if "related_name" in kwargs else None
+    through = (_target_name(kwargs["through"]) or "?") if "through" in kwargs else None
+    return target, related, through
+
+
+def _body_statements(node: Node) -> Iterator[Node]:
+    """A class body's statements, expression wrappers and decorators unwrapped."""
+    body = node.child_by_field_name("body")
+    for raw in body.children if body is not None else ():
+        stmt = raw
+        if raw.type == "expression_statement":
+            stmt = next((c for c in raw.children if c.is_named), raw)
+        if stmt.type == "decorated_definition":
+            stmt = stmt.child_by_field_name("definition") or stmt
+        yield stmt
+
+
+def _django_manager(stmt: Node) -> tuple[str, frozenset[str]] | None:
+    """``attr = SomeManager()`` / ``X.as_manager()`` / ``M.from_queryset(Q)()``."""
+    assigned = _assigned_call(stmt)
+    if assigned is None:
+        return None
+    attr, right = assigned
+    # Any call: a repo class named here may be a manager (resolved with the repo's classes).
+    return attr, frozenset(n for c in walk(right) if (n := ident(c)))
+
+
+def _django_class(node: Node, name: str, path: str, django_file: bool) -> DjangoClass:
+    """What a class body declares for the Django reader."""
+    found = DjangoClass(
+        name, path, node.start_point[0] + 1, _class_bases(node), django_file=django_file
+    )
+    methods: set[str] = set()
+    for stmt in _body_statements(node):
+        if stmt.type == "function_definition":
+            methods.add(field_text(stmt, "name"))
+        elif stmt.type == "class_definition" and field_text(stmt, "name") == "Meta":
+            found.meta = {
+                n: _literal_value(s.child_by_field_name("right"))
+                for s in _body_statements(stmt)
+                if s.type == "assignment" and (n := ident(s.child_by_field_name("left")))
+            }
+        elif stmt.type == "assignment":
+            fld = _django_field(stmt, name)
+            if fld is not None:
+                found.fields.append(fld)
+            elif (manager := _django_manager(stmt)) is not None:
+                found.managers[manager[0]] = manager[1]
+    found.methods = frozenset(methods)
     return found
 
 
-def _schema_maps(schema: dict[str, list[_RawClass]]) -> dict[str, Any]:
-    """The column, table-name and foreign-key maps of :class:`ModelIndex`. Two
-    classes of one name pool what they declare, and a class takes what the
-    bases (mixins) the schema holds declare: more key columns only ever make a
-    table read as larger, never smaller."""
-    bases = {n: {b for rc in rcs for b in rc.bases if b != n} for n, rcs in schema.items()}
+#: A file that imports Django (a comment or a string naming it is not one).
+_IMPORTS_DJANGO_RE = re.compile(
+    rb"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 
-    columns = {n: {c for rc in rcs for c in rc.columns} for n, rcs in schema.items()}
-    foreign = {n: {t for rc in rcs for t in rc.foreign_tables} for n, rcs in schema.items()}
-    tables = {n: next((rc.table for rc in rcs if rc.table), None) for n, rcs in schema.items()}
+
+def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
+    """Every class the file at repo-relative *path* declares, as the Django
+    reader reads it; empty when the file does not parse."""
+    from ..dataflow.parsing import parse_source  # deferred: dataflow imports perf
+
+    parsed = parse_source(path, "python", source)
+    if parsed is None:
+        return []
+    root, _lmap = parsed
+    django_file = _IMPORTS_DJANGO_RE.search(source) is not None
+    out = [
+        _django_class(node, name, path, django_file)
+        for node in walk(root)
+        if node.type == "class_definition" and (name := field_text(node, "name"))
+    ]
+    return sorted(out, key=lambda c: c.line)
+
+
+@dataclass(frozen=True, slots=True)
+class DjangoRelation:
+    """A relation field, from the model declaring it (``owner``) to its target."""
+
+    owner: str
+    attr: str
+    #: ``fk``, ``o2o`` or ``m2m``.
+    kind: str
+    line: int
+    #: The target model's key; None when its name resolves to no one repo model.
+    target: str | None
+    #: The target's class name as written (resolved or not).
+    target_name: str | None
+    #: The owner's column holding the key (``fk`` / ``o2o``).
+    column: str | None
+    #: The accessor on the target (``owner_set``, ``related_name``); None when
+    #: there is none (``"+"``) or it is not read.
+    related: str | None
+    #: A many-to-many's join table and its columns to the owner and to the target.
+    through: tuple[str, str, str] | None = None
+    #: ``limit_choices_to=`` (see :attr:`DjangoField.limited`).
+    limited: bool = False
+    #: ``to_field=`` (see :attr:`DjangoField.to_field`).
+    to_field: bool = False
+
+
+@dataclass
+class DjangoModel:
+    """A Django model (abstract ones excluded) as its statements spell it."""
+
+    key: str
+    name: str
+    path: str
+    line: int
+    #: Its table, lower case; None when the reader cannot tell.
+    table: str | None
+    #: Its own columns as read (the primary key first).
+    columns: tuple[str, ...]
+    #: Every column of its selects is in :attr:`columns` and every column there is selected.
+    complete: bool
+    pk: str | None
+    #: ``attr -> column`` for its concrete fields (inherited from abstract bases too).
+    attrs: dict[str, str]
+    #: ``Meta.ordering`` as field names (``-x`` descending); None when not read.
+    ordering: tuple[str, ...] | None
+    #: ``attr -> custom``: each manager, custom when it may change what its statements say.
+    managers: dict[str, bool]
+    #: The column sets a unique constraint covers.
+    unique: tuple[frozenset[str], ...]
+    proxy: bool = False
+    #: The attributes of its foreign keys and one-to-ones (``project`` for ``project_id``).
+    keys: frozenset[str] = frozenset()
+
+
+class DjangoModels:
+    """The repo's Django models, found through their bases, keyed ``path::Class``.
+
+    A class is a model when its bases reach ``models.Model`` (in a file that
+    imports Django), a repo model or abstract model, or a ``django.contrib.auth``
+    base; or when it declares Django fields over a base the repo does not
+    declare (a library's model base), with its column list open. Two repo
+    classes of one name resolve through neither (a relation onto that name
+    stays unresolved).
+    """
+
+    def __init__(self, classes: Iterable[DjangoClass], texts: Mapping[str, str]) -> None:
+        self.classes: dict[str, DjangoClass] = {c.key: c for c in classes}
+        self.by_name: dict[str, list[DjangoClass]] = {}
+        for cls in self.classes.values():
+            self.by_name.setdefault(cls.name, []).append(cls)
+        self._texts = texts
+        self._kinds: dict[str, str | None] = {}
+        self.models: dict[str, DjangoModel] = {}
+        for cls in self.classes.values():
+            model = self._model(cls)
+            if model is not None:
+                self.models[model.key] = model
+        self.relations: list[DjangoRelation] = [
+            rel for model in self.models.values() for rel in self._relations(model)
+        ]
+
+    # -- resolution ---------------------------------------------------------
+
+    def named(self, name: str | None) -> DjangoClass | None:
+        """The one repo class of *name*, or None."""
+        found = self.by_name.get(name or "", [])
+        return found[0] if len(found) == 1 else None
+
+    def model_named(self, name: str | None) -> DjangoModel | None:
+        """The one repo model of *name*, or None."""
+        found = [
+            self.models[c.key] for c in self.by_name.get(name or "", []) if c.key in self.models
+        ]
+        return found[0] if len(found) == 1 else None
+
+    def kind(self, cls: DjangoClass) -> str | None:
+        """``model``, ``abstract`` or None (not a model) for *cls*."""
+        if cls.key not in self._kinds:
+            self._kinds[cls.key] = None  # cycle-safe
+            self._kinds[cls.key] = self._read_kind(cls)
+        return self._kinds[cls.key]
+
+    def _read_kind(self, cls: DjangoClass) -> str | None:
+        modelish = False
+        unknown = False
+        for base in cls.bases:
+            says = self._base_says(cls, base)
+            modelish |= says is True
+            unknown |= says is None
+        # A library's model base: fields spelled ``models.X`` say it is a model.
+        declares = any(f.model_field for f in cls.fields)
+        if not modelish and not (unknown and cls.django_file and declares):
+            return None
+        return "abstract" if cls.meta.get("abstract") is True else "model"
+
+    def _base_says(self, cls: DjangoClass, base: str) -> bool | None:
+        """Whether *base* makes *cls* a model: True, False, or None when it is
+        a base the repo does not declare (a library's, maybe a model)."""
+        parent = self.named(base)
+        if base == "Model" and cls.django_file and parent is None:
+            return True
+        if parent is not None and parent is not cls:
+            return self.kind(parent) is not None
+        if base in _DJANGO_LIBRARY_MODELS:
+            return True
+        return False if base in _PLAIN_BASES else None
+
+    def _lineage(
+        self, cls: DjangoClass, seen: frozenset[str] = frozenset()
+    ) -> tuple[list[DjangoClass], DjangoClass | None, bool]:
+        """*cls*'s abstract repo ancestors (nearest first, *cls* first), the
+        concrete repo model it inherits from (multi-table or proxy), and
+        whether a base the reader cannot read adds to it."""
+        chain, concrete, unread = [cls], None, False
+        seen = seen | {cls.key}
+        for base in cls.bases:
+            parent = self.named(base)
+            if parent is not None and parent.key in seen and parent is not cls:
+                unread = True  # a cycle of bases: what it adds is not read
+                continue
+            if parent is None or parent is cls:
+                unread |= self._unread_base(cls, base)
+                continue
+            kind = self.kind(parent)
+            if kind == "abstract":
+                more, up, deeper = self._lineage(parent, seen)
+                chain.extend(more)
+                concrete = concrete or up
+                unread |= deeper
+            elif kind == "model":
+                concrete = concrete or parent
+        return chain, concrete, unread
+
+    @staticmethod
+    def _unread_base(cls: DjangoClass, base: str) -> bool:
+        """Whether *base*, not a repo class, may add to *cls* (``models.Model`` adds nothing)."""
+        return base not in _PLAIN_BASES and not (base == "Model" and cls.django_file)
+
+    def label(self, path: str) -> str | None:
+        """The app label of the module at *path*: ``Meta.app_label`` aside, the
+        package holding ``models.py`` (or the ``models/`` package), renamed by
+        an ``AppConfig.label`` in its ``apps.py``."""
+        parts = path.split("/")
+        if parts[-1] == "models.py" and len(parts) >= 2:
+            pkg = parts[:-1]
+        elif "models" in parts[:-1]:
+            at = len(parts) - 2 - parts[:-1][::-1].index("models")
+            pkg = parts[:at]
+        else:
+            return None
+        if not pkg:
+            return None
+        apps = self._texts.get("/".join([*pkg, "apps.py"])) or ""
+        found = re.findall(r"^\s+label\s*=\s*['\"](\w+)['\"]", apps, re.MULTILINE)
+        return found[0] if len(set(found)) == 1 else pkg[-1]
+
+    def _table(self, cls: DjangoClass, label: str | None) -> str | None:
+        db_table = cls.meta.get("db_table")
+        if isinstance(db_table, str):
+            return db_table.lower()
+        if "db_table" in cls.meta or label is None:
+            return None
+        table = f"{label}_{cls.name}".lower()
+        return table if len(table) <= _MAX_NAME else None
+
+    def _model(self, cls: DjangoClass) -> DjangoModel | None:
+        if self.kind(cls) != "model":
+            return None
+        chain, concrete, unread = self._lineage(cls)
+        if cls.meta.get("proxy") is True:
+            return self._proxy(cls, concrete)
+        fields = [f for c in reversed(chain) for f in c.fields]
+        label = self._app_label(cls)
+        pk = _primary_key(fields, concrete)
+        columns, complete = _model_columns(fields, concrete, unread)
+        ordering = self._ordering(chain, concrete)
+        unique = _unique_sets(cls, fields)
+        return DjangoModel(
+            cls.key, cls.name, cls.path, cls.line, self._table(cls, label),
+            columns, complete, pk or "id",
+            {f.attr: f.column for f in fields if f.column}, ordering,
+            _default_first(self._managers(chain), cls.meta), unique,
+            keys=frozenset(f.attr for f in fields if f.ctor in _DJANGO_KEY_FIELDS),
+        )  # fmt: skip
+
+    def _proxy(self, cls: DjangoClass, concrete: DjangoClass | None) -> DjangoModel | None:
+        """A proxy model: its concrete model's table and columns under its own name."""
+        base = self._model(concrete) if concrete is not None else None
+        if base is None:
+            return None
+        own = self._managers(self._lineage(cls)[0], default=False)
+        # Its own managers come first (the first is its default), then its base's.
+        inherited = {k: v for k, v in base.managers.items() if k not in own}
+        managers = _default_first({**own, **inherited} if own else base.managers, cls.meta)
+        return replace_model(
+            base, key=cls.key, name=cls.name, path=cls.path, line=cls.line, proxy=True,
+            managers=managers,
+        )  # fmt: skip
+
+    def _app_label(self, cls: DjangoClass) -> str | None:
+        """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
+        app_label = cls.meta.get("app_label")
+        if isinstance(app_label, str):
+            return app_label
+        return None if "app_label" in cls.meta else self.label(cls.path)
+
+    @staticmethod
+    def _ordering(chain: list[DjangoClass], concrete: DjangoClass | None) -> tuple[str, ...] | None:
+        for c in chain:
+            if "ordering" in c.meta:
+                value = c.meta["ordering"]
+                return value if isinstance(value, tuple) else None
+        return () if concrete is None else None
+
+    def _managers(self, chain: list[DjangoClass], *, default: bool = True) -> dict[str, bool]:
+        """Each manager attribute: custom when its class (or its queryset's) is
+        not Django's own ``Manager``, or the repo's and defines ``get_queryset``;
+        with *default*, Django's ``objects`` when none is declared."""
+        out: dict[str, bool] = {}
+        for c in reversed(chain):
+            for attr, names in c.managers.items():
+                if self._is_manager(names):
+                    out[attr] = self._custom_manager(names)
+        if not out and default:
+            out["objects"] = False
+        return out
+
+    def _is_manager(self, names: frozenset[str]) -> bool:
+        """Whether ``attr = <call of names>`` builds a manager: Django's, a
+        ``...Manager`` class, ``as_manager``/``from_queryset``, or a repo class
+        whose bases are a manager's or a QuerySet's."""
+        if names & {"Manager", "as_manager", "from_queryset"}:
+            return True
+        for name in names:
+            cls = self.named(name)
+            bases = cls.bases if cls is not None else []
+            if name.endswith("Manager") or any(b.endswith(("Manager", "QuerySet")) for b in bases):
+                return True
+        return False
+
+    def _custom_manager(self, names: frozenset[str]) -> bool:
+        for name in names - {"models", "Manager", "as_manager", "from_queryset"}:
+            cls = self.named(name)
+            if cls is None or "get_queryset" in cls.methods:
+                return True
+        return False
+
+    def _relations(self, model: DjangoModel) -> Iterator[DjangoRelation]:
+        cls = self.classes[model.key]
+        if model.proxy:
+            return
+        chain, _concrete, _unread = self._lineage(cls)
+        for fld in (f for c in reversed(chain) for f in c.fields):
+            kind = {"ForeignKey": "fk", "OneToOneField": "o2o", "ManyToManyField": "m2m"}.get(
+                fld.ctor
+            )
+            if kind is None:
+                continue
+            target = self.model_named(fld.target)
+            yield DjangoRelation(
+                model.key, fld.attr, kind, fld.line, target.key if target else None, fld.target,
+                fld.column if kind != "m2m" else None, self._accessor(fld, kind, model),
+                self._through(fld, model, target) if kind == "m2m" else None, fld.limited,
+                fld.to_field,
+            )  # fmt: skip
+
+    @staticmethod
+    def _accessor(fld: DjangoField, kind: str, owner: DjangoModel) -> str | None:
+        related = fld.related_name
+        if related is None:
+            return owner.name.lower() if kind == "o2o" else f"{owner.name.lower()}_set"
+        if related == "?" or related.endswith("+"):
+            return None
+        label = owner.table.split("_", 1)[0] if owner.table and "_" in owner.table else ""
+        related = related.replace("%(class)s", owner.name.lower()).replace(
+            "%(model_name)s", owner.name.lower()
+        )
+        related = related.replace("%(app_label)s", label) if label else related
+        return None if "%(" in related else related
+
+    def _through(
+        self, fld: DjangoField, owner: DjangoModel, target: DjangoModel | None
+    ) -> tuple[str, str, str] | None:
+        if target is None or target.table is None or owner.table is None:
+            return None
+        if fld.through is not None:
+            return self._through_model(fld.through, owner, target)
+        table = f"{owner.table}_{fld.attr}".lower()
+        if len(table) > _MAX_NAME:
+            return None
+        own, other = owner.name.lower(), target.name.lower()
+        if owner.key == target.key:
+            return (table, f"from_{own}_id", f"to_{other}_id")
+        return (table, f"{own}_id", f"{other}_id")
+
+    def _through_model(
+        self, name: str, owner: DjangoModel, target: DjangoModel
+    ) -> tuple[str, str, str] | None:
+        """A ``through=`` model's table and its key columns to the owner and the target."""
+        through = self.model_named(name)
+        if through is None or through.table is None:
+            return None
+        keys = [r for r in self._relations(through) if r.kind in ("fk", "o2o")]
+        return _join_columns(through.table, keys, owner, target)
+
+
+def _join_columns(
+    table: str, keys: list[DjangoRelation], owner: DjangoModel, target: DjangoModel
+) -> tuple[str, str, str] | None:
+    """A join table's one key column to the owner and one to the target; None
+    for a self relation or when either is not exactly one."""
+    to_owner = [r.column for r in keys if r.target == owner.key]
+    to_target = [r.column for r in keys if r.target == target.key]
+    if owner.key == target.key or len(to_owner) != 1 or len(to_target) != 1:
+        return None
+    return (table, str(to_owner[0]), str(to_target[0]))
+
+
+def _primary_key(fields: list[DjangoField], concrete: DjangoClass | None) -> str | None:
+    """The primary key column: a field's, a child model's link to its parent, or None (``id``)."""
+    pk = next((f.column for f in fields if f.primary), None)
+    if concrete is not None and pk is None:
+        pk = f"{concrete.name.lower()}_ptr_id"
+    return pk
+
+
+def _model_columns(
+    fields: list[DjangoField], concrete: DjangoClass | None, unread: bool
+) -> tuple[tuple[str, ...], bool]:
+    """A model's own columns (the implicit ``id`` first), and whether they are all it selects."""
+    implicit = [] if any(f.primary for f in fields) or concrete is not None else ["id"]
+    columns = [*implicit, *(f.column for f in fields if f.column)]
+    complete = not unread and concrete is None and not any(f.unread for f in fields)
+    return tuple(dict.fromkeys(columns)), complete
+
+
+def _unique_sets(cls: DjangoClass, fields: list[DjangoField]) -> tuple[frozenset[str], ...]:
+    """The column sets a unique constraint covers (an empty one: a constraint not read)."""
+    unique = tuple(frozenset({f.column}) for f in fields if f.unique and f.column)
+    together = cls.meta.get("unique_together")
+    if together not in (None, ()) or "constraints" in cls.meta:
+        unique += (frozenset(),)  # a constraint the reader does not read
+    return unique
+
+
+def _default_first(managers: dict[str, bool], meta: dict[str, Any]) -> dict[str, bool]:
+    """*managers* with ``Meta.default_manager_name``'s first (the one Django's
+    own loads use); the first one custom when that name is not read."""
+    if "default_manager_name" not in meta:
+        return managers
+    name = meta["default_manager_name"]
+    if not isinstance(name, str) or name not in managers:
+        first = next(iter(managers), None)
+        return {**managers, first: True} if first is not None else managers
+    return {name: managers[name], **{k: v for k, v in managers.items() if k != name}}
+
+
+def replace_model(model: DjangoModel, **changes: Any) -> DjangoModel:
+    """*model* with *changes* (a proxy takes its concrete model's table and columns)."""
+    from dataclasses import replace
+
+    return replace(model, **changes)
+
+
+#: A file worth reading for Django classes.
+_DJANGO_FILE_HINTS = ("django", "class ")
+
+
+def read_django_models(texts: Mapping[str, str]) -> DjangoModels:
+    """The Django models the Python files of *texts* (``rel path -> source``) declare."""
+    classes: list[DjangoClass] = []
+    for path, text in texts.items():
+        if path.endswith(".py") and all(h in text for h in _DJANGO_FILE_HINTS):
+            try:
+                classes.extend(scan_django_classes(path, text.encode("utf-8", "replace")))
+            except Exception as exc:  # one unreadable file costs its own classes only
+                log.debug("django_models_scan_failed", path=path, error=str(exc))
+    return DjangoModels(classes, texts)
+
+
+class _Sources(Mapping[str, str]):
+    """Repo-relative path -> source text, read when asked: only the files the
+    reader parses stay in memory (as their parsed modules)."""
+
+    def __init__(self, paths: dict[str, str], read_source: SourceReader) -> None:
+        self._paths = paths
+        self._read = read_source
+
+    def __getitem__(self, path: str) -> str:
+        source = self._read(self._paths[path])
+        if source is None:
+            raise KeyError(path)
+        return source.decode("utf-8", "replace")
+
+    def get(self, path: str, default: Any = None) -> Any:
+        try:
+            return self[path]
+        except KeyError:
+            return default
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+
+def _sqlalchemy_models(texts: Mapping[str, str]) -> Models | None:
+    from repowise.core.workspace.sqlalchemy_models import read_models
+
+    try:
+        return read_models(texts)
+    except Exception as exc:  # an unreadable schema leaves the SQLAlchemy checks silent
+        log.debug("sqlalchemy_models_failed", error=str(exc))
+        return None
+
+
+def _schema_maps(models: Models | None) -> dict[str, Any]:
+    """The column, table-name and foreign-key maps of :class:`ModelIndex`, for
+    every mapped class. A class takes what its mixins and mapped bases declare,
+    and two classes of one name pool theirs: more key columns only ever make a
+    table read as larger, never smaller."""
+    columns: dict[str, set[str]] = {}
+    foreign: dict[str, set[str]] = {}
+    tables: dict[str, str] = {}
+    for model in models.by_key.values() if models is not None else ():
+        if not model.mapped:
+            continue
+        for found in models.lineage(model.key):
+            columns.setdefault(model.name, set()).update(found.columns.values())
+            foreign.setdefault(model.name, set()).update(found.fk_refs)
+        tables.setdefault(model.name, model.table)
     return {
-        "columns": {n: frozenset(_inherited(n, columns, bases, set())) for n in schema},
-        "table_names": {n: t for n, t in tables.items() if t},
-        "foreign_tables": {n: frozenset(_inherited(n, foreign, bases, set())) for n in schema},
+        "columns": {n: frozenset(c) for n, c in columns.items()},
+        "table_names": tables,
+        "foreign_tables": {n: frozenset(f) for n, f in foreign.items()},
     }
 
 
 def _with_custom_manager(raw: dict[str, list[_RawClass]], merged: _Merged) -> frozenset[str]:
     """Models whose ``objects`` class eager-loads in ``get_queryset``, or inherit one."""
     eager = {name for name, rcs in raw.items() if any(rc.eager_queryset for rc in rcs)}
-    found = {
-        name for name, rcs in raw.items() if any(rc.manager_names & eager for rc in rcs)
-    }
+    found = {name for name, rcs in raw.items() if any(rc.manager_names & eager for rc in rcs)}
     grew = True
     while grew:
         grew = False
@@ -596,4 +1089,15 @@ def _with_custom_manager(raw: dict[str, list[_RawClass]], merged: _Merged) -> fr
     return frozenset(found)
 
 
-__all__ = ["ModelIndex", "Relation", "build_model_index"]
+__all__ = [
+    "DjangoClass",
+    "DjangoField",
+    "DjangoModel",
+    "DjangoModels",
+    "DjangoRelation",
+    "ModelIndex",
+    "Relation",
+    "build_model_index",
+    "read_django_models",
+    "scan_django_classes",
+]

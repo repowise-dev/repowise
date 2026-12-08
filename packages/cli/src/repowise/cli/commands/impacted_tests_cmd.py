@@ -141,7 +141,19 @@ def impacted_tests_command(
     explain = explain.replace("\\", "/").removeprefix("./") if explain else None
     checkout = read_checkout(repo_path, change.head)
     plan = plan_scopes(change, config, checkout) if config is not None else None
-    result = run_async(_collect(repo_path, change, checkout, config, explain, plan, prioritize))
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        result = run_async(
+            _collect(repo_path, change, checkout, config, explain, plan, prioritize)
+        )
+    except SQLAlchemyError as exc:
+        cause = getattr(exc, "orig", None) or type(exc).__name__
+        cannot_evaluate(
+            fmt,
+            "index_unreadable",
+            f"Could not read the index ({cause}). Run `repowise update` to repair it.",
+        )
     result["diff"] = change.label
     if explain and fmt != "json":
         _render_explain(result, explain)

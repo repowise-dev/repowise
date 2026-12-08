@@ -5,7 +5,8 @@ Read-only and thin: each handler reads its rows and returns what
 elsewhere returns the same payloads. Run status is ``evidence.status``, the
 ranked rows are ``crud.measured_costs``, the per-function view is
 ``symbol_hotness`` through ``crud.hotness_for_symbols``, and test time is
-``evidence.suite_cost.suite_costs``, the readers the CLI and MCP tools use.
+``evidence.suite_cost.suite_costs``, and production error groups are
+``crud.error_groups``, the readers the CLI and MCP tools use.
 Every measured value names its basis (workload class and name, commit, age,
 samples); no row means unknown, never zero.
 """
@@ -17,16 +18,20 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.evidence.error_groups import MAX_GROUPS_PER_RUN
+from repowise.core.evidence.error_payload import errors_payload, listed_groups
 from repowise.core.evidence.payloads import (
     functions_payload,
     measured_payload,
     runs_payload,
     status_payload,
+    view_ranks,
 )
 from repowise.core.evidence.suite_cost import DEFAULT_LIMIT, suite_costs
 from repowise.core.persistence import crud
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.schemas.runtime_evidence import (
+    ErrorsResponse,
     EvidenceRunsResponse,
     EvidenceStatusResponse,
     MeasuredFunctionsResponse,
@@ -89,7 +94,7 @@ async def get_measured(
     benchmark's result with the function it measures under ``benchmarks``."""
     await _repo(session, repo_id)
     view = await crud.measured_costs(session, repo_id, limit=limit, run_id=run_id)
-    status = "measured" if view is not None else await crud.measured_status(session, repo_id)
+    status = "measured" if view_ranks(view) else await crud.measured_status(session, repo_id)
     return measured_payload(view, status)
 
 
@@ -97,7 +102,9 @@ async def get_measured(
 async def get_measured_functions(
     repo_id: str,
     symbol_id: str | None = Query(None, max_length=4096, description="One function's id."),
-    file: str | None = Query(None, max_length=4096, description="Every measured function in a file."),
+    file: str | None = Query(
+        None, max_length=4096, description="Every measured function in a file."
+    ),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """What runtime evidence says about one function, or each function of a
@@ -126,3 +133,22 @@ async def get_suite_costs(
     ``inferred`` from the call graph."""
     repo = await _repo(session, repo_id)
     return await suite_costs(session, repo_id, repo.head_commit, limit=limit)
+
+
+@router.get("/{repo_id}/evidence/errors", response_model=ErrorsResponse)
+async def get_error_groups(
+    repo_id: str,
+    limit: int = Query(50, ge=0, le=MAX_GROUPS_PER_RUN, description="Groups listed."),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Each production error workload's newest run, then its groups, most
+    users first: the type, the window's events and users, the function it
+    was raised in (or why none is named), the sample's route, handler and
+    release, and the tests of the function it was raised in. ``status`` is
+    ``no_error_runs`` when none is stored."""
+    from repowise.server.mcp_server._error_groups import tests_of
+
+    await _repo(session, repo_id)
+    found = await crud.error_groups(session, repo_id, limit=limit)
+    tests = await tests_of(session, repo_id, listed_groups(found, limit=limit))
+    return errors_payload(found, limit=limit, tests=tests)

@@ -426,6 +426,20 @@ def test_an_unavailable_source_keeps_the_stored_batches_and_the_cursor_to_retry_
     assert sorted(r.kind for r in _stored(root)[0]) == ["profile", "statement_stats"]
 
 
+def test_a_source_with_nothing_due_keeps_its_cursor_and_is_no_failure(double, indexed) -> None:
+    root, head = indexed
+    double.batches = [_profile_batch(head), _statement_batch()]
+
+    waiting = _fetch(root, double, _request(cursor="0", not_due_at=0))
+    # After a stored batch, the rest not being due leaves an ordinary fetch.
+    partial = _fetch(root, double, _request(not_due_at=1))
+
+    assert (waiting.status, waiting.cursor, waiting.stored) == ("not_due", "0", [])
+    assert (waiting.error, waiting.due_at) == ("the window is too short", None)
+    assert (partial.status, partial.cursor, len(partial.stored)) == ("ok", "1", 1)
+    assert partial.error is None
+
+
 def test_a_refused_source_stores_nothing_and_says_why(double, indexed) -> None:
     root, head = indexed
     double.batches = [_profile_batch(head)]
@@ -434,7 +448,26 @@ def test_a_refused_source_stores_nothing_and_says_why(double, indexed) -> None:
 
     assert (outcome.status, outcome.cursor, outcome.stored) == ("refused", "0", [])
     assert "refused the login" in outcome.error
+    assert outcome.reauth is False
     assert _stored(root) == ([], [])
+
+
+def test_a_rejected_credential_says_it_needs_replacing() -> None:
+    import asyncio
+
+    from repowise.core.evidence.sources import SourceRefused, run_fetch
+
+    class Rejected:
+        name, kinds = "rejected", ("statement_stats",)
+
+        def fetch(self, request):
+            raise SourceRefused("the token was revoked", reauth=True)
+
+    async def store(batch):
+        raise AssertionError("nothing to store")
+
+    outcome = asyncio.run(run_fetch(Rejected(), _request(cursor="0"), store))
+    assert (outcome.status, outcome.reauth, outcome.cursor) == ("refused", True, "0")
 
 
 def test_any_other_error_fails_the_fetch_after_the_batches_already_stored(double, indexed) -> None:
@@ -649,7 +682,14 @@ def test_only_the_runner_imports_the_source_seam() -> None:
         if any(_imports_sources(node, package) for node in ast.walk(tree)):
             importers.add(path.relative_to(_REPO).as_posix())
 
-    assert importers == {"packages/core/src/repowise/core/evidence/add.py"}
+    # The store, the host runner behind ``repowise sources sync``, and the
+    # issue seam, which shares the failure types and the fetch outcome.
+    assert importers == {
+        "packages/core/src/repowise/core/evidence/add.py",
+        "packages/core/src/repowise/core/issues/sources.py",
+        "packages/core/src/repowise/core/issues/sync.py",
+        "packages/core/src/repowise/core/source_sync.py",
+    }
 
 
 def test_a_data_batch_must_hold_the_kind_it_names(double, indexed) -> None:
@@ -688,6 +728,19 @@ def test_a_batch_with_no_cursor_keeps_the_last_one(double, indexed) -> None:
     outcome = _fetch(root, double, _request(cursor="0"))
 
     assert (outcome.status, outcome.cursor) == ("ok", "0")
+
+
+def test_a_stored_batch_note_reaches_the_outcome(double, indexed) -> None:
+    root, head = indexed
+    double.batches = [
+        replace(_profile_batch(head), note="First sync, so this run is the baseline."),
+        _statement_batch(),
+    ]
+
+    outcome = _fetch(root, double, _request())
+
+    assert outcome.status == "ok" and outcome.error is None
+    assert outcome.notes == ["First sync, so this run is the baseline."]
 
 
 def test_a_production_profile_still_names_its_commit(double, indexed) -> None:

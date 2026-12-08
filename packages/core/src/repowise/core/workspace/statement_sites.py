@@ -6,23 +6,37 @@ arguments and the filter columns it sends, and the function holding it. A
 production statement (``statement_stats``) joins to these rows through
 :func:`repowise.core.evidence.statement_join.match_statement`.
 
-What is read (Python, the first language; ceiling: other languages issue no
-sites yet, so their statements stay unjoined, never wrong):
+What is read (Python; TypeScript and JavaScript in a repo with a Prisma
+schema, :mod:`.prisma_queries`; Go literal SQL, :mod:`.go_queries`; Java
+literal SQL and native queries, :mod:`.java_queries`; ceiling:
+other languages issue no sites yet, so their statements stay unjoined, never
+wrong):
 
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
   verb and columns read off the call chain;
-* SQLAlchemy models (``__tablename__``) and ``Table("x", ...)`` through
-  ``select(M)``, ``insert(M)``, ``update(M)``, ``delete(M)``,
-  ``session.query(M)``, ``session.get(M, ...)``, ``session.add(M(...))``
-  and ``M.query``;
+* SQLAlchemy selects and ``Query`` objects, followed from where they are built
+  to where they are sent, with their first table and column list
+  (:mod:`.orm_queries`); ``insert(M)``, ``update(M)``, ``delete(M)``,
+  ``session.add(M(...))`` and a select written some other way (``db.select``)
+  by their model (``__tablename__``) or ``Table("x", ...)``;
+* Django QuerySets, placed where they are evaluated, with their table, columns
+  and filter columns, and the loads and writes Django sends with no code line
+  (:mod:`.django_queries`);
 * literal SQL strings inside functions;
 * a table or function name held in a constant (in the file, or imported by
   name from another module of the repo), passed through a helper (the
   helper's caller passing it as a literal holds the site, up to three hops),
   or read from a constant table a loop walks (the helper holds the site);
 * database schedules: ``cron.schedule(...)`` in SQL or Python files, each
-  statement of the job as a site with no function.
+  statement of the job as a site with no function;
+* Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
+  TypeScript and JavaScript, against the repo's ``schema.prisma``;
+* literal SQL in Go functions that send it themselves (``db.Query(q, ...)``),
+  and in a Go module's ``.sql`` files (with no function);
+* literal SQL in Java methods that send it themselves (``JdbcTemplate``,
+  ``JdbcClient``, JDBC) and Spring Data JPA native ``@Query`` methods, with
+  the tables JPA maps kept open.
 
 A name the index cannot read (only known at run time) is kept as a site with
 no name, so it can make a join ambiguous but never wrong. Test, docs-example,
@@ -42,33 +56,61 @@ import logging
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from repowise.core.evidence.statement_join import (
+    UNREAD_FILTER,
+    Clauses,
     Columns,
+    StatementShape,
     StatementSite,
+    select_list,
     statement_shape,
 )
 from repowise.core.pyparse import parse_python
+from repowise.core.symbol_spans import symbol_at
+
+from .django_queries import read_django_sites
+from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
+from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
+from .go_queries import SENDS as _GO_SENDS
+from .go_queries import SUFFIX as _GO_SUFFIX
+from .go_queries import read_go_sites
+from .java_queries import CLASS_RE as _JAVA_CLASS_RE
+from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
+from .java_queries import MANIFESTS as _JAVA_MANIFESTS
+from .java_queries import MAPS_RE as _JAVA_MAPS_RE
+from .java_queries import OTHER_JVM as _OTHER_JVM
+from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
+from .java_queries import SUFFIX as _JAVA_SUFFIX
+from .java_queries import read_java_sites
+from .orm_queries import _string, read_orm_sites
+from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
+from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
+from .prisma_queries import read_prisma_sites
+from .sqlalchemy_models import DECLARES_RE, declared_tables
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 1
+STATEMENT_SITES_VERSION = 11
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
 #: A file worth parsing: it names a client call, a model, SQL or a schedule.
 _PREFILTER_RE = re.compile(
-    r"\.(?:rpc|table|from_|query)\s*\(|__tablename__|\bTable\s*\(|cron\.schedule"
+    rf"\.(?:rpc|table|from_|query)\s*\(|{DECLARES_RE.pattern}|cron\.schedule"
     r"|\b(?:sqlalchemy|sqlmodel|flask_sqlalchemy)\b"
     r"|(?<![.\w])(?:select|insert|update|delete)\s*\("
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
+_IMPORTS_DJANGO_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
+)
 _CALL_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _CRON_RE = re.compile(r"\bcron\.(schedule|schedule_in_database)\s*\(", re.IGNORECASE)
 _SQL_STRING_RE = re.compile(
@@ -108,6 +150,20 @@ _ORM_VERBS = {"select": "select", "insert": "insert", "update": "update", "delet
 # ---------------------------------------------------------------------------
 
 
+def _import_root(path: str, dotted: str) -> str:
+    """The directory *path* is imported as *dotted* from ("" for the repo's top)."""
+    parts = path[: -len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return "/".join(parts[: len(parts) - len(dotted.split("."))])
+
+
+def _import_root_above(path: str, dotted: str, importer: str) -> bool:
+    """Whether the root *path* is imported as *dotted* from is a directory above *importer*."""
+    root = _import_root(path, dotted)
+    return not root or importer.startswith(root + "/")
+
+
 def _module_names(path: str) -> list[str]:
     """Dotted names *path* may be imported as: every suffix of its package path."""
     parts = path[: -len(".py")].split("/")
@@ -134,6 +190,12 @@ class _Function:
             names = names[1:]
         return names
 
+    def node_params(self) -> set[str]:
+        """Every name the function's signature binds (``self`` and ``*args`` included)."""
+        a = self.node.args
+        found = [*a.posonlyargs, *a.args, *a.kwonlyargs, *filter(None, (a.vararg, a.kwarg))]
+        return {p.arg for p in found}
+
     def kwonly(self) -> list[str]:
         return [p.arg for p in self.node.args.kwonlyargs]
 
@@ -159,6 +221,34 @@ class _Module:
     #: Every node of a kind the scan reads, gathered in the one walk.
     nodes: list[ast.AST] = field(default_factory=list)
     classes: list[ast.ClassDef] = field(default_factory=list)
+    #: Module-level ``name = functools.partial(f, key=...)``: name -> that call.
+    partials: dict[str, ast.Call] = field(default_factory=dict)
+    #: Per function node, the names its own ``from x import y`` binds (read once).
+    local_imports: dict[ast.AST, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Per function node, the names it binds itself (:func:`_local_names`).
+    local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
+    _import_aliases: list[tuple[str, str]] | None = None
+    _top_classes: Counter[str] | None = None
+
+    def top_classes(self) -> Counter[str]:
+        """How many top-level classes of each name the module defines."""
+        if self._top_classes is None:
+            self._top_classes = Counter(
+                c.name for c in self.tree.body if isinstance(c, ast.ClassDef)
+            )
+        return self._top_classes
+
+    def import_aliases(self) -> list[tuple[str, str]]:
+        """Every ``from x import name as other`` in the module, anywhere: (other, name)."""
+        if self._import_aliases is None:
+            self._import_aliases = [
+                (alias.asname, alias.name)
+                for node in ast.walk(self.tree)
+                if isinstance(node, ast.ImportFrom)
+                for alias in node.names
+                if alias.asname and alias.asname != alias.name
+            ]
+        return self._import_aliases
 
     def enclosing(self, node: ast.AST) -> _Function | None:
         cur = self.parents.get(node)
@@ -193,6 +283,7 @@ def _parse(path: str, text: str) -> _Module | None:
     for name in mod.rebound:
         mod.constants.pop(name, None)
         mod.tables.pop(name, None)
+    _drop_bound_heads(mod)
     _collect_functions(mod, tree, (), False)
     return mod
 
@@ -212,6 +303,7 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
                     mod.bound.add(name.id)
             if not isinstance(target, ast.Name) or value is None:
                 continue
+            _read_partial(mod, target.id, value)
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 mod.constants[target.id] = value.value
             else:
@@ -236,6 +328,56 @@ def _read_module_statement(mod: _Module, stmt: ast.stmt, package: str) -> None:
         # ``if TYPE_CHECKING:`` and ``try: import`` blocks still bind names.
         for inner in [*stmt.body, *getattr(stmt, "orelse", [])]:
             _read_module_statement(mod, inner, package)
+
+
+#: ``partial`` callables whose calls are ``functools.partial``'s: funcy's is a
+#: re-export of it (``from functools import partial`` in ``funcy/funcs.py``, and
+#: documented as "A re-export of functools.partial()"). Any other library's
+#: ``partial`` may do anything with the query it is handed: never followed.
+_PARTIALS = frozenset({("functools", "partial"), ("funcy", "partial")})
+
+
+def _read_partial(mod: _Module, name: str, value: ast.expr) -> None:
+    """``name = partial(f, ...)``: kept until the module is read (see
+    :func:`_drop_bound_heads`)."""
+    wrapped = _partial_call(mod, value)
+    if wrapped is not None:
+        mod.partials[name] = wrapped
+
+
+def _drop_bound_heads(mod: _Module) -> None:
+    """A partial whose function name the module also assigns (another
+    partial, wherever it sits, or any value) wraps who knows what: dropped."""
+    for name in [n for n, w in mod.partials.items() if w.args[0].id in mod.bound]:  # type: ignore[attr-defined]
+        del mod.partials[name]
+
+
+def _partial_call(mod: _Module, value: ast.expr) -> ast.Call | None:
+    """*value* when it is ``partial(f, key=...)`` on a bare function name *f*,
+    adding keywords only: its calls pass their positional arguments to *f*
+    unchanged, and a keyword it sets is not *f*'s default."""
+    if not (isinstance(value, ast.Call) and len(value.args) == 1) or any(
+        kw.arg is None for kw in value.keywords
+    ):
+        return None
+    func = value.func
+    owner = func.value if isinstance(func, ast.Attribute) else func
+    if isinstance(owner, ast.Name) and (owner.id in mod.bound or _defines_top_name(mod, owner.id)):
+        return None  # ``partial`` / ``ft`` bound again in the module: not functools'
+    named = (isinstance(func, ast.Name) and mod.imports.get(func.id) in _PARTIALS) or (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and (mod.module_aliases.get(func.value.id), func.attr) in _PARTIALS
+    )
+    return value if named and isinstance(value.args[0], ast.Name) else None
+
+
+def _defines_top_name(mod: _Module, name: str) -> bool:
+    """A ``def`` or ``class`` of *name* at the module's top level."""
+    return any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name
+        for n in mod.tree.body
+    )
 
 
 def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
@@ -283,22 +425,138 @@ class _Template:
     function: _Function
 
 
+#: ``(caller file, call line) -> callee symbol ids`` from the stored code graph.
+GraphCalls = Mapping[tuple[str, int], frozenset[str]]
+#: The lowest ``calls`` edge confidence a placement takes: resolved through an
+#: import, a package or one ancestor (docs/layers/GRAPH.md); a repo-wide name
+#: match (0.75 and below) never places a call.
+_GRAPH_FLOOR = 0.85
+
+
+def graph_calls(
+    edges: Iterable[tuple[str, str, float, str | None]],
+) -> dict[tuple[str, int], frozenset[str]]:
+    """``(caller file, line) -> callees`` from stored ``calls`` edges
+    ``(source symbol, target symbol, confidence, call_lines_json)``, the ones
+    at or above :data:`_GRAPH_FLOOR` with one call line: an edge keeps the
+    highest confidence of its calls, so one with several lines may hold a
+    weaker guess beside the import-resolved call."""
+    out: dict[tuple[str, int], set[str]] = {}
+    for source, target, confidence, lines in edges:
+        if confidence < _GRAPH_FLOOR or "::" not in source or not lines:
+            continue
+        try:
+            numbers = json.loads(lines)
+        except ValueError:
+            continue
+        if isinstance(numbers, list) and len(numbers) == 1 and isinstance(numbers[0], int):
+            out.setdefault((source.split("::", 1)[0], numbers[0]), set()).add(target)
+    return {key: frozenset(found) for key, found in out.items()}
+
+
+#: A line that assigns a name (``name = ...``, ``name: T = ...``, ``a, name = ...``).
+_ASSIGNED_RE = re.compile(
+    r"(?m)^[ \t]*(?:[\w.]+[ \t]*,[ \t]*)*([A-Za-z_]\w*)[ \t]*(?:,[^=\n]*)?(?::[^=\n]*)?=(?!=)"
+)
+#: Calls that reach an attribute by its name in a string.
+_BY_NAME_CALLS = frozenset(
+    {"getattr", "hasattr", "setattr", "delattr", "attrgetter", "methodcaller"}
+)
+
+
+def _file_references(text: str) -> frozenset[str] | None:
+    """The names *text*'s code may reach other than by calling them: read or
+    replaced (``x.name = f``), imported under another name, or named in a
+    string (``getattr(m, "name")``, ``"app.tasks.name"``). Comments and prose
+    say nothing. None when it does not parse."""
+    try:
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
+        return None
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    by_name = {
+        id(arg)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and _last_name(n.func) in _BY_NAME_CALLS
+        for arg in n.args[:2]
+    }
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called:
+            found.add(node.id if isinstance(node, ast.Name) else node.attr)
+        elif isinstance(node, ast.alias) and node.asname and node.asname != node.name:
+            found.add(node.name.rpartition(".")[2])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.update(_string_names(node.value, id(node) in by_name))
+    return frozenset(found)
+
+
+def _string_names(value: str, by_name: bool) -> list[str]:
+    """The names a string reaches code by: the whole string handed to
+    ``getattr`` and the like, or the last part of a dotted path."""
+    if by_name:
+        return [value]
+    if re.fullmatch(r"[A-Za-z_][\w.]*[.:][A-Za-z_]\w*", value):
+        return [re.split(r"[.:]", value)[-1]]
+    return []
+
+
+def _same_line_calls(mod: _Module, call: ast.Call, name: str | None) -> int:
+    """How many calls of *name* start on *call*'s line."""
+    return sum(
+        1
+        for node in mod.nodes
+        if isinstance(node, ast.Call) and node.lineno == call.lineno and _callee_name(node) == name
+    )
+
+
+def _callee_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
 class _Repo:
     """Every parsed module, and the lookups across them."""
 
-    def __init__(self, texts: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        texts: Mapping[str, str],
+        graph: GraphCalls | None = None,
+        origins: Mapping[str, str] | None = None,
+    ) -> None:
         self.texts = texts
+        #: The stored code graph's calls (see :func:`graph_calls`); empty without one.
+        self.graph: GraphCalls = graph or {}
+        #: Stored ``code_origin`` per path (see :meth:`origin`); empty without an index.
+        self.origins: Mapping[str, str] = origins or {}
         self.modules: dict[str, _Module] = {}
-        self.by_dotted: dict[str, str | None] = {}
+        #: Each dotted name, the files it may import (every suffix of a path).
+        self.by_dotted: dict[str, list[str]] = {}
         for path in texts:
             if path.endswith(".py"):
                 for dotted in _module_names(path):
-                    self.by_dotted[dotted] = None if dotted in self.by_dotted else path
+                    self.by_dotted.setdefault(dotted, []).append(path)
         self.models: dict[str, str | None] = {}
         self.top_packages = {dotted.split(".")[0] for dotted in self.by_dotted}
         self._unparsed: set[str] = set()
+        self._defined_sends: frozenset[str] | None = None
         #: Per Python file, every name it calls or mentions; read on first use.
         self._words: dict[str, tuple[Counter[str], Counter[str]]] | None = None
+        #: Per Python file not parsed, what its code reaches by name (:func:`_file_references`).
+        self._references: dict[str, frozenset[str] | None] = {}
+        self._assigned_names: set[str] | None = None
+        #: Names a read consulted beyond its helpers and models (classes whose
+        #: constructions it read, attributes and methods it looked up): a new
+        #: file that names one may change the read (:func:`_record_inputs`).
+        self.consulted: set[str] = set()
+
+    def origin(self, path: str) -> str:
+        """*path*'s stored ``code_origin``, else :func:`~repowise.core.code_origin.path_origin`."""
+        from repowise.core.code_origin import path_origin
+
+        return self.origins.get(path) or path_origin(path)
 
     def module(self, path: str) -> _Module | None:
         if path not in self.modules:
@@ -332,23 +590,126 @@ class _Repo:
         ]
 
     def named_uncalled(self, name: str) -> bool:
-        """Whether a file not parsed names *name* other than to call it (a reference)."""
+        """Whether a file not parsed names *name* other than to call it (a
+        reference). The word count is a floor (a comment or a docstring says
+        ``all`` too); a file over it is read for what its code reaches by name."""
         return any(
-            words[name] > calls[name]
+            words[name] > calls[name] and self._reaches(path, name)
             for path, (words, calls) in self._counts().items()
             if path not in self.modules
         )
 
-    def module_named(self, dotted: str) -> _Module | None:
-        path = self.by_dotted.get(dotted)
-        return self.module(path) if path else None
+    def assigns(self, name: str) -> bool:
+        """Whether a Python file assigns *name* (``name = ...``, ``name: T = ...``):
+        then ``mod.name`` may be another callable than the function of that name."""
+        if self._assigned_names is None:
+            self._assigned_names = {
+                found
+                for path, text in self.texts.items()
+                if path.endswith(".py")
+                for found in _ASSIGNED_RE.findall(text)
+            }
+        return name in self._assigned_names
+
+    def naming(self, name: str) -> list[_Module] | None:
+        """Every module whose code names *name*, parsed; None when one that may
+        cannot be parsed."""
+        out = []
+        for path, (words, _calls) in self._counts().items():
+            if not words[name]:
+                continue
+            mod = self.module(path)
+            if mod is None:
+                return None
+            out.append(mod)
+        return out
+
+    def _reaches(self, path: str, name: str) -> bool:
+        """Whether *path*'s code may reach *name* other than by calling it; a
+        file that does not parse may."""
+        if path not in self._references:
+            self._references[path] = _file_references(self.texts.get(path, ""))
+        found = self._references[path]
+        return found is None or name in found
+
+    def defined_sends(self) -> frozenset[str]:
+        """The names of :data:`_WHOLE_TEXT_CALLS` a production function of the repo defines."""
+        if self._defined_sends is None:
+            self._defined_sends = frozenset(
+                name
+                for path, text in self.texts.items()
+                if path.endswith(".py") and self.origin(path) not in ("test", "docs_example")
+                for name in _DEF_SEND_RE.findall(text)
+            )
+        return self._defined_sends
+
+    def module_named(
+        self, dotted: str, importer: str | None = None, name: str | None = None
+    ) -> _Module | None:
+        """The repo module *dotted* imports *name* from, in the file at *importer*.
+
+        A name only one file can be imported as is that file. When several can
+        (``from models import App`` in a repo that holds ``api/models/`` and
+        ``api/core/rag/models/``), the one whose import root is a directory
+        above *importer* is, when only one is (the repo's own top level alone
+        proves nothing) and no other of them names *name*: Python resolves an
+        absolute import from a root on its path, and a file's own source root
+        sits above it, but a launcher may put another root first, so only an
+        import the others could not satisfy is read. Ceiling: a root beside
+        the importer's is never chosen; upgrade path: read the project's path
+        settings (``pyproject``, ``setup.cfg``).
+        """
+        paths = self.by_dotted.get(dotted) or []
+        if len(paths) > 1:
+            paths = self._one_above(paths, dotted, importer, name)
+        return self.module(paths[0]) if len(paths) == 1 else None
+
+    def _one_above(
+        self, paths: list[str], dotted: str, importer: str | None, name: str | None
+    ) -> list[str]:
+        """The one of *paths* :meth:`module_named` reads (see there), else none."""
+        above = [p for p in paths if importer and _import_root_above(p, dotted, importer)]
+        if name is None or len(above) != 1 or _import_root(above[0], dotted) == "":
+            return []
+        word = re.escape(name)
+        # Another candidate that defines, assigns or imports *name* could serve it.
+        serves = re.compile(
+            rf"(?:class|def)\s+{word}\b|^\s*{word}\s*[:=]|\bimport\b[^\n]*(?:\b{word}\b|\*)", re.M
+        )
+        if any(serves.search(self.texts.get(p, "")) for p in paths if p != above[0]):
+            return []
+        return above
+
+    def graph_target(self, mod: _Module, call: ast.Call) -> _Function | None:
+        """The one module-level repo function the stored code graph resolves
+        *call* to (through an import or a package re-export), or None."""
+        name = _callee_name(call)
+        found = [
+            t for t in self.graph.get((mod.path, call.lineno), ()) if t.rsplit("::", 1)[-1] == name
+        ]
+        if len(found) != 1 or _same_line_calls(mod, call, name) != 1:
+            return None  # two calls of the name on the line: which one the edge is, unknown
+        path, _, qualname = found[0].partition("::")
+        other = self.module(path)
+        if other is None or "::" in qualname:
+            return None
+        matches = [f for f in other.functions if f.qualname == qualname]
+        return matches[0] if len(matches) == 1 else None
+
+    def graph_calls(self, mod: _Module, callee: ast.AST, target: _Function) -> bool:
+        """Whether *callee* is a call's callee the stored code graph resolves to
+        *target* alone (a reference that is not called has no call edge)."""
+        call = mod.parents.get(callee)
+        if not isinstance(call, ast.Call) or call.func is not callee:
+            return False
+        return self.graph_target(mod, call) is target
 
     def constant(self, mod: _Module, name: str) -> str | None:
         if name in mod.constants:
             return mod.constants[name]
         if name in mod.imports:
             source, original = mod.imports[name]
-            other = self.module_named(source)
+            other = self.module_named(source, mod.path, original)
             if other is not None and other is not mod:
                 return other.constants.get(original)
         return None
@@ -358,14 +719,10 @@ class _Repo:
             return mod.tables[name]
         if name in mod.imports:
             source, original = mod.imports[name]
-            other = self.module_named(source)
+            other = self.module_named(source, mod.path, original)
             if other is not None and other is not mod:
                 return other.tables.get(original)
         return None
-
-
-def _string(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _name_value(repo: _Repo, mod: _Module, fn: _Function | None, expr: ast.expr) -> _Value | None:
@@ -384,10 +741,11 @@ def _attribute_value(repo: _Repo, mod: _Module, expr: ast.Attribute) -> _Value |
     """``names.EVENTS``: a constant of another module of the repo."""
     owner = expr.value.id  # type: ignore[attr-defined]
     alias = mod.module_aliases.get(owner)
-    other = repo.module_named(alias) if alias else None
+    other = repo.module_named(alias, mod.path, expr.attr) if alias else None
     if other is None and owner in mod.imports:
         source, original = mod.imports[owner]
-        other = repo.module_named(f"{source}.{original}" if source else original)
+        dotted = f"{source}.{original}" if source else original
+        other = repo.module_named(dotted, mod.path, expr.attr)
     if other is not None and expr.attr in other.constants:
         return _Value("constant", (other.constants[expr.attr],))
     return None
@@ -659,8 +1017,17 @@ class _ChainRead:
     required: set[str] = field(default_factory=set)
     optional: set[str] = field(default_factory=set)
     conflicting: bool = False
+    #: The verb method (``upsert`` is an insert) and its call.
+    method: str | None = None
+    verb_call: ast.Call | None = None
+    #: Each ``.order(...)`` call, with whether it sits in the first chain.
+    orders: list[tuple[bool, ast.Call]] = field(default_factory=list)
+    #: What ``.select(...)`` reads, its arguments joined; None when one is not a string.
+    select_text: str | None = None
 
     def read(self, name: str, link: ast.Call, first: bool) -> None:
+        if name == "order":
+            self.orders.append((first, link))
         if name in _VERB_METHODS:
             # ``t = client.table("x")`` then ``t.insert(...)`` and ``t.delete()``:
             # one builder, several statements; none of them is known.
@@ -678,12 +1045,13 @@ class _ChainRead:
 
     def _verb(self, name: str, link: ast.Call) -> None:
         self.verb = _VERB_METHODS[name]
+        self.method, self.verb_call = name, link
         first_arg = link.args[0] if link.args else None
         if name != "select":
             self.columns = _columns(self.fn, first_arg)
             return
-        self.columns = _select_columns(link)
-        text = _string(first_arg)
+        text = self.select_text = _select_text(self.repo, self.mod, self.fn, link)
+        self.columns = _select_columns(text)
         if text is not None and ("(" in text or "!" in text):
             self.closed = False  # an embedded resource joins on more columns
 
@@ -693,6 +1061,43 @@ class _ChainRead:
         return Columns(
             frozenset(self.required), frozenset(self.optional - self.required), self.closed
         )
+
+    def clauses(self, read_whole: bool) -> Clauses | None:
+        """What the chain says beyond verb and columns (*read_whole*: every
+        link of the builder was read, so a missing ``.order`` means none)."""
+        if self.conflicting or self.verb_call is None:
+            return None
+        if self.verb == "select":
+            return Clauses(
+                star=_star(self.select_text),
+                order=self._order(read_whole),
+                counted=_counted(self.verb_call),
+            )
+        returns = _keyword_flag(self.verb_call, "returning", _RETURNING, default=True)
+        if self.verb == "insert":
+            upsert = (
+                True
+                if self.method == "upsert"
+                else _keyword_flag(self.verb_call, "upsert", _BOOLS, default=False)
+            )
+            return Clauses(upsert=upsert, returns=returns)
+        return Clauses(returns=returns)
+
+    def _order(self, read_whole: bool) -> tuple[str, ...] | None:
+        """The one ``.order("col")`` of a whole chain, () with none, None when
+        unsure: an order in a builder extended later may not run, and several
+        calls combine by client version."""
+        if not read_whole or len(self.orders) > 1:
+            return None
+        if not self.orders:
+            return ()
+        first, call = self.orders[0]
+        column = _string(call.args[0]) if call.args else None
+        if not first or column is None or not _PLAIN_COLUMN_RE.match(column):
+            return None
+        if any(kw.arg in (None, "foreign_table", "referenced_table") for kw in call.keywords):
+            return None
+        return (column.lower(),)
 
 
 def _schema_of(call: ast.Call) -> str | None:
@@ -718,10 +1123,14 @@ def _postgrest_table_site(
     if extended is not None:
         chains.extend(extended)
         closed = True
+    # ``rows_in(lambda: client.table("x").select(...), "id", ids)``: the helper's filters.
+    handed = _handed_on_filters(repo, mod, top) if not closed else None
+    closed = closed or handed is not None
     chain = _ChainRead(repo, mod, fn, closed)
     for i, links in enumerate(chains):
         for name, link in links:
             chain.read(name, link, first=i == 0)
+    chain.required.update(handed or ())
     if chain.conflicting:
         chain.verb, chain.columns, chain.closed = None, None, False
     site = StatementSite(
@@ -735,8 +1144,68 @@ def _postgrest_table_site(
         schema=_schema_of(call),
         columns=chain.columns,
         filters=chain.filters(),
+        clauses=chain.clauses(closed),
     )
     return site, _name_value(repo, mod, fn, call.args[0]) if call.args else None
+
+
+_PLAIN_COLUMN_RE = re.compile(r"^[A-Za-z_]\w*$")
+#: Keyword values the client takes, as what they mean for a clause.
+_RETURNING = {"minimal": False, "representation": True}
+_BOOLS = {True: True, False: False}
+
+
+def _keyword_value(node: ast.expr) -> object:
+    """A literal keyword value, or a member of the client's ``ReturnMethod`` or
+    ``CountMethod``; else a sentinel (``opts.minimal`` may hold anything)."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Attribute) and _last_name(node.value) in _CLIENT_ENUMS:
+        return node.attr
+    return _UNREAD
+
+
+_CLIENT_ENUMS = frozenset({"ReturnMethod", "CountMethod"})
+
+
+def _last_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else None
+
+
+_UNREAD = object()
+
+
+def _keyword_flag(
+    call: ast.Call, keyword: str, meaning: Mapping[object, bool], *, default: bool
+) -> bool | None:
+    """What *keyword* on *call* says (*default* when absent), None when unread."""
+    if any(kw.arg is None for kw in call.keywords):
+        return None  # ``**options`` may carry it
+    for kw in call.keywords:
+        if kw.arg == keyword:
+            value = _keyword_value(kw.value)
+            return meaning.get(value) if isinstance(value, (str, bool)) else None
+    return default
+
+
+def _star(text: str | None) -> bool | None:
+    """Whether ``.select(...)`` reads every column (``*``), given :func:`_select_text`."""
+    if text is None:
+        return None
+    while (bare := _EMBEDDED_RE.sub("", text)) != text:
+        text = bare  # an embedded resource's own ``*`` is not the table's
+    return any(part.strip() == "*" for part in text.split(","))
+
+
+_EMBEDDED_RE = re.compile(r"\([^()]*\)")
+
+
+def _counted(select_call: ast.Call) -> bool | None:
+    """``count="exact"`` on ``.select``: PostgREST counts in the same statement.
+    Other counts (``planned``, ``estimated``) read the planner, so unknown."""
+    return _keyword_flag(select_call, "count", {"exact": True}, default=False)
 
 
 def _extensions(
@@ -763,6 +1232,134 @@ def _extensions(
     return chains or None
 
 
+def _handed_on_filters(repo: _Repo, mod: _Module, top: ast.AST) -> list[str] | None:
+    """The columns a repo helper filters on when a ``lambda`` hands it the builder.
+
+    ``rows_in(lambda: client.table("x").select("id"), "user_id", ids)`` with
+    ``make().in_(col, chunk).execute()`` in ``rows_in``: the helper runs the
+    builder once, adding filters on a literal column or one its caller passes
+    as a literal. None (the builder stays open) when the helper may do
+    anything else with it.
+    """
+    handed = _lambda_call(mod, top)
+    helper = _helper_of(repo, mod, handed[0]) if handed is not None else None
+    if handed is None or helper is None:
+        return None
+    call, index = handed
+    links = _helper_run(helper, index)
+    if links is None:
+        return None
+    columns = []
+    for name, link in links:
+        column = _helper_column(repo, mod, call, helper, link) if name in _FILTER_METHODS else None
+        if column is None:
+            return None
+        columns.append(column)
+    return columns
+
+
+def _lambda_call(mod: _Module, top: ast.AST) -> tuple[ast.Call, int] | None:
+    """The call *top* is handed to as the whole body of a ``lambda`` with no
+    parameters, and the lambda's position among its arguments."""
+    lam = mod.parents.get(top)
+    if not (isinstance(lam, ast.Lambda) and lam.body is top and not _has_params(lam.args)):
+        return None
+    call = mod.parents.get(lam)
+    if not isinstance(call, ast.Call) or lam not in call.args:
+        return None
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return None
+    return call, call.args.index(lam)
+
+
+def _helper_run(helper: _Function, index: int) -> list[tuple[str, ast.Call]] | None:
+    """The links *helper* adds before running the builder its *index*-th parameter
+    makes (``make().in_(...).execute()``, called once), without the ``execute``."""
+    params = helper.params()
+    use = _only_read(helper, params[index]) if index < len(params) else None
+    made = helper.module.parents.get(use) if use is not None else None
+    if not (isinstance(made, ast.Call) and made.func is use):
+        return None
+    links, _ = _chain(helper.module, made)
+    if made.args or made.keywords or not links or links[-1][0] != "execute":
+        return None
+    return links[:-1]
+
+
+def _only_read(fn: _Function, name: str) -> ast.Name | None:
+    """The one place *fn* reads its parameter *name*, nested functions and lambdas
+    included, when nothing in it rebinds the name."""
+    names = [n for n in ast.walk(fn.node) if isinstance(n, ast.Name) and n.id == name]
+    if _assigned(fn, name) or any(not isinstance(n.ctx, ast.Load) for n in names):
+        return None
+    return names[0] if len(names) == 1 else None
+
+
+def _shadowed(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether *name* at *at* may be something other than *mod*'s function: a
+    parameter or local of a function around it, or a module-level assignment."""
+    if name in mod.bound:
+        return True
+    fn = mod.enclosing(at)
+    while fn is not None:
+        if name in fn.params() or name in fn.kwonly() or _assigned(fn, name):
+            return True
+        fn = mod.enclosing(fn.node)
+    return False
+
+
+def _last_owner(node: ast.Attribute) -> str:
+    """The name an attribute chain starts from (``a`` in ``a.b.c``), or ""."""
+    owner: ast.expr = node
+    while isinstance(owner, ast.Attribute):
+        owner = owner.value
+    return owner.id if isinstance(owner, ast.Name) else ""
+
+
+def _has_params(args: ast.arguments) -> bool:
+    return bool(args.posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg)
+
+
+def _helper_column(
+    repo: _Repo, mod: _Module, call: ast.Call, helper: _Function, link: ast.Call
+) -> str | None:
+    """The column *link* (a filter in *helper*) tests: a literal, or a parameter
+    *call* passes a literal or constant for."""
+    first = link.args[0] if link.args else None
+    column = _string(first)
+    if column is None and isinstance(first, ast.Name):
+        column = _passed_string(repo, mod, call, helper, first.id)
+    return column.split("->")[0].strip().lower() if column else None
+
+
+def _passed_string(
+    repo: _Repo, mod: _Module, call: ast.Call, helper: _Function, param: str
+) -> str | None:
+    """The one string *call* passes for *helper*'s parameter *param*, else None."""
+    if param not in helper.params() or _assigned(helper, param):
+        return None
+    arg = _argument(call, helper, param, bound=False)
+    value = _name_value(repo, mod, mod.enclosing(call), arg) if arg is not None else None
+    if value is None or value.kind not in ("literal", "constant") or len(value.names) != 1:
+        return None
+    return value.names[0]
+
+
+def _helper_of(repo: _Repo, mod: _Module, call: ast.Call) -> _Function | None:
+    """The one module-level repo function a bare-name *call* calls, or None."""
+    if not isinstance(call.func, ast.Name):
+        return None
+    source = _import_of(mod, call, call.func.id)
+    if source is None and _shadowed(mod, call, call.func.id):
+        return None
+    home = mod if source is None else repo.module_named(source[0], mod.path, source[1])
+    name = call.func.id if source is None else source[1]
+    found = [f for f in home.functions if f.name == name] if home is not None else []
+    if len(found) != 1 or "." in found[0].qualname or found[0].in_class:
+        return None
+    return found[0]
+
+
 def _assigned_name(node: ast.AST | None) -> str | None:
     """The one name ``name = ...`` binds, else None."""
     if (
@@ -774,8 +1371,24 @@ def _assigned_name(node: ast.AST | None) -> str | None:
     return None
 
 
-def _select_columns(call: ast.Call) -> Columns | None:
-    text = _string(call.args[0]) if call.args else "*"
+def _select_text(repo: _Repo, mod: _Module, fn: _Function | None, call: ast.Call) -> str | None:
+    """The columns ``.select(...)`` reads, as PostgREST gets them: every argument
+    joined, each a literal or a string constant (``select(_FIELDS)``); "*" with
+    none; None when an argument holds anything else."""
+    texts = []
+    for arg in call.args:
+        # A literal or a module constant; a local may be rebound in ways not read.
+        if isinstance(arg, ast.Attribute) and _shadowed(mod, arg, _last_owner(arg)):
+            return None  # ``fields.COLS`` on a parameter named like a module
+        value = _name_value(repo, mod, fn, arg)
+        literal = _string(arg) is not None
+        if value is None or not (literal or value.kind == "constant") or len(value.names) != 1:
+            return None
+        texts.append(value.names[0])
+    return ",".join(texts) or "*"
+
+
+def _select_columns(text: str | None) -> Columns | None:
     if text is None:
         return None
     names = [part.strip() for part in text.split(",")]
@@ -902,41 +1515,117 @@ def _partial(mod: _Module, node: ast.Constant) -> bool:
 _HOLE = "repowise_hole"
 
 
-def _fstring_site(mod: _Module, node: ast.JoinedStr) -> StatementSite | None:
+def _fstring_site(repo: _Repo, mod: _Module, node: ast.JoinedStr) -> StatementSite | None:
     """An f-string statement: what its literal parts say; a table it interpolates
     is only known at run time, so the site keeps no name."""
     text = "".join(
         v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else _HOLE
         for v in node.values
     )
-    site = _sql_site(mod, text, node.lineno, partial=True)
+    return holed_sql_site(mod.path, text, node.lineno, whole=_whole_statement(repo, mod, node))
+
+
+def holed_sql_site(path: str, text: str, line: int, *, whole: bool) -> StatementSite | None:
+    """A statement text whose interpolations read :data:`_HOLE`: what its
+    literal parts say (an f-string, a JavaScript template literal). *whole*: the
+    text is all the call sends (:func:`_whole_statement`), which a hole after
+    its table undoes; a table in a hole is only known at run time, so the site
+    keeps no name."""
+    whole = whole and not _hole_after_table(text)
+    site = _sql_site(path, text, line, partial=True, whole=whole)
     if site is None:
         return None
-    if site.name is not None and _HOLE in site.name:
-        return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
 
     def known(columns: Columns | None) -> Columns | None:
         # An interpolated column is one more the code does not name.
         if columns is None:
             return None
+        closed = columns.closed and not any(_HOLE in c for c in columns.required)
         return Columns(
-            frozenset(c for c in columns.required if _HOLE not in c), columns.optional, False
+            frozenset(c for c in columns.required if _HOLE not in c), columns.optional, closed
         )
 
+    if site.name is not None and _HOLE in site.name:
+        # A table only known at run time may carry a WHERE of its own: nothing else holds.
+        return replace(site, name=None, schema=None, via="runtime", columns=None, filters=None)
     return replace(site, columns=known(site.columns), filters=known(site.filters))
 
 
-def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> StatementSite | None:
+def _hole_after_table(text: str) -> bool:
+    """Whether an f-string hole follows the statement's first table, where it
+    may add conditions (``WHERE a = 1 {more}``, ``FROM users{where}``)."""
+    after = _FROM_TABLE_RE.search(text)
+    if after is None:
+        return _HOLE in text
+    glued = after.group(1) != _HOLE and _HOLE in after.group(1)
+    return glued or _HOLE in text[after.end() :]
+
+
+#: The table a statement names first (what follows it is the statement's own text).
+_FROM_TABLE_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+(\S+)", re.I)
+#: Calls that take a statement's whole text as their first argument and send
+#: or wrap it as it is (SQLAlchemy's ``text``, a DB-API or asyncpg send).
+_WHOLE_TEXT_CALLS = frozenset(
+    {"text", "execute", "executemany", "exec_driver_sql", "fetch", "fetchrow", "fetchval"}
+)
+#: The sends a SQLAlchemy ``text(...)`` written into them goes out through.
+_TEXT_SENDS = frozenset({"execute", "scalar", "scalars", "stream", "stream_scalars"})
+_DEF_SEND_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_WHOLE_TEXT_CALLS | _TEXT_SENDS))})\s*\(")
+
+
+def _whole_statement(repo: _Repo, mod: _Module, node: ast.expr) -> bool:
+    """Whether the literal at *node* is a statement's whole text: the first
+    argument of a call that sends or wraps it as it is (``text("...")``,
+    ``cursor.execute(f"...")``). A literal held in a name may grow later
+    (``sql += " WHERE ..."``), so it is not; nor is one handed to a call the
+    repo itself defines under that name (a wrapper may add to it). A
+    ``text("...")`` counts only when it is itself sent where it is built
+    (``conn.execute(text("..."))``): a ``TextClause`` held in a name may be
+    changed before it is sent."""
+    call = _first_argument_of(mod, node)
+    name = _callee_name(call) if call is not None else None
+    if call is None or name not in _WHOLE_TEXT_CALLS or name in repo.defined_sends():
+        return False
+    if name != "text":
+        return True
+    send = _first_argument_of(mod, call)
+    sender = _callee_name(send) if send is not None else None
+    return sender in _TEXT_SENDS and sender not in repo.defined_sends()
+
+
+def _first_argument_of(mod: _Module, node: ast.AST) -> ast.Call | None:
+    """The call *node* is the first positional argument of, else None."""
+    call = mod.parents.get(node)
+    if isinstance(call, ast.Call) and call.args and call.args[0] is node:
+        return call
+    return None
+
+
+def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | None:
+    """A literal's filter columns as a floor: what its text tests at least. The
+    statement side's unread marker is no column the code names (an f-string
+    hole, ``lower(col)``), so it is never required of a production statement.
+    A *whole* statement's (:func:`_whole_statement`) are all it tests, unless
+    a part is unread."""
+    if filters is None:
+        return None
+    return Columns(filters - {UNREAD_FILTER}, closed=whole and UNREAD_FILTER not in filters)
+
+
+def _sql_site(
+    path: str, text: str, line: int, *, partial: bool, whole: bool = False
+) -> StatementSite | None:
     """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
     shape = statement_shape(text)
     if shape is None or shape.channel != "sql":
         return None
     # Ceiling: a literal may grow later (``sql += " WHERE ..."``, ``.format``), so
-    # its columns and filters are what it sends at least, never all of it.
+    # its columns and filters are what it sends at least, never all of it; a
+    # *whole* one (sent or wrapped where it is written) is all of it.
     del partial
-    closed = False
+    closed = whole
     return StatementSite(
-        file_path=mod.path,
+        file_path=path,
         line=line,
         channel="sql",
         target="rpc" if shape.verb == "call" else "table",
@@ -945,7 +1634,29 @@ def _sql_site(mod: _Module, text: str, line: int, *, partial: bool) -> Statement
         via="sql",
         schema=shape.schema,
         columns=Columns(shape.columns, closed=closed) if shape.columns is not None else None,
-        filters=Columns(shape.filters, closed=closed) if shape.filters is not None else None,
+        filters=_floor(shape.filters, whole),
+        clauses=_literal_form(text, shape),
+    )
+
+
+#: What may stand for more of a select list than its text shows: a format or
+#: driver placeholder, an f-string hole, a comment.
+_OPEN_LIST_RE = re.compile(rf"[{{}}%?]|--|/\*|{_HOLE}")
+
+
+def _literal_form(text: str, shape: StatementShape) -> Clauses | None:
+    """A literal select's column list form (width, a call, ``*``, a subquery
+    FROM), when its select list is all there; None otherwise."""
+    if shape.verb != "select" or (shape.clauses.width is None and shape.clauses.star is None):
+        return None
+    listed = select_list(text)
+    if listed is None or _OPEN_LIST_RE.search(listed):
+        return None
+    return Clauses(
+        star=shape.clauses.star,
+        derived=shape.clauses.derived,
+        computed=shape.clauses.computed,
+        width=shape.clauses.width,
     )
 
 
@@ -953,47 +1664,24 @@ def _is_docstring(mod: _Module, node: ast.Constant) -> bool:
     return isinstance(mod.parents.get(node), ast.Expr)
 
 
-def _read_models(repo: _Repo, mod: _Module) -> None:
-    for cls in mod.classes:
-        for stmt in cls.body:
-            if isinstance(stmt, ast.Assign) and _binds(stmt, "__tablename__"):
-                table = _string(stmt.value)
-                if table is not None:
-                    _add_model(repo, cls.name, table)
-    for node in mod.nodes:
-        table = _table_call_name(node.value) if isinstance(node, ast.Assign) else None
-        if table is not None:
-            for target in node.targets:  # type: ignore[attr-defined]
-                if isinstance(target, ast.Name):
-                    _add_model(repo, target.id, table)
-
-
-def _binds(stmt: ast.Assign, name: str) -> bool:
-    return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
-
-
-def _table_call_name(value: ast.expr) -> str | None:
-    """``Table("users", metadata, ...)``: ``users``."""
-    if not isinstance(value, ast.Call) or not value.args:
-        return None
-    func = value.func
-    called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-    return _string(value.args[0]) if called == "Table" else None
-
-
 def _add_model(repo: _Repo, name: str, table: str) -> None:
     # Two models of one name are no answer: the call cannot say which.
     repo.models[name] = None if name in repo.models and repo.models[name] != table else table
 
 
-def _scan(repo: _Repo, mod: _Module) -> tuple[list[StatementSite], list[_Template]]:
+def _scan(
+    repo: _Repo, mod: _Module, read: Collection[ast.AST] = ()
+) -> tuple[list[StatementSite], list[_Template]]:
+    """*mod*'s sites, but for the SQLAlchemy builders in *read*, which
+    :mod:`.orm_queries` placed where they are sent."""
     sites: list[StatementSite] = []
     templates: list[_Template] = []
     for node in mod.nodes:
         if isinstance(node, ast.Call):
-            _scan_call(repo, mod, node, sites, templates)
+            if node not in read:
+                _scan_call(repo, mod, node, sites, templates)
             continue
-        if mod.enclosing(node) is None:
+        if mod.enclosing(node) is None or node in read:
             continue  # module level: no function issues it
         site = _text_site(repo, mod, node)
         if site is not None:
@@ -1004,16 +1692,19 @@ def _scan(repo: _Repo, mod: _Module) -> tuple[list[StatementSite], list[_Templat
 def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
     """A site a string, an f-string, a SQL constant or ``Model.query`` holds."""
     if isinstance(node, ast.JoinedStr):
-        return _fstring_site(mod, node)
+        return _fstring_site(repo, mod, node)
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         # An f-string's parts are read whole, above; a docstring is no statement.
         if isinstance(mod.parents.get(node), ast.JoinedStr) or _is_docstring(mod, node):
             return None
-        return _sql_site(mod, node.value, node.lineno, partial=_partial(mod, node))
+        return _sql_site(
+            mod.path, node.value, node.lineno, partial=_partial(mod, node),
+            whole=_whole_statement(repo, mod, node),
+        )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.
         text = repo.constant(mod, node.id)
-        site = _sql_site(mod, text, node.lineno, partial=False) if text is not None else None
+        site = _sql_site(mod.path, text, node.lineno, partial=False) if text is not None else None
         return replace(site, via="constant") if site is not None else None
     if isinstance(node, ast.Attribute) and node.attr == "query":
         return _query_property_site(repo, mod, node)
@@ -1100,9 +1791,13 @@ class _Calls:
     def __init__(self, repo: _Repo) -> None:
         self.by_name: dict[str, list[tuple[_Module, ast.Call]]] = {}
         self.indexed: set[str] = set()
-        #: Names read other than as the callee of a call: a function handed on.
-        self.referenced: set[str] = set()
+        #: Names read other than as the callee of a call (a function handed on), by name.
+        self.references: dict[str, list[tuple[_Module, ast.expr]]] = {}
         self.searched: set[str] = set()
+        #: Names whose aliasing files are parsed, and per target its aliases
+        #: as of a module count (:meth:`_aliases`).
+        self._alias_searched: set[str] = set()
+        self._alias_cache: dict[int, tuple[int, set[ast.AST], list[str]]] = {}
         for mod in list(repo.modules.values()):
             self._index(mod)
 
@@ -1120,23 +1815,74 @@ class _Calls:
                 )
                 if name:
                     self.by_name.setdefault(name, []).append((mod, node))
-            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                parent = mod.parents.get(node)
-                if not (isinstance(parent, ast.Call) and parent.func is node):
-                    self.referenced.add(node.id if isinstance(node, ast.Name) else node.attr)
+            elif isinstance(node, (ast.Name, ast.Attribute)) and _named_not_called(mod, node):
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                self.references.setdefault(name, []).append((mod, node))
 
     def of(self, repo: _Repo, target: _Function) -> tuple[list[tuple[_Module, ast.Call]], bool]:
-        """Calls that reach *target*, and whether every call by its name was placed."""
+        """Calls that reach *target*, and whether every call by its name, or by
+        a name bound to it (:meth:`_aliases`), was placed."""
         self.ensure(repo, target.name)
+        heads, aliases = self._aliases(repo, target)
         found, unplaced = [], False
-        for mod, call in self.by_name.get(target.name, ()):
-            if _calls(repo, mod, call, target):
-                found.append((mod, call))
-            else:
-                unplaced = unplaced or _maybe_calls(repo, mod, call, target)
-        # Passed by reference, it may run with any arguments.
-        referenced = target.name in self.referenced or repo.named_uncalled(target.name)
+        for name in [target.name, *aliases]:
+            for mod, call in self.by_name.get(name, ()):
+                if name != target.name and not _binds(repo, mod, call.func, target):
+                    continue  # another function under that name here
+                if _refers_to(repo, mod, call.func, target):
+                    found.append((mod, call))
+                else:
+                    unplaced = unplaced or _may_name(repo, mod, call.func, target)
+        referenced = self._referenced(repo, target, heads, aliases)
         return found, not unplaced and not referenced
+
+    def _referenced(
+        self, repo: _Repo, target: _Function, heads: set[ast.AST], aliases: list[str]
+    ) -> bool:
+        """Whether *target* is passed by reference somewhere: then it may run
+        with any arguments. A reference this can show names another function
+        (``to_thread(_one)`` on a nested ``_one``) does not count, nor what a
+        ``partial`` alias wraps, whose calls :meth:`of` reads."""
+        return any(repo.named_uncalled(n) for n in [target.name, *aliases]) or any(
+            node not in heads
+            and (name == target.name or _binds(repo, m, node, target))
+            and (_refers_to(repo, m, node, target) or _may_name(repo, m, node, target))
+            for name in [target.name, *aliases]
+            for m, node in self.references.get(name, ())
+        )
+
+    def _aliases(self, repo: _Repo, target: _Function) -> tuple[set[ast.AST], list[str]]:
+        """The other names *target* is called by: an import under another name
+        (``from h import paginate as pg``, at the top or in a function) and a
+        module-level ``partial(target, key=...)``. Returns what each partial
+        wraps and the names, with the files that may bind them parsed and their
+        calls indexed. Read again only once more modules are parsed."""
+        cached = self._alias_cache.get(id(target.node))
+        if cached is not None and cached[0] == len(repo.modules):
+            return cached[1], cached[2]
+        self._parse_aliasing(repo, target.name)
+        heads: set[ast.AST] = set()
+        aliases: list[str] = []
+        for mod in list(repo.modules.values()):
+            for name in _alias_names(repo, mod, target, heads):
+                if name != target.name and name not in aliases:
+                    aliases.append(name)
+                    self.ensure(repo, name)
+        for mod in list(repo.modules.values()):
+            if mod.path not in self.indexed:
+                self._index(mod)
+        self._alias_cache[id(target.node)] = (len(repo.modules), heads, aliases)
+        return heads, aliases
+
+    def _parse_aliasing(self, repo: _Repo, name: str) -> None:
+        """Parse the files that may bind *name* under another name, once."""
+        if name in self._alias_searched:
+            return
+        self._alias_searched.add(name)
+        bind = re.compile(rf"\b{re.escape(name)}\s+as\s+\w|\bpartial\b")
+        for path in repo.calling(name):
+            if bind.search(repo.texts.get(path, "")):
+                repo.module(path)
 
     def ensure(self, repo: _Repo, name: str) -> None:
         """Parse the files that call *name* and index their calls."""
@@ -1150,79 +1896,271 @@ class _Calls:
                 self._index(mod)
 
 
+def _named_not_called(mod: _Module, node: ast.Name | ast.Attribute) -> bool:
+    """A name read other than as a call's callee, or ``x.name = ...`` (a
+    function replaced on its module or object); a plain local ``name = ...``
+    elsewhere binds a variable, not the function."""
+    if isinstance(node.ctx, ast.Load):
+        parent = mod.parents.get(node)
+        return not (isinstance(parent, ast.Call) and parent.func is node)
+    return isinstance(node, ast.Attribute)
+
+
+def _alias_names(repo: _Repo, mod: _Module, target: _Function, heads: set[ast.AST]) -> list[str]:
+    """The names *mod* binds *target* to: ``from x import target as other``
+    and a module-level ``other = partial(target, ...)`` (whose wrapped
+    reference joins *heads*)."""
+    names = [a for a, original in mod.import_aliases() if original == target.name]
+    for alias, wrapped in mod.partials.items():
+        if alias not in mod.rebound and _refers_to(repo, mod, wrapped.args[0], target):
+            heads.add(wrapped.args[0])
+            names.append(alias)
+    return names
+
+
+def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None:
+    """Where *name* comes from at *node*: an import inside an enclosing function
+    (``from .catalog import helper`` in the body, to break an import cycle),
+    else the module's own; ``(module, original name)``."""
+    fn = mod.enclosing(node)
+    while fn is not None:
+        bound = mod.local_imports.get(fn.node)
+        if bound is None:
+            bound = {
+                alias.asname or alias.name: (_import_source(mod, inner), alias.name)
+                for inner in _own_nodes(fn)
+                if isinstance(inner, ast.ImportFrom)
+                for alias in inner.names
+            }
+            mod.local_imports[fn.node] = bound
+        if name in bound:
+            return bound[name]
+        fn = mod.enclosing(fn.node)
+    return mod.imports.get(name)
+
+
+def _import_source(mod: _Module, stmt: ast.ImportFrom) -> str:
+    base = stmt.module or ""
+    if not stmt.level:
+        return base
+    package = posixpath.dirname(mod.path).replace("/", ".")
+    if mod.path.endswith("/__init__.py"):
+        package = mod.path[: -len("/__init__.py")].replace("/", ".")
+    parts = package.split(".") if package else []
+    keep = max(len(parts) - (stmt.level - 1), 0)
+    return ".".join([*parts[:keep], *([base] if base else [])])
+
+
 def _calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -> bool:
-    """Whether *call* is a call of *target* this can show: a bare name the module
-    defines or imports from *target*'s module, ``self.name`` in its class, or
+    """Whether *call* is a call of *target* this can show (:func:`_refers_to`)."""
+    return _refers_to(repo, mod, call.func, target)
+
+
+def _refers_to(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func* (a call's callee, or a reference) names *target*, as this can
+    show: a bare name the module defines or imports (at the top or in the
+    enclosing function) from *target*'s module, ``self.name`` in its class, or
     ``module.name`` on its module."""
-    func = call.func
     if isinstance(func, ast.Name):
-        return _calls_by_name(repo, mod, func.id, target)
-    if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+        return _calls_by_name(repo, mod, func.id, target, func)
+    if not isinstance(func, ast.Attribute):
+        return False
+    through = _through_class(repo, mod, func)
+    if through is not None:
+        # ``Model.m(...)`` / ``module.Model.m(...)``: a classmethod or
+        # staticmethod of that very class (the class defines it).
+        return _class_bound(target) and through == (target.module, _class_name(target))
+    if not isinstance(func.value, ast.Name):
         return False
     owner = func.value.id
     if owner in ("self", "cls"):
-        caller = mod.enclosing(call)
-        return (
-            target.in_class
-            and mod is target.module
-            and caller is not None
-            and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
-        )
+        return _same_class_call(mod, func, target)
     alias = mod.module_aliases.get(owner) or (
         ".".join(mod.imports[owner]) if owner in mod.imports else None
     )
-    return _module_level(target) and alias is not None and repo.module_named(alias) is target.module
+    if not _module_level(target) or alias is None:
+        return False
+    on_module = func.attr == target.name and (
+        repo.module_named(alias, mod.path, target.name) is target.module
+    )
+    placed = on_module or repo.graph_calls(mod, func, target)
+    return placed and not _bound_locally(mod, func, owner)  # ``def run(m): m.helper()``
+
+
+def _same_class_call(mod: _Module, func: ast.Attribute, target: _Function) -> bool:
+    """``self.name`` / ``cls.name`` in a method of *target*'s own class."""
+    caller = mod.enclosing(func)
+    return (
+        target.in_class
+        and mod is target.module
+        and caller is not None
+        and caller.qualname.rsplit(".", 1)[0] == target.qualname.rsplit(".", 1)[0]
+    )
+
+
+def _through_class(repo: _Repo, mod: _Module, func: ast.Attribute) -> tuple[_Module, str] | None:
+    """The repo class ``Class.m`` / ``module.Class.m`` is called through, or None."""
+    if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"):
+        return None
+    return _named_class(repo, mod, func.value, func)
 
 
 def _module_level(target: _Function) -> bool:
     return "." not in target.qualname and not target.in_class
 
 
-def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function) -> bool:
-    if not _module_level(target):
-        return False
-    if mod is target.module:
-        return name not in mod.imports
-    source = mod.imports.get(name)
+def _class_name(target: _Function) -> str | None:
+    """The top-level class *target* is a method of, or None."""
+    head, _, rest = target.qualname.partition(".")
+    return head if target.in_class and rest == target.name else None
+
+
+def _class_bound(target: _Function) -> bool:
+    """Whether *target* is a classmethod or staticmethod of a top-level class:
+    called through its class, its arguments bind as on an instance."""
+    owner = target.module.parents.get(target.node)
     return (
-        source is not None
-        and repo.module_named(source[0]) is target.module
-        and source[1] == target.name
+        _class_name(target) is not None
+        and any(
+            isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod")
+            for d in target.node.decorator_list
+        )
+        and isinstance(owner, ast.ClassDef)
+        and _binds_once(owner, target.name)
     )
 
 
-def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -> bool:
-    """Whether a call by *target*'s name that :func:`_calls` did not place may still reach it.
+def _binds_once(cls: ast.ClassDef, name: str) -> bool:
+    """Whether the class body binds *name* only with its one ``def``
+    (``read = classmethod(other)`` after it rebinds it)."""
+    defs = [
+        s
+        for s in cls.body
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name == name
+    ]
+    assigned = any(
+        isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+        for s in cls.body
+        if isinstance(
+            s, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With, ast.If, ast.Try)
+        )
+        for n in ast.walk(s)
+    )
+    return len(defs) == 1 and not assigned
 
-    Only a call this can show goes elsewhere is left out: a bare ``name(...)``
-    the calling module defines itself or imports from another module, or
-    ``mod.name(...)`` on another module. ``obj.name(...)`` on an object the
-    index cannot type, or a name a star import may bring, may be *target*.
+
+def _named_class(
+    repo: _Repo, mod: _Module, expr: ast.expr, at: ast.AST
+) -> tuple[_Module, str] | None:
+    """The repo module and top-level class *expr* names at *at*: a class the
+    module defines, one it imports (``from app.models import Dashboard``), or
+    ``module.Class`` on a module it imports. None when the name is bound twice
+    or the module that should define the class does not."""
+    home = _class_home(repo, mod, expr, at)
+    if home is None:
+        return None
+    other, cls = home
+    if other is None or other.top_classes()[cls] != 1:
+        return None
+    if cls in other.bound or cls in other.rebound or cls in other.imports:
+        return None  # ``Repo = Other``: the name holds something else too
+    if isinstance(expr, ast.Name) and other is not mod and expr.id in mod.bound:
+        return None  # imported, then bound again here
+    # A local of that name (checked last: it reads the enclosing functions).
+    if isinstance(expr, ast.Name) and _bound_locally(mod, at, expr.id):
+        return None
+    return other, cls
+
+
+def _class_home(
+    repo: _Repo, mod: _Module, expr: ast.expr, at: ast.AST
+) -> tuple[_Module | None, str] | None:
+    """The module that should define the class *expr* names, and its name there."""
+    if isinstance(expr, ast.Name):
+        source = _import_of(mod, at, expr.id)
+        if source is None:
+            return mod, expr.id
+        return repo.module_named(source[0], mod.path, source[1]), source[1]
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        owner = expr.value.id
+        dotted = mod.module_aliases.get(owner) or (
+            ".".join(mod.imports[owner]) if owner in mod.imports else None
+        )
+        return (repo.module_named(dotted, mod.path, expr.attr) if dotted else None), expr.attr
+    return None
+
+
+def _calls_by_name(repo: _Repo, mod: _Module, name: str, target: _Function, at: ast.AST) -> bool:
+    """A bare ``name`` of *target*: defined in its own module, imported from it,
+    a module-level ``functools.partial`` of it, or a call the stored code graph
+    resolves to it (a package re-export)."""
+    head = _partial_of(mod, name, at)
+    if head is not None:
+        return _refers_to(repo, mod, head, target)
+    if not _module_level(target):
+        return False
+    source = _import_of(mod, at, name)
+    if mod is target.module:
+        placed = source is None
+    elif source is not None and repo.module_named(source[0], mod.path, source[1]) is target.module:
+        placed = source[1] == target.name
+    else:
+        placed = repo.graph_calls(mod, at, target)
+    # A parameter or local of that name is another value (read last: it walks the functions).
+    return placed and not _bound_locally(mod, at, name)
+
+
+def _may_name(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func*, *target*'s name that :func:`_refers_to` did not place, may still be it.
+
+    Only a name this can show is another function is left out: a bare ``name``
+    the module defines itself (at its top, or nested in a function around
+    *func*) or imports from another module, or ``mod.name`` on another module.
+    ``obj.name`` on an object the index cannot type, or a name a star import
+    may bring, may be *target*. Nor is a call whose arguments *target*'s
+    signature cannot take (:func:`_cannot_bind`).
     """
-    func = call.func
     name = target.name
+    call = mod.parents.get(func)
+    if (
+        isinstance(call, ast.Call)
+        and call.func is func
+        and _last_name(func) == name  # an alias may add arguments (a ``partial``)
+        and _cannot_bind(call, target)
+        and not repo.assigns(name)  # ``listing = partial(raw, ...)`` somewhere
+    ):
+        return False
 
     def elsewhere(dotted: str) -> bool:
         # A package outside the repo, or a repo module that defines its own *name*;
         # anything else (a re-export, an instance, an unresolved module) may be *target*.
         if dotted.split(".")[0] not in repo.top_packages:
             return True
-        other = repo.module_named(dotted)
+        other = repo.module_named(dotted, mod.path, name)
         return (
             other is not None
             and other is not target.module
+            and name not in other.bound  # ``listing = partial(raw, ...)`` after its def
             and any(f.name == name and "." not in f.qualname for f in other.functions)
         )
 
     if isinstance(func, ast.Name):
-        if mod is not target.module and any(
-            f.name == func.id and "." not in f.qualname for f in mod.functions
-        ):
+        if mod is not target.module and func.id not in mod.bound and _defines(mod, func, func.id):
             return False
-        source = mod.imports.get(func.id)
+        source = _import_of(mod, func, func.id)
         if source is not None:
             return not elsewhere(source[0])
         return mod is not target.module
+    if isinstance(func, ast.Attribute) and not (
+        isinstance(func.value, ast.Name) and func.value.id in ("self", "cls")
+    ):
+        through = _named_class(repo, mod, func.value, func)
+        if (
+            through is not None
+            and through != (target.module, _class_name(target))
+            and _defines_method(through, name)
+        ):
+            return False  # another class's own method
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
         owner = func.value.id
         if owner in ("self", "cls"):
@@ -1233,6 +2171,217 @@ def _maybe_calls(repo: _Repo, mod: _Module, call: ast.Call, target: _Function) -
         if alias is not None:
             return not elsewhere(alias)
     return True
+
+
+def _cannot_bind(call: ast.Call, target: _Function) -> bool:
+    """Whether Python would refuse *call*'s arguments for *target* (a
+    ``TypeError``), however it is reached: ``q.all()`` is not a call of
+    ``Dashboard.all(cls, org, group_ids, user_id)``. Only for a plain signature:
+    no ``*`` / ``**`` spread in the call, and no decorator but ``classmethod`` /
+    ``staticmethod`` (another may change what the function takes)."""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(
+        kw.arg is None for kw in call.keywords
+    ):
+        return False
+    node = target.node
+    if any(
+        not (isinstance(d, ast.Name) and d.id in ("classmethod", "staticmethod"))
+        for d in node.decorator_list
+    ):
+        return False
+    a = node.args
+    positional = [p.arg for p in [*a.posonlyargs, *a.args]]
+    # A method may be reached bound (``obj.m(x)``: its first parameter is given)
+    # or through its class (``C.m(obj, x)``); a classmethod is always bound.
+    shapes = [positional]
+    if target.in_class and not target._static() and positional:
+        decorated = {d.id for d in node.decorator_list if isinstance(d, ast.Name)}
+        shapes = [positional[1:]] if "classmethod" in decorated else [positional[1:], positional]
+    return not any(_binds_arguments(call, shape, a) for shape in shapes)
+
+
+def _binds_arguments(call: ast.Call, positional: list[str], a: ast.arguments) -> bool:
+    """Whether *call*'s arguments bind to *positional* (the positional
+    parameters left to fill) and the rest of the signature *a*."""
+    if len(call.args) > len(positional) and a.vararg is None:
+        return False
+    every = [p.arg for p in [*a.posonlyargs, *a.args]]
+    defaulted = set(every[len(every) - len(a.defaults) :])
+    defaulted |= {p.arg for p, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is not None}
+    filled = set(positional[: len(call.args)])
+    if not _keywords_bind(call, positional, a, filled):
+        return False
+    kwonly = [p.arg for p in a.kwonlyargs]
+    return all(p in filled or p in defaulted for p in [*positional, *kwonly])
+
+
+def _keywords_bind(
+    call: ast.Call, positional: list[str], a: ast.arguments, filled: set[str]
+) -> bool:
+    """Whether *call*'s keywords bind (each adds to *filled*): a named
+    parameter given once, anything else into ``**kwargs``."""
+    by_position = {p.arg for p in a.posonlyargs}
+    kwonly = {p.arg for p in a.kwonlyargs}
+    for kw in call.keywords:
+        name = kw.arg or ""
+        if name in kwonly or (name in positional and name not in by_position):
+            if name in filled:
+                return False  # given twice
+            filled.add(name)
+        elif a.kwarg is None:
+            return False  # no such parameter; else it lands in ``**kwargs``
+    return True
+
+
+def _bound_locally(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether a function around *at* binds *name* (an assignment or a parameter)."""
+    holder = mod.enclosing(at)
+    while holder is not None:
+        if name in _local_names(mod, holder):
+            return True
+        holder = mod.enclosing(holder.node)
+    return False
+
+
+def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
+    """The names *fn* binds itself (read once): its parameters, assignments
+    (a comprehension's own target binds only inside it), a nested ``def`` /
+    ``class``, ``with ... as`` and ``except ... as``."""
+    found = mod.local_names.get(fn.node)
+    if found is None:
+        names = set(fn.node_params())
+        for node in _own_nodes(fn):
+            names.update(_assigned_names(node))
+            for inner in [node, *ast.iter_child_nodes(node)]:
+                names.update(_bound_by(inner))
+        found = mod.local_names[fn.node] = frozenset(names)
+    return found
+
+
+def _assigned_names(node: ast.AST) -> list[str]:
+    """The names an assignment, loop or walrus at *node* binds (as :func:`_assigned` reads them)."""
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+        targets = [node.target]
+    else:
+        return []
+    return [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+
+
+def _bound_by(node: ast.AST) -> list[str]:
+    """A nested ``def`` / ``class``, ``except ... as name`` or ``with ... as name``."""
+    if isinstance(node, ast.withitem) and node.optional_vars is not None:
+        return [n.id for n in ast.walk(node.optional_vars) if isinstance(n, ast.Name)]
+    name = _local_binding(node)
+    return [name] if name else []
+
+
+def _local_binding(node: ast.AST) -> str | None:
+    """The name a nested ``def`` / ``class`` or an ``except ... as`` binds."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    return node.name if isinstance(node, ast.ExceptHandler) else None
+
+
+def _partial_wrap(mod: _Module, name: str, at: ast.AST) -> ast.Call | None:
+    """The module-level ``partial(f, key=...)`` a bare *name* at *at* calls, or None."""
+    wrapped = mod.partials.get(name)
+    if wrapped is None or name in mod.rebound or _bound_locally(mod, at, name):
+        return None
+    return wrapped if _import_of(mod, at, name) is None else None
+
+
+def _partial_of(mod: _Module, name: str, at: ast.AST) -> ast.expr | None:
+    """The function a bare *name* at *at* calls through a module-level
+    ``partial`` alias (:data:`_PARTIALS`), or None."""
+    wrapped = _partial_wrap(mod, name, at)
+    return wrapped.args[0] if wrapped is not None else None
+
+
+def _maybe_passed(mod: _Module, call: ast.Call, param: str) -> bool:
+    """Whether *call* may pass *param* where it does not name it: spread from
+    ``*args`` / ``**kwargs``, or a ``partial``'s own keyword."""
+    return (
+        any(isinstance(a, ast.Starred) for a in call.args)
+        or any(kw.arg is None for kw in call.keywords)
+        or _partial_sets(mod, call, param)
+    )
+
+
+def _partial_sets(mod: _Module, call: ast.Call, param: str) -> bool:
+    """Whether *call*, through a ``partial`` alias, gets *param* from the
+    partial's keywords (then it is not the parameter's default)."""
+    func = call.func
+    wrapped = _partial_wrap(mod, func.id, func) if isinstance(func, ast.Name) else None
+    return wrapped is not None and any(kw.arg == param for kw in wrapped.keywords)
+
+
+def _binds(repo: _Repo, mod: _Module, func: ast.expr, target: _Function) -> bool:
+    """Whether *func*, a name :meth:`_Calls._aliases` found for *target*, may be
+    bound to it at its place: imported under that name from *target*'s name,
+    a ``partial`` alias of it, or ``module.name`` on a repo module that binds
+    the name so (left unplaced: callers stay incomplete)."""
+    if isinstance(func, ast.Name):
+        source = _import_of(mod, func, func.id)
+        if source is None:
+            head = _partial_of(mod, func.id, func)
+            return head is not None and _refers_to(repo, mod, head, target)
+        if source[1] == target.name:
+            return True
+        # ``from handlers import order_results``: another module's alias of it.
+        return _aliased_in(repo.module_named(source[0], mod.path, source[1]), source[1], target)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        owner = func.value.id
+        dotted = mod.module_aliases.get(owner) or (
+            ".".join(mod.imports[owner]) if owner in mod.imports else None
+        )
+        if dotted is None:
+            return False  # ``obj.pg``: an attribute, not the import
+        return _aliased_in(repo.module_named(dotted, mod.path, func.attr), func.attr, target)
+    return False
+
+
+def _aliased_in(other: _Module | None, name: str, target: _Function) -> bool:
+    """Whether *name* in the module *other* may be bound to *target* under
+    another name; a module this cannot read may bind it."""
+    return other is None or (
+        dict(other.import_aliases()).get(name) == target.name or name in other.partials
+    )
+
+
+def _defines_method(through: tuple[_Module, str], name: str) -> bool:
+    """Whether the class *through* names defines a method *name* in its own body."""
+    mod, cls = through
+    return any(f.qualname == f"{cls}.{name}" for f in mod.functions)
+
+
+def _defines(mod: _Module, at: ast.AST, name: str) -> bool:
+    """Whether *mod* defines a function *name* that a bare *name* at *at* reads:
+    at its top level, or nested in a function around *at*."""
+    around = set()
+    fn = mod.enclosing(at)
+    while fn is not None:
+        if _declares_outer(fn, name):
+            return False  # ``global name``: the module's binding, whatever is nested
+        around.add(fn.node)
+        fn = mod.enclosing(fn.node)
+    for f in mod.functions:
+        if f.name != name or f.in_class:
+            continue
+        outer = mod.enclosing(f.node)
+        if (outer is None and "." not in f.qualname) or (
+            outer is not None and outer.node in around
+        ):
+            return True
+    return False
+
+
+def _declares_outer(fn: _Function, name: str) -> bool:
+    return any(
+        isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+        for node in _own_nodes(fn)
+    )
 
 
 def _argument(call: ast.Call, target: _Function, param: str, *, bound: bool) -> ast.expr | None:
@@ -1299,11 +2448,9 @@ def _resolve_call(
         else None
     )
     if arg is None:
-        # Spread from ``*args`` or ``**kwargs`` is unknown; left out, the default holds.
-        spread = any(isinstance(a, ast.Starred) for a in call.args) or any(
-            kw.arg is None for kw in call.keywords
-        )
-        default = None if spread else _default(target, param)  # type: ignore[arg-type]
+        # Left out, the default holds; not when the call may pass it after all.
+        unknown = _maybe_passed(mod, call, param)  # type: ignore[arg-type]
+        default = None if unknown else _default(target, param)  # type: ignore[arg-type]
         return [replace(open_site, name=default.lower(), via="constant") if default else open_site]
     value = _name_value(repo, mod, caller, arg)
     if value is None:
@@ -1330,33 +2477,58 @@ def _resolve_call(
 
 
 def read_python_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None = None,
+    graph: GraphCalls | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Every statement site the Python files of *texts* (``rel path -> source``) hold.
 
     Pure. Sites carry no ``symbol_id`` yet (see :func:`attach_functions`).
     *inputs*, when given, is filled with what the read depended on: the
     ``files`` it parsed and the ``names`` (helpers, models, SQL constants)
-    whose new callers or readers would add a site.
+    whose new callers or readers would add a site. *graph*: the stored code
+    graph's calls (:func:`graph_calls`), which place a helper's callers the
+    module's own imports do not (a package re-export). *origins*: the stored
+    ``code_origin`` of *texts*' paths; a path without one reads its origin from the path.
     """
-    repo = _Repo(texts)
+    repo = _Repo(texts, graph, origins)
     wanted, names = _parse_wanted(repo, texts)
-    sites: list[StatementSite] = []
-    templates: list[_Template] = []
-    for mod in filter(None, (repo.modules.get(path) for path in wanted)):
-        found, helpers = _scan(repo, mod)
-        sites.extend(found)
-        templates.extend(helpers)
+    mods = [repo.modules[path] for path in dict.fromkeys(wanted) if path in repo.modules]
     # A helper's callers may sit in files the prefilter passed over:
     # ``_Calls.of`` parses those as it looks for them.
     calls = _Calls(repo)
+    sites, open_builders, read = read_orm_sites(repo, calls, mods)
+    sites.extend(_open_sites(repo, open_builders))
+    templates: list[_Template] = []
+    for mod in mods:
+        found, helpers = _scan(repo, mod, read)
+        sites.extend(found)
+        templates.extend(helpers)
     for template in templates:
         sites.extend(_resolve(repo, calls, template))
+    django, django_names = read_django_sites(repo)
+    sites.extend(django)
     if inputs is not None:
-        inputs["files"] = sorted(repo.modules)
-        inputs["names"] = names
-        inputs["helpers"] = sorted(calls.searched)
+        _record_inputs(inputs, repo, sorted({*names, *django_names}), calls, sites)
     return sorted(set(sites), key=_site_order)
+
+
+def _record_inputs(
+    inputs: dict[str, list[str]],
+    repo: _Repo,
+    names: list[str],
+    calls: _Calls,
+    sites: list[StatementSite],
+) -> None:
+    """What a read depended on (see :func:`read_python_sites`). A file that
+    reads a relationship moves its ``read_from``; a new one names it."""
+    rels = [s.relationship for s in sites if s.relationship is not None]
+    read = {path for rel in rels for path, _ in rel.reads or ()}
+    inputs["files"] = sorted({*repo.modules, *read})
+    attrs = {rel.key.rpartition("::")[2] for rel in rels if rel.reads is not None}
+    inputs["names"] = sorted({*names, *attrs, *repo.consulted})
+    inputs["helpers"] = sorted(calls.searched)
 
 
 def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], list[str]]:
@@ -1365,7 +2537,8 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     for path in wanted:
         repo.module(path)
     for mod in list(repo.modules.values()):
-        _read_models(repo, mod)
+        for name, table in declared_tables(mod):
+            _add_model(repo, name, table)
     # ``session.get(User, ...)``, ``session.add(User(...))``: a file that names a
     # model and nothing else the prefilter reads.
     models = [name for name, table in repo.models.items() if table]
@@ -1382,8 +2555,37 @@ def _parse_wanted(repo: _Repo, texts: Mapping[str, str]) -> tuple[list[str], lis
     return wanted, names
 
 
+def _open_sites(
+    repo: _Repo, builders: Mapping[ast.AST, tuple[_Module, frozenset[str]]]
+) -> list[StatementSite]:
+    """The sites a SQLAlchemy builder keeps when its value goes where
+    :mod:`.orm_queries` does not follow: one per table it may read from (the
+    FROM it had when it went, its own table as read before), never named alone."""
+    out = []
+    for node, (mod, tables) in builders.items():
+        site = _builder_site(repo, mod, node)
+        if site is not None and site.verb != "select":
+            out.append(site)  # ``session.query(M).delete()``: the write's own site
+            continue
+        names = set(tables) | ({site.name} if site is not None and site.name else set())
+        base = site or StatementSite(mod.path, node.lineno, "sql", "table", None, "select", "open")
+        # Built here, sent who knows where: a candidate, never the named sender.
+        out.extend(replace(base, name=name, via="open") for name in sorted(names))
+    return out
+
+
+def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None:
+    """The site a builder call or ``Model.query`` gave before :mod:`.orm_queries` read it."""
+    if isinstance(node, ast.Call):
+        return _orm_site(repo, mod, node)
+    if isinstance(node, ast.Attribute):
+        return _query_property_site(repo, mod, node)
+    return None
+
+
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
-    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via)
+    rel = s.relationship.key if s.relationship is not None else ""
+    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
 
 
 # ---------------------------------------------------------------------------
@@ -1420,7 +2622,7 @@ def read_schedule_sites(path: str, text: str) -> list[StatementSite]:
                     via="schedule",
                     schema=shape.schema,
                     columns=Columns(shape.columns, closed=False) if shape.columns else None,
-                    filters=Columns(shape.filters, closed=False) if shape.filters else None,
+                    filters=_floor(shape.filters) if shape.filters else None,
                 )
             )
     return out
@@ -1470,29 +2672,50 @@ def _literal(string: re.Match[str]) -> str:
 def attach_functions(
     sites: Iterable[StatementSite], spans: Mapping[str, list[tuple[int, int, str]]]
 ) -> list[StatementSite]:
-    """*sites* with the innermost function holding each one (``spans``: file -> (start, end, id))."""
+    """*sites* with the innermost function holding each one (``spans``: file ->
+    (start, end, id)), and a relationship's site with the functions holding
+    the lines that read it (``read_from``; a read outside any function adds none)."""
     out = []
     for site in sites:
-        symbol_id = None
-        if not site.scheduled:
-            holding = [s for s in spans.get(site.file_path, ()) if s[0] <= site.line <= s[1]]
-            if holding:
-                symbol_id = min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2]
-        out.append(replace(site, symbol_id=symbol_id))
+        symbol_id = None if site.scheduled else _holding(spans, site.file_path, site.line)
+        rel = site.relationship
+        if rel is not None and rel.reads is not None:
+            held = {_holding(spans, path, line) for path, line in rel.reads}
+            rel = replace(rel, read_from=tuple(sorted(f for f in held if f is not None)))
+        out.append(replace(site, symbol_id=symbol_id, relationship=rel))
     return out
 
 
+class _Span(NamedTuple):
+    start_line: int
+    end_line: int
+    symbol_id: str
+
+
+def _holding(spans: Mapping[str, list[tuple[int, int, str]]], path: str, line: int) -> str | None:
+    """The innermost function of *spans* holding *path*'s *line* (:func:`symbol_at`)."""
+    held = symbol_at((_Span(*span) for span in spans.get(path, ())), line)
+    return held.symbol_id if held is not None else None
+
+
 def read_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None = None,
+    graph: GraphCalls | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Code and schedule sites of *texts* (``rel path -> source``), no functions attached.
 
-    *inputs*: see :func:`read_python_sites`; schedule files join its ``files``.
+    *inputs*, *graph*, *origins*: see :func:`read_python_sites`; schedule files join ``files``.
     """
-    sites = read_python_sites(texts, inputs)
+    sites = read_python_sites(texts, inputs, graph, origins)
+    sites.extend(read_prisma_sites(texts, inputs))
+    sites.extend(read_go_sites(texts, inputs))
+    sites.extend(read_java_sites(texts, inputs))
     scheduled = []
     for path, text in texts.items():
-        if "cron.schedule" in text.lower():
+        # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             sites.extend(read_schedule_sites(path, text))
             scheduled.append(path)
     if inputs is not None:
@@ -1512,23 +2735,108 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
-        if not path.lower().endswith(_SUFFIXES):
+        if _touches_go(repo_path, path, inputs) or _touches_java(repo_path, path, inputs):
+            return True
+        if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
             continue
         if path in files:
             return True
         try:
             text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
         except OSError:
+            if path.rsplit("/", 1)[-1] == "apps.py":
+                return True  # a Django app's label went: its tables' names move
             continue  # gone, and the read never used it
-        if "cron.schedule" in text.lower():
+        if path.lower().endswith(_SUFFIXES) and "cron.schedule" in text.lower():
             return True
         if path.endswith(".py") and (
             _PREFILTER_RE.search(text)
+            or _IMPORTS_DJANGO_RE.search(text)  # a first model, an ``AppConfig.label``
             or names & set(_WORD_RE.findall(text))
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
+        # TypeScript and JavaScript issue sites only beside a Prisma schema.
+        if path.lower().endswith(".prisma") or (
+            inputs.get("prisma")
+            and path.lower().endswith(_PRISMA_SUFFIXES)
+            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+        ):
+            return True
     return False
+
+
+def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Go site: a ``go.mod`` (its requirements
+    decide how the module is read), a Go file the read parsed, one that now
+    holds SQL, reads a SQL constant or defines a function named like a send,
+    a gone Go file when the last read saw such a function, or a ``.sql`` file
+    beside a Go module (a statement it may embed or load)."""
+    if posixpath.basename(path) == "go.mod":
+        return True
+    if path.lower().endswith(".sql"):
+        return bool(inputs.get("go"))
+    if not path.endswith(_GO_SUFFIX):
+        return False
+    if path in set(inputs.get("files") or ()):
+        return True
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return bool(inputs.get("sends"))  # it may have defined one
+    words = set(_WORD_RE.findall(text))
+    return bool(
+        _GO_PREFILTER_RE.search(text)
+        or set(inputs.get("names") or ()) & words
+        or _GO_SENDS.keys() & set(_GO_FUNC_NAME_RE.findall(text))
+    )
+
+
+def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Java site: a Java build file (its
+    dependencies decide which tables stay open), or, in a repo read for Java,
+    a file the last read used, a JPA mapping or ``.sql`` file, or a JVM file
+    that may now matter (:func:`_java_text_matters`)."""
+    base = posixpath.basename(path)
+    if base in _JAVA_MANIFESTS:
+        return True
+    if not inputs.get("java"):
+        return False
+    if path in set(inputs.get("files") or ()) or _JAVA_CONFIG_RE.search(path):
+        return True
+    if base.lower().endswith(("orm.xml", ".hbm.xml", ".sql")):
+        return True
+    if not path.endswith((_JAVA_SUFFIX, *_OTHER_JVM)):
+        return False
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False  # gone, and the read never used it
+    return _java_text_matters(path, text, inputs)
+
+
+def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Java file that now holds SQL, maps a table, imports a library that
+    writes SQL or reads a SQL constant of another file; another JVM file that
+    maps a table."""
+    from .java_queries import _imports
+
+    if _JAVA_MAPS_RE.search(text):
+        return True
+    if not path.endswith(_JAVA_SUFFIX):
+        return False
+    opens, jpa = _imports(text)
+    names = set(inputs.get("java_names") or ())
+    classes = set(inputs.get("java_classes") or ())
+    if classes & set(_JAVA_CLASS_RE.findall(text)):
+        return True  # a class that may shadow a superclass or a send
+    return bool(
+        _JAVA_PREFILTER_RE.search(text)
+        or opens
+        or jpa
+        or "withTableName" in text
+        or names & set(_WORD_RE.findall(text))
+    )
 
 
 def sites_fingerprint(repo_path: Path) -> str:
@@ -1541,18 +2849,85 @@ def sites_fingerprint(repo_path: Path) -> str:
 
 def sites_relevant(paths: Iterable[str]) -> bool:
     """Whether any of *paths* can change the stored sites (a false yes costs one read)."""
-    return any(p.lower().endswith(_SUFFIXES) for p in paths)
+    return any(
+        p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",))
+        or _go_input(p)
+        or _java_input(p)
+        for p in paths
+    )
+
+
+def _go_input(path: str) -> bool:
+    """Whether *path* is read for Go sites: a Go file or a module's ``go.mod``."""
+    return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
+
+
+def _java_input(path: str) -> bool:
+    """Whether *path* is read for Java sites: a JVM source, a build file, a JPA
+    mapping, a Spring Boot or JPA configuration file (its naming strategy)."""
+    base = posixpath.basename(path)
+    return (
+        path.endswith((_JAVA_SUFFIX, *_OTHER_JVM))
+        or base in _JAVA_MANIFESTS
+        or base.endswith(("orm.xml", ".hbm.xml"))
+        or bool(_JAVA_CONFIG_RE.search(path))
+    )
+
+
+#: What :func:`_java_texts` reads: Java and the other JVM sources, build files,
+#: JPA mappings and Spring Boot or JPA configuration.
+_JAVA_READ = frozenset(
+    {_JAVA_SUFFIX, ".xml", ".gradle", ".kts", ".toml", ".properties", ".yml", ".yaml", *_OTHER_JVM}
+)
+
+
+def _java_texts(read: Any) -> dict[str, str]:
+    """With a Java build file: the Java files, every build file, JPA mapping
+    files, and the other JVM files that map a table. *read* is
+    :func:`_repo_texts`'s reader of one walk."""
+    found = {p: c for p, _suffix, c in read(_JAVA_READ) if _java_input(p)}
+    if not any(posixpath.basename(p) in _JAVA_MANIFESTS for p in found):
+        return {}
+    return {
+        p: c
+        for p, c in found.items()
+        if not p.endswith((*_OTHER_JVM, ".kts"))
+        or _JAVA_MAPS_RE.search(c)
+        or posixpath.basename(p) in _JAVA_MANIFESTS
+    }
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
-    from .extractors.base import iter_source_files, make_exclude_predicate
+    """The files sites are read from: Python and SQL, with a Prisma schema
+    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too,
+    and with a ``go.mod`` the Go files and every ``go.mod``.
+
+    One walk of the repo serves every read (each read once walked it again).
+    """
+    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
-    return {
-        path: content
-        for path, _suffix, content in iter_source_files(repo_path, set(_SUFFIXES), exclude)
-    }
+    suffixes = frozenset({*_SUFFIXES, ".prisma"})
+    walked = list(
+        walk_source_files(
+            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
+        )
+    )
+
+    def read(extensions: Any) -> Any:
+        return read_source_files(walked, frozenset(extensions), exclude)
+
+    texts = {p: c for p, _suffix, c in read(suffixes)}
+    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
+        texts.update({p: c for p, _suffix, c in read(_PRISMA_SUFFIXES)})
+    mods = {p: c for p, _suffix, c in read({".mod"})}
+    mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
+    if mods:
+        texts.update(mods)
+        texts.update({p: c for p, _suffix, c in read({_GO_SUFFIX})})
+    texts.update(_java_texts(read))
+    return texts
 
 
 async def read_statement_sites(
@@ -1567,13 +2942,37 @@ async def read_statement_sites(
     from sqlalchemy import select
 
     from repowise.core.evidence.ingest import load_origins
-    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.persistence.models import GraphEdge, WikiSymbol
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
     origins = await load_origins(session, repo_id, texts)
-    texts = {p: t for p, t in texts.items() if origins.get(p) not in _SKIPPED_ORIGINS}
-    sites = await asyncio.to_thread(read_sites, texts, inputs)
-    files = sorted({s.file_path for s in sites})
+    # A Java build file is ``build`` code; its dependencies still say which
+    # libraries write SQL (:mod:`.java_queries`).
+    texts = {
+        p: t
+        for p, t in texts.items()
+        if origins.get(p) not in _SKIPPED_ORIGINS
+        or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
+    }
+    graph = graph_calls(
+        (
+            await session.execute(
+                select(
+                    GraphEdge.source_node_id,
+                    GraphEdge.target_node_id,
+                    GraphEdge.confidence,
+                    GraphEdge.call_lines_json,
+                ).where(
+                    GraphEdge.repository_id == repo_id,
+                    GraphEdge.edge_type == "calls",
+                    GraphEdge.confidence >= _GRAPH_FLOOR,
+                )
+            )
+        ).all()
+    )
+    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
+    reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
+    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -1582,10 +2981,18 @@ async def read_statement_sites(
                 WikiSymbol.start_line,
                 WikiSymbol.end_line,
                 WikiSymbol.symbol_id,
-            ).where(
+            )
+            .where(
                 WikiSymbol.repository_id == repo_id,
                 WikiSymbol.file_path.in_(files[i : i + 400]),
                 WikiSymbol.kind.in_(("function", "method")),
+            )
+            # A stable order, so two identical spans always give the same one (symbol_at keeps the last).
+            .order_by(
+                WikiSymbol.file_path,
+                WikiSymbol.start_line,
+                WikiSymbol.end_line,
+                WikiSymbol.symbol_id,
             )
         )
         for row in result:
@@ -1652,6 +3059,7 @@ async def refresh_statement_sites(
 __all__ = [
     "STATEMENT_SITES_VERSION",
     "attach_functions",
+    "graph_calls",
     "read_python_sites",
     "read_schedule_sites",
     "read_sites",

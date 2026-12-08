@@ -306,6 +306,70 @@ async def me(): ...
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
         assert "http::GET::/users/me" in ids
 
+    def test_fastapi_router_built_from_a_repo_subclass_keeps_its_prefix(self, tmp_path: Path) -> None:
+        # mealie: UserAPIRouter(APIRouter) hands `prefix` on; the router of a
+        # class-based controller is mounted at a prefix the parent module binds.
+        self._write_file(tmp_path, "app/routers.py", """
+from fastapi import APIRouter, Depends
+
+
+class UserAPIRouter(APIRouter):
+    def __init__(self, tags=None, prefix: str = "", **kwargs):
+        super().__init__(tags=tags, prefix=prefix, dependencies=[Depends(user)], **kwargs)
+
+
+class FixedRouter(APIRouter):
+    def __init__(self, **kwargs):
+        super().__init__(prefix="/fixed", **kwargs)
+
+
+class V1Router(APIRouter):
+    def __init__(self, prefix: str = "/v1", **kwargs):
+        super().__init__(prefix=prefix, **kwargs)
+""")
+        self._write_file(tmp_path, "app/recipes.py", """
+from app.routers import FixedRouter, UserAPIRouter, V1Router
+from fastapi_utils.inferring_router import InferringRouter
+
+router = UserAPIRouter(route_class=Crud, prefix="/recipes")
+fixed = FixedRouter(prefix="/ignored")
+v1 = V1Router()
+positional = UserAPIRouter("/pos")
+inferring = InferringRouter(prefix="/inferred")
+
+
+@controller(router)
+class RecipeController:
+    @router.get("/{slug}")
+    def get_one(self, slug: str): ...
+
+    @fixed.get("/x")
+    def fixed_x(self): ...
+
+    @v1.get("/v")
+    def v1_v(self): ...
+
+    @positional.get("/p")
+    def pos_p(self): ...
+
+    @inferring.get("/y")
+    def inferred_y(self): ...
+""")
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app import recipes
+
+prefix = "/api"
+app = FastAPI()
+app.include_router(recipes.router, prefix=prefix)
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/api/recipes/{param}" in ids
+        assert "http::GET::/inferred/y" in ids
+        # A subclass that sets its own prefix, one whose prefix defaults to
+        # another, and a positional argument are not read as ours passed on.
+        assert not any(i.endswith(("/x", "/v", "/p")) for i in ids)
+
     def test_fastapi_router_mounted_at_two_prefixes_keeps_its_path(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "main.py", """
 from fastapi import FastAPI

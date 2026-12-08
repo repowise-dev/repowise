@@ -581,3 +581,29 @@ def test_render_never_shows_a_fix_count_without_its_age(gen):
     assert "9 bug fixes" not in result
     assert "bug magnet" not in result
     assert "28 commits/90d" in result
+
+
+def test_write_keeps_a_crlf_files_line_endings(gen, tmp_path):
+    # A refresh rewrites only the managed section: the user's CRLF lines stay CRLF,
+    # and the section takes the file's own endings.
+    user = b"# Mine\r\n\r\nKeep these\r\nlines as they are.\r\n"
+    (tmp_path / "TEST.md").write_bytes(user)
+
+    gen.write(tmp_path, _minimal_data())
+    first = (tmp_path / "TEST.md").read_bytes()
+    assert first.startswith(user.rstrip())
+    assert b"\n" not in first.replace(b"\r\n", b"")
+
+    # Writing again replaces the section in place, still byte for byte outside it.
+    (tmp_path / "TEST.md").write_bytes(first.replace(b"Keep these", b"Edited"))
+    gen.write(tmp_path, _minimal_data())
+    second = (tmp_path / "TEST.md").read_bytes()
+    assert second == first.replace(b"Keep these", b"Edited")
+
+
+def test_write_keeps_an_lf_files_line_endings(gen, tmp_path):
+    (tmp_path / "TEST.md").write_bytes(b"# Mine\n\nKeep these.\n")
+
+    gen.write(tmp_path, _minimal_data())
+
+    assert b"\r" not in (tmp_path / "TEST.md").read_bytes()

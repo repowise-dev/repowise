@@ -26,12 +26,17 @@ import { PromptForRowsButton, RowPromptAction } from "../row-prompt-action";
 import { MICRO } from "../tokens";
 import type { PerformanceViewAdapter } from "./adapter";
 import {
+  closureText,
+  constructedClass,
+  databaseText,
   intervalText,
   perOpText,
   plural,
   rowLocation,
+  rowSubject,
   shareText,
   testsText,
+  verdictText,
   workloadClassLabel,
 } from "./measured-format";
 import { humanizeToken, symbolSubject } from "./presentation";
@@ -63,6 +68,7 @@ import {
   truncatedCount,
   type RunHistory,
 } from "./run-signal";
+import { ErrorsGroup, type ErrorsCopy } from "./errors";
 import { EvidenceWordTag } from "./tags";
 import { TestsGroup } from "./test-costs";
 
@@ -93,7 +99,8 @@ export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
 
 /** The lede's sentence for the run: how much of it repo code can move. */
 export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
-  if (run?.repo_self_share == null) return null;
+  if (!run) return null;
+  if (run.repo_self_share == null) return <ChangedSince run={run} />;
   return (
     <p className="mt-2.5">
       Repo code explains{" "}
@@ -104,8 +111,49 @@ export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
       in <code className="font-mono text-[0.9em]">{run.workload_name}</code>. The rest is libraries,
       waits and time outside indexed code; a fix in repo code moves that share and the library calls
       it makes.
+      {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
+      <ChangedSince run={run} />
     </p>
   );
+}
+
+/** The function that holds the run's time through a shared helper: where to start. */
+function CoveringLine({ run }: { run: MeasuredRun }) {
+  if (!run.covering?.length) return null;
+  return (
+    <>
+      {run.covering.map((c) => (
+        <p key={c.symbol_id} className="mt-2 text-[var(--color-text-secondary)]">
+          Start at <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code>: it{" "}
+          {c.reason}.
+        </p>
+      ))}
+    </>
+  );
+}
+
+/** The functions a run measured whose code changed since: no longer ranked. */
+function ChangedSince({ run }: { run: MeasuredRun }) {
+  if (!run.changed_since?.length) return null;
+  return (
+    <span className="mt-1.5 block">
+      Changed since this run, so not ranked:{" "}
+      {run.changed_since.map((c, i) => (
+        <span key={c.symbol_id}>
+          {i > 0 ? ", " : ""}
+          <code className="font-mono text-[0.9em]">{symbolSubject(c.symbol_id)}</code> (
+          {shareText(c.share)})
+        </span>
+      ))}
+      . Run the workload again to measure them.
+    </span>
+  );
+}
+
+/** A run note as a sentence: capitalized, with a full stop. */
+function sentence(text: string): string {
+  const body = text.charAt(0).toUpperCase() + text.slice(1);
+  return body.endsWith(".") ? body : `${body}.`;
 }
 
 function commitSub(run: MeasuredRun, summary: EvidenceRunSummary | undefined): string | undefined {
@@ -169,9 +217,19 @@ function ShareMeter({
   );
 }
 
+/** "build, serve construct Foo": the callers that reach a constructor through `Foo(...)`, as CLI and MCP mark them. */
+function constructsPart(row: MeasuredRow): string | null {
+  const built = constructedClass(row);
+  if (!built) return null;
+  const by = (row.constructed_by ?? []).map(symbolSubject);
+  return `${by.join(", ")} ${by.length > 1 ? "construct" : "constructs"} ${built}`;
+}
+
 function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   const parts: string[] = [];
   if (row.callers_total != null) parts.push(plural(row.callers_total, "caller"));
+  const constructs = constructsPart(row);
+  if (constructs) parts.push(constructs);
   if (row.owner) {
     parts.push(
       row.owner.line_pct != null
@@ -186,7 +244,7 @@ function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   return (
     <p className="mt-1.5 flex flex-wrap gap-x-1.5 gap-y-0.5 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
       {parts.map((part, i) => (
-        <span key={i} className="inline-flex gap-x-1.5">
+        <span key={i} className="inline-flex min-w-0 gap-x-1.5 [overflow-wrap:anywhere]">
           {i > 0 ? <span aria-hidden="true">·</span> : null}
           {part}
         </span>
@@ -195,15 +253,18 @@ function RowMeta({ row, run }: { row: MeasuredRow; run: MeasuredRun }) {
   );
 }
 
-/** "self 22.0 s · total 76.9 s" when the run's total is a time, else "total 6.8%". */
+/** "self with libraries 22.0 s · total 76.9 s" when the run's total is a time, else "total 6.8%". */
 function timeText(row: MeasuredRow, seconds: number | null): string | null {
   if (row.share == null) return null;
   const total =
     row.inclusive != null
       ? `total ${seconds != null ? secondsText(row.inclusive * seconds) : shareText(row.inclusive)}`
       : null;
-  const self = seconds != null ? `self ${secondsText(row.share * seconds)}` : null;
-  return [self, total].filter(Boolean).join(" · ") || null;
+  const self = seconds != null ? `self with libraries ${secondsText(row.share * seconds)}` : null;
+  // No-break spaces inside each part: the narrow figures column wraps between
+  // "self with libraries 1.8 s" and "total 1.8 s", never inside one.
+  const parts = [self, total].filter((part): part is string => part != null);
+  return parts.map((part) => part.replace(/ /g, " ")).join(" · ") || null;
 }
 
 function MeasuredRowItem({
@@ -226,9 +287,11 @@ function MeasuredRowItem({
   onPrompt: (row: MeasuredRow) => void;
 }) {
   const time = timeText(row, seconds);
-  const name = symbolSubject(row.symbol_id);
+  const name = rowSubject(row);
+  const closure = closureText(row);
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
+  const verdict = verdictText(row);
   return (
     <li className="group/row grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 gap-y-2 px-1 py-3.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_210px_auto] lg:items-start">
       <span className="pt-0.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
@@ -241,6 +304,18 @@ function MeasuredRowItem({
         <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+        {closure ? (
+          // Before the verdict, as the CLI orders them: "its own code" reads as the closure's.
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
+        ) : null}
+        {verdict ? (
+          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+        ) : null}
+        {row.database ? (
+          <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">
+            Database: {databaseText(row.database)}
+          </p>
+        ) : null}
         <RowMeta row={row} run={run} />
         <p className="mt-1.5">
           {findings.length > 0 ? (
@@ -669,7 +744,9 @@ function WindowRowItem({ row, scale, href }: { row: WindowRow; scale: number; hr
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
         {row.verify ? (
-          <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">Check a fix: {row.verify}</p>
+          <p className="mt-1.5 whitespace-pre-line text-xs text-[var(--color-text-tertiary)]">
+            Check a fix: {row.verify}
+          </p>
         ) : null}
       </div>
       <div className="col-start-2 min-w-0 lg:col-start-auto">
@@ -707,8 +784,10 @@ function WindowRunRows({
   const rows: WindowRow[] = group?.rows ?? [];
   const total = group?.total ?? 0;
   const pending = Boolean(error) || (!data && isLoading);
-  if (!pending && rows.length === 0) return null;
   const words = WINDOW_GROUPS[kind];
+  // A statement window that joined no function keeps its line and its
+  // "On no single function" split, with no list; a route run lists handlers only.
+  if (!pending && rows.length === 0 && kind !== "statements") return null;
   const scale = Math.max(0, ...rows.map((r) => r.share ?? 0));
   const caption = windowCaption(run, words.noun, rows.length, total);
   return (
@@ -719,6 +798,8 @@ function WindowRunRows({
       <WindowClaim claim={run.window.claim} className="mb-1.5 mt-0.5" />
       {pending ? (
         <RowsPending loading={isLoading} what={words.pending} />
+      ) : rows.length === 0 ? (
+        caption ? <p className="text-xs text-[var(--color-text-tertiary)]">{caption}</p> : null
       ) : (
         <>
           <ul
@@ -979,6 +1060,7 @@ function LeadRun({
         </div>
         <StatRibbon stats={stripStats(run, runs)} />
         <WindowClaim claim={run.window?.claim} className="mt-2" />
+        <CoveringLine run={run} />
         {summary && runs ? (
           <div className="mt-4">
             <RunOverview
@@ -997,7 +1079,7 @@ function LeadRun({
         run={run}
         seconds={secondsOf(view, run.run_id)}
         heading={`Measured cost in ${run.workload_name}`}
-        description="Production functions ranked by self time, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
+        description="Production functions ranked by self time with the libraries they call, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
         onOpenCause={onOpenCause}
         onPrompt={onPrompt}
       />
@@ -1065,11 +1147,24 @@ function RunsGroup({
   );
 }
 
+/** Whether *view* holds no run, test time, window or error run to show. */
+function nothingStored(view: RuntimeEvidenceView): boolean {
+  return (
+    !view.run &&
+    !view.testRun &&
+    !view.tests &&
+    view.benchmarkRuns.length === 0 &&
+    view.statementRuns.length === 0 &&
+    view.routeRuns.length === 0 &&
+    !view.errors
+  );
+}
+
 /**
  * The runtime evidence block between the lede and the queue: why stored runs
  * rank nothing when they do not, the strip with the workload lens and the
- * run's header, the measured table, each production statement and route window's functions, each
- * benchmark's results, then the unit-test run, the test time and
+ * run's header, the measured table, each production statement and route window's functions,
+ * the production error groups, each benchmark's results, then the unit-test run, the test time and
  * every stored run, closed. With no ranked workload the newest profile's
  * header still shows: its total, its split, and whether it carries enough
  * signal to rank. Renders nothing when there is nothing to say.
@@ -1082,6 +1177,8 @@ export function RuntimeEvidenceSection({
   onPrompt,
   connectPrompt,
   lowSignalPrompt,
+  errorsCopy,
+  errorsTracker,
 }: {
   view: RuntimeEvidenceView;
   adapter: PerformanceViewAdapter;
@@ -1093,21 +1190,17 @@ export function RuntimeEvidenceSection({
   connectPrompt?: (() => string) | undefined;
   /** The host's prompt for collecting a profile that ranks; omitted, the built-in one. */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words; omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
+  /** The error tracker the code reports to while no error run is stored; omitted, silent. */
+  errorsTracker?: string | null | undefined;
 }) {
   const onOpenCause = canOpenCause ? openCause : undefined;
   const notices = runtimeNotices(view);
   const unranked = view.run ? null : overviewRun(view.runs, null, view.referenceCommit);
-  if (
-    !view.run &&
-    !unranked &&
-    !view.testRun &&
-    !view.tests &&
-    view.benchmarkRuns.length === 0 &&
-    view.statementRuns.length === 0 &&
-    view.routeRuns.length === 0 &&
-    notices.length === 0
-  )
-    return null;
+  // The tracker line only once the read says none is stored: never while loading or failed.
+  const tracker = view.noErrorRuns ? (errorsTracker ?? null) : null;
+  if (!unranked && notices.length === 0 && !tracker && nothingStored(view)) return null;
   const rows = { view, adapter, onOpenCause, onPrompt };
   return (
     <section aria-label="Runtime evidence" className="space-y-10">
@@ -1125,6 +1218,14 @@ export function RuntimeEvidenceSection({
       <LeadRun {...rows} lowSignalPrompt={lowSignalPrompt} />
       <WindowGroup runs={view.statementRuns} kind="statements" adapter={adapter} />
       <WindowGroup runs={view.routeRuns} kind="routes" adapter={adapter} />
+      <ErrorsGroup
+        errors={view.errors}
+        adapter={adapter}
+        onPrompt={onPrompt}
+        copy={errorsCopy}
+        tracker={tracker}
+        connectPrompt={connectPrompt}
+      />
       <BenchmarksGroup view={view} adapter={adapter} />
       <div className="border-b border-[var(--color-border-default)]">
         <TestRunGroup {...rows} />

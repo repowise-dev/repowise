@@ -53,6 +53,7 @@ from .graph import (
     persist_incremental_symbols,
     persist_symbol_analysis,
     prune_absent_graph_rows,
+    prune_absent_symbol_rows,
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
@@ -174,6 +175,20 @@ async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> No
         logger.warning("statement_sites_not_written", error=repr(exc))
 
 
+async def _store_fetched_issue_links(result: Any, session: Any, repo_id: str) -> None:
+    """Store the issue links the host fetched for this run (``run_pipeline(issue_links=...)``)."""
+    from repowise.core.persistence.crud.issue_links import store_issue_links
+
+    for fetched in getattr(result, "issue_links", ()) or ():
+        await store_issue_links(
+            session,
+            repo_id,
+            fetched.links,
+            source=fetched.source,
+            covered_shas=fetched.covered,
+        )
+
+
 async def persist_pipeline_result(
     result: Any,
     session: Any,
@@ -206,8 +221,9 @@ async def persist_pipeline_result(
 
     Returns
     -------
-    The page ids of stale generated pages swept by this run. Callers should
-    remove them from the FTS index after the session closes.
+    The page ids of stale generated pages swept by this run, plus the
+    ``decision:<id>`` vector ids of decision records it deleted. Callers should
+    remove them from the vector store and, after the session closes, the FTS index.
 
     Note
     ----
@@ -235,6 +251,8 @@ async def persist_pipeline_result(
     )
 
     symbol_count = await persist_ingestion(result, session, repo_id)
+    # Before the git rows: their fix flags and the change categories read them.
+    await _store_fetched_issue_links(result, session, repo_id)
     if replace_full_git_history:
         from repowise.core.persistence.crud import purge_proposed_decisions_by_source
 
@@ -301,4 +319,9 @@ async def persist_pipeline_result(
             "full", result.parsed_files, traversed_paths=frozenset(current_graph_file_paths)
         ),
     )
+    # The purges and folds above deleted decision records; their vectors go
+    # with the swept pages'. A full-text delete of these ids matches nothing.
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+
+    swept_page_ids += sorted(await take_deleted_decision_vector_ids(session))
     return swept_page_ids

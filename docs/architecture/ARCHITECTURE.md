@@ -83,7 +83,7 @@ package is and where its code lives. The detail is in this document and in
 │  jobs, symbols,      │   │  (Next.js)  (18 tools)   (CI/CD)        │
 │  versions)           │   │                                         │
 │                      │   │  repowise CLI                           │
-│  Vector (LanceDB,    │   │  (init, update, watch,                  │
+│  Vector (numpy,      │   │  (init, update, watch,                  │
 │  semantic search,    │   │   search, export, serve, mcp)           │
 │  RAG ctx)            │   │                                         │
 │                      │   └─────────────────────────────────────────┘
@@ -174,25 +174,47 @@ Key tables:
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
-### 3.2 Vector Store (LanceDB embedded)
+### 3.2 Vector Store (numpy, embedded)
 
 **Answers: what is semantically similar to this query.**
 
-repowise uses a `VectorStore` abstraction. Search and generation use LanceDB with
-every SQL backend, SQLite or PostgreSQL:
+repowise uses a `VectorStore` abstraction. Search and generation use the local
+`NumpyVectorStore` with every SQL backend, SQLite or PostgreSQL:
 
-**LanceDB**
-LanceDB runs embedded as a library, no separate server process. Data is stored in
-`.repowise/lancedb/` using the Lance columnar format. This makes self-hosting trivial
-and keeps the Docker setup simple. LanceDB is significantly faster than ChromaDB on
-both write throughput (batch embedding) and ANN query latency, and it requires no
-C++ build tools to install.
+**NumpyVectorStore**
+The store runs in-process, with no server and no extra native library. Data lives in
+`.repowise/vectors/`: a `manifest.json` (format version, vector width, the embedder
+that wrote it, row count, generation) and immutable `seg-*` segments, each holding a
+float32 matrix, its page metadata and its snippets. Search is an exact cosine scan
+(`matrix @ query`), about a millisecond at 7.6k pages and under 40 ms at 100k.
+
+- **Atomic writes.** Each upsert or delete writes a new segment the size of the
+  change, then swaps the manifest in one `os.replace`. A crash mid-write leaves the
+  previous store. Small segments merge once there are more than eight or a quarter
+  of the stored rows are dead.
+- **One writer, any number of readers.** Writers take `.repowise/vectors/.write.lock`
+  (stale locks from a dead process are recovered); readers never wait. A reader
+  holds no file open between calls and checks the manifest on every search, so a
+  long-running MCP server or `repowise serve` sees an `update`'s vectors on its next
+  query.
+- **Embedder check.** The manifest records the embedder's width and model. A write
+  of a different width rebuilds the store. A write from a different model of the same
+  width keeps the existing rows and marks the store mixed, so no model reuses a vector
+  another one wrote; `repowise reindex` replaces it with a clean store.
+
+A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
+The first command that opens the store converts it into `.repowise/vectors/` once,
+with no embedding or API calls, and checks the row count and a sample of top-10
+results against the source before committing. The old directory is left untouched;
+`repowise doctor` lists it and `repowise doctor --repair` removes it. lancedb stays installed in this
+release for that conversion. When a store cannot be converted, `repowise reindex`
+rebuilds it from the SQL pages.
 
 **pgvector (not used yet)**
 On PostgreSQL, the Alembic migration adds an `embedding vector(1536)` column to the
 `wiki_pages` table via the `pgvector` extension, and a `PgVectorStore` class exists,
 but no runtime path reads or writes that column yet: search still goes through
-LanceDB. Wiring pgvector in is tracked in
+the local store. Wiring pgvector in is tracked in
 [#3090](https://github.com/repowise-dev/repowise/issues/3090).
 
 Every generated wiki page is embedded and stored immediately after generation.
@@ -209,9 +231,9 @@ search page use the vector store to find the most semantically relevant pages fo
 natural language query. This is better than full-text search for questions like
 "how does authentication work?" or "where is rate limiting handled?".
 
-If you delete the vector store (the LanceDB directory), search
+If you delete the vector store (`.repowise/vectors/`), search
 quality degrades and generation context becomes shallower; rebuild it by running
-`repowise reindex` which re-embeds all existing SQL pages into LanceDB using
+`repowise reindex` which re-embeds all existing SQL pages into the store using
 the configured embedder (Gemini or OpenAI). No LLM calls, only embedding API calls.
 
 ### 3.3 Graph Store (NetworkX / SQLite-backed)
@@ -555,7 +577,7 @@ lower-priority items if the token budget is exceeded):
 5. **Import summaries**: for each file this file imports from: the summary of
    that file's already-generated wiki page (if available), or just its public
    API signatures (if not yet generated)
-6. **RAG context**: vector store similarity search (LanceDB) using this file's top exported
+6. **RAG context**: vector store similarity search using this file's top exported
    symbols as the query. Returns the top 3 most relevant already-generated pages.
    This propagates understanding upward: `AuthService`'s page will know what
    `UserRepository` actually does, not just that it imports from it.
@@ -699,7 +721,8 @@ haven't actually changed in a meaningful way.
 ### 6.1 Change Detection
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
-and `HEAD`:
+and `HEAD`. A directory with no commit diffs content fingerprints against
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
@@ -1114,7 +1137,7 @@ Served on port `7337` alongside the web UI. All endpoints are prefixed with `/ap
 Key routers:
 - `/api/repos`: register repos, trigger sync, full-resync (now launches background pipeline jobs with concurrent-run prevention)
 - `/api/pages`: read pages, version history, force-regenerate single page
-- `/api/search`: semantic (LanceDB) and full-text (SQLite FTS5 / PostgreSQL tsvector) search
+- `/api/search`: semantic (vector store) and full-text (SQLite FTS5 / PostgreSQL tsvector) search
 - `/api/jobs`: job status, SSE stream for live progress updates
 - `/api/symbols`: symbol lookup, dependency path queries
 - `/api/graph`: graph export in D3-compatible JSON format
@@ -1274,7 +1297,7 @@ JobSystem
        │                             ▼
        │                      WikiPage stored:
        │                        → SQL (content, metadata, confidence=1.0)
-       │                        → VectorStore (LanceDB: embedding for RAG)
+       │                        → VectorStore (embedding for RAG)
        │                        → Graph (node.page_id linked)
        │
        ├── Level 2: file pages (parallel, RAG pool growing with each completed page)
@@ -1382,7 +1405,7 @@ Claude Code: "how does the auth module work?"
 MCP client calls repowise tool: search_codebase(query="auth module")
     │
     ▼
-VectorStore similarity search (LanceDB) → top 5 page IDs
+VectorStore similarity search → top 5 page IDs
     │
     ▼
 SQL: fetch page content for those IDs
@@ -1437,29 +1460,32 @@ This means adding a new language requires no changes to Python business logic, j
 a new `.scm` file and a config entry. The `ASTParser` class itself never has
 `if lang == "python"` branches.
 
-### LanceDB (embedded) + pgvector, not ChromaDB
+### numpy exact search (embedded) + pgvector, not a vector database
 
-ChromaDB was the original choice but has notable drawbacks: slow write throughput on
-large repos, heavy C++ build dependencies (`chroma-hnswlib`), and a bloated dependency
-tree. LanceDB replaces it as the default embedded vector store:
+A repository's wiki is thousands of pages, rarely more than 100k. At that size an
+exact cosine scan over a float32 matrix is fast enough that an approximate index buys
+nothing:
 
-- **No build step**: pure Python wheel, no C++ compiler required on Windows
-- **Faster writes**: Lance columnar format is optimised for batch appends; embedding
-  50K pages during `repowise init` is measurably faster
-- **Faster queries**: IVF-PQ and HNSW index support with sub-millisecond ANN search
-- **Simpler data model**: tables are Arrow-native; filtering by `repo_id` or `page_type`
-  uses SQL-style predicates alongside the vector search, no separate metadata store needed
-- **Zero server process**: same embedded story as ChromaDB: data lives in
-  `.repowise/lancedb/`, no container needed
+- **Same results as a flat scan**: on a 7,578-page index, 500 stored-vector queries
+  and 50 natural-language questions return the same top-10 in the same order as the
+  LanceDB store it replaced (scores within 4e-7)
+- **Small**: numpy is the only dependency; 55 MB on disk for that index, against
+  284 MB for the LanceDB directory it was converted from
+- **Fast**: about one-millisecond queries at 7.6k pages, under 40 ms p95 at 100k, and a
+  0.2 s import
+- **No server process**: data lives in `.repowise/vectors/`, no container needed
+
+Exact search is the ceiling to watch: past roughly 250k rows the matrix stops fitting
+a sensible RAM budget, and an approximate index becomes worth adding.
 
 When PostgreSQL is already in use (multi-worker prod), **pgvector** is preferred because
 it eliminates the second storage system entirely: embeddings live as a `vector` column
 in the existing `wiki_pages` table, queries are plain SQL with `<=>` cosine distance,
 and backup/restore is a single `pg_dump`. The HNSW index (`CREATE INDEX ... USING hnsw`)
-gives query latency on par with LanceDB at typical repowise dataset sizes.
+gives query latency on par with the local store at typical repowise dataset sizes.
 
 That is the plan rather than current behaviour: today every SQL backend, PostgreSQL
-included, uses LanceDB for search, and the pgvector column is not read or written
+included, uses the local vector store for search, and the pgvector column is not read or written
 yet ([#3090](https://github.com/repowise-dev/repowise/issues/3090)).
 
 ### NetworkX + SQLite fallback, not Neo4j
@@ -1522,7 +1548,7 @@ humans decide before deleting anything.
 
 All database operations use async SQLAlchemy with `aiosqlite`. The event loop
 is never blocked. This matters during generation: the LLM call, the DB write,
-and the vector store embed (LanceDB) can overlap with the next file's context assembly.
+and the vector store embed can overlap with the next file's context assembly.
 
 ---
 

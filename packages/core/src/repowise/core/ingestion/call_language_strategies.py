@@ -7,6 +7,7 @@ targets and crate roots that no import statement names.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Any
@@ -18,10 +19,12 @@ from .call_receiver_typing import (
     _TYPE_KINDS,
     _store_capped,
 )
+from .extractors.tcl import tcl_scope
 from .lang_helpers.kotlin_lambdas import in_lambda
 from .languages.csharp_same_namespace import _BCL_COMMON_TYPES, _USING_ALIAS_RE, _USING_NS_RE
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
+from .languages.tcl_sources import TclSourceIndex
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
 from .resolvers.dotnet.namespace_map import declared_namespaces, scan_type_declarations
@@ -136,6 +139,47 @@ def _perl_receiver(receiver: str) -> str:
     return receiver
 
 
+
+_TCL_CONFIDENCE = {
+    "enclosing_class": 0.95,
+    "same_file": 0.95,
+    "scoped_name": 0.93,
+    "import_merged": 0.85,
+    "global_unique": 0.50,
+}
+
+
+def _tcl_lookup_order(current: str | None, qualifier: str | None) -> tuple[str | None, ...]:
+    """The namespaces a Tcl command is looked up in, first match wins; None is global."""
+    if qualifier is not None and qualifier.startswith("::"):
+        return (qualifier.strip(":") or None,)
+    if qualifier is not None:
+        nested = f"{current}::{qualifier}" if current else qualifier
+        return tuple(dict.fromkeys((nested, qualifier)))
+    return tuple(dict.fromkeys((current, None)))
+
+
+def _tcl_origins(namespace: str | None) -> tuple[str, str, str]:
+    """The origin a proc found in this file, a sourced file, or repo-wide is reported as."""
+    if namespace is None:
+        return ("same_file", "import_merged", "global_unique")
+    return ("scoped_name", "scoped_name", "scoped_name")
+
+
+def _tcl_pick(
+    found: list[tuple[str, str]],
+    file_path: str,
+    sourced: frozenset[str],
+    origins: tuple[str, str, str],
+) -> tuple[str, str] | None:
+    """The one candidate in this file, else in a sourced file, else repo-wide."""
+    for tier, keep in enumerate((lambda p: p == file_path, lambda p: p in sourced, lambda _p: True)):
+        ids = {sym_id for path, sym_id in found if keep(path)}
+        if len(ids) == 1:
+            return next(iter(ids)), origins[tier]
+        if ids:
+            return None
+    return None
 def member_head_flags(lines: list[str], symbol: Symbol) -> tuple[bool, bool]:
     """How a C++ member function's first line reads: ``(outside its class, qualified)``.
 
@@ -155,6 +199,10 @@ def _is_member_function(symbol: Symbol | None) -> bool:
         and bool(symbol.parent_name)
         and symbol.name != bare_type_name(symbol.parent_name or "")
     )
+
+
+def _is_std_scope(scope: str) -> bool:
+    return scope == "std" or scope.startswith("std::")
 
 
 def _is_free_function(symbol: Symbol | None) -> bool:
@@ -277,6 +325,8 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         free_exclusive=True,
     ),
     # Apex resolves type names in its project namespace; no bare-name fallback (Java's rule).
+    # A Tcl command resolves through namespaces: the caller's, then global.
+    "tcl": _LanguageCallStrategies(free=("_resolve_tcl_command",), free_exclusive=True),
     "apex": _LanguageCallStrategies(
         free=("_resolve_apex_namespace_type",),
         member=("_resolve_apex_receiver_type",),
@@ -390,6 +440,12 @@ class LanguageStrategiesMixin:
         # C/C++ same-target resolution (lazy CppWorkspaceIndex)
         self._cpp_index: Any = None
         self._cpp_index_built = False
+
+        # Tcl procs by (namespace or None for global, name), built on first use,
+        # and each Tcl file's transitively sourced files.
+        self._tcl_procs: dict[tuple[str | None, str], list[tuple[str, str]]] | None = None
+        self._tcl_sourced: dict[str, frozenset[str]] = {}
+        self._tcl_source_index: TclSourceIndex | None = None
 
         # {C# file: {top-level type name: namespace}}, read off its source, and
         # {C# file: where a bare type name in it is looked up}.
@@ -702,6 +758,101 @@ class LanguageStrategiesMixin:
         self._cpp_index = build_cpp_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._cpp_index
 
+    def _resolve_tcl_command(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+    ) -> ResolvedCall | None:
+        """A Tcl command, looked up as Tcl does.
+
+        A call runs in its proc's namespace, moved by any ``namespace eval``
+        blocks around it (outside a proc, from the global one). Unqualified
+        ``f`` in namespace ``N``: ``N::f``, then ``::f``. Relative ``a::f``:
+        ``N::a::f``, then ``::a::f``. Absolute ``::a::f``: that proc.
+        Ceiling: ``namespace path`` / ``namespace import`` are not followed.
+        """
+        if self._tcl_source_index is None:
+            self._tcl_source_index = TclSourceIndex(self._parsed_files, self._source_map)
+        caller = self._symbols_by_id.get(caller_id)
+        matches: list[ResolvedCall] = []
+        for root, base in self._tcl_source_index.execution_contexts(file_path):
+            namespace = caller.parent_name if caller is not None else None
+            if root != file_path or base:
+                if caller is not None:
+                    found, namespace = self._tcl_source_index.proc_namespace(
+                        file_path, caller_id, base
+                    )
+                    if not found:
+                        return None
+                else:
+                    namespace = base or None
+            current = tcl_scope(namespace, call.namespace)
+            match = self._resolve_tcl_in_context(file_path, root, call, caller_id, current)
+            if match is None:
+                return None
+            matches.append(match)
+        if not matches or len({match.callee_id for match in matches}) != 1:
+            return None
+        return min(matches, key=lambda match: match.confidence)
+
+    def _resolve_tcl_in_context(
+        self, file_path: str, root: str, call: CallSite, caller_id: str, current: str | None
+    ) -> ResolvedCall | None:
+        assert self._tcl_source_index is not None
+        procs = self._get_tcl_procs()
+        sourced = self._tcl_sourced_from(root) | {root}
+        projected_files, projected = self._tcl_source_index.project(root)
+        for namespace in _tcl_lookup_order(current, call.scope_name):
+            key = namespace, call.target_name
+            found = [entry for entry in procs.get(key, ()) if entry[0] not in projected_files]
+            found += projected.get(key, [])
+            if not found:
+                continue
+            # Tcl only looks further when the command is absent here; two
+            # candidates it cannot tell apart leave the call unresolved.
+            hit = _tcl_pick(found, file_path, sourced, _tcl_origins(namespace))
+            if hit is None or self._refuses_recursion(hit[0], caller_id, call):
+                return None
+            sym_id, origin = hit
+            own = namespace is not None and namespace == current and call.scope_name is None
+            origin = "enclosing_class" if own else origin
+            return ResolvedCall(caller_id, sym_id, _TCL_CONFIDENCE[origin], call.line, origin)
+        return None
+
+    def _tcl_sourced_from(self, file_path: str) -> frozenset[str]:
+        """Every Tcl file *file_path* sources, directly or through the files it sources."""
+        cached = self._tcl_sourced.get(file_path)
+        if cached is not None:
+            return cached
+        seen: set[str] = set()
+        pending = [file_path]
+        while pending:
+            for target in self._import_targets.get(pending.pop(), ()):
+                if target not in seen and self._language_of(target) == "tcl":
+                    seen.add(target)
+                    pending.append(target)
+        seen.discard(file_path)
+        self._tcl_sourced[file_path] = frozenset(seen)
+        return self._tcl_sourced[file_path]
+
+    def _get_tcl_procs(self) -> dict[tuple[str | None, str], list[tuple[str, str]]]:
+        """Every Tcl proc as ``(path, id)`` under its ``(namespace, name)``; global is None."""
+        if self._tcl_procs is None:
+            tcl_files = {
+                p for p, pf in self._parsed_files.items() if pf.file_info.language == "tcl"
+            }
+            procs: dict[tuple[str | None, str], list[tuple[str, str]]] = defaultdict(list)
+            for path in sorted(tcl_files):
+                for name, sym_id in self._file_top_level.get(path, {}).items():
+                    procs[(None, name)].append((path, sym_id))
+            for (namespace, name), entries in self._global_methods.items():
+                for path, sym_id in entries:
+                    if path in tcl_files:
+                        procs[(namespace, name)].append((path, sym_id))
+            self._tcl_procs = dict(procs)
+        return self._tcl_procs
+
     def _resolve_cpp_scoped_call(
         self,
         file_path: str,
@@ -756,16 +907,23 @@ class LanguageStrategiesMixin:
         (``Slice(s)``). A caller named in capitals is a macro body (``TEST_F``),
         which may sit inside a class, and a caller that is not a function may
         be a class whose member bodies the parse folded in, so both are left alone.
+
+        A qualifier no repository type answers to names a namespace or a
+        library class, never the callee's class: ``detail::compare(..)`` is no
+        member ``compare``, nor a ``friend`` defined in a class body, which
+        only argument lookup finds.
         """
         if self._language_of(file_path) not in ("c", "cpp"):
             return False
         scope = call.scope_name or ""
-        if scope == "std" or scope.startswith("std::"):
+        if _is_std_scope(scope):
             return True
-        if call.receiver_call is not None or scope:
+        if call.receiver_call is not None:
             return False
         callee = self._symbols_by_id.get(callee_id)
         caller = self._symbols_by_id.get(call.caller_symbol_id or "")
+        if scope:
+            return self._cpp_qualifier_misses_member(scope, callee)
         if not self._is_cpp_member_function(callee):
             return False
         assert callee is not None
@@ -777,6 +935,89 @@ class LanguageStrategiesMixin:
         return not self._cpp_class_reaches(
             file_path, caller, bare_type_name(callee.parent_name or "")
         )
+
+    def _cpp_chain_is_guess(self, file_path: str, call: CallSite, callee_id: str) -> bool:
+        """Is *callee_id* only a name match for a C++ call on a returned value (``a().m()``)?
+
+        Such a call reaches the bare-name tiers when the inner call's return
+        type is unknown. ``m`` is then a member of that unknown type: never a
+        free function, and not *callee_id*'s class when another repository
+        class declares a member ``m`` too. Picking one of those is a guess, so
+        the call is left edgeless. Ceiling: a name one repository class
+        declares still binds, even when the value is a library type's.
+        """
+        if call.receiver_call is None or self._language_of(file_path) != "cpp":
+            return False
+        callee = self._symbols_by_id.get(callee_id)
+        if callee is None or callee.kind != "method" or not callee.parent_name:
+            return True
+        return len(self._cpp_member_owners_of(call.target_name)) > 1
+
+    def _cpp_member_owners_of(self, name: str) -> frozenset[str]:
+        """The repository C++ classes that may declare a member function *name*, as type ids.
+
+        The method index keys a member on its class's bare name, so every class
+        of that name counts: ``a::Rule`` and ``b::Rule`` are two owners.
+        """
+        if self._cpp_member_owners is None:
+            owners: dict[str, set[str]] = {}
+            for (parent, method), entries in self._global_methods.items():
+                if any(self._is_cpp_class_method(sym_id) for _, sym_id in entries):
+                    owners.setdefault(method, set()).update(
+                        identity[0]
+                        for _, identity, _ in self._declared_types_named(bare_type_name(parent))
+                    )
+            self._cpp_member_owners = {k: frozenset(v) for k, v in owners.items()}
+        return self._cpp_member_owners.get(name, frozenset())
+
+    def _cpp_typed_chain(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        type_name: str,
+        found: tuple[str, str] | None,
+        inner_callee: str | None,
+    ) -> tuple[bool, ResolvedCall | None]:
+        """A C++ chain on a value of known type *type_name*, as ``(handled, edge)``.
+
+        It binds the method the class of that name declares or, lacking one,
+        the one method its ancestors declare. A method found only
+        repository-wide binds when the includes reach that class (see
+        ``_cpp_chain_type``). It is refused where that class, whose whole
+        lineage the repository holds, neither declares nor inherits the method.
+        Anything else is left to the bare-name tiers.
+        """
+        chain_type = self._cpp_chain_type(type_name, file_path, inner_callee)
+        if chain_type is None:
+            return False, None
+        type_id, reached, unique = chain_type
+        # *found* was looked up by bare name: with a same-named rival it may be the rival's.
+        found = found if unique else None
+        if found is not None and found[1] != "global":
+            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
+        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
+        member = self._cpp_chain_member(type_id, call, caller_id)
+        if reached and member is not None:
+            return True, self._return_typed_call(caller_id, member, "import", call.line)
+        is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
+        return member is None and is_class and self._lineage_is_in_repo(type_id), None
+
+    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
+        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
+        own = self._declares(type_id, call.target_name)
+        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
+            return own
+        # A base's declaration hides the one further up a single-inheritance chain.
+        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
+
+    def _is_cpp_class_method(self, sym_id: str) -> bool:
+        """A C++ member function, not a constructor, of a class the repository declares."""
+        symbol = self._symbols_by_id.get(sym_id)
+        if symbol is None or symbol.language != "cpp" or symbol.kind != "method":
+            return False
+        parent = bare_type_name(symbol.parent_name or "")
+        return symbol.name != parent and bool(self._declared_types_named(parent))
 
     def _cpp_class_reaches(self, file_path: str, caller: Symbol | None, owner: str) -> bool:
         """May a bare call in member *caller* name a member of class *owner*?
@@ -810,18 +1051,22 @@ class LanguageStrategiesMixin:
     ) -> ResolvedCall | None:
         """The one free function of the call's name the caller's file or its includes declare.
 
-        Asked when the flat tiers answered an unqualified call with a member it
-        cannot reach, since that member may have hidden a free one there.
-        Ceiling: namespaces are recorded on no symbol, so a free function in a
-        namespace the caller never opens still answers, as in the flat tiers.
+        Asked when the flat tiers answered a call with a member it cannot
+        reach, since that member may have hidden a free one there. A qualified
+        call takes one only from a namespace its qualifier names.
+        Ceiling: an unqualified call does not check namespaces, so a free
+        function in a namespace the caller never opens still answers, as in
+        the flat tiers.
         """
-        if call.scope_name:
+        scope = call.scope_name
+        if _is_std_scope(scope or ""):
             return None
         found = [
             sym_id
             for path in self._cpp_include_closure(file_path)
             if (sym_id := self._file_top_level.get(path, {}).get(call.target_name))
             and getattr(self._symbols_by_id.get(sym_id), "kind", None) == "function"
+            and (not scope or self._cpp_in_namespace(sym_id, bare_type_name(scope)))
         ]
         settled = self._collapse_declarations(found)
         if len(settled) != 1 or caller_id in settled:
@@ -830,6 +1075,83 @@ class LanguageStrategiesMixin:
         if self._symbol_paths_by_id.get(sym_id) == file_path:
             return ResolvedCall(caller_id, sym_id, 0.95, call.line, "same_file")
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
+
+    def _cpp_namespace_function(
+        self, file_path: str, call: CallSite, caller_id: str, hit: ResolvedCall | None
+    ) -> ResolvedCall | None:
+        """The function namespace-qualified *call* means: *hit* unless that namespace holds another.
+
+        ``detail::compare(..)`` inside a member ``compare`` reads to the flat
+        tiers as recursion, and inside a free ``vformat_to`` as that function.
+        A hit the namespace's blocks do not hold stays when they hold no single
+        rival, since a block a macro opens is no symbol.
+        """
+        if hit is not None and self._cpp_in_namespace(
+            hit.callee_id, bare_type_name(call.scope_name or "")
+        ):
+            return hit
+        return self._cpp_free_rival(file_path, call, caller_id) or hit
+
+    def _cpp_names_repo_namespace(self, file_path: str, call: CallSite) -> bool:
+        """Does C++ *call*'s qualifier name a repository namespace and no type?"""
+        scope = call.scope_name
+        if not scope or self._language_of(file_path) != "cpp" or self._cpp_names_type(scope):
+            return False
+        return bool(self._cpp_namespaces_named(bare_type_name(scope)))
+
+    def _cpp_qualifier_misses_member(self, scope: str, callee: Symbol | None) -> bool:
+        """Is *callee* a member or in-class friend a qualifier naming no type cannot reach?"""
+        return (
+            _is_member_function(callee)
+            and bool(self._declared_types_named(bare_type_name(callee.parent_name or "")))
+            and not self._cpp_names_type(scope)
+        )
+
+    def _cpp_names_type(self, scope: str) -> bool:
+        """Does qualifier *scope* name a repository class, struct, enum or type alias?"""
+        name = bare_type_name(scope)
+        return bool(self._declared_types_named(name)) or any(
+            self._symbols_by_id[sym_id].kind == "type_alias"
+            for sym_id in self._global_symbols.get(name, ())
+        )
+
+    def _cpp_namespaces_named(self, name: str) -> dict[str, tuple[tuple[int, int], ...]]:
+        """``{file: ((start, end), ..)}`` of the C++ namespace blocks the repository opens as *name*.
+
+        Read from the parsed symbols: the blocks one file reopens share an id.
+        Ceiling: a block is matched by its own name, so ``a::detail`` and
+        ``b::detail`` are one namespace here.
+        """
+        blocks = self._cpp_namespace_blocks.get(name)
+        if blocks is None:
+            paths = {
+                self._symbol_paths_by_id[sym_id] for sym_id in self._global_symbols.get(name, ())
+            }
+            blocks = {}
+            for path in paths:
+                spans = tuple(
+                    (symbol.start_line, symbol.end_line)
+                    for symbol in getattr(self._parsed_files.get(path), "symbols", ())
+                    if symbol.name == name and symbol.kind == "module" and symbol.language == "cpp"
+                )
+                if spans:
+                    blocks[path] = spans
+            self._cpp_namespace_blocks[name] = blocks
+        return blocks
+
+    def _cpp_in_namespace(self, sym_id: str, namespace: str) -> bool:
+        """Is function *sym_id* declared in namespace *namespace*, in a block or as ``namespace::f``?
+
+        Ceiling: a block a macro opens (``BEGIN_NAMESPACE``) is no symbol.
+        """
+        symbol = self._symbols_by_id.get(sym_id)
+        if symbol is None:
+            return False
+        if symbol.parent_name and bare_type_name(symbol.parent_name) == namespace:
+            return True
+        path = self._symbol_paths_by_id.get(sym_id, "")
+        spans = self._cpp_namespaces_named(namespace).get(path, ())
+        return any(start <= symbol.start_line <= end for start, end in spans)
 
     def _is_cpp_member_function(self, symbol: Symbol | None) -> bool:
         """Is *symbol* a member function a bare call from outside its class cannot reach?
@@ -880,6 +1202,7 @@ class LanguageStrategiesMixin:
             if (
                 sym_id is not None
                 and sym_id != caller_id
+                and sym_id not in self._non_callable_ids
                 and self._reachable_by_name(file_path, sym_id)
             ):
                 return ResolvedCall(caller_id, sym_id, 0.85, call.line, "same_target")
@@ -1083,7 +1406,7 @@ class LanguageStrategiesMixin:
         parent = symbol.parent_name
         if parent is not None and symbol.name != parent and symbol.kind not in _TYPE_KINDS:
             sym_id = self._file_top_level.get(sibling, {}).get(name)
-        return None if sym_id == caller_id else sym_id
+        return None if sym_id == caller_id or sym_id in self._non_callable_ids else sym_id
 
     def _resolve_kotlin_labelled_this(
         self,
@@ -1528,7 +1851,10 @@ class LanguageStrategiesMixin:
         that name.
         """
         name = call.target_name
+        # A C++ construction never names a C# type, even in a repo holding both.
         if call.receiver_name or name not in self._csharp_type_names:
+            return None
+        if self._language_of(file_path) in ("c", "cpp"):
             return None
         arity = self._constructed_arity(file_path, call)
         found = None if arity is None else self._csharp_type_in_scope(file_path, name, arity)

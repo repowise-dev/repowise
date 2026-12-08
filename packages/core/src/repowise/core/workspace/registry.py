@@ -49,8 +49,8 @@ class RepoContext:
     path: Path | None
     session_factory: async_sessionmaker[AsyncSession]
     fts: Any  # FullTextSearch
-    vector_store: Any  # LanceDB or InMemoryVectorStore
-    decision_store: Any  # LanceDB or InMemoryVectorStore
+    vector_store: Any  # NumpyVectorStore or InMemoryVectorStore
+    decision_store: Any  # NumpyVectorStore or InMemoryVectorStore
     # None: readiness is not tracked, so searches do not wait for it.
     vector_store_ready: asyncio.Event | None = field(default_factory=asyncio.Event)
     _engine: Any = field(default=None, repr=False)  # AsyncEngine, for dispose
@@ -613,7 +613,7 @@ class RepoRegistry:
 
         # Seed placeholder vector stores.
         # decision_store is repointed to the shared page store — decisions are
-        # embedded under the "decision:" namespace, no separate LanceDB table.
+        # embedded under the "decision:" namespace, no separate store.
         embedder = self._embedder_factory() if self._embedder_factory else KeylessEmbedder()
         vector_store: Any = InMemoryVectorStore(embedder=embedder)
 
@@ -645,39 +645,46 @@ class RepoRegistry:
         repo_path: Path,
         embedder: Any,
     ) -> None:
-        """Background task: load LanceDB vector stores for a repo."""
-        lance_dir = repo_path / ".repowise" / "lancedb"
+        """Background task: open the repo's vector store (``.repowise/vectors``).
+
+        Opening loads it into memory (and converts, once, a store an earlier
+        version wrote with LanceDB). The store rereads its manifest on every
+        search, so an ``update`` of this repo is picked up without reopening.
+        """
+        from repowise.core.persistence.vector_store.numpy_store import (
+            NumpyVectorStore,
+            store_on_disk,
+            vectors_dir,
+        )
+
+        store_dir = vectors_dir(repo_path)
+        on_disk = store_on_disk(store_dir)
 
         def _report(exc: BaseException) -> None:
             # No index on disk is a keyless repo, not a failure.
-            if lance_dir.exists() and self._on_vector_store_error is not None:
+            if on_disk and self._on_vector_store_error is not None:
                 self._on_vector_store_error(ctx.alias, exc)
 
         from repowise.core.providers.embedding.base import is_semantic_embedder, warm_query_embedder
 
         # A keyless store is never searched (``store_has_semantic_vectors``),
         # so it is not worth opening.
-        has_index = lance_dir.exists() and is_semantic_embedder(embedder)
-        # Overlaps the import and open below; awaited before ready is set.
+        has_index = on_disk and is_semantic_embedder(embedder)
+        # Overlaps the open below; awaited before ready is set.
         warmup = asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))
         try:
             try:
                 if has_index:
-                    await asyncio.to_thread(__import__, "lancedb")
-                    from repowise.core.persistence.vector_store import LanceDBVectorStore
-
-                    vs = LanceDBVectorStore(str(lance_dir), embedder=embedder)
-                    await vs._ensure_connected()
+                    vs = NumpyVectorStore(store_dir, embedder=embedder)
+                    await vs.open()
                     await warmup
-                    # Repoint both stores to the same LanceDB table.
-                    # Decisions live under the "decision:" page-id namespace.
+                    # Both point at the one store; decisions live under the
+                    # "decision:" page-id namespace.
                     ctx.vector_store = vs
                     ctx.decision_store = vs
-            except ImportError as exc:
-                _report(exc)
             except Exception as exc:
                 _log.warning(
-                    "LanceDB load failed for '%s' — using InMemory fallback",
+                    "Vector store load failed for '%s', using InMemory fallback",
                     ctx.alias,
                 )
                 _report(exc)

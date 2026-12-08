@@ -63,6 +63,7 @@ def test_every_kind_names_a_row_table_keyed_by_run() -> None:
         "query_count",
         "route_latency",
         "statement_stats",
+        "error_event",
     }
     for name, kind in evidence_kinds.items():
         table = Base.metadata.tables[kind.table]
@@ -74,7 +75,7 @@ def test_every_kind_names_a_row_table_keyed_by_run() -> None:
 def test_a_kind_cannot_take_a_reserved_name_or_a_table_of_its_own() -> None:
     base = evidence_kinds["statement_stats"]
     with pytest.raises(ValueError, match="reserved"):
-        register_kind(replace(base, name="error_event"))
+        register_kind(replace(base, name="executed_set"))
     with pytest.raises(ValueError, match="taken"):
         register_kind(base)
     with pytest.raises(ValueError, match="not an evidence row table"):
@@ -219,7 +220,7 @@ def test_statement_text_masks_every_value(text, stored) -> None:
 
 
 def test_statement_text_is_cut_short() -> None:
-    text = statement_text("select " + "a, " * 500 + "b from t")
+    text = statement_text("select " + "a, " * 2000 + "b from t")
     assert len(text) == STATEMENT_TEXT_MAX and text.endswith("...")
 
 
@@ -347,6 +348,10 @@ def test_a_csv_that_is_not_an_export_is_not_claimed() -> None:
         ("profile", None, False, None, "name the workload class"),
         ("benchmark", "production", True, None, "does not apply"),
         ("test_timing", "unit_test", False, "unit_test", None),
+        # A test report is unit_test unless a class is named; production stays refused.
+        ("test_timing", None, False, "unit_test", None),
+        ("test_timing", "load_test", False, "load_test", None),
+        ("test_timing", "production", False, None, "never from --class"),
     ],
 )
 def test_who_may_store_a_run_as_production(kind, given, verified, stored, refused) -> None:
@@ -419,3 +424,81 @@ def test_a_production_file_refuses_a_typed_class(indexed, options, message) -> N
     assert refused.value.option == "--class"
     runs, _, statements = _stored_production(root)
     assert runs == [] and statements == []
+
+
+# --- Micrometer Prometheus scrape -----------------------------------------------
+
+
+def test_a_micrometer_scrape_reads_one_route_entry_per_method_and_template() -> None:
+    data = _fixture("micrometer.prom")
+    assert detect_profile_format(data[:4096]) == "micrometer-prometheus"
+    doc = parse_evidence(json.dumps(profile_formats.get("micrometer-prometheus").to_v1(data)))
+    assert (doc.kind, doc.tool_name) == ("route_latency", "micrometer")
+    # Every status of one route adds up; a 5xx counts as an error; seconds read as ms.
+    assert list(doc.entries) == [
+        {
+            "method": "GET",
+            "route": "/owners/{ownerId}",
+            "count": 123,
+            "p50_ms": None,
+            "p95_ms": None,
+            "total_ms": pytest.approx(3000.0),
+            "errors": 3,
+        },
+        {
+            "method": "POST",
+            "route": "/owners/{ownerId}/edit",
+            "count": 10,
+            "p50_ms": None,
+            "p95_ms": None,
+            "total_ms": pytest.approx(250.0),
+            "errors": 0,
+        },
+    ]
+    # No handler matched, or Spring's static resource handler: never a route.
+    assert doc.skipped == {"unmatched_request": 1, "static_resource_pattern": 1}
+
+
+def test_a_micrometer_route_joins_the_spring_handler_its_template_names() -> None:
+    from repowise.core.evidence.route_join import match_route, route_index
+    from repowise.core.workspace.repo_routes import Route
+
+    handler = "src/OwnerController.java::OwnerController::showOwner"
+    index = route_index(
+        [Route("GET", "/owners/{param}", "spring", "src/OwnerController.java", 9, handler)]
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(_fixture("micrometer.prom"))
+    joined = {
+        (r["method"], r["route"]): match_route(r["method"], r["route"], index)
+        for r in doc["routes"]
+    }
+    assert joined[("GET", "/owners/{ownerId}")].symbol_id == handler
+    assert joined[("POST", "/owners/{ownerId}/edit")].reason == "unknown_route"
+
+
+def test_a_prometheus_scrape_without_the_http_server_timer_is_refused() -> None:
+    data = b"# HELP jvm_threads_live_threads x\n# TYPE jvm_threads_live_threads gauge\njvm_threads_live_threads 3\n"
+    with pytest.raises(EvidenceFormatError, match="http_server_requests_seconds"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+def test_a_micrometer_series_missing_its_count_or_sum_is_not_read() -> None:
+    data = (
+        b"# TYPE http_server_requests_seconds summary\n"
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/a"} 12\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/b"} 1.5\n'
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/c"} 0\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/c"} 0\n'
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/d"} 4\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/d"} 0.5\n'
+        b'http_server_requests_seconds_bucket{method="GET",status="200",uri="/d",le="+Inf"} 4\n'
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(data)
+    assert [(r["route"], r["count"], r["total_ms"]) for r in doc["routes"]] == [("/d", 4, 500.0)]
+
+
+def test_a_collapsed_file_opening_with_a_comment_is_not_a_prometheus_scrape() -> None:
+    assert (
+        detect_profile_format(b"# TYPE main;worker 3\nmain;worker 10\n") != "micrometer-prometheus"
+    )
+    assert detect_profile_format(b"# HELP up 1\n") == "micrometer-prometheus"

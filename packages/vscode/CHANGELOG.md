@@ -7,7 +7,32 @@ is the minimum server version it checks against.
 This file starts at 0.7.0. Earlier releases are described in the repository's
 release history.
 
-## Unreleased
+## 0.17.0
+
+The panels render the web pages themselves: the Architecture map, Knowledge
+Graph, Refactoring, Review, Decisions and Docs panels show what repowise 0.63
+shows in the browser, on the editor's theme.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved; repowise
+0.63.0 fills every view in this release.
+
+### Panels rendered from the web UI
+
+- The Architecture map and Knowledge Graph panels draw the web map and graph,
+  with zoom levels and community population (#6497).
+- The Refactoring panel shows the web board with each row's prompt and drawer,
+  and the Change Risk panel shows the web Review page: the verdict, the row of
+  figures, the reach by import step and the tests to run (#6502).
+- The Decisions panel shows the web board: what is in force, the agent prompts,
+  the review lanes with accept, dismiss, reaffirm and pin, and a record's
+  detail. The Docs panel opens pages by path (#6496).
+- The webviews use the product's design language: Geist, surfaces that sit on
+  the editor theme, and a quieter Home (#6498).
+- The docs tree loads from a body-free listing, the host cache is bounded, and
+  an open panel is revealed without remounting (#6500).
+- The bundled views carry the 0.63 wording and colours: runtime evidence rows
+  with their next step, advisory tiers on package cards, and tertiary text at AA
+  contrast in both themes.
 
 ### Server
 

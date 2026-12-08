@@ -20,8 +20,6 @@ from repowise.core.providers.embedding.base import MockEmbedder
 from repowise.core.upgrade import UpgradeActionKind, UpgradeTier, assess
 from repowise.core.upgrade.version import STORE_FORMAT_VERSION
 
-lancedb = pytest.importorskip("lancedb")
-
 
 def _write_config(repo_path: Path, **keys: object) -> None:
     repowise_dir = repo_path / ".repowise"
@@ -57,16 +55,16 @@ async def _seed_store(repo_path: Path, embedder: object) -> None:
 async def test_mock_store_is_refused_over_a_real_width_table(tmp_path: Path) -> None:
     """The whole-store-wipe hazard, hoisted into the one shared constructor.
 
-    Writing 8-wide vectors into a 1536-wide table makes LanceDB drop the table,
+    Writing 8-wide vectors into a 1536-wide store rebuilds it at the new width,
     taking every page *and* decision embedding with it. Silently.
     """
     await _seed_store(tmp_path, _WideEmbedder())
-    assert providers.existing_vector_dim(tmp_path / ".repowise" / "lancedb") == 1536
+    assert providers.existing_vector_dim(tmp_path / ".repowise" / "vectors") == 1536
 
     assert providers.build_vector_store(tmp_path, MockEmbedder()) is None
 
     # And the real table is still there, unharmed.
-    assert providers.existing_vector_dim(tmp_path / ".repowise" / "lancedb") == 1536
+    assert providers.existing_vector_dim(tmp_path / ".repowise" / "vectors") == 1536
 
 
 async def test_mock_store_is_allowed_over_a_mock_table(tmp_path: Path) -> None:
@@ -97,7 +95,7 @@ def test_existing_vector_dim_is_none_when_unreadable(tmp_path: Path) -> None:
 
 
 def test_keyless_writes_no_store_and_leaves_the_mock_width_signal(tmp_path: Path) -> None:
-    """Nothing searches keyless vectors, so no LanceDB store is built for them.
+    """Nothing searches keyless vectors, so no vector store is built for them.
 
     The marker keeps what the mock-filled table used to say: these pages were
     embedded keyless, so a later real pin re-embeds all of them.
@@ -105,11 +103,11 @@ def test_keyless_writes_no_store_and_leaves_the_mock_width_signal(tmp_path: Path
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
     (tmp_path / ".repowise").mkdir()
-    lance_dir = tmp_path / ".repowise" / "lancedb"
+    store_dir = tmp_path / ".repowise" / "vectors"
 
     assert providers.build_vector_store(tmp_path, KeylessEmbedder()) is None
-    assert not lance_dir.exists()
-    assert providers.existing_vector_dim(lance_dir) == MockEmbedder.dimensions
+    assert not store_dir.exists()
+    assert providers.existing_vector_dim(store_dir) == MockEmbedder.dimensions
 
 
 async def test_keyless_keeps_an_old_mock_table_current(tmp_path: Path) -> None:
@@ -118,26 +116,26 @@ async def test_keyless_keeps_an_old_mock_table_current(tmp_path: Path) -> None:
     Retired pages must leave it and ``doctor --repair`` must be able to clean
     it, so a repo that has one keeps getting its store.
     """
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
     await _seed_store(tmp_path, MockEmbedder())
-    lance_dir = tmp_path / ".repowise" / "lancedb"
+    store_dir = tmp_path / ".repowise" / "vectors"
 
     store = providers.build_vector_store(tmp_path, KeylessEmbedder())
-    assert isinstance(store, LanceDBVectorStore)
-    assert providers.existing_vector_dim(lance_dir) == MockEmbedder.dimensions
+    assert isinstance(store, NumpyVectorStore)
+    assert providers.existing_vector_dim(store_dir) == MockEmbedder.dimensions
     assert not (tmp_path / ".repowise" / "lancedb.keyless").exists()
 
 
 def test_a_model_run_still_gets_a_keyless_store(tmp_path: Path) -> None:
     """Model generation reads earlier summaries back, so it keeps its store."""
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
     store = providers.build_vector_store(tmp_path, KeylessEmbedder(), summaries=True)
 
-    assert isinstance(store, LanceDBVectorStore)
+    assert isinstance(store, NumpyVectorStore)
 
 
 def test_marker_survives_an_empty_store_directory(tmp_path: Path) -> None:
@@ -146,9 +144,9 @@ def test_marker_survives_an_empty_store_directory(tmp_path: Path) -> None:
 
     (tmp_path / ".repowise").mkdir()
     providers.build_vector_store(tmp_path, KeylessEmbedder())
-    (tmp_path / ".repowise" / "lancedb").mkdir()
+    (tmp_path / ".repowise" / "vectors").mkdir()
 
-    assert providers.existing_vector_dim(tmp_path / ".repowise" / "lancedb") == 8
+    assert providers.existing_vector_dim(tmp_path / ".repowise" / "vectors") == 8
 
 
 async def test_keyless_never_touches_a_real_table(tmp_path: Path) -> None:
@@ -158,7 +156,7 @@ async def test_keyless_never_touches_a_real_table(tmp_path: Path) -> None:
     await _seed_store(tmp_path, _WideEmbedder())
 
     assert providers.build_vector_store(tmp_path, KeylessEmbedder()) is None
-    assert providers.existing_vector_dim(tmp_path / ".repowise" / "lancedb") == 1536
+    assert providers.existing_vector_dim(tmp_path / ".repowise" / "vectors") == 1536
     assert not (tmp_path / ".repowise" / "lancedb.keyless").exists()
 
 
@@ -171,7 +169,7 @@ async def test_first_real_store_replaces_the_keyless_marker(tmp_path: Path) -> N
 
     await _seed_store(tmp_path, _WideEmbedder())
 
-    assert providers.existing_vector_dim(tmp_path / ".repowise" / "lancedb") == 1536
+    assert providers.existing_vector_dim(tmp_path / ".repowise" / "vectors") == 1536
 
 
 def test_real_pin_after_a_keyless_run_proposes_a_re_embed(
@@ -206,7 +204,7 @@ def test_keyless_store_path_never_imports_lancedb(tmp_path: Path) -> None:
         "(repo / '.repowise').mkdir()\n"
         "assert build_vector_store(repo, KeylessEmbedder()) is None\n"
         "assert build_vector_store(repo, KeylessEmbedder()) is None\n"
-        "assert existing_vector_dim(repo / '.repowise' / 'lancedb') == 8\n"
+        "assert existing_vector_dim(repo / '.repowise' / 'vectors') == 8\n"
         "print(sorted(m for m in ('lancedb', 'pyarrow') if m in sys.modules))\n"
     )
     out = subprocess.run(
@@ -366,7 +364,7 @@ def test_semantic_search_reads_through_the_repo_resolver(
     monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".repowise" / "vectors").mkdir(parents=True, exist_ok=True)
 
     seen: list[str] = []
 
@@ -582,7 +580,7 @@ def test_a_real_pin_does_count_as_a_requested_embedder(
     """The re-init case the mock carve-out must not break.
 
     Dropping a real pin to the mock would re-embed the store at a different
-    width, which the LanceDB writer resolves by dropping the table.
+    width, which the vector store resolves by rebuilding itself.
     """
     monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
 
@@ -718,13 +716,11 @@ def test_mock_pin_never_proposes_re_embedding_a_real_store(
 def test_a_mock_pin_never_reads_the_stored_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The keyless default must not open LanceDB to learn nothing.
+    """The keyless default must not read the store to learn nothing.
 
-    Reading the stored width costs an ``import lancedb`` (1.7s measured, versus
-    0.09s for the connect and schema read it is there for), and ``assess_store``
-    runs on every ``update`` including the no-op path a post-commit hook fires
-    on. A mock pin can never produce a verdict, so the read is pure waste and
-    the guards are ordered to skip it. Asserting the call count rather than the
+    ``assess_store`` runs on every ``update`` including the no-op path a
+    post-commit hook fires on. A mock pin can never produce a verdict, so the
+    read is pure waste and the guards are ordered to skip it. Asserting the call count rather than the
     timing: this is the invariant, the seconds are its consequence.
     """
     from repowise.cli.upgrade import _vector_dims
@@ -1114,28 +1110,28 @@ def test_is_free_embedder_names_only_the_backends_that_cannot_bill(name: str, fr
     assert providers.is_free_embedder(name) is free
 
 
-# --- the recorded width: the steady state never imports lancedb -------------
+# --- the recorded width: read from the manifest, never a heavy import ---------
 
 
-def _lance_dir(repo_path: Path) -> Path:
+def _store_dir(repo_path: Path) -> Path:
+    return repo_path / ".repowise" / "vectors"
+
+
+def _legacy_dir(repo_path: Path) -> Path:
     return repo_path / ".repowise" / "lancedb"
 
 
-def _record(repo_path: Path) -> Path:
-    return _lance_dir(repo_path) / "wiki_pages.vector_dim"
-
-
 def _forbid_lancedb(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom(*_a, **_k):
-        raise AssertionError("LanceDB was opened on the steady-state path")
+    """Any ``import lancedb`` from here on raises."""
+    import sys
 
-    monkeypatch.setattr(lancedb, "connect", _boom)
+    monkeypatch.setitem(sys.modules, "lancedb", None)
 
 
 async def test_an_unchanged_real_embedder_never_opens_lancedb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A real-pinned repo's routine update reads the recorded width, not the table."""
+    """A real-pinned repo's routine update reads the recorded width from the manifest."""
     from repowise.cli.upgrade import _vector_dims
 
     await _seed_store(tmp_path, _WideEmbedder())
@@ -1146,15 +1142,17 @@ async def test_an_unchanged_real_embedder_never_opens_lancedb(
     )
     _forbid_lancedb(monkeypatch)
 
-    assert providers.existing_vector_dim(_lance_dir(tmp_path)) == 1536
+    assert providers.existing_vector_dim(_store_dir(tmp_path)) == 1536
     assert _vector_dims(tmp_path) == (None, None)
 
 
 async def test_switching_to_a_real_embedder_still_proposes_the_re_embed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keyless vectors under a real pin are still caught, from the record alone,
-    and the rebuild that resolves them moves the record with the table."""
+    """Keyless vectors under a real pin are still caught, from the manifest alone,
+    and the rebuild that resolves them moves the recorded width with the store."""
+    import json
+
     from repowise.cli.upgrade import _vector_dims
 
     await _seed_store(tmp_path, MockEmbedder())
@@ -1168,34 +1166,39 @@ async def test_switching_to_a_real_embedder_still_proposes_the_re_embed(
         assert _vector_dims(tmp_path) == (8, 1536)
 
     await _seed_store(tmp_path, _WideEmbedder())
-    assert _record(tmp_path).read_text(encoding="ascii") == "1536"
+    manifest = json.loads((_store_dir(tmp_path) / "manifest.json").read_text("utf-8"))
+    assert manifest["dim"] == 1536
     assert _vector_dims(tmp_path) == (None, None)
 
 
-async def test_a_store_without_a_record_is_probed_once_and_recorded(tmp_path: Path) -> None:
-    """Stores written before the record existed still answer, then stop paying."""
-    await _seed_store(tmp_path, _WideEmbedder())
-    _record(tmp_path).unlink()
+def test_an_unconverted_lancedb_store_answers_from_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the first open converts it, the old store's recorded width is the answer."""
+    (_legacy_dir(tmp_path) / "wiki_pages.lance").mkdir(parents=True)
+    (_legacy_dir(tmp_path) / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
+    _forbid_lancedb(monkeypatch)
 
-    assert providers.existing_vector_dim(_lance_dir(tmp_path)) == 1536
-    assert _record(tmp_path).read_text(encoding="ascii") == "1536"
-
-
-async def test_a_stale_record_heals_on_the_next_write(tmp_path: Path) -> None:
-    await _seed_store(tmp_path, _WideEmbedder())
-    _record(tmp_path).write_text("8", encoding="ascii")
-
-    await _seed_store(tmp_path, _WideEmbedder())
-    assert _record(tmp_path).read_text(encoding="ascii") == "1536"
+    assert providers.existing_vector_dim(_store_dir(tmp_path)) == 1536
+    # A mock over it is refused before any conversion runs.
+    assert providers.build_vector_store(tmp_path, MockEmbedder()) is None
 
 
-async def test_a_record_without_its_table_is_ignored(tmp_path: Path) -> None:
-    import shutil
+def test_an_old_store_without_a_record_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No record, no guess: unknown never reads as a difference, and lancedb stays unloaded."""
+    (_legacy_dir(tmp_path) / "wiki_pages.lance").mkdir(parents=True)
+    _forbid_lancedb(monkeypatch)
 
-    await _seed_store(tmp_path, _WideEmbedder())
-    shutil.rmtree(_lance_dir(tmp_path) / "wiki_pages.lance")
+    assert providers.existing_vector_dim(_store_dir(tmp_path)) is None
 
-    assert providers.existing_vector_dim(_lance_dir(tmp_path)) is None
+
+def test_a_record_without_its_table_is_ignored(tmp_path: Path) -> None:
+    _legacy_dir(tmp_path).mkdir(parents=True)
+    (_legacy_dir(tmp_path) / "wiki_pages.vector_dim").write_text("1536", encoding="ascii")
+
+    assert providers.existing_vector_dim(_store_dir(tmp_path)) is None
 
 
 def test_repo_env_embedder_resolves_without_prior_load_dotenv(tmp_path: Path, monkeypatch) -> None:
@@ -1440,14 +1443,180 @@ def test_a_template_upgrade_builds_no_keyless_store(tmp_path: Path) -> None:
     _embedder, store, error = _upgrade_embedding(tmp_path, "mock", summaries=False)
 
     assert store is None and error is None
-    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert not (tmp_path / ".repowise" / "vectors").exists()
 
 
 def test_keyless_marks_an_empty_store_directory(tmp_path: Path) -> None:
     """A directory a failed real run left behind holds no table, so it is marked too."""
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    (tmp_path / ".repowise" / "vectors").mkdir(parents=True)
 
     assert providers.build_vector_store(tmp_path, KeylessEmbedder()) is None
     assert (tmp_path / ".repowise" / "lancedb.keyless").is_file()
+
+
+# --- an ollama run keeps embedding local -------------------------------------
+
+
+def test_an_ollama_run_does_not_embed_with_a_stray_cloud_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Choosing ollama means local; an exported OPENAI_API_KEY must not override that."""
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert providers.resolve_embedder_choice(None, repo_path=tmp_path, provider="ollama") == (
+        "ollama",
+        "follows the ollama provider",
+    )
+    # Another provider still autodetects from the key.
+    assert providers.resolve_embedder_choice(None, repo_path=tmp_path, provider="openai") == (
+        "openai",
+        "OPENAI_API_KEY is set",
+    )
+
+
+def test_an_ollama_run_keeps_an_embedder_the_user_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert (
+        providers.resolve_embedder_choice("openai", repo_path=tmp_path, provider="ollama")[0]
+        == "openai"
+    )
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "gemini")
+    assert (
+        providers.resolve_embedder_choice(None, repo_path=tmp_path, provider="ollama")[0]
+        == "gemini"
+    )
+
+
+def test_an_ollama_run_with_no_key_stays_on_the_mock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No key, no choice: nothing changes, so an unpulled embedding model never fails a run."""
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+
+    assert (
+        providers.resolve_embedder_choice(None, repo_path=tmp_path, provider="ollama")[0] == "mock"
+    )
+
+
+def test_the_advanced_prompt_defaults_to_ollama_for_an_ollama_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The "Embedder for RAG" default must match what the run would pick."""
+    from repowise.cli.ui import mode_selection
+
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert mode_selection._resolve_embedder_from_env("ollama") == "ollama"
+    assert mode_selection._resolve_embedder_from_env() == "openai"
+
+
+def test_an_ollama_upgrade_replaces_the_mock_with_ollama(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert providers.model_run_embedder("mock", provider="ollama") == (
+        "ollama",
+        "ollama/embeddinggemma (follows the ollama provider, replacing the keyless mock)",
+        True,
+    )
+    # A real pin is the user's earlier choice and stays.
+    assert providers.model_run_embedder("openai", provider="ollama")[0] == "openai"
+
+
+def test_the_run_header_names_the_ollama_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model has to be pulled, so the header says which one."""
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.delenv("OLLAMA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("REPOWISE_EMBEDDING_MODEL", raising=False)
+
+    assert providers.embedder_label("ollama", tmp_path) == "ollama/embeddinggemma"
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    assert providers.embedder_label("ollama", tmp_path) == "ollama/nomic-embed-text"
+    assert providers.embedder_label("openai", tmp_path) == "openai"
+
+
+def test_the_plan_screen_shows_ollama_once_ollama_is_picked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The screen's search row must name the embedder the run will use."""
+    from repowise.cli.commands.init_cmd._options import InitOptions, InitRun
+    from repowise.cli.commands.init_cmd._plan import _embedders
+
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    fields = {name: None for name in InitOptions.__dataclass_fields__}
+    fields.update(exclude=(), coverage_report=(), run_mode="standard", concurrency=10)
+    run = InitRun(opts=InitOptions(**fields), repo_path=repo, start=0.0, is_interactive=False)
+
+    assert _embedders(run)[1] == "openai"
+    assert _embedders(run, "ollama")[1] == "ollama"
+
+
+def test_an_accepted_advanced_default_is_not_a_choice() -> None:
+    """Enter on a key-guessed default must not outrank the provider picked later."""
+    from repowise.cli.ui.mode_selection import chosen_embedder
+
+    assert chosen_embedder({"embedder": "openai", "embedder_default": "openai"}) is None
+    assert chosen_embedder({"embedder": "gemini", "embedder_default": "openai"}) == "gemini"
+    # The index-only prompt records no default: its answer stays a choice.
+    assert chosen_embedder({"embedder": "mock"}) == "mock"
+
+
+def test_switching_to_ollama_after_accepting_the_default_embeds_with_ollama(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bot's case: hosted model, Enter on the advanced default, then ollama."""
+    from repowise.cli.commands.init_cmd._options import InitOptions, InitRun
+    from repowise.cli.commands.init_cmd._questions import _apply_advanced_answers
+
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    fields = {name: None for name in InitOptions.__dataclass_fields__}
+    fields.update(exclude=(), coverage_report=(), run_mode="standard", concurrency=10)
+    run = InitRun(opts=InitOptions(**fields), repo_path=repo, start=0.0, is_interactive=False)
+    run.generate_docs = False
+    adv = {
+        "commit_limit": 5000,
+        "follow_renames": False,
+        "skip_tests": False,
+        "skip_infra": False,
+        "exclude": (),
+        "embedder": "openai",
+        "embedder_default": "openai",
+    }
+
+    _apply_advanced_answers(run, adv)
+
+    assert run.opts.embedder_name is None
+    assert providers.resolve_embedder_choice(
+        run.opts.embedder_name, repo_path=repo, provider="ollama"
+    ) == ("ollama", "follows the ollama provider")
+
+
+def test_the_advanced_prompt_default_shows_the_embedder_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With --embedder, the default shown is the one the run keeps on Enter."""
+    from repowise.cli.ui import mode_selection
+
+    _no_embedder_anywhere(monkeypatch, tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert mode_selection._resolve_embedder_from_env(None, "gemini") == "gemini"
+    assert mode_selection._resolve_embedder_from_env("ollama", "gemini") == "gemini"

@@ -133,9 +133,11 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[0]!).getByText("explore_repos")).toBeTruthy();
     expect(within(rows[0]!).getByText("33.0%")).toBeTruthy();
     expect(within(rows[0]!).getByText("6 calls · mean 102 ms")).toBeTruthy();
-    expect(
-      within(rows[0]!).getByText("Check a fix: compare this row in the next postgres:hosted window"),
-    ).toBeTruthy();
+    const checkText = within(rows[0]!).getByText(
+      "Check a fix: compare this row in the next postgres:hosted window",
+    );
+    expect(checkText).toBeTruthy();
+    expect(checkText.className).toContain("whitespace-pre-line");
     expect(within(rows[1]!).getByText("346 calls · mean 0.9 ms")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Production statements" })).toBeTruthy();
     expect(screen.getByText("postgres:hosted · 42 statements · 1,854 ms stored")).toBeTruthy();
@@ -168,6 +170,53 @@ describe("PerformanceView runtime evidence", () => {
     // Routes never lead, and the statements group stays away.
     expect(screen.queryByRole("heading", { name: "Production statements" })).toBeNull();
     expect(screen.queryByRole("list", { name: /^Measured in/ })).toBeNull();
+  });
+
+  it("keeps a window whose statements joined no function, with its split and no list", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const view = await statementsOnly(opts);
+      // What the route sends: nothing ranks, and the window still lists its run.
+      return {
+        ...view,
+        basis: "unknown" as const,
+        status: "not_ranked" as const,
+        statements: { ...view.statements!, rows: [], total: 0 },
+      };
+    });
+    render(
+      <PerformanceView adapter={adapter({ getMeasured, listEvidenceRuns: async () => RUNS })} />,
+    );
+    expect(
+      await screen.findByText("On no single function: 23.0% ambiguous · 6.0% unjoined."),
+    ).toBeTruthy();
+    expect(screen.getAllByText(PROD_CLAIM).length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Production statements" })).toBeTruthy();
+    expect(screen.getByText("postgres:hosted · 42 statements · 1,854 ms stored")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Statements in/ })).toBeNull();
+  });
+
+  it("shows runtime evidence on an index with no performance analysis", async () => {
+    const unanalyzed = page({
+      items: [],
+      total: 0,
+      has_more: false,
+      next_offset: null,
+      summary: { status: "unavailable", total: 0, with_plan_total: 0 },
+    });
+    render(
+      <PerformanceView
+        adapter={adapter({
+          getMeasured: vi.fn(statementsOnly),
+          listEvidenceRuns: async () => RUNS,
+          getPerformanceOpportunities: async () => unanalyzed,
+        })}
+      />,
+    );
+    // The measured statements show, and the notice speaks for the empty queue only.
+    const list = await screen.findByRole("list", { name: "Statements in postgres:hosted" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByText("This index has not been analyzed for performance")).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Scope" })).toBeNull();
   });
 
   it("names a production run's window on its run line and in the runs list", async () => {
@@ -208,6 +257,163 @@ describe("PerformanceView runtime evidence", () => {
     expect(screen.queryByRole("heading", { name: "Production statements" })).toBeNull();
     expect(screen.queryByRole("list", { name: /^Statements in/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Production routes" })).toBeNull();
+  });
+
+  it("says when repo code barely explains the run and names what changed since", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const runs = res.measured?.runs.map((run) =>
+        run.run_id === "run-cli"
+          ? {
+              ...run,
+              note: "faster code of its own moves this run little",
+              changed_since: [{ symbol_id: "src/render/page.py::render_page", share: 0.09 }],
+            }
+          : run,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, runs: runs! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    await table();
+    expect(
+      screen.getByText("Faster code of its own moves this run little."),
+    ).toBeTruthy();
+    expect(screen.getByText(/Changed since this run, so not ranked:/)).toBeTruthy();
+    expect(screen.getByText("render_page")).toBeTruthy();
+  });
+
+  it("names the function that holds the run through a shared helper, even with no repo split", async () => {
+    const reason =
+      "holds 77% of the run, 0% in its own code and 98% through run_async, a helper other callers share: act here before the rows under it, then measure the run again";
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const runs = res.measured?.runs.map((run) =>
+        run.run_id === "run-cli"
+          ? {
+              ...run,
+              repo_self_share: null,
+              covering: [
+                {
+                  symbol_id: "src/cli/persist.py::load_queue",
+                  share: 0.77,
+                  through: "src/cli/console.py::run_async",
+                  reason,
+                },
+              ],
+            }
+          : run,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, runs: runs! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    await table();
+    expect(screen.getByText("load_queue")).toBeTruthy();
+    expect(screen.getByText(/a helper other callers share: act here before the rows under it/)).toBeTruthy();
+  });
+
+  it("says on each row whether to act, and why not when not", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              next_step: { rule: "filesystem", why: "stat calls", next: "walk with os.scandir", callee: "is_file", share: 0.9 },
+              verdict: { kind: "act" as const },
+            }
+          : i === 1
+            ? {
+                ...row,
+                verdict: {
+                  kind: "waits" as const,
+                  reason: "72% of its time is in end, which finishes and sends the response",
+                },
+              }
+            : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("Act: walk with os.scandir")).toBeTruthy();
+    expect(
+      within(rows[1]!).getByText("Waits: 72% of its time is in end, which finishes and sends the response"),
+    ).toBeTruthy();
+    // A row with no verdict adds no line.
+    expect(within(rows[2]!).queryByText(/^(Act|Waits|Covered|Expected|Investigate):/)).toBeNull();
+  });
+
+  it("names the callers that construct a constructor row's class", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              symbol_id: "src/io/streams.py::OutputStreamFactory::__init__",
+              callers: ["src/cli.py::build", "src/cli.py::Cli::serve", "src/io/reset.py::reset"],
+              constructed_by: ["src/cli.py::build", "src/cli.py::Cli::serve"],
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("build, serve construct OutputStreamFactory")).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/construct/)).toBeNull();
+  });
+
+  it("titles a closure row by its closure and says where its time runs", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              label: "setState, a closure defined in createStoreImpl (line 66)",
+              closure: { share: 0.99, line: 66, name: "setState" },
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("setState, a closure defined in createStoreImpl (line 66)")).toBeTruthy();
+    expect(within(rows[0]!).getByText(/^Closure: 99% of its time runs in the closure while/)).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/^Closure:/)).toBeNull();
+  });
+
+  it("shows a profile row's database time under it", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) =>
+        i === 0
+          ? {
+              ...row,
+              database: {
+                run_id: "w1",
+                workload_name: "db",
+                share: 0.87,
+                calls: 1302,
+                total_ms: 184800,
+                mean_ms: 141.94,
+                statements: 2,
+              },
+            }
+          : row,
+      );
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(
+      within(rows[0]!).getByText(
+        `Database: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
+      ),
+    ).toBeTruthy();
+    expect(within(rows[1]!).queryByText(/^Database:/)).toBeNull();
   });
 
   it("opens the static cause a measured function carries", async () => {
@@ -457,7 +663,7 @@ describe("buildMeasuredFunctionsPrompt", () => {
             callee: "is_file",
             share: 0.9,
           },
-          verify: "repowise perf measure --save before -- cli build before the change",
+          verify: "repowise perf measure --save before -- cli build\nrepowise perf measure --against before -- cli build",
           verify_basis: "workload",
         }),
       ],
@@ -465,7 +671,7 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain("Next step: walk with os.scandir");
     expect(prompt).toContain("Why: 90% of it is stat calls");
     expect(prompt).toContain(
-      "How to check a fix: repowise perf measure --save before -- cli build before the change",
+      "How to check a fix: `repowise perf measure --save before -- cli build` then `repowise perf measure --against before -- cli build`",
     );
     expect(prompt).not.toContain("Benchmark to run");
     const production = buildMeasuredFunctionsPrompt({
@@ -473,6 +679,18 @@ describe("buildMeasuredFunctionsPrompt", () => {
       rows: [measuredRow({ verify: "compare this row in the next prod window", verify_basis: "workload" })],
     });
     expect(production).toContain("How to check a fix: compare this row in the next prod window");
+  });
+
+  it("gives a row without a next step its verdict and reason", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [
+        measuredRow({
+          verdict: { kind: "covered", reason: "state.py drives 100% of it: act there", symbol: "src/state.py::read" },
+        }),
+      ],
+    });
+    expect(prompt).toContain("Verdict: covered, state.py drives 100% of it: act there");
   });
 
   it("names production callers, with the share each measured caller drove", () => {
@@ -488,6 +706,97 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain(
       "Production callers: `src/cli.py::build` (drove 82.0% of its time), `src/render/page.py::render_page`",
     );
+  });
+
+  it("marks a caller that constructs the row's class, beside the share it drove", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [
+        measuredRow({
+          symbol_id: "src/io/streams.py::OutputStreamFactory::__init__",
+          callers: ["src/cli.py::build", "src/render/page.py::render_page"],
+          caller_shares: { "src/cli.py::build": 0.82 },
+          constructed_by: ["src/cli.py::build"],
+        }),
+      ],
+    });
+    expect(prompt).toContain(
+      "Production callers: `src/cli.py::build` (drove 82.0% of its time, constructs `OutputStreamFactory`), `src/render/page.py::render_page`",
+    );
+  });
+
+  it("puts a row's database time beside its share, never in it", () => {
+    const database = {
+      run_id: "w1",
+      workload_name: "db",
+      share: 0.87,
+      calls: 1302,
+      total_ms: 184800,
+      mean_ms: 141.94,
+      statements: 2,
+    };
+    const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ database })] });
+    expect(prompt).toContain(
+      `- Database: its statements took 87% of the "db" window's statement time (2 statements, 1,302 calls, 142 ms mean)`,
+    );
+    const unshared = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [measuredRow({ database: { ...database, share: null, calls: 1, statements: 1, mean_ms: null, total_ms: 0 } })],
+    });
+    expect(unshared).toContain(`its statements ran in the "db" window, which stored no statement time (1 statement, 1 call)`);
+    expect(buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow()] })).not.toContain("Database");
+  });
+
+  it("names a closure row by its closure and says where its time runs", () => {
+    const row = measuredRow({
+      symbol_id: "src/vanilla.ts::createStoreImpl",
+      label: "setState, a closure defined in createStoreImpl (line 66)",
+      closure: { share: 0.99, line: 66, name: "setState" },
+    });
+    const prompt = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [row] });
+    expect(prompt).toContain("1. `setState, a closure defined in createStoreImpl (line 66)` in ");
+    expect(prompt).toContain(
+      "   - Closure: 99% of its time runs in the closure while the function that defines it is not running (after it returned, or on another thread or task). The symbol id and location name the function that defines it; the time is in that closure's body.",
+    );
+    const several = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [{ ...row, label: "closures defined in createStoreImpl", closure: { share: 0.7, several: true } }],
+    });
+    expect(several).toContain("70% of its time runs in closures while");
+    expect(several).toContain("the time is in those closures' bodies.");
+    // A label without a closure (a template line) keeps the symbol's name, as before.
+    const plain = buildMeasuredFunctionsPrompt({ run: measuredRun(), rows: [measuredRow({ label: "template line 27" })] });
+    expect(plain).not.toContain("template line 27");
+    expect(plain).not.toContain("Closure:");
+  });
+
+  it("passes on the run's note and the functions that changed since", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun({
+        note: "faster code of its own moves this run little",
+        changed_since: [{ symbol_id: "src/x.py::gone", share: 0.09 }],
+      }),
+      rows: [measuredRow()],
+    });
+    expect(prompt).toContain("Note: faster code of its own moves this run little.");
+    expect(prompt).toContain("Changed since this run, so no longer ranked: `src/x.py::gone` (9.0%)");
+  });
+
+  it("tells the agent where to start when a function holds the run through a shared helper", () => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun({
+        covering: [
+          {
+            symbol_id: "src/x.py::load",
+            share: 0.5,
+            through: "src/x.py::helper",
+            reason: "holds 50% of the run",
+          },
+        ],
+      }),
+      rows: [measuredRow()],
+    });
+    expect(prompt).toContain("Start at `src/x.py::load`: it holds 50% of the run.");
   });
 
   it("gives a rank and no share for an ordering-only run", () => {

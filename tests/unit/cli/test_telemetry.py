@@ -443,6 +443,93 @@ class TestOutcomeClassification:
         assert props["status"] == "ok"
         assert "failure_reason" not in props
 
+    def test_an_exit_with_a_reason_reports_it(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        from repowise.cli.errors import with_reason
+
+        def body() -> None:
+            raise with_reason(click.exceptions.Exit(1), "nothing_matched")
+
+        rec = self._run(monkeypatch, body)
+        props = rec[0]["properties"]
+        assert (props["status"], props["error_type"]) == ("error", "Exit")
+        assert props["failure_reason"] == "nothing_matched"
+
+    def test_a_refused_option_names_its_parameter_never_its_value(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        import click
+
+        from repowise.cli._instrumented_group import InstrumentedGroup
+
+        @click.group(cls=InstrumentedGroup)
+        def root() -> None: ...
+
+        @root.command()
+        @click.option("--runs", type=click.IntRange(4, 10), default=5)
+        @click.option("--workload", required=True)
+        def sub(runs: int, workload: str) -> None: ...
+
+        CliRunner().invoke(root, ["sub", "--runs", "2", "--workload", "secret-name"])
+        CliRunner().invoke(root, ["sub"])
+        CliRunner().invoke(root, ["sub", "--secret-flag", "--workload", "w"])
+        invalid, missing, unknown = (e["properties"] for e in spool.claim())
+        assert invalid["failure_reason"] == "invalid_runs"
+        assert missing["failure_reason"] == "missing_workload"
+        # An unknown option's name is the user's own text, so it gets no reason.
+        assert unknown["status"] == "usage_error" and "failure_reason" not in unknown
+        assert "secret" not in repr([invalid, missing, unknown])
+
+    def test_a_verdict_exit_is_a_check_result_with_its_verdict(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        import click
+
+        from repowise.cli.errors import with_reason
+
+        def body() -> None:
+            exc = with_reason(click.exceptions.Exit(1), "slower")
+            exc.status = "check_failed"
+            raise exc
+
+        props = self._run(monkeypatch, body)[0]["properties"]
+        assert props["status"] == "check_failed" and props["error_type"] is None
+        assert props["failure_reason"] == "slower"
+
+    def test_an_exit_names_only_a_known_status(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            exc = click.exceptions.Exit(1)
+            exc.status = "anything"
+            raise exc
+
+        props = self._run(monkeypatch, body)[0]["properties"]
+        assert (props["status"], props["error_type"]) == ("error", "Exit")
+
+    def test_a_reason_that_is_not_a_slug_is_dropped(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            exc = click.UsageError("bad")
+            exc.reason = "C:/private-canary/file"
+            raise exc
+
+        props = self._run(monkeypatch, body)[0]["properties"]
+        assert props["status"] == "usage_error" and "failure_reason" not in props
+
+    def test_refusal_funnels_report_their_code(self, monkeypatch: pytest.MonkeyPatch):
+        from repowise.cli.ci import cannot_evaluate
+        from repowise.cli.output import emit_refusal
+
+        assert self._run(
+            monkeypatch, lambda: emit_refusal("no_index", "m", "json")
+        )[0]["properties"]["failure_reason"] == "no_index"
+        assert self._run(
+            monkeypatch, lambda: cannot_evaluate("json", "baseline", "m")
+        )[0]["properties"]["failure_reason"] == "baseline"
+
     def test_command_outcome_rides_the_event(self, monkeypatch: pytest.MonkeyPatch):
         from repowise.cli.platform import telemetry
 
@@ -500,6 +587,87 @@ class TestOutcomeClassification:
         rec = self._run(monkeypatch, body)
         assert rec and rec[0]["properties"]["status"] == "ok"
         assert rec[0]["properties"].get("error_type") is None
+
+    def test_intended_exit_records_its_own_status(self, monkeypatch: pytest.MonkeyPatch):
+        # doctor's failed check and init's gaps exit non-zero on purpose.
+        from repowise.cli.exit_codes import IntendedExit
+
+        def body() -> None:
+            raise IntendedExit(1, "check_failed")
+
+        rec = self._run(monkeypatch, body)
+        assert rec and rec[0]["properties"]["status"] == "check_failed"
+        assert rec[0]["properties"].get("error_type") is None
+
+    def test_closed_pipe_is_ok_and_exits_1(self, monkeypatch: pytest.MonkeyPatch):
+        # ``repowise status | head``: the reader left, the command did its job.
+        import click
+
+        from repowise.cli._instrumented_group import InstrumentedGroup
+
+        @click.group(cls=InstrumentedGroup)
+        def root() -> None: ...
+
+        @root.command()
+        def sub() -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        res = CliRunner().invoke(root, ["sub"])
+        assert res.exit_code == 1
+        props = spool.claim()[0]["properties"]
+        assert props["status"] == "ok"
+        assert props["pipe_closed"] is True
+
+    def test_closed_pipe_caught_by_rich_is_ok(self, monkeypatch: pytest.MonkeyPatch):
+        # On POSIX rich's console catches the BrokenPipeError itself and raises
+        # SystemExit(1) while handling it (``Console.on_broken_pipe``), so the
+        # pipe error only reaches the group as the exit's context.
+        def on_broken_pipe() -> None:  # what rich does, minus the devnull redirect
+            raise SystemExit(1)
+
+        def body() -> None:
+            try:
+                raise BrokenPipeError(32, "Broken pipe")
+            except BrokenPipeError:
+                on_broken_pipe()
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "ok"
+        assert props.get("error_type") is None
+        assert props["pipe_closed"] is True
+
+    @pytest.mark.parametrize(
+        ("platform", "filename", "status"),
+        [
+            ("win32", None, "ok"),  # Windows' form of the closed pipe
+            ("win32", "C:\\a:b", "error"),  # a bad path, a real failure
+            ("linux", None, "error"),  # EINVAL means something else here
+        ],
+    )
+    def test_windows_einval_counts_only_without_a_file(
+        self, monkeypatch: pytest.MonkeyPatch, platform, filename, status
+    ):
+        import errno
+
+        monkeypatch.setattr(sys, "platform", platform)
+
+        def body() -> None:
+            raise OSError(errno.EINVAL, "Invalid argument", filename)
+
+        rec = self._run(monkeypatch, body)
+        assert rec and rec[0]["properties"]["status"] == status
+
+    def test_distill_passes_a_failing_exit_through_as_ok(self):
+        from repowise.cli.main import cli
+
+        cmd = f'"{sys.executable}" -c "import sys; sys.exit(3)"'
+        res = CliRunner().invoke(cli, ["distill", cmd])
+        assert res.exit_code == 3
+        props = spool.claim()[0]["properties"]
+        assert props["status"] == "ok"
+        assert props["child_exit_nonzero"] is True
 
 
 class TestBucketCount:
@@ -632,3 +800,35 @@ class TestSpawnFlusherFlags:
         monkeypatch.setattr(sys, "executable", "")
         result = emitter._spawn_flusher()
         assert result is False
+
+
+def test_the_timed_commands_options_are_never_recorded():
+    """What follows ``--`` is another program's command line, not repowise's."""
+    from repowise.cli._instrumented_group import _own_args
+
+    argv = ["perf", "profile", "--format", "json", "--", "python", "-c", "pass", "--token=x"]
+    assert _own_args(argv) == ["perf", "profile", "--format", "json", "--"]
+    assert _own_args(["status", "--format", "json"]) == ["status", "--format", "json"]
+
+
+def test_only_declared_option_names_are_recorded(monkeypatch: pytest.MonkeyPatch):
+    """An option-shaped value, a typo'd option or a timed command's own option is
+    the user's text; only names the commands declare reach the event."""
+    import click
+
+    from repowise.cli._instrumented_group import InstrumentedGroup
+
+    @click.group(cls=InstrumentedGroup)
+    def root() -> None: ...
+
+    @root.command(context_settings={"ignore_unknown_options": True})
+    @click.option("--workload")
+    @click.option("--dirty/--clean", default=None)
+    @click.argument("rest", nargs=-1)
+    def sub(workload, dirty, rest) -> None: ...
+
+    argv = ["sub", "--workload", "--private-canary", "--clean", "--nosuch", "--", "x", "--workload"]
+    monkeypatch.setattr(sys, "argv", ["repowise", *argv])
+    CliRunner().invoke(root, argv)
+    (event,) = spool.claim()
+    assert event["properties"]["flags"] == ["--workload", "--clean", "--"]

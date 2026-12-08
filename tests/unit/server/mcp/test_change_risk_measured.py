@@ -67,8 +67,8 @@ async def test_a_change_to_a_measured_function_names_it_and_its_rerun(
         {
             "fn": f"{APP}::serve",
             "measured": 'rank 1 in entry_point "w-r1"',
-            "verify": "repowise perf measure --save before -- w-r1 before the change, "
-            "then --against before after it",
+            "verify": "repowise perf measure --save before -- <command that runs w-r1>\n"
+            "repowise perf measure --against before -- <command that runs w-r1>",
         }
     ]
 

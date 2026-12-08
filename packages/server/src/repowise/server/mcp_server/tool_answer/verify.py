@@ -67,7 +67,9 @@ def _path_of(row: Any) -> str | None:
         return row.split("::", 1)[0] or None
     if not isinstance(row, dict):
         return None
-    path = row.get("file") or row.get("path") or row.get("target_path")
+    # ``source_path`` is how an index's page rows name their file, so a host
+    # can pass citations and evidence built from those rows as they are.
+    path = row.get("file") or row.get("path") or row.get("target_path") or row.get("source_path")
     return path.split("::", 1)[0] if isinstance(path, str) and path else None
 
 

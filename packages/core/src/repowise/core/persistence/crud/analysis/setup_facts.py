@@ -8,6 +8,10 @@ thread.
 The rewrite hook lives in the agent's own settings, which only the CLI reads;
 a caller that knows its state passes it, and without it the distill step is
 reported unavailable.
+
+A caller that serves these facts per request (the web server) passes its own
+*checkout* reader to keep the blocking reads off the request: see
+:func:`checkout_facts`.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -36,15 +41,20 @@ from .actions import set_action_state
 logger = logging.getLogger(__name__)
 
 
-
 async def load_setup_facts(
     session: AsyncSession,
     repo_id: str,
     root: str | Path,
     *,
     rewrite_hook: bool | None = None,
+    checkout: Callable[[dict[str, Any]], Awaitable[tuple[dict[str, Any], dict[str, str]]]]
+    | None = None,
 ) -> SetupFacts:
-    """The live setup facts for *repo_id*, whose checkout is *root*."""
+    """The live setup facts for *repo_id*, whose checkout is *root*.
+
+    *checkout* answers the checkout's facts from the index facts already read;
+    without it :func:`checkout_facts` runs in a worker thread.
+    """
     root = Path(root)
     values: dict[str, Any] = {}
     unavailable: dict[str, str] = {}
@@ -59,16 +69,21 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
+    await read("errors", lambda: _error_reporters(session, repo_id))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
-    local, missing = await asyncio.to_thread(_local_facts, root, values)
+    if checkout is None:
+        local, missing = await asyncio.to_thread(checkout_facts, root, values)
+    else:
+        local, missing = await checkout(values)
     unavailable.update(missing)
-    from repowise.core.setup_state import read_setup_state
+    from repowise.core.setup_state import read_setup_state, steps_ran
 
     return SetupFacts(
         root=str(root),
         rewrite_hook=rewrite_hook,
         completed=bool(read_setup_state(root).get("completed")),
+        ran=steps_ran(root),
         unavailable=unavailable,
         **values,
         **local,
@@ -97,6 +112,12 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
     return {"runtime_stored": row.first() is not None}
 
 
+async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+
+    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
+
+
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     from ..decision_discovery import background_records
 
@@ -123,18 +144,44 @@ async def _synced_commits(session: AsyncSession, repo_id: str) -> dict[str, Any]
 # -- the checkout and the machine ---------------------------------------------------
 
 
-def _local_facts(root: Path, known: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+#: ``(root, globs) -> report paths``: :func:`discover_artifacts`, or a caller's cached answer.
+FindReports = Callable[[Path, tuple[str, ...] | None], list[Path]]
+#: ``root -> (path, format)``: :func:`discover_evidence`, or a caller's cached answer.
+FindEvidence = Callable[[Path], list[tuple[Path, str]]]
+
+
+def checkout_facts(
+    root: Path,
+    known: dict[str, Any],
+    *,
+    find_reports: FindReports | None = None,
+    find_evidence: FindEvidence | None = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The facts read from the checkout and the machine, and the ones that failed.
+
+    Blocking: git, the report and profile walks, the ledger, the settings.
+    *known* is the index facts already read. *find_reports* and
+    *find_evidence* replace the two discovery walks for a caller that keeps
+    their answers.
+    """
     out: dict[str, Any] = {}
     missing: dict[str, str] = {}
     readers = (
         ("sync_hook", lambda: _sync(root)),
-        ("coverage", lambda: _reports(root) if known.get("coverage_ingested") is False else {}),
-        ("runtime", lambda: _evidence(root) if known.get("runtime_stored") is False else {}),
+        (
+            "coverage",
+            lambda: _reports(root, find_reports) if known.get("coverage_ingested") is False else {},
+        ),
+        (
+            "runtime",
+            lambda: _evidence(root, find_evidence) if known.get("runtime_stored") is False else {},
+        ),
         ("ledger", lambda: _usage(root)),
         # A failed history read leaves suggestions unread; settings_suggested
         # then reports the history as unavailable.
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
         ("model", lambda: _model(root)),
+        ("sources", lambda: _sources(root)),
     )
     for name, reader in readers:
         try:
@@ -147,7 +194,7 @@ def _local_facts(root: Path, known: dict[str, Any]) -> tuple[dict[str, Any], dic
 
 def _sync(root: Path) -> dict[str, Any]:
     from repowise.core.git_head import read_head_commit
-    from repowise.core.git_hooks import sync_hook_installed
+    from repowise.core.git_hooks import shadowed_sync_hook_reason, sync_hook_installed
     from repowise.core.workspace.update.state import count_commits_between, read_state_commit
 
     installed = sync_hook_installed(root)
@@ -155,7 +202,14 @@ def _sync(root: Path) -> dict[str, Any]:
     behind = None
     if synced and head:
         behind = 0 if synced == head else count_commits_between(root, synced, head)
-    return {"sync_hook": installed, "unsynced_commits": behind}
+    shadowed = shadowed_sync_hook_reason(root)
+    return {"sync_hook": installed, "unsynced_commits": behind, "sync_hook_shadowed": shadowed}
+
+
+def _sources(root: Path) -> dict[str, Any]:
+    from repowise.core.source_sync import unsynced_sources
+
+    return {"unsynced_sources": unsynced_sources(root)}
 
 
 def _found(
@@ -172,7 +226,7 @@ def _found(
     return tuple(found)
 
 
-def _reports(root: Path) -> dict[str, Any]:
+def _reports(root: Path, find: FindReports | None = None) -> dict[str, Any]:
     from repowise.core.analysis.health.coverage import CoverageConfig, discover_artifacts
     from repowise.core.repo_config import load_repo_config
 
@@ -181,14 +235,15 @@ def _reports(root: Path) -> dict[str, Any]:
         return {"coverage_reports": ()}
     # Every report, not the first few: the step counts and ingests them all.
     # The discovery walk is bounded on its own.
-    paths = discover_artifacts(root, globs=cfg.artifacts or None)
+    globs = cfg.artifacts or None
+    paths = find(root, globs) if find else discover_artifacts(root, globs=globs)
     return {"coverage_reports": _found(root, paths, [""] * len(paths), cap=None)}
 
 
-def _evidence(root: Path) -> dict[str, Any]:
+def _evidence(root: Path, find: FindEvidence | None = None) -> dict[str, Any]:
     from repowise.core.evidence.found import discover_evidence
 
-    found = discover_evidence(root)
+    found = (find or discover_evidence)(root)
     return {"evidence_files": _found(root, [p for p, _ in found], [k for _, k in found])}
 
 
@@ -213,8 +268,10 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
     from repowise.core.repo_config import load_repo_config
     from repowise.core.settings import resolve
 
+    config = load_repo_config(root)
     out: dict[str, Any] = {
-        "always_load": bool(resolve("mcp.always_load", load_repo_config(root)).value)
+        "always_load": bool(resolve("mcp.always_load", config).value),
+        "distill_declined": _distill_declined(config),
     }
     # Read only once unlocked: the suggestions read several stores.
     if synced >= SYNCED_COMMITS_UNLOCK:
@@ -224,17 +281,42 @@ def _settings(root: Path, synced: int) -> dict[str, Any]:
     return out
 
 
+def _distill_declined(config: Any) -> bool:
+    """``distill.enabled`` or ``distill.commands.enabled`` is off: init records a decline there."""
+    from repowise.core.settings.model import flag
+
+    distill = config.get("distill") if isinstance(config, dict) else None
+    if not isinstance(distill, dict):
+        return False
+    commands = distill.get("commands")
+    on = flag(distill.get("enabled"), True)
+    if isinstance(commands, dict):
+        on = on and flag(commands.get("enabled"), True)
+    return not on
+
+
 def _model(root: Path) -> dict[str, Any]:
-    from repowise.core.index_scope import load_index_scope, model_command, upgrade_command
-    from repowise.core.providers.llm.subscription import keyed_model_source
+    from repowise.core.index_scope import load_index_scope, model_command, model_free
+    from repowise.core.providers.llm.subscription import detect_free_route, keyed_model_source
 
     scope = load_index_scope(root)
-    # The same test the keyless upgrade lines use: Index only, or pages built
-    # from the index alone.
-    keyless = upgrade_command(scope) is not None or (
-        isinstance(scope, dict) and scope.get("content_provenance") == "template"
-    )
-    source = keyed_model_source(root) if keyless else None
+    if not model_free(scope):
+        # Model-written docs but no provider set: answers stay code-only until
+        # one is. Docs written from code get the docs step instead. Cached:
+        # get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        free_route = (
+            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
+        )
+        return {"model_source": None, "free_route": free_route}
+    source = keyed_model_source(root)
+    if source is None:
+        # A signed-in agent CLI on a paid plan writes the docs with no key.
+        # Cached: get_overview and the Setup page read these facts per request.
+        route = detect_free_route(root, cached=True)
+        if route is not None:
+            uses = route.uses(timed=False)
+            source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
         return {"model_source": None}
     provider, line = source
@@ -246,4 +328,4 @@ def with_current_call(facts: SetupFacts) -> SetupFacts:
     return replace(facts, agent_calls=max(facts.agent_calls or 0, 1))
 
 
-__all__ = ["dismiss_setup", "load_setup_facts", "with_current_call"]
+__all__ = ["checkout_facts", "dismiss_setup", "load_setup_facts", "with_current_call"]

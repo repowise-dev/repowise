@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +82,7 @@ async def test_lists_work_in_progress_branches_and_commits(client, session, tmp_
     assert resp.status_code == 200
     body = resp.json()
     assert body["working_tree_supported"] is True
+    assert body["health_check_supported"] is True
     kinds = [(c["kind"], c["label"]) for c in body["changes"]]
     assert kinds == [
         ("working_tree", "Uncommitted changes"),
@@ -215,6 +217,7 @@ async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
 
 async def test_commit_resolves_from_the_index_without_a_checkout(client, session, tmp_path):
     repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo")
     rid = repo["id"]
     sha = "b" * 40
     session.add(GitCommit(repository_id=rid, sha=sha, subject="feat: y", files_changed=1))
@@ -227,6 +230,56 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["src/y.py"]
+
+    # The listing offers the indexed commits and no health check.
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+    assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
+
+
+async def test_a_folder_without_git_lists_commits_only_and_has_no_health_check(client, tmp_path):
+    """A folder that is not a git repo is not a checkout, even though it exists."""
+    repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo" / ".git")
+    rid = repo["id"]
+
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+
+    resp = await client.post(
+        f"/api/repos/{rid}/blast-radius/health-check", json={"change_id": "working-tree"}
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "This server has no checkout to read the change from."
+
+
+async def test_a_failed_git_call_is_asked_again_on_the_next_request(client, tmp_path, monkeypatch):
+    """A git call that fails (a timeout, say) is not kept as "not a checkout":
+    the next request asks again and sees the checkout, which is then kept."""
+    from repowise.core import git_refs
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    checkout = str(tmp_path / "test-repo")
+    real = git_refs.toplevel
+    asked: list[str] = []
+
+    def flaky(path):
+        asked.append(path)
+        # The first call fails the way git_refs reports a failure: an empty answer.
+        return "" if len(asked) == 1 else real(path)
+
+    monkeypatch.setattr(git_refs, "toplevel", flaky)
+    url = f"/api/repos/{repo['id']}/blast-radius/changes"
+
+    first = (await client.get(url)).json()
+    assert first["working_tree_supported"] is False
+
+    second = (await client.get(url)).json()
+    assert second["working_tree_supported"] is True
+
+    await client.get(url)
+    assert asked.count(checkout) == 2  # the yes is kept; the failure was not
 
 
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
@@ -379,6 +432,19 @@ async def test_listing_warms_the_default_change_and_repeats_reuse_it(client, tmp
     assert runs == 2
 
 
+async def test_a_page_opening_its_own_change_lists_without_warming_the_default(client, tmp_path):
+    """A shared link asks for its change at once; a warm-up would hold its test selection back."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    resp = await client.get(f"/api/repos/{repo['id']}/blast-radius/changes?warm=false")
+
+    assert resp.status_code == 200
+    assert resp.json()["default_id"]
+    assert _warming_here(route) == []
+
+
 async def _fan_in(session, rid: str, importers: list[str]) -> None:
     """``core.py`` imported by each of *importers*."""
     for i, path in enumerate(["core.py", *importers]):
@@ -423,6 +489,7 @@ async def test_pages_the_reached_files_and_counts_all_of_them(client, session, t
         "modules": 1,
         "max_depth": 1,
         "imported": ["core.py"],
+        "by_depth": [4],
     }
     # Signals cover the changed files and this page, not every reached file.
     assert {s["path"] for s in first["affected_signals"]} == {"core.py", "a0.py", "a1.py"}
@@ -573,3 +640,40 @@ def test_a_stale_branch_listing_is_served_while_one_read_replaces_it(tmp_path, m
     assert cc._cached_branches(repo, "main", "main", 12) == first
     cc._REFRESHING.get(repo, running).join(10)
     cc.clear_branch_cache()
+
+
+async def test_a_page_reads_the_blast_radius_and_the_review_apart(client, tmp_path, monkeypatch):
+    """The blast radius answers without the review; the review's own request gives
+    the block a first page carries, and both share one kept review."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    reviews: list[str] = []
+    real = route._review
+
+    async def counted(factory, repo_id, checkout, change_id):
+        reviews.append(change_id)
+        return await real(factory, repo_id, checkout, change_id)
+
+    monkeypatch.setattr(route, "_review", counted)
+    url = f"/api/repos/{repo['id']}/blast-radius/change"
+    branch = {"change_id": "branch:feat/x"}
+
+    alone = (await client.post(url, json={**branch, "review": False})).json()
+    assert alone["changed_files"] == ["core.py"]
+    assert alone["review"] is None and alone["review_unavailable"] is None
+    assert reviews == []
+
+    own = await client.post(f"{url}/review", json=branch)
+    assert own.status_code == 200, own.text
+    together = (await client.post(url, json=branch)).json()
+    assert own.json() == {
+        "change_id": "branch:feat/x",
+        "review": together["review"],
+        "review_unavailable": together["review_unavailable"],
+    }
+    assert together["review"] is not None
+    assert reviews == ["branch:feat/x"]
+
+    assert (await client.post(f"{url}/review", json={"change_id": "branch:nope"})).status_code == 404

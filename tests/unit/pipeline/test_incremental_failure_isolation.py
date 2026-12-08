@@ -172,7 +172,7 @@ async def test_vector_cleanup_open_failure_keeps_debt_for_retry(repo, monkeypatc
     )
 
     orphan = "file_page:removed.py"
-    (repo / ".repowise" / "lancedb").mkdir()
+    (repo / ".repowise" / "vectors").mkdir()
     record_cleanup_debt(repo, "vectors", {orphan})
     opened = 0
     deleted: list[str] = []
@@ -188,7 +188,7 @@ async def test_vector_cleanup_open_failure_keeps_debt_for_retry(repo, monkeypatc
             raise RuntimeError("lance unavailable")
         return _Store()
 
-    monkeypatch.setattr(vector_store_mod, "LanceDBVectorStore", _open)
+    monkeypatch.setattr(vector_store_mod, "NumpyVectorStore", _open)
 
     async def _persist_once() -> None:
         await persist_incremental_index(
@@ -215,7 +215,7 @@ async def test_unwritable_cleanup_debt_still_degrades_the_step(repo, monkeypatch
     import repowise.core.pipeline.cleanup_debt as cleanup_debt_mod
 
     cleanup_debt_mod.record_cleanup_debt(repo, "vectors", {"file_page:removed.py"})
-    (repo / ".repowise" / "lancedb").mkdir()
+    (repo / ".repowise" / "vectors").mkdir()
 
     def _open(*args, **kwargs):
         raise RuntimeError("lance unavailable")
@@ -223,7 +223,7 @@ async def test_unwritable_cleanup_debt_still_degrades_the_step(repo, monkeypatch
     def _ledger_fails(*args, **kwargs):
         raise OSError("ledger is read-only")
 
-    monkeypatch.setattr(vector_store_mod, "LanceDBVectorStore", _open)
+    monkeypatch.setattr(vector_store_mod, "NumpyVectorStore", _open)
     monkeypatch.setattr(cleanup_debt_mod, "record_cleanup_debt", _ledger_fails)
 
     degraded: list[str] = []

@@ -61,6 +61,7 @@ import { usePerformanceFilters } from "./performance/use-filters";
 import { usePerformanceQueue } from "./performance/use-queue";
 import { useRuntimeEvidenceView } from "./performance/runtime";
 import type { LowSignalPromptBuilder } from "./performance/run-overview";
+import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
 
@@ -96,6 +97,7 @@ export function PerformanceView({
   connectEvidencePrompt,
   connectEvidenceHint,
   lowSignalPrompt,
+  errorsCopy,
 }: {
   adapter: PerformanceViewAdapter;
   /** The tab's URL parameters (or a pre-flat `perf` blob), so a shared link opens the same view. */
@@ -116,7 +118,15 @@ export function PerformanceView({
    * instead of reporting a clean result; `found` names files already on disk.
    * Omitted, the view never mentions runtime evidence.
    */
-  runtimeEvidence?: { connected: boolean; found?: readonly string[] | null } | null;
+  runtimeEvidence?: {
+    connected: boolean;
+    found?: readonly string[] | null;
+    /**
+     * The error tracker the code reports to while no error run is stored (the
+     * setup step's), which a quiet line in the Errors section asks to connect.
+     */
+    errorsTracker?: string | null;
+  } | null;
   /**
    * The prompt the no-evidence states and the tests-only notice copy, for a
    * host whose evidence arrives another way (a CI upload, say). Omitted, they
@@ -134,6 +144,8 @@ export function PerformanceView({
    * profiling step wherever it runs.
    */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words, for a host that translates them. Omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
 }) {
   const { filters, current, apply } = usePerformanceFilters(initialFilters, onFiltersChange);
 
@@ -239,7 +251,27 @@ export function PerformanceView({
   if (!data) return null;
 
   const { summary, facets } = data;
-  if (summary.status === "unavailable") return <UnavailableQueue summary={summary} />;
+  if (summary.status === "unavailable") {
+    // No performance analysis leaves the queue empty, not the runtime
+    // evidence: what the stored runs measured still shows above the notice.
+    // With no queue there is no cause to open.
+    return (
+      <div className="space-y-8">
+        <RuntimeEvidenceSection
+          view={runtime}
+          adapter={adapter}
+          canOpenCause={false}
+          onPrompt={openPrompt}
+          connectPrompt={connectEvidencePrompt}
+          lowSignalPrompt={lowSignalPrompt}
+          errorsCopy={errorsCopy}
+          errorsTracker={runtimeEvidence?.errorsTracker}
+        />
+        <UnavailableQueue summary={summary} />
+        {promptModal}
+      </div>
+    );
+  }
 
   // A server that predates context scoping sends no repository_total, and
   // one that predates scopes no scope sizes; both fall back to the summary.
@@ -248,6 +280,7 @@ export function PerformanceView({
     now: data.scopes?.now ?? summary.default_queue?.total ?? 0,
     production: data.scopes?.production ?? summary.context?.production ?? 0,
     all: data.scopes?.all ?? repositoryTotal,
+    investigate: data.scopes?.investigate ?? 0,
   };
   const reviews = excludedReviews(summary.default_queue?.excluded);
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));
@@ -320,6 +353,8 @@ export function PerformanceView({
         onPrompt={openPrompt}
         connectPrompt={connectEvidencePrompt}
         lowSignalPrompt={lowSignalPrompt}
+        errorsCopy={errorsCopy}
+        errorsTracker={runtimeEvidence?.errorsTracker}
       />
 
       <section aria-label="Performance causes" className="space-y-4">

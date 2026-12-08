@@ -104,8 +104,13 @@ def trim_target_cochanges(response: dict, collector: OmissionCollector) -> None:
 
 
 def blast_paths(entries: list[Any], exclude_spec: Any) -> list[str]:
-    """File paths of blast-radius *entries*, minus excluded ones."""
-    return filter_path_list([p for p in (_as_path(e) for e in entries) if p], exclude_spec)
+    """File paths of blast-radius *entries*, each once, minus excluded ones.
+
+    A co-change partner of two changed files is one row per pair, and one file
+    to look at: counted once, in the order of its strongest row.
+    """
+    paths = dict.fromkeys(p for p in (_as_path(e) for e in entries) if p)
+    return filter_path_list(list(paths), exclude_spec)
 
 
 def tests_to_run_fields(

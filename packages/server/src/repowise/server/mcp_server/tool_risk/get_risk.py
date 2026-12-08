@@ -6,6 +6,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from sqlalchemy import func, select
@@ -459,6 +460,39 @@ async def _change_tests(ctx: Any, paths: list[str]) -> ChangeTests:
     )
 
 
+_NO_KNOWN_PATHS = "None of the changed paths is in this checkout or its index."
+
+
+async def _unknown_paths(ctx: Any, paths: list[str]) -> list[str]:
+    """Those of *paths* that neither the checkout nor the index holds, as given.
+
+    A changed file the checkout lacks is a deletion only when the index knew
+    it. A path nothing knows (a typo, a file moved long ago, one only another
+    branch has) is the rule ``targets`` reports as ``no_such_path``; read as a
+    deletion it would force every test.
+    """
+    root = Path(ctx.path)
+    lookup = {p: normalize_target_path(p, repo_root=str(root)) for p in paths}
+    absent = {p: path for p, path in lookup.items() if not (root / path).exists()}
+    if not absent:
+        return []
+    wanted = sorted(set(absent.values()))
+    try:
+        async with get_session(ctx.session_factory) as session:
+            repo_id = (await _get_repo(session)).id
+            known = set(await get_graph_nodes_by_ids(session, repo_id, wanted))
+            for batch in chunked(wanted):
+                rows = await session.execute(
+                    select(GitMetadata.file_path).where(
+                        GitMetadata.repository_id == repo_id, GitMetadata.file_path.in_(batch)
+                    )
+                )
+                known.update(rows.scalars())
+    except Exception:  # an unreadable index leaves every absent path a deletion, as before
+        return []
+    return [p for p, path in absent.items() if path not in known]
+
+
 async def _lead_with_pr_directive(
     response: dict,
     evidence: _RiskEvidence,
@@ -472,6 +506,9 @@ async def _lead_with_pr_directive(
     touched: list[str] | None = None,
 ) -> dict:
     governance_risk = await _governance_directive(ctx, changed_files)
+    paths = touched or changed_files
+    unknown = await _unknown_paths(ctx, paths)
+    known = [p for p in paths if p not in unknown]
     _build_pr_directive(
         response,
         evidence.pr_blast_radius,
@@ -481,11 +518,22 @@ async def _lead_with_pr_directive(
         governance_risk,
         evidence.test_paths,
         ctx.alias,
-        tests=await _change_tests(ctx, touched or changed_files),
+        tests=(
+            await _change_tests(ctx, known)
+            if known
+            else ChangeTests(status="unknown", message=_NO_KNOWN_PATHS)
+        ),
         full_scale=full_scale,
         include_tests=include_tests,
         include_blast=include_blast,
     )
+    if unknown:
+        directive = response["directive"]
+        directive["unresolved_files"] = unknown
+        directive["summary"] += (
+            f" {len(unknown)} changed path(s) are in neither this checkout nor its index,"
+            " so test selection left them out."
+        )
     # Insertion order is the serialized order, and PR mode leads with the directive.
     return {"directive": response.pop("directive"), **response}
 

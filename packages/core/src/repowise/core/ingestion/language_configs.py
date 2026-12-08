@@ -33,6 +33,7 @@ from .extractors.imports import (
     TS_JS_IMPORTS,
     ImportExtractor,
 )
+from .extractors.tcl import tcl_call_name, tcl_leaf_name
 from .extractors.visibility import (
     apex_visibility,
     csharp_visibility,
@@ -109,6 +110,11 @@ class LanguageConfig:
     # is the same question a call asks, so these still run the call tiers, but
     # the edge they produce is ``references`` rather than ``calls``.
     reference_call_node_types: frozenset[str] = field(default_factory=frozenset)
+
+    # Call-site node types that represent object construction syntax (e.g. C#
+    # ``new Foo()``: ``object_creation_expression``). Recorded on ``CallSite``
+    # so bare-name resolution does not bind it to a same-named member method.
+    construction_call_node_types: frozenset[str] = field(default_factory=frozenset)
 
     # Children of a declaration that hold its keyword modifiers (C#
     # ``modifier``, Kotlin ``modifiers``), read into ``Symbol.modifiers``.
@@ -298,6 +304,9 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         parent_extraction="nesting",
         parent_class_types=frozenset({"class_specifier", "struct_specifier"}),
         declaration_node_types=frozenset({"declaration", "function_declarator"}),
+        construction_call_node_types=frozenset(
+            {"new_expression", "compound_literal_expression", "init_declarator"}
+        ),
     ),
     "c": LanguageConfig(
         symbol_node_types={
@@ -383,6 +392,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
                 "file_scoped_namespace_declaration",
             }
         ),
+        construction_call_node_types=frozenset({"object_creation_expression"}),
     ),
     "vbnet": LanguageConfig(
         symbol_node_types={
@@ -771,6 +781,17 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         parent_extraction="none",
         parent_class_types=frozenset(),
         symbol_name_fn=perl_sub_name,
+    ),
+    "tcl": LanguageConfig(
+        # `namespace eval` scopes procs by name, not by nesting a class.
+        symbol_node_types={"procedure": "function"},
+        import_node_types=["command"],  # `source` / `package require`; see queries/tcl.scm
+        export_node_types=[],
+        visibility_fn=public_by_default,
+        parent_extraction="none",
+        parent_class_types=frozenset(),
+        symbol_name_fn=tcl_leaf_name,
+        call_target_name_fn=tcl_call_name,
     ),
 }
 

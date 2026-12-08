@@ -52,6 +52,15 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*.sh",
     "*.bash",
     "*.zsh",
+    # Ruby tools load these by filename or convention, not by imports.
+    "*.rake",
+    "*.jbuilder",
+    "Capfile",
+    "*/Capfile",
+    "Guardfile",
+    "*/Guardfile",
+    "Vagrantfile",
+    "*/Vagrantfile",
     # An Apex trigger is run by the platform on DML, and an anonymous-Apex
     # script by a person or a CI job; nothing names either.
     "*.trigger",
@@ -369,7 +378,6 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*_example.hpp",
     "*_example.cc",
     # Build output roots, in case the walker lets them in.
-    "*/build/**",
     "build/**",
     "*/cmake-build-*/**",
     "cmake-build-*/**",
@@ -429,38 +437,6 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "deps/**/*.cpp",
     "deps/**/*.cxx",
     "deps/**/*.hpp",
-    "*/external/**/*.c",
-    "*/external/**/*.h",
-    "*/external/**/*.cc",
-    "*/external/**/*.cpp",
-    "*/external/**/*.cxx",
-    "*/external/**/*.hpp",
-    "*/external/**/*.hxx",
-    "external/**/*.c",
-    "external/**/*.h",
-    "external/**/*.cc",
-    "external/**/*.cpp",
-    "external/**/*.cxx",
-    "external/**/*.hpp",
-    "*/extern/**/*.c",
-    "*/extern/**/*.h",
-    "*/extern/**/*.cc",
-    "*/extern/**/*.cpp",
-    "*/extern/**/*.hpp",
-    "extern/**/*.c",
-    "extern/**/*.h",
-    "extern/**/*.cc",
-    "extern/**/*.cpp",
-    "*/contrib/**/*.c",
-    "*/contrib/**/*.h",
-    "*/contrib/**/*.cc",
-    "*/contrib/**/*.cpp",
-    "*/contrib/**/*.cxx",
-    "*/contrib/**/*.hpp",
-    "contrib/**/*.c",
-    "contrib/**/*.h",
-    "contrib/**/*.cc",
-    "contrib/**/*.cpp",
     "*/submodules/**",
     "submodules/**",
     "*/.deps/**",
@@ -635,6 +611,10 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "module-info.java",
     "*/package-info.java",
     "package-info.java",
+    # Gradle's build-logic project: its classes are used by name from
+    # ``.gradle`` / ``.gradle.kts`` scripts, which the graph does not read.
+    "buildSrc/**",
+    "*/buildSrc/**",
     # Gradle / Maven test source sets. ``*Test`` / ``*Tests`` catch
     # project-specific source-set names without an allowlist.
     "*/src/test/java/*",
@@ -709,6 +689,21 @@ _NEVER_FLAG_PATTERNS: tuple[str, ...] = (
     "*/benchmark/*.dart",
     # build_runner wires lib/builder.dart in via build.yaml, not imports.
     "*/lib/builder.dart",
+    # ---- Elixir / Mix conventions -----------------------------------------
+    # Read by path, never imported: the formatter and Credo read their config
+    # files, Mix evaluates ``config/*.exs`` at boot, and data files under
+    # ``priv/`` are loaded with ``Code.eval_file`` or ``File.read!``. A
+    # ``*/x/*`` glob misses a root-level ``x/``, so root and nested (umbrella
+    # ``apps/<app>/``) forms both need an entry. ``priv/repo/seeds.exs`` and
+    # migrations are already covered by ``*seed*`` and ``*migrations*``.
+    ".formatter.exs",
+    "*/.formatter.exs",
+    ".credo.exs",
+    "*/.credo.exs",
+    "config/*.exs",
+    "*/config/*.exs",
+    "priv/*.exs",
+    "*/priv/*.exs",
 )
 
 # Decorator patterns that indicate framework usage (route handlers, fixtures, etc.)
@@ -1221,17 +1216,57 @@ def _never_flag_suffix_index(
     )
 
 
+# Without a checkout we cannot inspect library licenses. Keep the historical
+# C/C++ shelf exemptions for those callers, including their exact suffixes.
+_PATH_ONLY_PATTERNS = (
+    *_NEVER_FLAG_PATTERNS,
+    "*/external/**/*.c",
+    "*/external/**/*.h",
+    "*/external/**/*.cc",
+    "*/external/**/*.cpp",
+    "*/external/**/*.cxx",
+    "*/external/**/*.hpp",
+    "*/external/**/*.hxx",
+    "external/**/*.c",
+    "external/**/*.h",
+    "external/**/*.cc",
+    "external/**/*.cpp",
+    "external/**/*.cxx",
+    "external/**/*.hpp",
+    "*/extern/**/*.c",
+    "*/extern/**/*.h",
+    "*/extern/**/*.cc",
+    "*/extern/**/*.cpp",
+    "*/extern/**/*.hpp",
+    "extern/**/*.c",
+    "extern/**/*.h",
+    "extern/**/*.cc",
+    "extern/**/*.cpp",
+    "*/contrib/**/*.c",
+    "*/contrib/**/*.h",
+    "*/contrib/**/*.cc",
+    "*/contrib/**/*.cpp",
+    "*/contrib/**/*.cxx",
+    "*/contrib/**/*.hpp",
+    "contrib/**/*.c",
+    "contrib/**/*.h",
+    "contrib/**/*.cc",
+    "contrib/**/*.cpp",
+)
+
+
 @lru_cache(maxsize=131072)
-def never_flag_match(path: str) -> bool:
+def never_flag_match(path: str, *, path_only: bool = True) -> bool:
     """Memoized never-flag match for the default pattern set.
 
-    Equivalent to ``_never_flag_regex(_NEVER_FLAG_PATTERNS).match(...)``, and
-    pinned to it path-for-path by ``test_never_flag_regex.py``. The pattern
+    Path-only callers also apply the historical library-shelf globs. The pattern
     set is a module constant, so process-wide memoization is sound; several
     detector passes ask about the same node ids.
     """
     norm = os.path.normcase(path)
-    always, by_suffix, suffix_lengths = _never_flag_suffix_index(_NEVER_FLAG_PATTERNS)
+    always, by_suffix, suffix_lengths = _never_flag_suffix_index(
+        _PATH_ONLY_PATTERNS if path_only else _NEVER_FLAG_PATTERNS
+    )
     if always is not None and always.match(norm):
         return True
     for length in suffix_lengths:
@@ -1243,7 +1278,7 @@ def never_flag_match(path: str) -> bool:
     return False
 
 
-def never_flag_path(path: str) -> bool:
+def never_flag_path(path: str, repo_root: os.PathLike[str] | None = None) -> bool:
     """The never-flag globs, plus vendored, generated, build and migration files by path.
 
     A copied library or a generator's output is not this repository's to
@@ -1252,8 +1287,8 @@ def never_flag_path(path: str) -> bool:
     directory, so neither has an importer by design.
     """
     return (
-        never_flag_match(path)
-        or is_vendored_or_generated_path(path)
+        never_flag_match(path, path_only=repo_root is None)
+        or is_vendored_or_generated_path(path, repo_root=repo_root)
         or is_build_file(path)
         or is_migration_path(path)
     )

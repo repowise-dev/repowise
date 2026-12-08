@@ -39,8 +39,8 @@ from repowise.server.mcp_server import _checkout, _state
 # Lazy attribute surface (PEP 562).
 #
 # This package used to import all 17 tool modules — and through them
-# core.analysis.health, core.generation.onboarding, FastMCP, LanceDB's
-# dependency chain — at package import. That made importing any ONE tool cost
+# core.analysis.health, core.generation.onboarding, FastMCP and the vector
+# store's dependency chain — at package import. That made importing any ONE tool cost
 # ~2.5s, roughly 9x the entire CLI, because a leaf import initialises the
 # parent package first. ``repowise.cli.main`` solved the same shape for its
 # ~35 command modules with lazy registration; this is that fix for the tool
@@ -481,9 +481,10 @@ def tool_definitions(
     a server that honours it adds it per session (``mark_always_loaded``).
     ``workspace=False`` lists them as a single-repo server does, with no
     ``repo="all"`` offer. ``no_checkout=True`` words them for a server that
-    answers from a stored index with no checkout of the repository: phrases
-    promising live files, verified source or uncommitted work are replaced
-    (``_no_checkout.NO_CHECKOUT_WORDING``).
+    answers from a stored index with no checkout of the repository, in the
+    lean wording of ``_no_checkout``: nothing promises live files, verified
+    source or uncommitted work. A host that does not serve some arguments
+    drops them with ``_no_checkout.without_arguments``.
     """
     from mcp.types import Tool as MCPTool
 
@@ -637,7 +638,7 @@ _STATE_NAMES = frozenset(
         "_repo_path",
         "_served_repo_id",
         "_vector_store_ready",
-        "_lancedb_ready",
+        "_converter_import_ready",
         "_registry",
         "_workspace_root",
         "_cross_repo_enricher",

@@ -217,13 +217,21 @@ async def _flight_for(key: str, change: Any, deadline: float, start: Any) -> _Fl
     while flight is not None and (flight.change != change or flight.cancel.is_set()):
         done, _ = await asyncio.wait({flight.task}, timeout=deadline - loop.time())
         if not done:
-            which = "another change" if flight.change != change else "this change, still stopping,"
-            raise SelectionUnavailableError(
-                "busy",
-                f"A test selection for {which} in this repository ran past "
-                f"this call's {SELECTION_TIMEOUT_SECONDS:.0f} s budget; run "
-                "`repowise impacted-tests` for this change.",
-            )
+            # One whole sentence per case: the reason must read as the answer to
+            # "why is there no test selection?", so the clause is not spliced
+            # into the middle of a shared frame.
+            budget = f"this call's {SELECTION_TIMEOUT_SECONDS:.0f} s budget"
+            if flight.change != change:
+                reason = (
+                    "A test selection for another change in this repository ran past "
+                    f"{budget}; run `repowise impacted-tests` for this change."
+                )
+            else:
+                reason = (
+                    "An earlier test selection for this change is still stopping and ran past "
+                    f"{budget}; run `repowise impacted-tests` for this change."
+                )
+            raise SelectionUnavailableError("busy", reason)
         flight = _running(key)
     if flight is None:
         cancel = threading.Event()
@@ -548,8 +556,13 @@ def _first_reason(selection: Selection) -> str:
     return selection.reasons[0] if selection.reasons else "the selection could not vouch"
 
 
-def _run_all_summary(lead: str, total: int, shown: str) -> str:
-    named = f" Run these {total} first{shown}." if total else ""
+def _run_all_summary(lead: str, listed: int) -> str:
+    """Every test runs; the listed head, when there is one, runs first.
+
+    The count is the listed one: under run-all "these first" can only mean the
+    tests named here, and the selection's total is in ``total``.
+    """
+    named = f" Run these {listed} first." if listed else ""
     return f"Run every test: {lead}{named}"
 
 
@@ -562,9 +575,9 @@ def _summary(
     closure: int = 0,
     share: str | None = None,
 ) -> str:
-    shown = f"; showing {listed}" if 0 < listed < total else ""
     if selection.run_all or share:
-        return _run_all_summary(share or _first_reason(selection), total, shown)
+        return _run_all_summary(share or _first_reason(selection), listed)
+    shown = f"; showing {listed}" if 0 < listed < total else ""
     spread = apart_sentence(broadcast, closure, APART_KEYS)
     if not total:
         return f"No test the change reaches directly.{spread}" if spread else NO_TESTS
@@ -612,7 +625,10 @@ def too_large_block(count: int, max_files: int) -> dict[str, Any]:
     """The tests block for a change too wide to select from: run every test."""
     return unselected_block(
         "too_large",
-        f"{count} changed files exceeds the {max_files}-file ceiling for selecting tests.",
+        # A rename is a removal plus an addition here (``ChangeSet``), so the
+        # count says paths: it can exceed the changed-file count beside it.
+        f"{count} changed paths (a rename counts twice) exceed the {max_files}-path "
+        "ceiling for selecting tests.",
     )
 
 
@@ -800,6 +816,31 @@ async def scored_change_tests(
         label="impacted_tests",
         working_tree=scored.working_tree,
         owned_excludes=scored.owned_excludes,
+        repo=repo,
+    )
+    return block
+
+
+async def committed_change_tests(
+    repo_path: Any, session_factory: Any, revspec: str, repo: str | None = None
+) -> dict[str, Any]:
+    """:func:`scored_change_tests` for a committed *revspec*, without waiting for its score.
+
+    A committed change's score never reads the working tree and excludes only
+    repowise's own paths (:func:`~repowise.core.analysis.change_risk.service.owned_patterns`),
+    so its tests can be selected while it is scored.
+    """
+    from repowise.core.analysis.change_risk.service import owned_patterns, riskignore_patterns
+
+    owned = await asyncio.to_thread(lambda: owned_patterns(riskignore_patterns(str(repo_path))))
+    block, _ = await change_tests_block(
+        repo_path,
+        session_factory,
+        revspec,
+        OmissionCollector("get_change_risk", repo_root=repo_path),
+        limit=REVIEW_TESTS_LIMIT,
+        label="impacted_tests",
+        owned_excludes=owned,
         repo=repo,
     )
     return block

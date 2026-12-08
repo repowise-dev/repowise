@@ -21,6 +21,7 @@ from repowise.server.mcp_server._references import (
     omission_reference,
 )
 from repowise.server.mcp_server._workspace_routing import (
+    default_repo_in_scope,
     hint_misses,
     needs_routing,
     other_repo_roots,
@@ -130,7 +131,9 @@ async def _indexed_symbol_read(
     )
 
 
-@mcp.tool(surface_order=30, artifact_type="source", presentation="source", evidence_basis="measured")
+@mcp.tool(
+    surface_order=30, artifact_type="source", presentation="source", evidence_basis="measured"
+)
 async def get_symbol(
     symbol_id: str | None = None,
     context_lines: int = 0,
@@ -181,11 +184,12 @@ async def get_symbol(
     omission_ref = _extract_omission_ref(symbol_id)
     if omission_ref is not None:
         canonical_omission = omission_reference(symbol_id) or symbol_id
+        default_root = ctx.path if repo is not None or default_repo_in_scope() else None
         return _resolve_omission_ref(
             canonical_omission,
             omission_ref,
             query,
-            ctx.path,
+            default_root,
             t0,
             other_repo_roots() if repo is None else (),
         )

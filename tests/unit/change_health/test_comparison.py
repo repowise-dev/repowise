@@ -411,6 +411,7 @@ def test_a_partial_run_is_reported_as_partial(make_repo):
     assert delta.status == "partial"
     assert delta.skipped
     assert not delta.is_clean
+    assert delta.explanation.endswith("1 that may hold code was not analysed.")
 
 
 @pytest.mark.parametrize("path", ["page.html", "api.proto", "q.graphql", "x.xaml"])

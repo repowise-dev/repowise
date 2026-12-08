@@ -27,7 +27,7 @@ than it keeps.
 |---|---|---|---|
 | Raw source code | Yes, read from disk and parsed into an AST in memory | **No** | transient only |
 | Dependency graph (NetworkX) | Yes | Yes | local index (`.repowise/`) |
-| Embeddings (LanceDB) | Yes | Yes, as non-reversible vectors | local index |
+| Embeddings (`.repowise/vectors/`) | Yes | Yes, as non-reversible vectors | local index |
 | Generated wiki pages | Yes | Yes | local index |
 | Git metadata (commits, authors, churn, co-change) | Yes | Yes | local index |
 | Architectural decision records | Yes | Yes | local index |
@@ -37,7 +37,7 @@ Raw source is processed transiently and never persisted. What survives an index
 is a structural and statistical description of the codebase plus the
 documentation generated from it.
 
-**On embeddings.** LanceDB stores float vectors produced by the configured
+**On embeddings.** The vector store holds float vectors produced by the configured
 embedding model. They are not encrypted source and they are not reversible back
 into the original text. They are, however, derived from your code, so treat the
 index directory with the same access controls as the repository itself.
@@ -45,7 +45,7 @@ index directory with the same access controls as the repository itself.
 **Where the index lives.** In the OSS distribution, everything above sits in the
 `.repowise/` directory inside the repository, on the machine that ran
 `repowise init`. Nothing is uploaded. A commercial on-prem install swaps the
-local stores for Postgres (metadata) and LanceDB or pgvector (embeddings) inside
+local stores for Postgres (metadata) and a local vector store or pgvector (embeddings) inside
 your own network, as described in [COMMERCIAL.md §6](COMMERCIAL.md#6-on-premise-deployment).
 
 ---
@@ -89,9 +89,10 @@ The CLI reports anonymous, opt-out usage telemetry so we can prioritize work. It
 is documented field by field in
 [docs/reference/TELEMETRY.md](../reference/TELEMETRY.md).
 
-**What is collected:** three event types, `command_run` (once per CLI
-command), `mcp_tool_call` (once per MCP tool call) and `view_opened` (once per
-local web UI view). Each carries an anonymous envelope (`anon_id`,
+**What is collected:** four event types, `command_run` (once per CLI
+command), `mcp_tool_call` (once per MCP tool call), `view_opened` (once per
+local web UI view) and `update_notice_shown` (once per newer release named by
+the MCP server or the web banner, carrying only where it was shown). Each carries an anonymous envelope (`anon_id`,
 `session_id`, `cli_version`, `os`, `arch`, `python_version` at major.minor
 only, `is_ci`) and a `client` label naming the host that ran Repowise
 (`vscode_ext`, `claude_code`, `codex`, `cursor`, `vscode`, `ci`, `terminal`, or for an MCP
@@ -146,7 +147,7 @@ longer. Only aggregate figures are used or shared.
 | | Self-hosted (OSS, `pip install repowise`) | Self-hosted commercial (on-prem) | Hosted platform |
 |---|---|---|---|
 | Where source is read | your machine | your VPC | the hosted indexer |
-| Where the index lives | `.repowise/` on your machine | Postgres + LanceDB/pgvector in your network | Repowise-operated infrastructure |
+| Where the index lives | `.repowise/` on your machine | Postgres + local vector store or pgvector in your network | Repowise-operated infrastructure |
 | Who calls the LLM | you, with your key | you, with your key | the platform |
 | Outbound from your network | anonymous telemetry (disableable), your LLM provider | same, plus configured integrations | n/a, you are sending code to the platform |
 | Commercial security features (CVE triage, SBOM/VEX, hosted secret detection, compliance reports, audit trail) | not included (local pattern + full-history scan via `repowise security scan --history` is OSS) | per [COMMERCIAL.md §5](COMMERCIAL.md#5-commercial-capabilities-in-detail) | GA today |
@@ -174,7 +175,7 @@ exposes no ports.
 Components:
 
 1. **API server** (FastAPI), **indexer workers**, and **dashboard** (Next.js).
-2. **Postgres** for metadata, **LanceDB** (or pgvector) for embeddings, and an
+2. **Postgres** for metadata, a **local vector store** (or pgvector) for embeddings, and an
    in-memory NetworkX graph.
 3. **Optional Ollama container** for fully-offline LLM use.
 4. **Webhook receivers** for GitHub Enterprise, GitLab self-managed, or Azure
@@ -250,7 +251,7 @@ own product and adds the layer above.
 | How long is telemetry retained? | Raw events and per-install data are deleted after 90 days. Only anonymous aggregate counts with no per-install key are kept longer. |
 | Can telemetry be tied back to a user or a repo? | Not to a repo: no repo-identifying field is sent. Not to a user unless you sign in: `anon_id` is a random UUID in `~/.repowise/platform.json`, not derived from any machine or user identifier, and `repowise login` is the one step that links it to your account. |
 | Are you SOC 2 or ISO 27001 certified? | No. We publish PCI-DSS 4.0 and SOC 2 **control-coverage reports** on the hosted platform, explicitly labeled as coverage signals rather than an audit or certification. ISO 27001 Annex A mapping is roadmap. |
-| Can we deploy on-prem or air-gapped? | Yes. Containerized API, indexer workers, and dashboard, backed by Postgres and LanceDB/pgvector, with optional Ollama. No outbound connectivity is required in air-gapped mode. A single packaged air-gapped bundle is scoped and set up for your deployment. |
+| Can we deploy on-prem or air-gapped? | Yes. Containerized API, indexer workers, and dashboard, backed by Postgres and a local vector store or pgvector, with optional Ollama. No outbound connectivity is required in air-gapped mode. A single packaged air-gapped bundle is scoped and set up for your deployment. |
 | Do you support SSO and SCIM? | SAML / OIDC SSO (Okta, Entra ID, Auth0, Google Workspace, generic SAML 2.0), SCIM provisioning, RBAC and multi-tenant segregation are scoped and set up for your deployment under the commercial license. See [COMMERCIAL.md §4](COMMERCIAL.md#4-commercial-capabilities-at-a-glance). |
 | Is there an audit log? | On the hosted platform, insert-only, covering the security surface, with user, IP, and timestamp, JSON/CSV export, and an opt-in signed-webhook stream. |
 | Do you store secrets you find? | Only a fingerprint and a redacted preview. Never the secret value. |

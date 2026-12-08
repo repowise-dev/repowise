@@ -24,7 +24,11 @@ unconverted ones in another, with the before-and-after no longer comparable.
 
 from __future__ import annotations
 
+from typing import TypeVar
+
 import click
+
+_E = TypeVar("_E", bound=BaseException)
 
 
 def reasoned_error(message: str, *, reason: str) -> click.ClickException:
@@ -35,5 +39,17 @@ def reasoned_error(message: str, *, reason: str) -> click.ClickException:
     privacy contract as every other outcome field.
     """
     exc = click.ClickException(message)
+    exc.reason = reason
+    return exc
+
+
+def with_reason(exc: _E, reason: str) -> _E:
+    """*exc* with the same coarse ``reason`` slug as :func:`reasoned_error`.
+
+    For the exceptions a command ends on that are not a ``ClickException``: a
+    ``BadParameter`` for a refused option, or the ``click.exceptions.Exit`` a
+    refusal or a "nothing was stored" outcome raises after printing its message.
+    The root group records it only when *exc* ends the command.
+    """
     exc.reason = reason
     return exc

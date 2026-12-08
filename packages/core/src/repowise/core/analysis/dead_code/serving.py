@@ -8,12 +8,14 @@ mappings, read through :func:`field`), plain dicts out; no session.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
@@ -25,7 +27,7 @@ from repowise.core.analysis.finding_registry import (
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
-from repowise.core.code_origin import path_origin
+from repowise.core.code_origin import origins_of, path_origin
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -58,7 +60,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
 
 SUMMARY_SCOPE = (
     "total_findings, by_kind, deletable_lines and safe_to_delete_count cover every "
-    "open finding; filtered_findings and tiers cover what the filters kept "
+    "open finding in production code; filtered_findings and tiers cover what the filters kept "
     f"(min_confidence defaults to {RISK_CAP_CONFIDENCE})"
 )
 
@@ -226,9 +228,11 @@ def build_summary(
     filters: FindingFilters,
     withheld: dict[str, dict],
     gated: dict[str, dict] | None = None,
+    outside_production: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The summary block: *counts* from :func:`summary_counts`, plus what the
-    filters kept and what the registry held back."""
+    filters kept, what the registry held back and, by origin, the findings
+    outside production code (:func:`split_production`)."""
     summary: dict[str, Any] = {
         "total_findings": counts["total_findings"],
         "filtered_findings": filtered_count,
@@ -245,6 +249,8 @@ def build_summary(
         summary["withheld_types"] = withheld
     if gated:
         summary["gated"] = {**gated, "opt_in": {"include_unverified": True}}
+    if outside_production:
+        summary["outside_production"] = outside_production
     return summary
 
 
@@ -264,20 +270,86 @@ def is_safe(f: Any) -> bool:
     )
 
 
-def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
-    """The unreachable files a headline counts: shipped code only.
+PRODUCTION_ORIGIN = "production"
 
-    Docs and example code stays listed for review (a docs build can include a
-    file by path), but a count of files nothing reaches is about the product.
-    *origins* is each file's stored ``code_origin``; a file without one falls
-    back on its path.
+
+def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
+    """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
+    path = field(f, "file_path")
+    return origins.get(path) or path_origin(path)
+
+
+def finding_origins_from(
+    findings: Iterable[Any],
+    stored: Mapping[str, str | None],
+    *,
+    held: Mapping[str, Iterable[str | None]] | None = None,
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`,
+    over *stored* (``health_file_metrics.code_origin`` by path).
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: :func:`folder_origin` over the stored origins
+    of the files under it. *held* gives those by folder when the caller read
+    them per folder; without it they are read off *stored* by path prefix, so
+    *stored* must then hold every stored file.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = origins_of(files, stored)
+    for folder in {field(f, "file_path") for f in findings} - files:
+        if held is not None:
+            under = held.get(folder, ())
+        else:
+            prefix = folder.rstrip("/") + "/"
+            under = (o for path, o in stored.items() if path.startswith(prefix))
+        origins[folder] = folder_origin(folder, under)
+    return origins
+
+
+def folder_origin(folder: str, under: Iterable[str | None]) -> str:
+    """A folder's ``code_origin`` from the stored origins of the files under it:
+    production when any is, else the origin most share (tokio's ``stress-test``
+    holds one docs example), else the folder path's."""
+    counts = Counter(origin for origin in under if origin)
+    if "production" in counts or not counts:
+        return "production" if counts else path_origin(folder)
+    return counts.most_common(1)[0][0]
+
+
+def split_production(
+    findings: list, origins: Mapping[str, str | None]
+) -> tuple[list, dict[str, int]]:
+    """``(findings in production code, {other origin: count})``.
+
+    Dead code is cleanup work on the product. A docs example a docs build pulls
+    in by path, a sample or a test app reads as unused because nothing in the
+    product imports it, which is what it is for: litestar's ``docs/examples/``
+    made 172 of its 183 findings. Every list and count (``get_dead_code``,
+    ``repowise dead-code``, the reports and the web) reads this one split, and
+    says how many it set aside by origin.
+    """
+    kept: list = []
+    other: dict[str, int] = {}
+    for f in findings:
+        origin = finding_origin(f, origins)
+        if origin == PRODUCTION_ORIGIN:
+            kept.append(f)
+        else:
+            other[origin] = other.get(origin, 0) + 1
+    return kept, other
+
+
+def headline_unreachable(findings: list, origins: Mapping[str, str | None]) -> int:
+    """The unreachable files a headline counts: production code only, as
+    :func:`split_production` reads it. *origins* is each file's stored
+    ``code_origin``; a file without one falls back on its path.
     """
     return sum(
         1
         for f in findings
         if field(f, "kind") == "unreachable_file"
-        and (origins.get(field(f, "file_path")) or path_origin(field(f, "file_path")))
-        != "docs_example"
+        and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
 
 
@@ -374,6 +446,9 @@ def serialize_finding(
         for name in DETAIL_FIELDS:
             result.pop(name, None)
         return result
+    # Why a contradicted finding reads low and never safe: the run that saw it.
+    if ran := stored_ran_line(field(f, "evidence_json")):
+        result["ran"] = ran
     if git_meta_map:
         meaningful = last_meaningful_change(git_meta_map.get(result["file_path"]))
         if meaningful:
@@ -441,9 +516,10 @@ def _rollup(findings: list, key: str, key_of: Callable[[Any], str]) -> list[dict
 
 
 def _directory_key(f: Any) -> str:
-    # The first two path segments, or just the first for a shallow path.
-    parts = field(f, "file_path").split("/")
-    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+    # The first two directories, or the one a shallow file sits in; a file at
+    # the repository root groups under ".", never under its own name.
+    parts = field(f, "file_path").split("/")[:-1]
+    return "/".join(parts[:2]) if parts else "."
 
 
 def rollup_by_directory(findings: list) -> list[dict]:

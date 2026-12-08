@@ -111,6 +111,8 @@ class DeadCodeSummaryResponse(BaseModel):
     analyzed_at: UTCDateTime | None = None
     #: Open findings a language gate held back, ``{language: {count, reason}}``.
     gated: dict = {}
+    #: Open findings outside production code, ``{code_origin: count}``.
+    outside_production: dict = {}
 
 
 class SecurityFindingResponse(BaseModel):

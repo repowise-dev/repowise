@@ -370,6 +370,12 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    else:
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -600,6 +606,9 @@ def complete_setup(run: InitRun) -> None:
     run.stood_out = completion.stood_out
     run.first_prompt = completion.first_prompt or None
     run.first_look = first_look
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    warn_truncated_embed_pages()
 
 
 def _gaps(run: InitRun) -> list[str]:
@@ -614,6 +623,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
+        from_code=run.effective_index_only,
     )
 
 

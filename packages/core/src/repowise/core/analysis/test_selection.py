@@ -67,6 +67,8 @@ a pipeline must branch on the run-all flag rather than rely on the sentinel.
 from __future__ import annotations
 
 import functools
+import posixpath
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
@@ -114,8 +116,11 @@ _FULL_RUN_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "package-lock.json",
             "yarn.lock",
             "pnpm-lock.yaml",
+            "bun.lock",
+            "bun.lockb",
             "poetry.lock",
             "uv.lock",
+            "pdm.lock",
             "Pipfile.lock",
             "Pipfile",
             "requirements*.txt",
@@ -255,8 +260,7 @@ class TestSelectionConfig:
         unknown = sorted(set(block) - {"full_run_on", "always_run"})
         if unknown:
             raise ValueError(
-                f"tests.{unknown[0]} is not a setting; use tests.full_run_on or "
-                "tests.always_run."
+                f"tests.{unknown[0]} is not a setting; use tests.full_run_on or tests.always_run."
             )
         return cls(
             full_run_on=_string_list(block, "full_run_on"),
@@ -429,17 +433,75 @@ def _named_in(
         return []  # most sources hold no name: skip the comment strip
     text = code_text(path, text)
     folded = text.lower()
+    test_code = is_test_related_path(path)
     out: list[str] = []
     for name, same in by_name.items():
         if name.lower() not in folded:
             continue
-        written = mentions(text, name) if exact and any(exact(f) for f in same) else None
-        out += [
-            f
-            for f in same
-            if f != path and (written is None or not exact(f) or any_may_mean(written, f))
-        ]
+        written = mentions(text, name) if exact and any(exact(f) for f in same) else []
+        docs = [f for f in same if _filed_doc(f)]
+        local = mentions(_URL.sub("", text), name) if docs and test_code else []
+        for f in same:
+            if f == path:
+                continue
+            if f in docs:
+                if _names_doc(text, local, f) if test_code else _reaches_doc(text, path, f):
+                    out.append(f)
+            elif not (exact and exact(f)) or any_may_mean(written, f):
+                out.append(f)
     return out
+
+
+# A link to a hosted copy (``https://github.com/o/r/blob/main/docs/CI.md``) reads no file.
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s'\"`<>()]*", re.IGNORECASE)
+
+
+def _filed_doc(path: str) -> bool:
+    """Documentation below the root (``docs/**``), named only by its path.
+
+    Test code names it per :func:`_names_doc`, production code per
+    :func:`_reaches_doc`.
+    """
+    return "/" in path and is_documentation(path)
+
+
+# A path written relative to the file holding it: ``"../docs/guide.md"``.
+_SOURCE_RELATIVE = re.compile(r"(?<![\w./-])\.\.?/[\w./-]+")
+
+
+def _reaches_doc(text: str, path: str, doc: str) -> bool:
+    """Whether production code *text* at *path* names *doc* by a path relative to itself.
+
+    Only such a path is this checkout's file for certain
+    (``include_str!("../docs/guide.md")``). A root-relative
+    ``"docs/README.md"`` is as often the analysed or served repository's
+    file, and the tests reaching such a reader are most of the suite. Ceiling:
+    code reading its own repository's doc by a root-relative path at run time
+    runs no test for the doc; a test naming the doc does.
+    """
+    base = posixpath.dirname(path)
+    return any(
+        posixpath.normpath(posixpath.join(base, m.group())) == doc
+        for m in _SOURCE_RELATIVE.finditer(_URL.sub("", text))
+    )
+
+
+def _names_doc(text: str, written: list[str | None], doc: str) -> bool:
+    """Whether test code *text* names *doc* by a path that can mean it, not by its name alone.
+
+    *written* are the mentions outside URLs. A doc's name is shared with the
+    files a fixture tree names (``"README.md"``, ``"index.md"``), so a bare
+    name is another file, unless each directory of *doc* is also written as a
+    path part (``ROOT / "docs" / "README.md"``).
+    """
+    from .namer_paths import any_may_mean
+
+    if any_may_mean([w for w in written if w is not None], doc):
+        return True
+    return None in written and all(
+        re.search(rf"[\"'/]{re.escape(part)}[\"'/]", text, re.IGNORECASE)
+        for part in PurePosixPath(doc).parent.parts
+    )
 
 
 def plugin_loader(
@@ -517,6 +579,8 @@ def is_runnable_test(
     not classify as a test is not runnable whatever its name. Test support
     (``conftest.py``, fixtures, helpers) never is.
     """
+    if PurePosixPath(path).suffix.lower() == ".test":
+        return is_test is True
     return (
         is_test is not False
         and _runnable_name(path)
@@ -1512,14 +1576,22 @@ def _file_tests(
     basis = _basis(path, ev.covered, ev.inferred, ev.unknown)
     scopes, basis = _scope_files(path, found, basis)
     tests = _function_scoped(path, _expand_scopes(path, tests, scopes, ev), covered, ev)
+    own_helper = path not in ev.known_tests and is_test_helper(path)
     helpers = sorted(
-        {f for _, f in found if not is_runnable_test(f)} - ev.deleted - scopes - {path}
+        {
+            f
+            for _, f in found
+            if f is not None and not is_runnable_test(f, is_test=True if f in ev.known_tests else None)
+        }
+        - ev.deleted
+        - scopes
+        - {path}
     )
-    read_by = _read_by_tests([path] if is_test_helper(path) else helpers, ev)
+    read_by = _read_by_tests([path] if own_helper else helpers, ev)
     tests += ev.present([(t, t) for found in read_by.values() for t in found])
-    drop = {*helpers, path} if is_test_helper(path) else set(helpers)
+    drop = {*helpers, path} if own_helper else set(helpers)
     tests = [(t, f) for t, f in tests if f is None or f not in drop]
-    if is_test_helper(path):
+    if own_helper:
         return tests, "helper-importers", _own_helper_reasons(path, ev, read_by)
 
     reasons = _helper_route_reasons(path, helpers, tests, ev, read_by)
@@ -1751,7 +1823,7 @@ def expand_test_scopes(tests: Iterable[str], test_files: Collection[str]) -> lis
     tests = list(tests)
     if not any(scope_kind(t) for t in tests):
         return list(dict.fromkeys(tests))
-    runnable = sorted(t for t in test_files if is_runnable_test(t))
+    runnable = sorted(t for t in test_files if is_runnable_test(t, is_test=True))
     out: dict[str, None] = {}
     for test in tests:
         for expanded in _tests_under([test], runnable) if scope_kind(test) else (test,):

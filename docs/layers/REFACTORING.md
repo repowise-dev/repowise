@@ -197,7 +197,8 @@ that kind passes a per-language review. When such a step follows another lead,
 the Fix first item leaves it out and says how many steps it held back; the full
 plan keeps them. Code only moves within a language family, so Java, Kotlin and
 Scala are separate. A callback is named after the call it is passed to. An
-Extract Method helper gets the placeholder name `extracted_helper`, since the
+Extract Method helper gets the placeholder name `extracted_helper` (`extractedHelper` or
+`ExtractedHelper` where the language's methods are camelCase or PascalCase), since the
 code rarely says what a block is for; the plan and its prompt ask you to rename
 it for what it returns or does when you apply it.
 
@@ -265,6 +266,11 @@ Most plans answer a health finding, so per-path marker rules in
   outer name without taking or returning it; the finding records `narrowing_lost` or
   `outer_declaration` in `details.extract_method_stage_refused`. A narrowed parameter gets a note to type it
   as narrowed.
+- A Rust span is not offered when its helper would take both a value and a local
+  holding a mutable borrow into it (`files` built from `&mut theme.index`, or
+  `node = self.tree.get_mut(id)` beside `self`); the finding records
+  `borrow_conflict`. A Rust helper takes the names a format string captures
+  (`"{name}"`) and the outer name a shadowing `let` reads in its own initializer.
 - A step Repowise cannot express mechanically is a judgment call with a reason
   code: `async_helper_unexpressible`, `receiver_unbound` or
   `receiver_copy_written`.

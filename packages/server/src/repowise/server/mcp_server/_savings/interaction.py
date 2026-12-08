@@ -68,6 +68,10 @@ class Interaction:
     provider_kind: str | None = None
     #: Wall time in whole ms per named stage, from :data:`STAGES`.
     stage_ms: dict[str, int] = field(default_factory=dict)
+    #: What set get_answer's confidence, from :data:`GRADE_REASONS`, when this
+    #: call graded the answer (not on a cache hit or an answer built before
+    #: synthesis).
+    grade_reason: str | None = None
     #: Files this call served in place of a Read, with one Read's tokens each,
     #: noted where the counterfactual already sized them. Capped like the
     #: ledger's per-event list (``MAX_AVOIDED_FILES``); first size per path wins.
@@ -137,6 +141,7 @@ def first_credit(read: bytes) -> bool:
 
 #: Every ``error_reason`` a tool call can report. Fixed slugs, never message text.
 #: ``git_unavailable``: git is missing or cannot read the repository.
+#: ``no_repository``: the served path is not inside a git repository.
 #: ``timeout``: a bounded git read ran out of time. ``no_provider``: the tool
 #: needs an LLM provider and none is configured.
 ERROR_REASONS = frozenset(
@@ -148,6 +153,7 @@ ERROR_REASONS = frozenset(
         "server_stale",
         "internal",
         "git_unavailable",
+        "no_repository",
         "timeout",
         "no_provider",
     }
@@ -201,6 +207,53 @@ def note_provider_kind(provider: Any) -> None:
         live.provider_kind = provider_kind(getattr(provider, "provider_name", None))
 
 
+#: What set a get_answer grade. A synthesized answer starts ``dominant`` (high),
+#: ``under_floor`` (dominant under the score high needs: medium) or
+#: ``not_dominant`` (medium), or keeps the high an ``earned`` route gave it;
+#: otherwise the last gate that demoted it names it. A reply without synthesis
+#: names why it graded as it did.
+GRADE_REASONS = frozenset(
+    {
+        "dominant",
+        "earned",
+        "not_dominant",
+        "under_floor",
+        "off_topic",
+        "hedge",
+        "hedge_unserved",
+        "absent_name",
+        "cut_off",
+        "admitted_gap",
+        "identifier",
+        "split_name",
+        "clause",
+        "value",
+        "citation",
+        "named_file",
+        "claim",
+        "exclusivity",
+        "withheld",
+        "lookup",
+        "coverage",
+        "agreement_floor",
+        "non_dominant_ceiling",
+        "synthesis_failed",
+        "graph_answered",
+        "lead_off_top",
+        "weak_retrieval",
+        "named_body",
+        "retrieval",
+    }
+)
+
+
+def note_grade_reason(reason: str | None) -> None:
+    """Record what set the call in flight's get_answer grade. Never raises."""
+    live = _CURRENT.get()
+    if live is not None and reason in GRADE_REASONS:
+        live.grade_reason = reason
+
+
 def note_stage_ms(stage: str, ms: float) -> None:
     """Record *stage*'s wall time on the call in flight. Never raises.
 
@@ -237,6 +290,12 @@ def error_reply(reason: str, reply: dict[str, Any]) -> dict[str, Any]:
     several) do not use it: they must not claim the call's reason.
     """
     note_error_reason(reason)
+    if reason == "invalid_args":
+        from repowise.server.mcp_server._argument_shapes import unrecognized
+
+        # A key the tool does not have was dropped before the tool ran; name
+        # it beside the tool's own, so the retry needs no schema lookup.
+        reply.update(unrecognized())
     return reply
 
 

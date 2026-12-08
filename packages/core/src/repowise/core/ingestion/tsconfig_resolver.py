@@ -71,6 +71,34 @@ _INDEX_FILES = (
     "index.svelte",
     "index.astro",
 )
+# The source extensions the compiler tries for each extension it emits, in its
+# order (``tryAddingExtensions`` of the compiler). TypeScript's ESM convention
+# writes the emitted extension, so ``store.js`` names ``store.ts``.
+_SOURCES_OF_EMITTED = {
+    ".js": (".ts", ".tsx"),
+    ".jsx": (".tsx", ".ts"),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+}
+
+
+def source_names_of_written(path: str) -> tuple[str, ...]:
+    """The source files a path written with an emitted extension may name, in probe order.
+
+    ``store.js`` gives ``store.ts`` and ``store.tsx``; ``store.jsx`` gives ``store.tsx``
+    and ``store.ts``; ``store.mjs`` gives ``store.mts`` only and ``store.cjs`` gives
+    ``store.cts`` only, as the compiler pairs them. The caller probes them after the
+    path as written, so a real ``store.js`` wins. Any other extension (``socket.io-client``,
+    ``close.svg``) and a leading dot alone (``.env``) give nothing: the part after the last
+    dot is then no emitted extension, and a real multi-dot stem (``foo.config``) is never
+    cut short.
+    """
+    head, slash, name = path.rpartition("/")
+    stem, dot, extension = name.rpartition(".")
+    if not (dot and stem):
+        return ()
+    sources = _SOURCES_OF_EMITTED.get(f".{extension}", ())
+    return tuple(f"{head}{slash}{stem}{ext}" for ext in sources)
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +196,9 @@ class TsconfigResolver:
         self._dir_prefixes: dict[str, str | None] = {}
 
         # Every config file read, including ``extends`` and ``references``
-        # targets of any name: a graph patch must not treat their edits as inert.
+        # targets of any name, and every relative ``extends`` target looked
+        # for: a graph patch must not treat their edits, or their adding and
+        # removal, as inert.
         self.read_paths: set[Path] = set()
 
         self._discover_configs()
@@ -195,7 +225,8 @@ class TsconfigResolver:
         1. Find applicable config by walking up from the importer's directory.
         2. Try alias patterns (exact first, then wildcards by specificity).
         3. For each match try candidate templates left-to-right.
-        4. For each template try file extensions + index files.
+        4. For each template try file extensions + index files, then the
+           source file of an emitted extension (``x.js`` is ``x.ts``).
         5. If no alias matched but ``baseUrl`` is set, try ``baseUrl + specifier``.
         6. Then the nearest Vite config's ``resolve.alias`` entries, the same way.
         7. Return the first hit found in ``path_set``, or ``None``.
@@ -514,6 +545,7 @@ class TsconfigResolver:
             candidate = (config_dir / extends_val).resolve()
             if not candidate.suffix:
                 candidate = candidate.with_suffix(".json")
+            self.read_paths.add(candidate)
             if candidate.exists():
                 return self._load_and_resolve(candidate, visited)
             return None
@@ -690,6 +722,12 @@ class TsconfigResolver:
         # 3. Index files (base is a directory).
         for index in _INDEX_FILES:
             rel = self._probe(base, index)
+            if rel is not None:
+                return rel
+
+        # 4. The source file an emitted extension names (``store.js``).
+        for source in source_names_of_written(name):
+            rel = self._probe(parent, source)
             if rel is not None:
                 return rel
 
