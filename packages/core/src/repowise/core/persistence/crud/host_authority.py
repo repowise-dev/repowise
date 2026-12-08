@@ -18,6 +18,10 @@ grant does (staleness counted from the grant, the rule verdict cleared): build
 the authority with :meth:`DecisionAuthority.build` to get that, since it reads
 the store's git rows.
 
+The store's decision graph links are not re-synced: a record the host
+withdrew is dropped from link lookups, but one the store withdrew and the host
+re-accepted has no links to be found through until the next index.
+
 The block is meant to hold the sessions it reads through, as each tool call
 opens its own: a record loaded before the block keeps the stored values, and
 one loaded inside keeps the projected ones after it.
@@ -279,7 +283,9 @@ def _project_record(target: DecisionRecord, *_args: Any) -> None:
     if status is not None:
         fields["status"] = status
     for name, value in fields.items():
-        if getattr(target, name) != value:
+        # Only a column this load or refresh filled: reading an unloaded one
+        # would lazy-load, which an async session refuses.
+        if name in target.__dict__ and target.__dict__[name] != value:
             # Committed, not set: the record must not read as dirty, since a
             # flush would write the host's projection into the store.
             set_committed_value(target, name, value)
