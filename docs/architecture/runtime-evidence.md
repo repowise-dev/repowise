@@ -765,16 +765,19 @@ sample's frames are joined, and only at that sample's commit
   (`_code_state`, as a clean run of that commit). A sample with no commit
   joins no frame (`release_unknown`), nor one git cannot read here
   (`release_unreadable`), nor any sample against an index with no commit
-  (`index_commit_unknown`). A file that differs between the sample's commit
-  and the indexed commit joins nothing (`changed_since_release`; `dirty_file`
-  for an uncommitted edit at the indexed commit). The run's own `commit_sha`
+  (`index_commit_unknown`), nor a SHA that names a tree or blob instead of a
+  commit. A file that differs between the sample's commit and the indexed
+  commit joins nothing (`changed_since_release`), nor a file the index read
+  with uncommitted edits (`dirty_file`). The run's own `commit_sha`
   is never read for the join, so no "deployed commit unknown" warning is
   given. An `error_release_unchecked` warning counts the groups that placed no
-  frame for their release. A sample commit fetched later joins afresh when the
-  same file is added again (the commits that could not be read are part of
-  the run key).
+  frame for their release. What each sample's check found is part of the run
+  key, so the same file added again after a commit is fetched, or a file is
+  edited or restored, joins afresh.
 - **Frames** join by the exact lookup every location kind uses, by `path`,
-  `function` and `start_line`. A library frame (`in_app` false) never joins.
+  `function` and `start_line`, and a `start_line` that names another function
+  than the one the name joins reads `line_mismatch`. A library frame (`in_app`
+  false) never joins.
 - **Raised in** is the innermost frame of the exception reported (`chain` 0)
   that is under the root and not library, vendored or generated code. When
   that frame does not join, `raised_symbol_id` is empty with the frame's
@@ -782,8 +785,9 @@ sample's frames are joined, and only at that sample's commit
   instead. A group whose reported exception has no such frame reads
   `no_app_frame`.
 - **Route**: the sample's `method` and `route` join their handler exactly as a
-  `route_latency` row does. The route table's fingerprint is part of the run
-  key.
+  `route_latency` row does, only for a sample whose commit was checked and
+  whose handler's file did not change since. The route table's fingerprint is
+  part of the run key.
 - **Caps before the join**: 30 frames per sample (cut frames are counted in
   the add result's `frames_truncated`), 500 groups per run, most users then
   most events first (unknown users last, the rest counted as truncated), and
@@ -791,11 +795,12 @@ sample's frames are joined, and only at that sample's commit
   A run of one more is not stored (`reason: max_workloads`), since every
   workload keeps its newest run.
 - **Empty windows are stored**: a run with no group is a fact ("no errors over
-  12-05..12-06"), not a gap.
+  12-05..12-06"), not a gap. A run must state its window (`window` or
+  `--window`). A file whose every entry was refused is not stored.
 - **Kept, not dropped**: a group that names no function keeps its row, with
   its reason.
 
-`evidence status` gives an error run one line, `sentry:acme/api (errors,
+`evidence status` gives an error run one line, `sentry:sentry.io/acme/api (errors,
 production): 41 groups over 11-29..12-06, 33 placed on a function.`, with a
 second line naming the groups whose release could not be checked and how to
 set it. Its JSON carries `errors: {groups, placed, unplaced}` (unplaced by
@@ -926,10 +931,15 @@ they are joined.
   depth}`: `line` the line that ran, `start_line` where its function starts
   (it narrows an ambiguous name), `chain` 0 for the exception reported and 1, 2
   for its causes, `depth` its place in the original stack. Frames are listed
-  chain 0 first, innermost first; at most 30 are read. A frame with no `path`
-  carries a `reason` (`library`, `outside_repo`, or why a converter could not
-  place it) and says `in_app`; `in_app` left out reads true only when a path is
-  given.
+  chain 0 first, innermost first. At most 30 are read, repository frames
+  before library ones. A frame with no `path` carries a `reason` (`library`,
+  `outside_repo`, or the frame resolver's reason a converter could not place
+  it; any other word reads `unplaced`) and says `in_app`. `in_app` left out
+  reads true whenever a path is given, valid or not. A frame that is not an
+  object, or a `chain` that is not a count, never lets the search for the
+  raising function pass it (`bad_frame`, or the entry is skipped as
+  `bad_frames`). `type` and `group` are one token with no whitespace or `@`
+  (`bad_type`, `bad_group`), so a message cannot stand in for either.
 - An **error group** is keyed by `group`, else `fp:<fingerprint>` (sha256 of
   the type and the in-app frames' `path`, `function` and `chain`, never lines;
   `ERROR_FINGERPRINT_VERSION`), else, with no in-app frame, `event:<id>` of its

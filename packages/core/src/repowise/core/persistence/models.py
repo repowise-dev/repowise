@@ -3447,7 +3447,7 @@ class EvidenceErrorGroup(Base):
     route: Mapped[str | None] = mapped_column(Text, nullable=True)
     handler_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
     raised_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
-    raised_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    raised_line: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     raised_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
     frames_json: Mapped[str] = mapped_column(Text, nullable=False)
 

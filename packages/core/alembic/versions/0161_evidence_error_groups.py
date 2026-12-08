@@ -62,7 +62,7 @@ def upgrade() -> None:
         sa.Column("route", sa.Text, nullable=True),
         sa.Column("handler_symbol_id", sa.Text, nullable=True),
         sa.Column("raised_symbol_id", sa.Text, nullable=True),
-        sa.Column("raised_line", sa.Integer, nullable=True),
+        sa.Column("raised_line", sa.BigInteger, nullable=True),
         sa.Column("raised_reason", sa.String(40), nullable=True),
         sa.Column("frames_json", sa.Text, nullable=False),
         sqlite_with_rowid=False,

@@ -151,14 +151,15 @@ def test_frames_keep_the_outermost_exception_first_and_cut_at_30() -> None:
 
 def test_an_unplaced_frame_keeps_its_reason_and_reads_in_app_only_when_said() -> None:
     frames = [
-        {"function": "get", "in_app": True, "reason": "no_runtime_root"},
+        {"function": "get", "in_app": True, "reason": "not_indexed"},
         {"path": "/srv/app/x.py", "function": "f"},
         {"function": "requests.get", "reason": "library"},
     ]
     (entry,) = parse_evidence(_doc(_entry(sample={"frames": frames}))).entries
     assert [(f["in_app"], f["reason"]) for f in entry["frames"]] == [
-        (True, "no_runtime_root"),
-        (False, "absolute_path"),
+        (True, "not_indexed"),
+        # A path given and refused is still a repository frame: raised_in stops there.
+        (True, "absolute_path"),
         (False, "library"),
     ]
 
@@ -231,13 +232,13 @@ def test_raised_in_is_the_innermost_repo_frame_past_libraries_and_vendored_code(
 def test_an_unplaced_repo_frame_is_never_passed_for_the_next_one_up() -> None:
     joined = _joined(
         [
-            {"function": "get_user", "in_app": True, "reason": "no_runtime_root"},
+            {"function": "get_user", "in_app": True, "reason": "not_indexed"},
             _frame("src/app.py", "build"),
         ]
     )
     (row,) = joined.rows
-    assert (row["raised_symbol_id"], row["raised_reason"]) == (None, "no_runtime_root")
-    assert joined.unlinked == {"no_runtime_root": 1}
+    assert (row["raised_symbol_id"], row["raised_reason"]) == (None, "not_indexed")
+    assert joined.unlinked == {"not_indexed": 1}
 
 
 def test_an_ambiguous_bare_name_joins_only_through_its_start_line() -> None:
@@ -432,3 +433,134 @@ def test_evidence_status_says_how_many_groups_name_a_function(indexed) -> None:
     line = _status_line(workload)
     assert "2 groups over 12-05..12-06, 1 placed on a function." in line
     assert "1 group places no frame: set the SDK's release" in line
+
+
+# --- review fixes: fail closed on every input ------------------------------------
+
+
+def test_an_out_of_range_time_reads_as_unknown() -> None:
+    raw = _entry(first_seen="0001-01-01T00:00:00+05:00", last_seen="9999-12-31T23:59:59-05:00")
+    (entry,) = parse_evidence(_doc(raw)).entries
+    assert (entry["first_seen"], entry["last_seen"]) == (None, None)
+
+
+def test_a_deep_library_stack_never_cuts_the_frame_raised_in() -> None:
+    frames = [{"function": f"lib{i}", "in_app": False} for i in range(40)]
+    frames.append(_frame("src/app.py", "build", 2, start_line=1))
+    (row,) = _joined(frames).rows
+    assert row["raised_symbol_id"] == "src/app.py::build"
+
+
+def test_a_converter_outside_repo_reason_wins_over_its_path() -> None:
+    frames = [
+        {
+            "path": "/usr/lib/python3/json.py",
+            "function": "loads",
+            "in_app": True,
+            "reason": "outside_repo",
+        },
+        _frame("src/app.py", "build"),
+    ]
+    (row,) = _joined(frames).rows
+    assert row["raised_symbol_id"] == "src/app.py::build"
+
+
+@pytest.mark.parametrize("leaf", ["not a frame", {"path": "/srv/app/users.py", "function": "get"}])
+def test_a_malformed_leaf_stops_raised_in(leaf) -> None:
+    (row,) = _joined([leaf, _frame("src/app.py", "build")]).rows
+    assert row["raised_symbol_id"] is None
+    assert row["raised_reason"] in ("bad_frame", "absolute_path")
+
+
+def test_a_start_line_that_names_another_function_joins_nothing() -> None:
+    (row,) = _joined([_frame("src/app.py", "Reader.read", 52, start_line=50)]).rows
+    assert (row["raised_symbol_id"], row["raised_reason"]) == (None, "line_mismatch")
+
+
+def test_an_unknown_converter_reason_reads_as_unplaced() -> None:
+    frames = [{"function": "f", "in_app": True, "reason": "x" * 30}]
+    (entry,) = parse_evidence(_doc(_entry(sample={"frames": frames}))).entries
+    assert entry["frames"][0]["reason"] == "unplaced"
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (_entry(type="ValueError: user bob not found"), "bad_type"),
+        (_entry(group="sentry:x:1 bob@example.com"), "bad_group"),
+        (_entry(sample={"frames": [_frame("src/app.py", "build", chain=-1)]}), "bad_frames"),
+    ],
+)
+def test_text_that_could_carry_a_message_or_a_bad_chain_is_refused(raw, reason) -> None:
+    assert parse_evidence(_doc(raw)).skipped == {reason: 1}
+
+
+def test_a_window_whose_every_entry_was_refused_is_not_stored(indexed) -> None:
+    root, _ = indexed
+    payload = _ingest(root, _doc(_entry(count="5")).encode(), workload="w", workload_class=None)
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+
+
+def test_an_error_run_needs_its_window(indexed) -> None:
+    from repowise.core.evidence.add import EvidenceRefusedError
+
+    root, _ = indexed
+    data = json.dumps({"format": EVIDENCE_FORMAT, "kind": "error_event", "errors": []})
+    with pytest.raises(EvidenceRefusedError, match="window"):
+        _ingest(root, data.encode(), workload="w", workload_class=None)
+
+
+def _commit_edit(root: Path, text: str) -> str:
+    import git as gitpython
+
+    repo = gitpython.Repo(root)
+    (root / "src" / "edited.py").write_text(text)
+    repo.index.add(["src/edited.py"])
+    sha = repo.index.commit("edit").hexsha
+    repo.close()
+    return sha
+
+
+def test_a_sample_at_another_commit_joins_only_files_unchanged_since(indexed) -> None:
+    import git as gitpython
+
+    root, head = indexed
+    later = _commit_edit(root, "def f():\n    return 1\n")
+    gitpython.Repo(root).git.checkout(head)
+    frames_app = [_frame("src/app.py", "build", 2, start_line=1)]
+    frames_edited = [_frame("src/edited.py", "f", 2, start_line=1)]
+    tree = gitpython.Repo(root).commit(later).tree.hexsha
+    data = _doc(
+        _entry(group="same", sample=_sample(later, frames_app)),
+        _entry(group="changed", sample=_sample(later, frames_edited)),
+        _entry(group="tree", sample=_sample(tree, frames_app)),
+    )
+    _ingest(root, data.encode(), workload="w", workload_class=None)
+    rows = {r.group_key: r for r in _stored(root)[1]}
+    assert rows["same"].raised_symbol_id == "src/app.py::build"
+    assert rows["changed"].raised_reason == "changed_since_release"
+    # A tree id is not a commit, though git diffs it.
+    assert rows["tree"].raised_reason == "release_unreadable"
+
+
+def test_an_edit_on_disk_rejoins_the_same_file(indexed) -> None:
+    root, head = indexed
+    data = _doc(_entry(sample=_sample(head))).encode()
+    _ingest(root, data, workload="w", workload_class=None)
+    (root / "src" / "app.py").write_text("def build():\n    return 2\n")
+    payload = _ingest(root, data, workload="w", workload_class=None)
+    assert payload["restamped"] is False
+    assert payload["unlinked"] == {"dirty_file": 1}
+
+
+def test_the_group_cap_counts_what_it_cut_at_store(indexed) -> None:
+    root, head = indexed
+    entries = [_entry(group=f"g{i}", sample=_sample(head)) for i in range(MAX_GROUPS_PER_RUN + 3)]
+    payload = _ingest(root, _doc(*entries).encode(), workload="w", workload_class=None)
+    assert (payload["truncated"], payload["rows_written"]) == (3, MAX_GROUPS_PER_RUN)
+    (run,), _ = _stored(root)
+    assert (run.units_total, run.units_matched, run.units_truncated) == (
+        MAX_GROUPS_PER_RUN + 3,
+        MAX_GROUPS_PER_RUN,
+        3,
+    )

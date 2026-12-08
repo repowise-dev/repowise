@@ -742,9 +742,19 @@ async def _join_stamp(
     if evidence_kinds[doc.kind].join in ROUTE_JOINS:
         parts.append(f"routes={await stored_routes_fingerprint(session, repo_id)}")
     if samples:
-        refused = sorted(f"{c}={s.refused}" for c, s in samples.items() if s.refused and c)
-        parts.append("samples=" + ",".join(refused))
+        parts.append(f"samples={_samples_stamp(samples)}")
     return ";".join(parts)
+
+
+def _samples_stamp(samples: Mapping[str | None, Any]) -> str:
+    """A digest of what each sample commit's check found (refused, or the files
+    that join nothing), so the same error file joins afresh once a commit is
+    fetched or a file is edited or restored."""
+    digest = hashlib.blake2b(digest_size=8)
+    for commit in sorted(c for c in samples if c):
+        code = samples[commit]
+        digest.update(f"{commit}={code.refused}:{','.join(sorted(code.changed))};".encode())
+    return digest.hexdigest()
 
 
 async def _stored_routes(session: Any, repo_id: str, doc: Any) -> list[Any]:
@@ -846,6 +856,7 @@ async def store_evidence(
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
+    _check_window(doc)
     stored_class, why = run_class(doc.kind, workload_class, verified=verified)
     if stored_class is None:
         raise _bad_option("--class", why or "")
@@ -906,7 +917,9 @@ async def store_evidence(
     if warnings:
         summary["warnings"] = warnings
     refused = _not_stored(
-        partial and not allow_partial, bool(joined.rows) or outside or spec.stores_empty
+        partial and not allow_partial,
+        # An empty window is stored; a window whose every entry was refused is not.
+        bool(joined.rows) or outside or (spec.stores_empty and doc.units_total == 0),
     )
     if refused is not None:
         return await _refused(session, repo.id, prepared, summary, refused)
@@ -1290,13 +1303,28 @@ def _workload_command(command: str | None, prepared: PreparedEvidence) -> str | 
     return found if found and len(found) <= MAX_COMMAND_CHARS else None
 
 
+def _check_window(doc: EvidenceDocument) -> None:
+    """Refuse an error run that does not say the window it covers: its counts
+    and its "no errors" are claims about that window."""
+    if evidence_kinds[doc.kind].join == "stack" and (doc.window_start is None or doc.window_end is None):
+        raise _bad_option(
+            "--window",
+            "an error_event run covers a window: set window.start and window.end in the "
+            "file, or pass --window.",
+        )
+
+
 async def _workload_cap_refusal(
     session: Any, repo_id: str, spec: Any, workload: str, environment: str, caps: EvidenceCaps
 ) -> dict[str, Any] | None:
     """The result of an error run not stored because its (*workload*,
     *environment*) would be one more than ``evidence.errors.max_workloads``;
     None to store it. Retention keeps every workload's newest run, so only
-    this bounds the store."""
+    this bounds the store.
+
+    Ceiling: a soft cap. Two ingests of new workloads at once (parallel hosted
+    workers) can each see room for one; upgrade path: lock the repository row
+    on Postgres before the read."""
     if spec.join != "stack":
         return None
     from sqlalchemy import select
@@ -1331,33 +1359,64 @@ def _sample_code(
     an error document, compared with the indexed commit once per commit; None
     for a kind that joins no stack.
 
-    Fail closed: no commit, a commit git cannot read here, or an index with no
-    commit joins no frame. A production sample ran its commit's committed code,
-    so it is compared as a clean run (``dirty`` False).
+    Fail closed: no commit, a SHA that is not a commit git can read here, an
+    index with no commit, or a checkout whose edits git cannot list joins no
+    frame. A production sample ran its commit's committed code, so the files
+    that differ between that commit and the indexed one join nothing, nor do
+    the files the index read with uncommitted edits.
     """
-    from .error_groups import (
-        INDEX_COMMIT_UNKNOWN,
-        RELEASE_UNKNOWN,
-        RELEASE_UNREADABLE,
-        SampleCode,
-    )
+    from .error_groups import RELEASE_UNKNOWN, SampleCode
 
     if spec.join != "stack":
         return None
     out: dict[str | None, Any] = {None: SampleCode(refused=RELEASE_UNKNOWN)}
-    for commit in {e["sample_commit"] for e in doc.entries} - {None}:
-        if index_commit is None:
-            out[commit] = SampleCode(refused=INDEX_COMMIT_UNKNOWN)
-            continue
-        code, _ = _code_state(root, commit, index_commit, False)
-        if code.checked is False:
-            out[commit] = SampleCode(refused=RELEASE_UNREADABLE)
-        elif commit == index_commit:
-            # A file edited on disk since reads another body than the one deployed.
-            out[commit] = SampleCode(changed=code.changed or frozenset(), changed_reason="dirty_file")
-        else:
-            out[commit] = SampleCode(changed=code.changed or frozenset())
+    commits = {e["sample_commit"] for e in doc.entries} - {None}
+    edits = _index_edits(root, index_commit) if commits else frozenset()
+    for commit in commits:
+        out[commit] = _one_sample(root, commit, index_commit, edits)
     return out
+
+
+def _index_edits(root: Path | None, index_commit: str | None) -> frozenset[str] | None:
+    """The files the index may have read with uncommitted edits: those that
+    differ from HEAD when the checkout is at the indexed commit; None when git
+    cannot say."""
+    if root is None or index_commit is None:
+        return frozenset()
+    at_head, uncommitted = _head_state(root, index_commit)
+    return uncommitted if at_head else frozenset()
+
+
+def _one_sample(
+    root: Path | None, commit: str, index_commit: str | None, edits: frozenset[str] | None
+) -> Any:
+    """One sample commit's :class:`~.error_groups.SampleCode` (see :func:`_sample_code`)."""
+    from .error_groups import INDEX_COMMIT_UNKNOWN, RELEASE_UNREADABLE, SampleCode
+
+    if index_commit is None:
+        return SampleCode(refused=INDEX_COMMIT_UNKNOWN)
+    if edits is None:
+        return SampleCode(refused=RELEASE_UNREADABLE)
+    if commit == index_commit:
+        return SampleCode(changed=edits, changed_reason="dirty_file")
+    changed = _paths_between(root, index_commit, commit) if _is_commit(root, commit) else None
+    if changed is None:
+        return SampleCode(refused=RELEASE_UNREADABLE)
+    return SampleCode(changed=changed | edits)
+
+
+def _is_commit(root: Path | None, sha: str) -> bool:
+    """Whether *sha* names a commit object git can read under *root* (a tree or
+    blob id is not one)."""
+    from repowise.core.analysis.git_cli import run_git
+
+    if root is None:
+        return False
+    try:
+        proc = run_git(["cat-file", "-t", sha], root)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "commit"
 
 
 def _stack_summary(
@@ -1383,7 +1442,8 @@ def _stack_summary(
             ),
             "remedy": (
                 "Set the SDK's release to the deployed commit SHA (for example "
-                "release=$(git rev-parse HEAD)), and fetch that commit into this checkout."
+                "release=$(git rev-parse HEAD)), and make sure the repository the index "
+                "is built from holds that commit."
             ),
         }
     ]

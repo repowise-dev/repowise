@@ -61,7 +61,7 @@ SETTINGS = (
         "int",
         20,
         "Most production error workloads (a Sentry project or an OpenTelemetry service, per "
-        "environment) stored; a run of one more is not stored. Every workload keeps its newest "
+        "environment) stored. A run of one more is not stored. Every workload keeps its newest "
         "run, so this bounds the error store.",
         minimum=1,
     ),

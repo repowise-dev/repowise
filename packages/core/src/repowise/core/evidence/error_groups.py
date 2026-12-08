@@ -38,7 +38,8 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from functools import cache
+from typing import Any, get_args
 
 #: Hashed into every :func:`fingerprint`, so a bump starts new ``fp:`` groups;
 #: stored runs keep theirs until a newer run of their workload replaces them.
@@ -62,6 +63,29 @@ RELEASE_REASONS = frozenset({RELEASE_UNKNOWN, RELEASE_UNREADABLE, INDEX_COMMIT_U
 #: so ``raised_in`` looks past it. Any other unplaced frame stops the search.
 OUTSIDE_REPO = "outside_repo"
 _UNMAINTAINED = frozenset({"generated", "vendored"})
+#: Reasons this module gives a frame itself.
+_OWN_REASONS = (
+    "library",
+    OUTSIDE_REPO,
+    "unplaced",
+    "bad_frame",
+    "no_function",
+    "line_mismatch",
+    "changed_since_release",
+    "dirty_file",
+    *RELEASE_REASONS,
+)
+
+
+@cache
+def frame_reasons() -> frozenset[str]:
+    """Every reason a frame may carry: the frame resolver's skip reasons, the
+    path refusals of a v1 location and this module's own. A converter's reason
+    outside this set reads as ``unplaced``, so a stored tally stays bounded."""
+    from repowise.core.frame_resolver import SkipReason
+
+    paths = ("no_path", "bad_path", "absolute_path")
+    return frozenset((*get_args(SkipReason), *paths, *_OWN_REASONS))
 
 
 def provider_group_key(provider: str, instance: str, project: str, group_id: str) -> str:
@@ -161,9 +185,24 @@ def _place(
         return None, "no_function"
     # ``line`` is the line that ran; ``start_line`` is where its function
     # starts, the one the exact lookup narrows by.
-    return resolve_location(
-        {"path": path, "function": frame["function"], "line": frame["start_line"]}, by_file
+    start = frame["start_line"]
+    symbol_id, reason = resolve_location(
+        {"path": path, "function": frame["function"], "line": start}, by_file
     )
+    known = _start_line(by_file, path, symbol_id) if symbol_id and start else None
+    if known is not None and known != start:
+        # The name joins one function and the frame's start line says another.
+        return None, "line_mismatch"
+    return symbol_id, reason
+
+
+def _start_line(by_file: Mapping[str, Any], path: str, symbol_id: str) -> int | None:
+    """Where the indexed *symbol_id* of *path* starts; None when not known."""
+    for symbols in by_file.get(path, {}).values():
+        for sym in symbols:
+            if sym.symbol_id == symbol_id:
+                return sym.start_line
+    return None
 
 
 def join_stack(
@@ -179,6 +218,8 @@ def join_stack(
     *samples* holds the :class:`SampleCode` of each distinct sample commit;
     *routes* is the route index (``route_join.route_index``).
     """
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
     from .route_join import match_route
 
     code = samples.get(entry["sample_commit"]) or SampleCode(refused=RELEASE_UNKNOWN)
@@ -190,8 +231,11 @@ def join_stack(
         (raised_id, raised_reason), _ = next(p for p in placed if p[1] is raised)
         raised_line = raised["line"] if raised_id is not None else None
     handler = None
-    if entry["method"] is not None and entry["route"] is not None:
+    # Like the frames, the route joins only at a sample commit the index can vouch for.
+    if entry["method"] is not None and entry["route"] is not None and code.refused is None:
         handler = match_route(entry["method"], entry["route"], routes or {}).symbol_id
+        if handler is not None and file_of_symbol(handler) in code.changed:
+            handler = None
     frames_json = json.dumps(
         [
             {"symbol_id": sid, "reason": why, "depth": f["depth"], "chain": f["chain"]}
@@ -220,6 +264,7 @@ __all__ = [
     "RELEASE_UNREADABLE",
     "SampleCode",
     "fingerprint",
+    "frame_reasons",
     "group_key",
     "join_stack",
     "provider_group_key",

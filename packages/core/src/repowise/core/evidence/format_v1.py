@@ -752,58 +752,83 @@ ERROR_LEVELS = frozenset({"fatal", "error", "warning", "info", "debug"})
 SEEN_SCOPES = frozenset({"window", "lifetime", "events"})
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
 _EVENT_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+#: An exception type or a group key: one token, no whitespace and no ``@``, so
+#: a message or an email cannot pass for one.
+_TYPE_RE = re.compile(r"[^\s@]{1,512}")
 
 
 def _seen(value: Any) -> datetime | None:
     """An ISO 8601 time with its offset, in UTC; None for anything else (never a refusal)."""
     try:
         at = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
+        return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
+    except (ValueError, OverflowError):
         return None
-    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
 
 
 def _frame_path(raw: dict[str, Any]) -> tuple[str | None, str | None]:
-    """A frame's repo-relative path, or None and why: the path refused, else
-    the converter's ``reason``, else ``unplaced``."""
-    given = raw.get("path")
+    """A frame's repo-relative path, or None and why: ``outside_repo`` when the
+    converter says so, else the path refused, else the converter's reason (one
+    :func:`.error_groups.frame_reasons` names), else ``unplaced``."""
+    from .error_groups import OUTSIDE_REPO, frame_reasons
+
+    given, said = raw.get("path"), raw.get("reason")
     path, reason = repo_relative_path(given) if given is not None else (None, None)
     if path is not None and len(path) <= _LONG_TEXT:
         return path, None
+    if said == OUTSIDE_REPO:
+        return None, OUTSIDE_REPO
     if path is not None:
         return None, "bad_path"
     if reason is not None:
         return None, reason
-    said = raw.get("reason")
-    return None, said if isinstance(said, str) and _REASON_RE.fullmatch(said) else "unplaced"
+    return None, said if isinstance(said, str) and said in frame_reasons() else "unplaced"
 
 
 def _error_frame(raw: dict[str, Any], position: int) -> dict[str, Any]:
     """One frame of a sample stack. ``path`` repo-relative or None (with the
     converter's ``reason``, or why the path was refused); ``line`` the line
     that ran, ``start_line`` where its function starts; ``in_app`` true only
-    when said, or when unsaid for a frame that names a repo path."""
+    when said, or when unsaid for a frame that names any path. A ``chain``
+    that is given and not a count reads as None (the entry is refused)."""
     path, reason = _frame_path(raw)
-    in_app = raw.get("in_app")
+    in_app, chain = raw.get("in_app"), raw.get("chain", 0)
     depth = _count(raw.get("depth"))
     return {
         "path": path,
         "function": _name(raw.get("function"))[0],
         "line": _line(raw.get("line")),
         "start_line": _line(raw.get("start_line")),
-        "in_app": in_app if isinstance(in_app, bool) else path is not None,
-        "chain": _count(raw.get("chain")) or 0,
+        "in_app": in_app if isinstance(in_app, bool) else bool(raw.get("path")),
+        "chain": _count(chain),
         "depth": position if depth is None else depth,
         "reason": reason,
     }
+
+
+#: What a frame that is not an object reads as: an unplaced repository frame,
+#: so ``raised_in`` stops at it rather than naming the frame above.
+_BAD_FRAME = {"in_app": True, "reason": "bad_frame"}
 
 
 def _error_frames(raw: Any) -> list[dict[str, Any]]:
     """A sample's frames, outermost exception (``chain`` 0) first, leaf first
     within each exception, as the document orders them."""
     items = raw if isinstance(raw, list) else ()
-    frames = [_error_frame(f, i) for i, f in enumerate(items) if isinstance(f, dict)]
+    frames = [_error_frame(f if isinstance(f, dict) else _BAD_FRAME, i) for i, f in enumerate(items)]
+    if any(f["chain"] is None for f in frames):
+        return []
     return sorted(frames, key=lambda f: f["chain"])
+
+
+def _kept_frames(frames: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """At most *limit* frames in their order, repository (in-app) frames kept
+    before library ones, so a deep library stack never cuts the frame an error
+    was raised in."""
+    if len(frames) <= limit:
+        return frames
+    ranked = sorted(range(len(frames)), key=lambda i: (not frames[i]["in_app"], i))
+    return [frames[i] for i in sorted(ranked[:limit])]
 
 
 def _error_sample(sample: dict[str, Any]) -> dict[str, Any]:
@@ -833,7 +858,8 @@ def _error_identity(
     given = raw.get("fingerprint")
     valid = isinstance(given, str) and _FINGERPRINT_RE.fullmatch(given)
     fp = given if valid else fingerprint(exc_type, frames)
-    return fp, group_key(_name(raw.get("group"))[0], fp, any(f["in_app"] for f in frames), event)
+    specific = any(f["in_app"] and (f["path"] or f["function"]) for f in frames)
+    return fp, group_key(_name(raw.get("group"))[0], fp, specific, event)
 
 
 def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -844,15 +870,19 @@ def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
     exc_type, reason = _name(raw.get("type"))
     if exc_type is None:
         return None, "no_type" if reason == "no_name" else reason
+    if not _TYPE_RE.fullmatch(exc_type):
+        return None, "bad_type"
     count = _count(raw.get("count"))
     if count is None:
         return None, "no_value"
     raw_sample = raw["sample"] if isinstance(raw.get("sample"), dict) else {}
     sample = _error_sample(raw_sample)
     frames = _error_frames(raw_sample.get("frames"))
+    if raw_sample.get("frames") and not frames:
+        return None, "bad_frames"
     fp, key = _error_identity(raw, exc_type, frames, sample["sample_event"])
-    if key is None:
-        return None, "no_group"
+    if key is None or not _TYPE_RE.fullmatch(key):
+        return None, "no_group" if key is None else "bad_group"
     handled, status = raw.get("handled"), raw.get("status")
     return {
         "group_key": key,
@@ -867,7 +897,7 @@ def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
         "last_seen": _seen(raw.get("last_seen")),
         "seen_scope": _member(raw.get("seen_scope"), SEEN_SCOPES),
         **sample,
-        "frames": frames[:MAX_FRAMES],
+        "frames": _kept_frames(frames, MAX_FRAMES),
         "frames_cut": max(len(frames) - MAX_FRAMES, 0),
     }, None
 

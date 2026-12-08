@@ -309,9 +309,9 @@ window, and the stack of one sample event with that event's release and route.
 was raised in, the route's handler and every repository frame on the stack.
 
 ```bash
-repowise evidence add errors.json --workload "sentry:acme/api" --environment production
+repowise evidence add errors.json --workload "sentry:sentry.io/acme/api" --environment production
 repowise evidence status
-# sentry:acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
+# sentry:sentry.io/acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
 ```
 
 Counts and the stack are two claims. `count` and `users` are the group's
@@ -332,8 +332,11 @@ event, and only that sample's frames are joined, at that sample's commit:
 
 Exception messages, users, request data and URLs are never stored. A window
 with no errors stores an empty run, so "no errors over this window" is a fact.
-At most 30 frames per stack and 500 groups per run (most users, then most
-events, first) are joined. The rest are counted as truncated.
+A run states the window it covers. At most 30 frames per stack (repository
+frames first) and 500 groups per run (most users, then most events, first) are
+joined. Cut frames are counted as `frames_truncated` and cut groups as
+truncated. A file whose every group was refused (a message where the type
+belongs, a malformed stack) is not stored, so it never reads as a quiet window.
 
 ### Other services
 
