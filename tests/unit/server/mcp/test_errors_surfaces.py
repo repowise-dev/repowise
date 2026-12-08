@@ -138,6 +138,10 @@ def _wire(response: dict) -> str:
         "Why are we seeing NullPointerException in CustomerService.loadProfile in prod?",
         "What runtime failures are associated with resolveAccount?",
         "any new crashes since yesterday's deploy?",
+        "What went wrong in production on GET /api/tags?",
+        "what broke for real users after the release?",
+        "Where have we seen SIGFPE in production?",
+        "GET /api/orders went wrong, why?",
     ],
 )
 def test_error_questions_route(question):
@@ -159,6 +163,8 @@ def test_error_questions_route(question):
         "How do transactions roll back on error?",
         "Why does the parser fail in the latest release?",
         "how does the auth service check a token",
+        "Which breaking changes reached production in the last release?",
+        "How does the worker handle sigterm on shutdown?",
         "",
     ],
 )
@@ -197,8 +203,11 @@ def test_every_named_subject_must_match_and_none_stands_in():
     assert pick_groups("why is ValueError raised in prod", groups) == [other]
     assert pick_groups("why is OSError raised in prod", groups) == []
     assert pick_groups(f"what fails in {MODELS} in prod", groups) == [other]
-    # A bare file name names no function: the question reads as unscoped.
-    assert pick_groups("what fails in prod since the Next.js upgrade", groups) == groups
+    # A bare file name is a file subject, matched by name: one no group was
+    # raised in (``Next.js`` names a framework here) answers nothing rather
+    # than every group.
+    assert pick_groups("what fails in prod in models.py", groups) == [other]
+    assert pick_groups("what fails in prod since the Next.js upgrade", groups) == []
 
 
 # -- the reader -----------------------------------------------------------------
@@ -496,3 +505,56 @@ def test_subjects_in_any_case_or_quoted_match_whole(question, kept):
 )
 def test_route_questions_about_code_or_staging_do_not_route(question):
     assert not wants_errors(question)
+
+
+def test_a_path_subject_matches_where_the_error_was_raised_not_its_handler():
+    # Raised in models.py, surfaced through a handler in service.py.
+    through = _g(raised_in=f"{MODELS}::save", handler=SERVICE)
+    assert pick_groups(f"which functions in {FILE} failed in prod", [through]) == []
+    assert pick_groups(f"which functions in {MODELS} failed in prod", [through]) == [through]
+    # A named function still matches by its handler: the error propagated out of it.
+    assert pick_groups("what does AuthService throw in prod", [through]) == [through]
+
+
+@pytest.mark.parametrize(
+    ("question", "kept"),
+    [
+        ("What production failures occurred in the auth package?", ["a"]),
+        ("What failed in prod in the `src.db` module?", ["b"]),
+        ("What failed in production in the payments package?", []),
+        ("What failed in prod under src/auth/?", ["a"]),
+        ("What failed in prod under `src/db`?", ["b"]),
+        ("What failed in prod under src/billing/?", []),
+        ("Which of our modules failed in production?", ["a", "b"]),
+        ("What I/O errors and/or crashes happened in production?", ["a", "b"]),
+        ("Which functions in `service.py` failed in production?", ["a"]),
+        ("What failed in prod inside AuthService?", ["a"]),
+    ],
+)
+def test_a_package_directory_or_file_named_is_a_subject(question, kept):
+    login = _g(group_key="a", raised_in=f"{FILE}::AuthService::login")
+    other = _g(group_key="b", type="ValueError", raised_in=f"{MODELS}::save", handler=None)
+    assert wants_errors(question)
+    assert [g["group_key"] for g in pick_groups(question, [login, other])] == kept
+
+
+def test_a_stored_type_is_a_subject_whatever_its_shape():
+    segv = _g(group_key="segv", type="SIGSEGV", raised_in="src/faults.cpp::crash_null")
+    abrt = _g(group_key="abrt", type="SIGABRT", raised_in="src/faults.cpp::check_invariant")
+    plain = _g(group_key="plain", type="runtime.plainError", raised_in="a/b.go::F")
+    groups = [segv, abrt, plain]
+    assert pick_groups("Which production crashes were recorded as SIGABRT?", groups) == [abrt]
+    assert pick_groups("Where have we seen SIGFPE in production?", groups) == []
+    assert pick_groups("where did plainError come from in prod", groups) == [plain]
+    # A signal no group has is still a type: it never reads as unscoped.
+    assert pick_groups("Did SIGBUS crash anything in prod?", groups) == []
+
+
+def test_a_route_as_written_wins_over_another_converter_of_one_template():
+    by_id = _g(group_key="id", route="/project/<int:project_id>")
+    by_name = _g(group_key="name", route="/project/<project_name>")
+    groups = [by_id, by_name]
+    asked = "What failed in production on GET /project/<int:project_id>?"
+    assert pick_groups(asked, groups) == [by_id]
+    # Written another way, the template still takes both.
+    assert pick_groups("What failed in production on GET /project/{id}?", groups) == groups
