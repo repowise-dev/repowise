@@ -1025,8 +1025,13 @@ class OverloadSelectionMixin:
 
         A variant calling its own name is recursion inside one build, where no
         sibling compiles, so it keeps its self edge and reaches no sibling.
+        Go variants live in separate files, and a call reaches only the ones
+        its own file can be built with (``GoBuildVariantsMixin``).
         """
-        variants = self._variant_siblings.get(resolved.callee_id, (resolved.callee_id,))
+        go_variants = self._go_build_variants(resolved)  # type: ignore[attr-defined]
+        variants = go_variants or self._variant_siblings.get(
+            resolved.callee_id, (resolved.callee_id,)
+        )
         return (resolved.caller_id,) if resolved.caller_id in variants else variants
 
     def _refuses_recursion(self, sym_id: str | None, caller_id: str, call: CallSite) -> bool:

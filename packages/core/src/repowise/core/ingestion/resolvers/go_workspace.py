@@ -43,6 +43,9 @@ class GoPackage:
     build_constrained: bool = False  # any file carries //go:build or // +build
     has_init: bool = False  # any file declares a top-level ``func init``
     main_files: tuple[str, ...] = ()  # ``package main`` files declaring ``func main``
+    # file -> (its ``package`` clause, its build-constraint lines); read by
+    # ``languages.go_build_constraints`` to tell build variants apart.
+    file_heads: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
     # name → defining file(s) within this package. Deferred to Phase 3
     # (call/type-ref resolution) — left empty here to keep the warmup pure
     # and dependency-light. See GO_PARITY_PLAN.md Phase 3.
@@ -99,8 +102,11 @@ class GoPackageIndex:
 _BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
 
 
-def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
-    """Return ``(pkg_name, is_main, build_constrained, has_init, has_main_func)``.
+def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
+    """Return ``(pkg_name, is_main, build_lines, has_init, has_main_func)``.
+
+    *build_lines* are the file's ``//go:build`` / ``// +build`` lines; any
+    makes the file build constrained.
 
     Reads only what's needed to characterise the file: the ``package``
     clause, whether a build constraint is present (must appear before the
@@ -109,7 +115,7 @@ def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
     tree-sitter.
     """
     pkg_name = ""
-    build_constrained = False
+    build_lines: list[str] = []
     has_init = False
     has_main_func = False
     seen_package = False
@@ -118,7 +124,7 @@ def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
         if not line:
             continue
         if not seen_package and line.startswith(_BUILD_TAG_PREFIXES):
-            build_constrained = True
+            build_lines.append(line)
             continue
         if not seen_package and line.startswith("package "):
             pkg_name = line.split(None, 1)[1].split()[0].strip()
@@ -132,7 +138,7 @@ def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
         # is as much an entry as cmd/release/main.go).
         if seen_package and line.startswith("func main(") and "main()" in line.replace(" ", ""):
             has_main_func = True
-    return pkg_name, pkg_name == "main", build_constrained, has_init, has_main_func
+    return pkg_name, pkg_name == "main", tuple(build_lines), has_init, has_main_func
 
 
 def _read_text(ctx: ResolverContext, rel_path: str) -> str:
@@ -214,14 +220,16 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
         build_constrained = False
         has_init = False
         main_files: list[str] = []
+        heads: dict[str, tuple[str, tuple[str, ...]]] = {}
         for f in files:
             name, file_main, file_bc, file_init, file_main_func = _scan_go_file(_read_text(ctx, f))
+            heads[f] = (name, file_bc)
             # First non-empty package name wins (sibling files agree by
             # Go rule, except for the ``_test`` external-test package).
             if name and not pkg_name:
                 pkg_name = name
             is_main = is_main or file_main
-            build_constrained = build_constrained or file_bc
+            build_constrained = build_constrained or bool(file_bc)
             has_init = has_init or file_init
             if file_main and file_main_func:
                 main_files.append(f)
@@ -233,6 +241,7 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
             build_constrained=build_constrained,
             has_init=has_init,
             main_files=tuple(main_files),
+            file_heads=heads,
         )
         import_path = _import_path_for_dir(pkg_dir, go_modules)
         if import_path is not None:

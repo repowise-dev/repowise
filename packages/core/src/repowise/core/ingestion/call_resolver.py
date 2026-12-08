@@ -45,6 +45,7 @@ from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
 from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
+from .call_go_build_variants import GoBuildVariantsMixin
 from .call_inheritance import (  # noqa: F401
     _EXTERNAL_PREFIX,
     _MAX_ANCESTOR_EXPAND_DEPTH,
@@ -421,6 +422,7 @@ def including_units(
 class CallResolver(
     CobolCallsMixin,
     LanguageStrategiesMixin,
+    GoBuildVariantsMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
     CppOverloadTypesMixin,
@@ -3286,9 +3288,11 @@ class CallResolver(
         # An Apex type is one its project reaches (a strategy answers that), never repo-wide.
         if self._language_of(file_path) == "apex":
             return None
-        return self._repo_wide_method(key, spelled or key[0])
+        return self._repo_wide_method(key, spelled or key[0], file_path)
 
-    def _repo_wide_method(self, key: tuple[str, str], spelled: str) -> tuple[str, str] | None:
+    def _repo_wide_method(
+        self, key: tuple[str, str], spelled: str, caller_file: str | None = None
+    ) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
         Nothing at this scope tells two same-named types apart, so it answers
@@ -3315,6 +3319,10 @@ class CallResolver(
                 if len(owners.get(path, ())) != 1 or owners[path] <= meant
             ]
         )
+        if len(candidates) > 1 and caller_file is not None:
+            # Copies of one Go method across build-variant files are one method.
+            chosen = self._go_variant_choice(caller_file, candidates)
+            candidates = {chosen} if chosen else candidates
         if len(candidates) != 1:
             return None
         return next(iter(candidates)), "global"
