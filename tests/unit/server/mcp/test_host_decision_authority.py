@@ -299,3 +299,14 @@ def test_decision_statuses_sit_beside_a_finding_overlay_in_either_order():
         with outer, inner:
             assert overlaid_tables() == {"decision_records", "health_findings"}
     assert overlaid_tables() == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_change_review_under_a_host_log_is_not_cached():
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_change_risk.cache import cache_key
+
+    with using_authority(DecisionAuthority(repository_id="r")):
+        key = await cache_key(SimpleNamespace(path="."), "HEAD~1..HEAD", None, None, (), 200)
+    assert key is None
