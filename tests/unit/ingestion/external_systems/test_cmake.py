@@ -92,6 +92,16 @@ def test_get_filename_component_names_a_source_root(tmp_path):
     ]
 
 
+def test_get_filename_component_base_dir_and_parent_of_the_current_dir(tmp_path):
+    _write(tmp_path, "app/CMakeLists.txt", """
+        get_filename_component(D native ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+        get_filename_component(P "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+        add_library(x ${D}/x.cpp ${P}/shared/y.cpp)
+    """)
+    cm = cmake.parse_cmake_lists(tmp_path / "app/CMakeLists.txt", repo_root=tmp_path)
+    assert sorted(cm.targets[0].sources) == ["native/x.cpp", "shared/y.cpp"]
+
+
 def test_add_subdirectory_reactor(tmp_path):
     _write(tmp_path, "CMakeLists.txt", """
         add_subdirectory(libfoo)

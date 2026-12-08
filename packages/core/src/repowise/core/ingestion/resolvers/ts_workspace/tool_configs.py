@@ -255,14 +255,21 @@ _SCRIPT_LAUNCHERS: frozenset[str] = frozenset({
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
+#: Flags of a read-only tool whose value is a file the tool loads and runs.
+_LOADED_FILE_FLAGS: frozenset[str] = frozenset({"--config", "-c", "--plugin"})
+
+_COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||;|\||&")
+
+
 def _executing_script_tokens(script: str) -> list[str]:
     """Tokens of the commands in *script* that may run the files they name.
 
     A command whose tool only reads its arguments (:data:`_READ_ONLY_SCRIPT_TOOLS`)
-    contributes nothing; every other command contributes all its tokens.
+    contributes only the files it loads (``--config``, ``--plugin``); every other
+    command contributes all its tokens.
     """
     tokens: list[str] = []
-    for command in re.split(r"&&|\|\||;|\|", script):
+    for command in _COMMAND_SEPARATOR_RE.split(script):
         words = _iter_script_tokens(command)
         tool = next(
             (
@@ -274,8 +281,15 @@ def _executing_script_tokens(script: str) -> list[str]:
             ),
             "",
         )
-        if posixpath.basename(tool) not in _READ_ONLY_SCRIPT_TOOLS:
+        # ``eslint@9`` and ``@biomejs/biome@1`` name the tool with a version.
+        name = posixpath.basename(tool)
+        name = name[:1] + name[1:].split("@", 1)[0]
+        if name not in _READ_ONLY_SCRIPT_TOOLS:
             tokens.extend(words)
+            continue
+        tokens.extend(
+            value for flag, value in zip(words, words[1:]) if flag in _LOADED_FILE_FLAGS
+        )
     return tokens
 
 

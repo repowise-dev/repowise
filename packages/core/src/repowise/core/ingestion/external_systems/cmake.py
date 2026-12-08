@@ -24,6 +24,7 @@ If a ``build/.cmake/api/v1/reply/`` directory exists, callers should prefer
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -348,9 +349,12 @@ def parse_cmake_lists(
             # like the seeded directory variables, which every path resolves against.
             var, raw, mode = cmd.args[0], _expand_vars(cmd.args[1], cm.variables), cmd.args[2]
             if mode in ("ABSOLUTE", "REALPATH"):
+                if "BASE_DIR" in cmd.args[3:-1] and not _ABS_PATH_RE.match(raw):
+                    base = cmd.args[cmd.args.index("BASE_DIR", 3) + 1]
+                    raw = posixpath.join(_expand_vars(base, cm.variables), raw)
                 cm.variables[var] = raw
             elif mode in ("DIRECTORY", "PATH"):
-                cm.variables[var] = PurePosixPath(raw).parent.as_posix()
+                cm.variables[var] = posixpath.normpath(posixpath.join(raw, ".."))
 
         elif name == "option" and cmd.args:
             cm.options.append(cmd.args[0])

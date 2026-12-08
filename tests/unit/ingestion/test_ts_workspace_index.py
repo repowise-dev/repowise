@@ -231,6 +231,28 @@ class TestNpmScriptEntryScanner:
         ctx = _ctx(tmp_path, ["src/main.ts", "src/orphan.ts", "src/bench.ts"])
         assert find_npm_script_entry_targets(ctx) == {"src/bench.ts"}
 
+    def test_runner_after_a_linter_in_one_script_still_roots(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "package.json",
+            '{"scripts":{"ci":"cross-env CI=1 eslint src && node scripts/gen.mjs"}}',
+        )
+        for name in ("src/orphan.ts", "scripts/gen.mjs"):
+            _write(tmp_path, name, "")
+        ctx = _ctx(tmp_path, ["src/orphan.ts", "scripts/gen.mjs"])
+        assert find_npm_script_entry_targets(ctx) == {"scripts/gen.mjs"}
+
+    def test_a_linter_keeps_the_config_it_loads(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "package.json",
+            '{"scripts":{"lint":"npx eslint@9 --config tooling/rules.mjs src & node tooling/gen.mjs"}}',
+        )
+        for name in ("src/orphan.ts", "tooling/rules.mjs", "tooling/gen.mjs"):
+            _write(tmp_path, name, "")
+        ctx = _ctx(tmp_path, ["src/orphan.ts", "tooling/rules.mjs", "tooling/gen.mjs"])
+        assert find_npm_script_entry_targets(ctx) == {"tooling/rules.mjs", "tooling/gen.mjs"}
+
     def test_experimental_subpackage_marks_all_sources(self, tmp_path: Path) -> None:
         # zod-style ``packages/bench/*`` — runtime-resolved via
         # ``import.meta.resolve`` so no static path appears. The

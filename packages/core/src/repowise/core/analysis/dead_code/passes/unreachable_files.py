@@ -47,7 +47,10 @@ UNPROVEN_FILE_CONFIDENCE = NO_GIT_SIGNAL_CONFIDENCE
 #: includes a ``.c``/``.cpp``: the build compiles it, so an importer-less one says
 #: only that no build file the index reads (CMake, MSBuild, SCons, setuptools,
 #: an Unreal module) lists it. Low tier: a Makefile wildcard or a Bazel glob
-#: may still compile it.
+#: may still compile it. Deliberately under the default ``min_confidence``
+#: floor (``RISK_CAP_CONFIDENCE``): counted as hidden below the threshold and
+#: listed with ``min_confidence`` 0, since the guess is wrong for most builds
+#: the index cannot read.
 UNCLAIMED_COMPILATION_UNIT_CONFIDENCE = 0.3
 
 #: Languages where having no importer is weak evidence. Every language whose

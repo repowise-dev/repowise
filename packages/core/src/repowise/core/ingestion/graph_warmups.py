@@ -956,13 +956,22 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
     # glob of them (``Glob('*.cc')``), relative to the script's directory. Any
     # quoted literal counts, so an unused list in the script over-claims: the
     # forgiving direction for a rescue.
-    for script, script_dir in scan(("SConscript", "SConstruct", "setup.py")):
+    scripts = list(scan(("SConscript", "SConstruct", "setup.py")))
+    # SCons's ``#`` is the directory of the SConstruct that runs the build.
+    scons_tops = sorted(
+        (d for s, d in scripts if s.name == "SConstruct"), key=len, reverse=True
+    )
+    for script, script_dir in scripts:
         try:
             content = script.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
         literals = [m.group(1) for m in _QUOTED_SOURCE_RE.finditer(content)]
-        _stamp_listed_sources(graph, sources, script_dir, literals)
+        top = next(
+            (t for t in scons_tops if t == "." or script_dir == t or script_dir.startswith(f"{t}/")),
+            ".",
+        )
+        _stamp_listed_sources(graph, sources, script_dir, literals, top)
 
     # 5. setuptools extensions declared in ``pyproject.toml``
     # (``[[tool.setuptools.ext-modules]] sources = [...]``).
@@ -982,32 +991,35 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
 
 
 #: The compilation-unit suffixes the build-file scans above claim.
-_CPP_SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++")
+_CPP_SOURCE_EXTS: tuple[str, ...] = (".c", ".cc", ".cpp", ".cxx", ".c++", ".C")
 _QUOTED_SOURCE_RE = re.compile(
-    r"""["']([^"'\n]+\.(?:c|cc|cpp|cxx|c\+\+))["']"""
+    r"""["']([^"'\n]+\.(?:c|cc|cpp|cxx|c\+\+|C))["']"""
 )
 
 
 def _stamp_listed_sources(
-    graph: Any, sources: list[str], base_dir: str, literals: Iterable[str]
+    graph: Any, sources: list[str], base_dir: str, literals: Iterable[str], top: str = "."
 ) -> None:
     """Stamp the sources *literals* name, relative to *base_dir*, as build_listed.
 
-    A literal with ``*`` or ``?`` is a glob over that directory; SCons's ``#``
-    prefix anchors a path at the top-level directory, read as the repo root.
+    A literal with ``*`` or ``?`` is a glob over one directory, as SCons's
+    ``Glob`` is; SCons's ``#`` prefix anchors a path at *top*, the directory of
+    the SConstruct.
     """
     for literal in literals:
         lit = literal.strip().replace("\\", "/")
         if lit.startswith("#"):
-            joined = lit[1:].lstrip("/")
+            joined = posixpath.join("" if top == "." else top, lit[1:].lstrip("/"))
         else:
             joined = posixpath.join("" if base_dir == "." else base_dir, lit)
         rel = posixpath.normpath(joined)
         if rel.startswith("../") or posixpath.isabs(rel):
             continue
         if "*" in rel or "?" in rel:
+            # ``fnmatch``'s ``*`` crosses ``/``; a glob here stays in its directory.
+            pattern = re.compile(fnmatch.translate(rel).replace(".*", "[^/]*"))
             for src in sources:
-                if fnmatch.fnmatchcase(src, rel):
+                if pattern.match(src):
                     graph.nodes[src]["build_listed"] = True
         elif rel in graph.nodes:
             graph.nodes[rel]["build_listed"] = True

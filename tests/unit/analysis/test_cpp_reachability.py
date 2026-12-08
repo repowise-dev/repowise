@@ -910,6 +910,17 @@ def test_scons_sources_are_build_listed(tmp_path: Path) -> None:
     }
 
 
+def test_scons_glob_stays_in_its_directory_and_hash_is_the_sconstruct_dir(tmp_path: Path) -> None:
+    _write(tmp_path, "native/SConstruct", "SConscript('lib/SConscript')\n")
+    _write(tmp_path, "native/lib/SConscript", "env.Library('l', Glob('*.cc') + ['#common/u.cc'])\n")
+    g = _stamp(
+        tmp_path,
+        ["native/lib/a.cc", "native/lib/old/b.cc", "native/common/u.cc", "common/u.cc"],
+    )
+    listed = {n for n, d in g.nodes(data=True) if d.get("build_listed")}
+    assert listed == {"native/lib/a.cc", "native/common/u.cc"}
+
+
 def test_python_extension_sources_are_build_listed(tmp_path: Path) -> None:
     _write(
         tmp_path,
