@@ -68,6 +68,10 @@ class Interaction:
     provider_kind: str | None = None
     #: Wall time in whole ms per named stage, from :data:`STAGES`.
     stage_ms: dict[str, int] = field(default_factory=dict)
+    #: What set get_answer's confidence, from :data:`GRADE_REASONS`, when this
+    #: call graded the answer (not on a cache hit or an answer built before
+    #: synthesis).
+    grade_reason: str | None = None
     #: Files this call served in place of a Read, with one Read's tokens each,
     #: noted where the counterfactual already sized them. Capped like the
     #: ledger's per-event list (``MAX_AVOIDED_FILES``); first size per path wins.
@@ -201,6 +205,53 @@ def note_provider_kind(provider: Any) -> None:
         from repowise.core.providers.llm.specs import provider_kind
 
         live.provider_kind = provider_kind(getattr(provider, "provider_name", None))
+
+
+#: What set a get_answer grade. A synthesized answer starts ``dominant`` (high),
+#: ``under_floor`` (dominant under the score high needs: medium) or
+#: ``not_dominant`` (medium), or keeps the high an ``earned`` route gave it;
+#: otherwise the last gate that demoted it names it. A reply without synthesis
+#: names why it graded as it did.
+GRADE_REASONS = frozenset(
+    {
+        "dominant",
+        "earned",
+        "not_dominant",
+        "under_floor",
+        "off_topic",
+        "hedge",
+        "hedge_unserved",
+        "absent_name",
+        "cut_off",
+        "admitted_gap",
+        "identifier",
+        "split_name",
+        "clause",
+        "value",
+        "citation",
+        "named_file",
+        "claim",
+        "exclusivity",
+        "withheld",
+        "lookup",
+        "coverage",
+        "agreement_floor",
+        "non_dominant_ceiling",
+        "synthesis_failed",
+        "graph_answered",
+        "lead_off_top",
+        "weak_retrieval",
+        "named_body",
+        "retrieval",
+    }
+)
+
+
+def note_grade_reason(reason: str | None) -> None:
+    """Record what set the call in flight's get_answer grade. Never raises."""
+    live = _CURRENT.get()
+    if live is not None and reason in GRADE_REASONS:
+        live.grade_reason = reason
 
 
 def note_stage_ms(stage: str, ms: float) -> None:

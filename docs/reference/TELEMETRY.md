@@ -147,10 +147,12 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 | `properties.confidence` | `high` / `medium` / `low` | Answer confidence distribution |
 | `properties.retrieval_quality` | `high` / `partial` / `weak` | Retrieval quality distribution; sent only when the call asked for `include=["diagnostics"]` |
 | `properties.results_bucket` | `1-3`, `4-10` | Result count for searches (a range) |
-| `properties.index_behind` | `true` / `false` | How often served content is stale |
+| `properties.index_behind` | `true` / `false` | How often served content is stale: HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
+| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index, so its staleness is not lag `repowise update` would clear |
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |
+| `properties.grade_reason` | `dominant` / `not_dominant` / `admitted_gap` / `hedge_unserved` / `weak_retrieval` | What set a `get_answer` confidence, a fixed code: where the grade started, or the check that lowered it. Sent only when the call graded the answer, not on a cached reply |
 | `properties.semantic_search` | `true` / `false` | Whether retrieval had a vector leg |
 | `properties.response_chars` | `10979` | Serialised size of the response, a count only |
 | `properties.response_tokens` | `2744` | The same size as the budget's token estimate |

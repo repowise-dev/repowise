@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +12,7 @@ from types import ModuleType
 
 import click
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console
 
 from . import _advisory, _browser, _embedder, _frontend, _lock, _ports
@@ -21,8 +24,10 @@ def _import_uvicorn() -> ModuleType:
     try:
         import uvicorn
     except ImportError:
-        console.print("[red]uvicorn is not installed. Install it with: pip install repowise[/red]")
-        raise SystemExit(1) from None
+        raise reasoned_error(
+            "uvicorn is not installed. Install it with: pip install repowise",
+            reason="uvicorn_missing",
+        ) from None
     return uvicorn
 
 
@@ -71,6 +76,58 @@ def _configure_host_env(host: str) -> None:
     )
 
 
+#: Bind errors that mean the port is held: in use, or (Windows WSAEACCES) in a
+#: reserved range. POSIX EACCES is a privileged port, so it stays a bind error.
+_PORT_TAKEN_ERRNOS = frozenset({errno.EADDRINUSE, 10013})
+
+
+def _startup_error(exc: SystemExit, *, host: str, port: int) -> click.ClickException:
+    """Name why uvicorn exited before serving, as one line the user can act on.
+
+    uvicorn logs the cause and then calls ``sys.exit``: 1 from inside the
+    ``except OSError`` of a failed bind, 3 when the app's startup failed.
+    """
+    cause = exc.__context__
+    if isinstance(cause, OSError):
+        if cause.errno in _PORT_TAKEN_ERRNOS:
+            return reasoned_error(
+                f"Port {port} on {host} was taken before the API server could bind it. "
+                "Stop the other server or pick a port with --port.",
+                reason="port_in_use",
+            )
+        return reasoned_error(
+            f"The API server could not bind {host}:{port} ({cause.strerror or cause}).",
+            reason="bind_failed",
+        )
+    return reasoned_error(
+        "The API server failed to start; the cause is logged above. "
+        "Run repowise doctor to check this repo's index and provider.",
+        reason="startup_failed",
+    )
+
+
+def _stop_like_ctrl_c() -> dict[int, object]:
+    """Make SIGTERM, and Ctrl-Break on Windows, stop serve the way Ctrl-C does.
+
+    uvicorn catches these to shut down gracefully, then raises the signal again
+    under the handler it found. Left at the default, that kills the process on
+    the spot, so the web UI child is orphaned on its port, the lockfile stays
+    behind and the run is never recorded. Python's Ctrl-C handler turns it into
+    ``KeyboardInterrupt`` instead, which uvicorn treats as a normal stop.
+    Returns the handlers it replaced, for the caller to put back.
+    """
+    replaced: dict[int, object] = {}
+    for name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None or signal.getsignal(sig) is not signal.SIG_DFL:
+            continue
+        try:
+            replaced[sig] = signal.signal(sig, signal.default_int_handler)
+        except ValueError:  # not the main thread: leave the defaults alone
+            break
+    return replaced
+
+
 def _run_api(
     uvicorn: ModuleType,
     *,
@@ -89,6 +146,7 @@ def _run_api(
     if lock_path:
         _lock._write_serve_lock(lock_path, host=host, port=port, ui_port=ui_port)
 
+    replaced = _stop_like_ctrl_c()
     try:
         uvicorn.run(
             "repowise.server.app:create_app",
@@ -98,12 +156,17 @@ def _run_api(
             workers=workers,
             log_level="info",
         )
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            raise
+        raise _startup_error(exc, host=host, port=port) from None
     finally:
         if lock_path:
             _lock._remove_serve_lock(lock_path)
         if frontend_proc:
-            frontend_proc.terminate()
-            frontend_proc.wait(timeout=5)
+            _frontend._stop_frontend(frontend_proc)
+        for sig, handler in replaced.items():
+            signal.signal(sig, handler)
 
 
 def _maybe_open_browser(
