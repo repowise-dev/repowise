@@ -12,7 +12,9 @@ from tests.unit.persistence.helpers import insert_repo
 FN = "app/api.py::get_user"
 
 
-def _run(repo_id: str, run_id: str, day: int, env: str = "production") -> EvidenceRun:
+def _run(
+    repo_id: str, run_id: str, day: int, env: str = "production", measured_day: int | None = None
+) -> EvidenceRun:
     return EvidenceRun(
         id=run_id,
         repository_id=repo_id,
@@ -26,7 +28,7 @@ def _run(repo_id: str, run_id: str, day: int, env: str = "production") -> Eviden
         unit="count",
         window_start=datetime(2026, 12, day, tzinfo=UTC),
         window_end=datetime(2026, 12, day + 1, tzinfo=UTC),
-        measured_at=datetime(2026, 12, day + 1, tzinfo=UTC),
+        measured_at=datetime(2026, 12, measured_day or day + 1, tzinfo=UTC),
     )
 
 
@@ -150,3 +152,33 @@ async def test_a_run_cut_at_the_group_cap_needs_a_provider_first_seen(async_sess
     )
     found = await new_error_groups(async_session, r)
     assert [g["group_key"] for g in found["groups"]] == ["sentry:fresh"]
+
+
+async def test_the_latest_cut_run_start_bounds_overlapping_windows(async_session):
+    repo = await insert_repo(async_session)
+    r = repo.id
+    # Cut at ingest (units_truncated); the later-measured run starts earlier.
+    late_start = _run(r, "p1", 5)
+    late_start.units_truncated = 3
+    early_start = _run(r, "p2", 3, measured_day=8)
+    early_start.units_truncated = 3
+
+    def lifetime(key: str, day: int):
+        return _group(
+            r, "p3", key, first_seen=datetime(2026, 12, day, tzinfo=UTC), seen_scope="lifetime"
+        )
+
+    await _seed(
+        async_session,
+        [
+            _run(r, "p0", 1),  # complete, so memory starts on Dec 1
+            late_start,
+            early_start,
+            _run(r, "p3", 9),
+            lifetime("d4", 4),
+            lifetime("d5", 5),
+        ],
+    )
+    found = await new_error_groups(async_session, r)
+    # Dec 4 is before the Dec 5 cut run started: it may have been cut there.
+    assert [g["group_key"] for g in found["groups"]] == ["d5"]

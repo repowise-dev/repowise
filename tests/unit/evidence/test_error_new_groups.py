@@ -76,7 +76,8 @@ def test_a_fingerprint_version_bump_is_a_baseline_for_fp_groups_only(monkeypatch
     assert fingerprint_version("event:9f1c") is None
     # A provider id shaped like a versioned key is not one: no whole fingerprint.
     assert fingerprint_version("fp2:payments") is None
-    assert fingerprint_version("fp²:abc") is None  # not an ASCII digit
+    assert fingerprint_version(f"fp²:{'a' * 64}") is None  # not an ASCII digit
+    assert fingerprint_version(f"fp:{'A' * 64}") is None  # fingerprints are lowercase
 
     earlier = {old, "sentry:a"}
     found = new_groups([_g(bumped), _g("sentry:b")], earlier)
@@ -108,7 +109,8 @@ def test_after_a_run_cut_groups_only_a_group_first_seen_since_is_new():
     groups = [
         _g("before", first_seen="2026-12-06T00:00:00+00:00", seen_scope="lifetime"),
         _g("after", first_seen="2026-12-07T01:00:00+00:00", seen_scope="lifetime"),
+        _g("at", first_seen="2026-12-07T00:00:00+00:00", seen_scope="lifetime"),
         # No lifetime first_seen: the cut run may have held it.
         _g("windowed", first_seen="2026-12-07T01:00:00+00:00", seen_scope="window"),
     ]
-    assert _keys(new_groups(groups, set(), cut_since=cut)) == ["after"]
+    assert _keys(new_groups(groups, set(), cut_since=cut)) == ["after", "at"]

@@ -2095,12 +2095,14 @@ async def _earlier_error_keys(
     series_of = {r.id: (r.workload_name, r.environment) for r in runs}
     keys: dict[tuple[str, str], set[str]] = {s: set() for s in series_of.values()}
     bounds: dict[tuple[str, str], dict[str, datetime | None]] = {}
-    # Oldest first: the first run of a series sets where memory starts, and
-    # the last cut one where its keys may be incomplete.
+    # Oldest first: the first run of a series sets where memory starts; the
+    # latest start of a cut run is where its keys may be incomplete (windows
+    # may overlap, so the latest start, not the last run's).
     for run in sorted(runs, key=run_age_key):
         start = as_utc(run.window_start or run.measured_at or run.ingested_at)
         found = bounds.setdefault(series_of[run.id], {"remembered_since": start, "cut_since": None})
-        if _cut_groups(run):
+        cut = found["cut_since"]
+        if _cut_groups(run) and start is not None and (cut is None or start > cut):
             found["cut_since"] = start
     ids = list(series_of)
     for i in range(0, len(ids), _BATCH_SIZE):
