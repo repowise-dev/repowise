@@ -338,6 +338,26 @@ When the code ran from another directory than the checkout (a container's
 OpenTelemetry's `service.version`) to the full commit SHA, so each sample is
 checked at the commit that ran.
 
+C and C++ crashes reported by sentry-native are read the same way, with three
+settings:
+
+- Upload the build's debug files before it ships
+  (`sentry-cli debug-files upload ./build`), so Sentry gives each frame its
+  file, line and function. A crash Sentry could not symbolicate places nothing.
+- Set the release to the commit SHA: `SENTRY_RELEASE=$(git rev-parse HEAD)`
+  in the environment, or `sentry_options_set_release(options, "<sha>")`.
+- Pass the source root the build compiled from as `--runtime-root` (the path
+  the debug info names, such as `/src/game`).
+
+The crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in the C and C++
+runtimes and in system headers (libc, libstdc++, `ntdll.dll`, `/usr/include`)
+are passed over, so a crash inside `strlen` or `std::vector::at` names the
+repository function that called it. A lambda reads as the function it is
+written in, an inlined template as itself. Two kinds of frame place nothing:
+a frame with no file in any other module, and every frame Sentry recovered by
+scanning the stack. Sentry marks native frames in-app only through the
+project's stack trace rules. With no rules, each frame's file decides.
+
 Counts and the stack are two claims. `count` and `users` are the group's
 totals over the window. The frames, release and route come from the one sample
 event, and only that sample's frames are joined, at that sample's commit:

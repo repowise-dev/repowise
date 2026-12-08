@@ -27,6 +27,8 @@ MAX_RAW_FRAMES = 256
 MAX_EVENTS = 100_000
 
 SeenScope = Literal["window", "lifetime", "events"]
+#: Platforms of C and C++ frames (sentry-native, Crashpad and Breakpad minidumps).
+NATIVE_PLATFORMS = frozenset({"native", "c", "cpp"})
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,10 @@ class RawFrame:
     chain: int = 0
     #: The frame's platform, else the event's (``python``, ``node``, ``java``, ...).
     platform: str = ""
+    #: Sentry ``package``: the native module the frame ran in (``/app/game``, ``libc.so.6``).
+    package: str = ""
+    #: Sentry ``trust``: how a native frame was unwound (``context``, ``cfi``, ``fp``, ``scan``).
+    trust: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,16 @@ def _event_key(group: ErrorGroup) -> tuple[object, ...]:
         s.transaction,
         s.route,
         s.method,
+        # Unsymbolicated native frames name nothing, so two crashes read alike:
+        # each event stays its own.
+        s.event if _nameless_native(s.frames) else None,
+    )
+
+
+def _nameless_native(frames: Sequence[RawFrame]) -> bool:
+    return bool(frames) and all(
+        f.platform in NATIVE_PLATFORMS and not (f.function or f.path or f.abs_path or f.module)
+        for f in frames
     )
 
 

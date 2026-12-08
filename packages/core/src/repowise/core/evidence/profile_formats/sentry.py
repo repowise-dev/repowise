@@ -39,6 +39,7 @@ from ..error_groups import provider_group_key
 from ..format_v1 import EvidenceFormatError
 from .error_run import (
     MAX_EVENTS,
+    NATIVE_PLATFORMS,
     ErrorGroup,
     ErrorRun,
     ErrorSample,
@@ -64,6 +65,9 @@ _EXCEPTION_VALUES = re.compile(
 _EXPORT_VERSION = 1
 #: Event platforms whose ``raw_stacktrace`` holds minified positions.
 _JS_PLATFORMS = frozenset({"javascript", "node"})
+#: A crash's type as Sentry writes it: a POSIX signal, a Mach exception or a
+#: Windows exception code, then `` / `` and its details.
+_CRASH_TYPE = re.compile(r"\s*((?:SIG[A-Z0-9]+|EXC_[A-Z_]+|EXCEPTION_[A-Z_]+))\s+/\s")
 _HINT_EVENT = (
     "pass one Sentry event's JSON (the event page's JSON link, or "
     "GET /api/0/organizations/{org}/issues/{id}/events/latest/), an array of them, or JSON Lines"
@@ -128,7 +132,7 @@ def _event_group(event: Mapping[str, Any]) -> ErrorGroup | None:
         provider_id=None,
         workload=None,
         environment=_str(event.get("environment")) or _tag(event, "environment"),
-        type=_str(reported.get("type")) or None,
+        type=_exception_type(_str(reported.get("type"))),
         handled=_handled(reported),
         level=_str(event.get("level")) or _tag(event, "level"),
         status=None,
@@ -150,6 +154,7 @@ def event_sample(event: Mapping[str, Any]) -> ErrorSample | None:
         values = values[-1:]  # a tree: keep the exception reported, not its siblings
     platform = _str(event.get("platform"))
     frames, dropped = chained(_frames(v, platform) for v in reversed(values))
+    frames = _native_flags(frames, platform)
     return ErrorSample(
         event=_str(event.get("event_id")) or _str(event.get("eventID")) or None,
         at=_event_time(event),
@@ -159,6 +164,32 @@ def event_sample(event: Mapping[str, Any]) -> ErrorSample | None:
         method=_method(event),
         frames_dropped=dropped,
     )
+
+
+def _exception_type(text: str) -> str | None:
+    """The exception's type; a crash's signal. Sentry writes a minidump's (and an
+    Apple crash report's) as ``SIGSEGV / SEGV_MAPERR / 0x4``: the signal, its
+    code and the faulting address, which differs per run; only the signal is
+    kept. Any other type is kept as written."""
+    crash = _CRASH_TYPE.match(text)
+    return crash[1] if crash else text.strip() or None
+
+
+def _native_flags(frames: tuple[RawFrame, ...], platform: str) -> tuple[RawFrame, ...]:
+    """*frames* with the native ones' in-app flags unsaid when none is set.
+
+    Sentry marks a native frame in-app only by the project's stack trace rules
+    (``stack.package:/app/game +app``); with none, every frame reads not in-app,
+    the application's own too. So a stack whose native frames are all not
+    in-app says nothing, and the converter judges each by where it is. One
+    in-app frame shows the rules are set: every flag is kept as given. Only a
+    native event's: an Android or Unity event's in-app Java or C# frames show
+    its rules too, and its native frames keep their flags.
+    """
+    if platform not in NATIVE_PLATFORMS or any(f.in_app for f in frames):
+        return frames
+    native = [f.platform in NATIVE_PLATFORMS for f in frames]
+    return tuple(replace(f, in_app=None) if n else f for f, n in zip(frames, native, strict=True))
 
 
 def _exception_values(event: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -241,6 +272,8 @@ def _frame(raw: Mapping[str, Any], platform: str) -> RawFrame:
         column=_positive(_first(raw, "colno", "colNo")),
         in_app=in_app if isinstance(in_app, bool) else None,
         platform=_str(raw.get("platform")) or platform,
+        package=_str(raw.get("package")),
+        trust=_str(raw.get("trust")),
     )
 
 
@@ -365,7 +398,7 @@ def _issue_group(
         provider_id=provider_group_key("sentry", *scope, issue_id),
         workload=f"sentry:{scope[0]}/{scope[1]}",
         environment=environment,
-        type=_either(reported, issue, "type"),
+        type=_exception_type(_either(reported, issue, "type") or ""),
         handled=_handled(reported),
         level=_either(issue, event, "level"),
         status=_str(issue.get("status")) or None,
