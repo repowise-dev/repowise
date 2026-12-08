@@ -37,12 +37,17 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
         save_dead_code_findings,
         set_repo_function_mod_p80,
     )
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
 
     # ---- Dead code findings --------------------------------------------------
     # Written even when empty: a run that found nothing must clear the old
     # open rows, not leave them standing as current findings.
+    # A pass that raised leaves the last run's rows standing; the stamp says
+    # they are not this run's, so no surface serves them as a clean answer.
     if result.dead_code_report is not None:
         await save_dead_code_findings(session, repo_id, result.dead_code_report.findings or [])
+    elif getattr(result, "dead_code_failed", False):
+        await stamp_analysis_failed(session, repo_id, "dead_code")
 
     # ---- Documentation drift: findings and resolved references --------------
     # Both tables, one savepoint, one run. Written even when the finding list

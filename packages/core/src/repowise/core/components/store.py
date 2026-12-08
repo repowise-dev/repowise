@@ -23,7 +23,7 @@ from repowise.core.components.resolve import (
 from repowise.core.components.rollup import rollup_component
 from repowise.core.persistence.crud import code_file_rows, indexed_file
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
-from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY
+from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY, failed_stage
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitCommit,
@@ -163,6 +163,20 @@ async def dead_code_ran(session: Any, repository_id: str) -> bool:
         select(DeadCodeFinding.id).where(DeadCodeFinding.repository_id == repository_id).limit(1)
     )
     return found is not None
+
+
+async def dead_code_completed(session: Any, repository_id: str) -> bool:
+    """Whether the stored dead-code findings are a finished pass's: one ran, and no later run failed.
+
+    False when the pass never persisted a result, or when the last run that
+    tried it raised, which leaves the previous run's rows standing.
+    """
+    raw = await session.scalar(
+        select(Repository.settings_json).where(Repository.id == repository_id)
+    )
+    if _stamped(raw, failed_stage("dead_code")):
+        return False
+    return await dead_code_ran(session, repository_id)
 
 
 async def component_rollups(

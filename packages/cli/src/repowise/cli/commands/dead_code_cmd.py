@@ -64,15 +64,15 @@ def _live_reason(min_confidence: float) -> str | None:
     return None
 
 
-async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
-    """The findings the last ``init``/``update`` stored, or ``None`` with no readable index.
+async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport | None:
+    """The findings the last ``init``/``update`` stored, or ``None`` when they cannot answer.
 
-    Deliberate shortcut: an index whose dead-code pass failed stores no rows
-    and reads as a clean repo here, as it already does for ``get_dead_code``.
-    Telling the two apart needs the pass to record that it ran.
+    They cannot with no readable index, or when the last index run did not
+    finish the pass: its rows are missing or an earlier run's, not a clean result.
     """
     from sqlalchemy.exc import SQLAlchemyError
 
+    from repowise.core.components.store import dead_code_completed
     from repowise.core.persistence.crud import finding_data_from_row, get_dead_code_findings
 
     async with repo_index_session(repo_path) as opened:
@@ -80,6 +80,13 @@ async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
             return None
         session, repo_id = opened
         try:
+            if not await dead_code_completed(session, repo_id):
+                notices.print(
+                    "[yellow]Dead-code analysis did not finish on the last index run, so "
+                    "the index holds no clean result; computing live. Run 'repowise init' "
+                    "to rerun it.[/yellow]"
+                )
+                return None
             # Withheld kinds included: this command never applied the registry,
             # and ``--include-internals`` asks for the hidden kind by name.
             rows = await get_dead_code_findings(session, repo_id, include_withheld=True)
@@ -386,7 +393,7 @@ def dead_code_command(
         config["detect_zombie_packages"] = kind == "zombie_package"
 
     reason = _live_reason(min_confidence)
-    report = None if reason else run_async(_read_stored(repo_path, config))
+    report = None if reason else run_async(_read_stored(repo_path, config, notices))
     if report is None:
         if reason:
             notices.print(f"[dim]Computing live: {reason}.[/dim]")
