@@ -879,9 +879,16 @@ class _RepowiseMCP(FastMCP):
         return [t for t in tools if tool_allowed(principal, t.name, authorizer)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import _warmup
+        from repowise.server.mcp_server import _argument_shapes, _warmup
 
         _warmup.call_started()
+        tool = self._tool_manager.get_tool(name)
+        if tool is not None and isinstance(arguments, dict):
+            arguments = _argument_shapes.normalize(
+                arguments, tool.fn_metadata.arg_model, list(tool.parameters.get("properties", {}))
+            )
+        else:
+            _argument_shapes.clear()  # no earlier call's unknown keys on this one
         principal = self._request_principal()
         if principal is not None:
             from mcp.server.fastmcp.exceptions import ToolError
@@ -906,6 +913,7 @@ class _RepowiseMCP(FastMCP):
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)
+            _argument_shapes.clear()
 
 
 mcp = _RepowiseMCP(
