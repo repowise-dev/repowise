@@ -270,8 +270,9 @@ def _route_handler(
 
 def _ran_in_service(handler: str, routes: Any, joined: Sequence[str]) -> bool:
     """Whether the sample's joined frames (*joined*, their files) ran in
-    *handler*'s service: one lies under it and none under another service the
-    stored routes name. True when the routes name no services (one service).
+    *handler*'s service: none lies under another service the stored routes
+    name, and, unless the handler's service is the repository root, one lies
+    under it. True when the routes name no services (one service).
     Ceiling: a service with no stored route is unknown, so a frame there does
     not count against the handler."""
     named = {getattr(r, "service", None) for rows in routes.values() for r in rows}
@@ -281,7 +282,7 @@ def _ran_in_service(handler: str, routes: Any, joined: Sequence[str]) -> bool:
         for r in rows
         if r.handler_symbol_id == handler
     }
-    if own & {None, "", "."}:
+    if own & {None, ""}:
         return True
 
     def under(path: str, services: set[Any]) -> bool:
@@ -290,7 +291,9 @@ def _ran_in_service(handler: str, routes: Any, joined: Sequence[str]) -> bool:
             for s in services
         )
 
-    return any(under(p, own) for p in joined) and not any(under(p, named - own) for p in joined)
+    if any(under(p, named - own) for p in joined):
+        return False
+    return "." in own or any(under(p, own) for p in joined)
 
 
 def join_stack(

@@ -601,8 +601,18 @@ def test_a_route_joins_no_handler_the_sample_release_cannot_vouch_for(samples) -
         (".", ["src/app.py"], True),
         # The stack also ran in another service the routes name: not this handler's request.
         ("src", ["lib/shared.py", "src/app.py"], False),
+        # A handler at the repository root, the stack in another named service.
+        (".", ["lib/shared.py"], False),
     ],
-    ids=["ran_in_it", "trailing_slash", "another_service", "one_service", "root", "two_services"],
+    ids=[
+        "ran_in_it",
+        "trailing_slash",
+        "another_service",
+        "one_service",
+        "root",
+        "two_services",
+        "root_elsewhere",
+    ],
 )
 def test_a_route_handler_joins_only_in_the_service_the_error_ran_in(
     service, frames, joined
