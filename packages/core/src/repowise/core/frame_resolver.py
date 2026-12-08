@@ -2722,20 +2722,36 @@ def _javascript_executing(
     name = _js_frame_name(frame.function)
     if name is None:
         return _js_anonymous_executing(frame, holding, lines)
+    return _js_named_executing(frame.line, name, holding, symbols)
+
+
+def _js_named_executing(
+    line: int, name: str, holding: Sequence[IndexedSymbol], symbols: Sequence[IndexedSymbol]
+) -> _Hit | SkipReason:
+    """The innermost function *name* names among those holding *line*, when no
+    other indexed function inside it holds the line."""
     # A function's own symbol first; a binding (``const h = async () => ...``) only when none holds it.
     named = [s for s in holding if s.name == name] or [
-        s for s in _js_bindings_at(symbols, frame.line) if s.name == name
+        s for s in _js_bindings_at(symbols, line) if s.name == name
     ]
     if not named:
         return "second_signal_mismatch" if holding else "no_span"
-    symbol = symbol_at(named, frame.line)
+    symbol = symbol_at(named, line)
     assert symbol is not None
+    return _js_only_holder(line, symbol, holding, named) or (symbol, False)
+
+
+def _js_only_holder(
+    line: int, symbol: IndexedSymbol, holding: Sequence[IndexedSymbol], named: Sequence[IndexedSymbol]
+) -> SkipReason | None:
+    """Why *symbol* may not be the function that ran *line*: another indexed
+    function inside it holds the line, or a twin starts where it does."""
     inner = [s for s in holding if s is not symbol and _js_inside(s, symbol)]
-    if any(s.start_line < frame.line for s in inner):
+    if any(s.start_line < line for s in inner):
         return "second_signal_mismatch"  # the line is another indexed function's body
     if inner or sum(1 for s in named if s.start_line == symbol.start_line) > 1:
         return "ambiguous"
-    return (symbol, False)
+    return None
 
 
 def _js_anonymous_executing(

@@ -346,6 +346,19 @@ _NAMED_HEAD_RE = re.compile(
 _NAMED_TAIL_RE = re.compile(r"[\w$]+\s*(?:<[^()]*>\s*)?\(")
 
 
+def _anywhere(lines: Sequence[str] | None, line: int, column: int) -> bool:
+    """Any position: an error's frame ran there, whatever starts on it."""
+    return True
+
+
+def _mapped_name(frame: ProfileFrame, mapped: str | None, executing: bool) -> str:
+    """A mapped frame's name: the map's name at a function's start, or the
+    frame's own for a position that ran (the map names the token there)."""
+    if executing:
+        return frame.function
+    return mapped or frame.function
+
+
 def _starts_function_at(lines: Sequence[str] | None, line: int, column: int) -> bool:
     """Whether a function can start at 1-based *line* and *column* of a script.
 
@@ -508,6 +521,8 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
+    # A position that ran need not be where a function starts.
+    starts_at = _anywhere if executing else _starts_function_at
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -536,8 +551,7 @@ def remap_profile(
             and position.source is not None
             and position.source.lower().endswith(_SCRIPT_SUFFIXES)
             and frame.column is not None
-            and not executing
-            and not _starts_function_at(original(position.source), position.line, position.original_column)
+            and not starts_at(original(position.source), position.line, position.original_column)
         ):
             position = None  # No function starts there: not this frame's function.
         base = root.replace("\\", "/").rstrip("/") + "/"
@@ -549,5 +563,5 @@ def remap_profile(
             continue
         frames.append(replace(frame, path=base + position.source,
                               line=position.line, column=position.original_column,
-                              function=frame.function if executing else position.name or frame.function))
+                              function=_mapped_name(frame, position.name, executing)))
     return replace(run, frames=tuple(frames))
