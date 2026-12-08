@@ -38,7 +38,8 @@ export function errorRoute(group: Pick<ErrorGroup, "method" | "route">): string 
 function window(run: ErrorRun | undefined): string | null {
   const { start, end } = run?.window ?? {};
   if (!start || !end) return null;
-  return `${start.slice(0, 10)} to ${end.slice(0, 10)}`;
+  const [from, to] = [start.slice(0, 10), end.slice(0, 10)];
+  return from === to ? from : `${from} to ${to}`;
 }
 
 function counts(group: ErrorGroup, run: ErrorRun | undefined): string {
@@ -109,7 +110,7 @@ export function buildErrorGroupPrompt({
   return joinSections([
     preamble(flavor, PARTS),
     "",
-    `## ${errorGroupQuestion(group, run)}${repoSuffix(repoName)}`,
+    `\n## ${errorGroupQuestion(group, run)}${repoSuffix(repoName)}`,
     "",
     bulletList([
       `Error: \`${group.type}\`${group.handled === false ? ", unhandled" : ""}; ${counts(group, run)}.`,

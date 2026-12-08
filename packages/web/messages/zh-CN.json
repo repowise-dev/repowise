@@ -2134,6 +2134,7 @@
       "testsUnknown": "测试情况未知",
       "showing": "显示 {shown, number} / {total, plural, other {# 个分组}}。",
       "showAll": "显示全部 {count, number} 个",
+      "moreRuns": "另外 {count, plural, other {# 个工作负载}}",
       "reasons": {
         "release_unknown": "未设置发布版本",
         "release_unreadable": "发布版本不在此克隆中",

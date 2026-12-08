@@ -22,6 +22,8 @@ import { QUIET_LINK_CLS } from "./queue";
 
 /** Rows the list shows before "Show all". */
 export const ERRORS_PREVIEW = 10;
+/** Run lines shown before "N more workloads" (a repository may keep up to 20). */
+export const RUN_LINES = 3;
 /**
  * Tests a group's function lists at most (core's `_MEASURED_TESTS`, the
  * measured row's cap). A list this long may have more, so it reads "3+".
@@ -79,6 +81,8 @@ export interface ErrorsCopy {
   testsUnknown: string;
   showing: (shown: number, total: number) => string;
   showAll: (count: number) => string;
+  /** The control that lists the run lines past the first few. */
+  moreRuns: (count: number) => string;
   /** Plain words per `raised_reason` token; a token not listed is humanized. */
   reasons: Record<string, string>;
 }
@@ -111,6 +115,7 @@ export const ERRORS_COPY: ErrorsCopy = {
   testsUnknown: "tests unknown",
   showing: (shown, total) => `Showing ${formatNumber(shown)} of ${plural(total, "group")}.`,
   showAll: (n) => `Show all ${formatNumber(n)}`,
+  moreRuns: (n) => `${plural(n, "more workload")}`,
   reasons: REASONS,
 };
 
@@ -137,6 +142,8 @@ export function errorTestsText(group: ErrorGroup, copy: ErrorsCopy = ERRORS_COPY
 function windowText(run: ErrorRun, copy: ErrorsCopy): string | null {
   const { start, end } = run.window;
   if (!start || !end) return null;
+  // A window inside one day names the day once.
+  if (formatDate(start) === formatDate(end)) return formatDate(end);
   return copy.window(formatDateWith(start, { month: "short", day: "numeric" }), formatDate(end));
 }
 
@@ -145,6 +152,12 @@ export function errorRunLine(run: ErrorRun, copy: ErrorsCopy = ERRORS_COPY): str
   return [run.workload, run.environment, windowText(run, copy), copy.groups(run.groups, run.placed)]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** "sample at 1a2b3c4"; "release not set" unless the reason already says so. */
+function sampleText(group: ErrorGroup, copy: ErrorsCopy): string | null {
+  if (group.sample_commit) return copy.sampleAt(sha7(group.sample_commit));
+  return group.raised_reason === "release_unknown" ? null : copy.releaseNotSet;
 }
 
 /**
@@ -165,7 +178,7 @@ function rowFacts(
 ) {
   return [
     group.handled === false ? copy.unhandled : null,
-    group.sample_commit ? copy.sampleAt(sha7(group.sample_commit)) : copy.releaseNotSet,
+    sampleText(group, copy),
     errorTestsText(group, copy),
     group.handler && group.handler !== group.raised_in
       ? `${copy.handler} ${symbolSubject(group.handler)}`
@@ -298,6 +311,27 @@ function errorPromptRequest(group: ErrorGroup, run: ErrorRun | undefined, copy: 
   };
 }
 
+/** Each newest run's line: its workload, environment, window and how many groups place a function. */
+function RunLines({ runs, copy }: { runs: ErrorRun[]; copy: ErrorsCopy }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? runs : runs.slice(0, RUN_LINES);
+  const line = "font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]";
+  return (
+    <div className="mb-1.5 space-y-0.5">
+      {shown.map((run) => (
+        <p key={run.run_id} className={line}>
+          {errorRunLine(run, copy)}
+        </p>
+      ))}
+      {runs.length > shown.length ? (
+        <button type="button" onClick={() => setAll(true)} className={`text-xs ${QUIET_LINK_CLS}`}>
+          {copy.moreRuns(runs.length - shown.length)}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** What the list leaves out, "Show all" past the preview, and the release note. */
 function ErrorsFooter({
   caption,
@@ -348,16 +382,7 @@ export function ErrorsGroup({
     <div>
       <h3 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.title}</h3>
       <p className="mb-3 mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{copy.lede}</p>
-      <div className="mb-1.5 space-y-0.5">
-        {errors.runs.map((run) => (
-          <p
-            key={run.run_id}
-            className="font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]"
-          >
-            {errorRunLine(run, copy)}
-          </p>
-        ))}
-      </div>
+      <RunLines runs={errors.runs} copy={copy} />
       {listed.length === 0 ? (
         <p className="text-xs text-[var(--color-text-tertiary)]">{copy.noErrors}</p>
       ) : (

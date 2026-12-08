@@ -141,7 +141,8 @@ describe("Production errors section", () => {
     expect(within(changed!).getByText(/no function named: changed since this release/)).toBeTruthy();
     expect(within(changed!).queryByText(/test/)).toBeNull();
     expect(within(noRelease!).getByText(/no function named: release not set/)).toBeTruthy();
-    expect(within(noRelease!).getByText("release not set")).toBeTruthy();
+    // Said once: the reason already names the missing release.
+    expect(within(noRelease!).getAllByText(/release not set/)).toHaveLength(1);
     // Unknown users are left out, never shown as zero.
     expect(within(noRelease!).queryByText(/user/)).toBeNull();
     expect(screen.getByText(/set the error SDK's release to the deployed commit SHA/)).toBeTruthy();
@@ -191,6 +192,18 @@ describe("Production errors section", () => {
     const [first, second] = within(await errorsList()).getAllByRole("listitem");
     expect(within(first!).getByText("sentry:sentry.io/acme/api (production)")).toBeTruthy();
     expect(within(second!).getByText("sentry:sentry.io/acme/api (staging)")).toBeTruthy();
+  });
+
+  it("lists three run lines, the rest behind a control, and names a one-day window once", async () => {
+    const day = { start: "2026-12-08T04:00:00Z", end: "2026-12-08T05:00:00Z" };
+    const runs = Array.from({ length: 5 }, (_, i) => ({ ...RUN, run_id: `r${i}`, workload: `otel:svc${i}`, window: day }));
+    const { a } = view({ ...STORED, runs, groups: [group({ run_id: "r0" })], total: 1 });
+    render(<PerformanceView adapter={a} />);
+    await errorsList();
+    expect(screen.getByText(/^otel:svc0 · production · Dec 8, 2026 · 3 groups/)).toBeTruthy();
+    expect(screen.queryByText(/^otel:svc3 /)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 more workloads" }));
+    expect(screen.getByText(/^otel:svc4 /)).toBeTruthy();
   });
 
   it("renders the page exactly as before when no error run is stored", async () => {

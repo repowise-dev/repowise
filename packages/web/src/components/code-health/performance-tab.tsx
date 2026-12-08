@@ -67,6 +67,7 @@ function useErrorsCopy(): ErrorsCopy {
       testsUnknown: t("testsUnknown"),
       showing: (shown, total) => t("showing", { shown, total }),
       showAll: (count) => t("showAll", { count }),
+      moreRuns: (count) => t("moreRuns", { count }),
       reasons: Object.fromEntries(
         Object.keys(ERRORS_COPY.reasons).map((token) => [token, t(`reasons.${token}`)]),
       ),

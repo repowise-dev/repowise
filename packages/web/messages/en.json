@@ -2321,6 +2321,7 @@
       "testsUnknown": "tests unknown",
       "showing": "Showing {shown, number} of {total, plural, one {# group} other {# groups}}.",
       "showAll": "Show all {count, number}",
+      "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
       "reasons": {
         "release_unknown": "release not set",
         "release_unreadable": "release not in this clone",
