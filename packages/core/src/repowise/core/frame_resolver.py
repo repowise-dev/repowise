@@ -2722,36 +2722,40 @@ def _javascript_executing(
     name = _js_frame_name(frame.function)
     if name is None:
         return _js_anonymous_executing(frame, holding, lines)
-    return _js_named_executing(frame.line, name, holding, symbols)
+    named = [s for s in holding if _js_names(frame.function, name, s)]
+    if not named:
+        # A function bound to a name (``const h = async () => ...``), only when no function holds it.
+        named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
+    return _js_named_executing(frame.line, named, holding)
+
+
+def _js_names(function: str, name: str, symbol: IndexedSymbol) -> bool:
+    """Whether a frame named *function* (last segment *name*) names *symbol*;
+    ``new Cart`` names only ``Cart``'s constructor."""
+    if symbol.name != name:
+        return False
+    if name != "constructor" or not function.strip().startswith("new "):
+        return True
+    cls = function.strip()[len("new ") :].strip().rsplit(".", 1)[-1]
+    return symbol.qualified_name.endswith(f".{cls}.constructor") or symbol.qualified_name == f"{cls}.constructor"
 
 
 def _js_named_executing(
-    line: int, name: str, holding: Sequence[IndexedSymbol], symbols: Sequence[IndexedSymbol]
+    line: int, named: Sequence[IndexedSymbol], holding: Sequence[IndexedSymbol]
 ) -> _Hit | SkipReason:
-    """The innermost function *name* names among those holding *line*, when no
-    other indexed function inside it holds the line."""
-    # A function's own symbol first; a binding (``const h = async () => ...``) only when none holds it.
-    named = [s for s in holding if s.name == name] or [
-        s for s in _js_bindings_at(symbols, line) if s.name == name
-    ]
+    """The one function among *named* (those the frame's name names that hold
+    *line*), when no other indexed function inside it holds the line."""
+    if len(named) > 1:
+        return "ambiguous"  # a function and a same-named one inside it, or twins
     if not named:
         return "second_signal_mismatch" if holding else "no_span"
-    symbol = symbol_at(named, line)
-    assert symbol is not None
-    return _js_only_holder(line, symbol, holding, named) or (symbol, False)
-
-
-def _js_only_holder(
-    line: int, symbol: IndexedSymbol, holding: Sequence[IndexedSymbol], named: Sequence[IndexedSymbol]
-) -> SkipReason | None:
-    """Why *symbol* may not be the function that ran *line*: another indexed
-    function inside it holds the line, or a twin starts where it does."""
+    (symbol,) = named
     inner = [s for s in holding if s is not symbol and _js_inside(s, symbol)]
     if any(s.start_line < line for s in inner):
         return "second_signal_mismatch"  # the line is another indexed function's body
-    if inner or sum(1 for s in named if s.start_line == symbol.start_line) > 1:
-        return "ambiguous"
-    return None
+    if inner:
+        return "ambiguous"  # a function starting on the line: the column is not read against it
+    return (symbol, False)
 
 
 def _js_anonymous_executing(
@@ -2768,8 +2772,12 @@ def _js_anonymous_executing(
     text = lines()
     if text is None or frame.line > len(text):
         return "no_source"
+    if not _in_body(frame.line, enclosing, text):
+        return "second_signal_mismatch"  # a signature or closing line: a callback may start there
     units = text[frame.line - 1].encode("utf-16-le")
-    before = units if frame.column is None else units[: max(frame.column - 1, 0) * 2]
+    # V8 counts columns in UTF-16 code units; without a column the whole line is read.
+    known = frame.column is not None and frame.column >= 1
+    before = units[: (frame.column - 1) * 2] if known else units
     if _JS_OPENS_FUNCTION_RE.search(before.decode("utf-16-le", errors="replace")):
         return "ambiguous"
     return (enclosing, True)
@@ -2793,9 +2801,19 @@ def _js_frame_name(function: str) -> str | None:
     return None if last in _JS_ANONYMOUS else last
 
 
-def _js_bindings_at(symbols: Sequence[IndexedSymbol], line: int) -> list[IndexedSymbol]:
-    """The ``const``/``let``/``var`` bindings holding *line*: a function bound to a name."""
-    return [s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line]
+def _js_bindings_at(
+    symbols: Sequence[IndexedSymbol], line: int, lines: Callable[[], list[str] | None]
+) -> list[IndexedSymbol]:
+    """The ``const``/``let``/``var`` bindings holding *line* whose first line
+    opens a function: a function bound to a name, never a plain value."""
+    bindings = [s for s in symbols if s.kind in _JS_BINDING_KINDS and s.start_line <= line <= s.end_line]
+    text = lines() if bindings else None
+    if text is None:
+        return []
+    return [
+        s for s in bindings
+        if s.start_line <= len(text) and _JS_OPENS_FUNCTION_RE.search(text[s.start_line - 1])
+    ]
 
 
 def _js_inside(inner: IndexedSymbol, outer: IndexedSymbol) -> bool:
