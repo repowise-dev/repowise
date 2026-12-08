@@ -441,7 +441,7 @@ def _rich_exit_on_broken_pipe() -> SystemExit:
         try:
             raise BrokenPipeError(32, "Broken pipe")
         except BrokenPipeError:
-            raise SystemExit(1)  # noqa: B904 - rich raises it bare, inside the handler
+            raise SystemExit(1) from None  # __context__ is still the pipe error
     except SystemExit as exit_:
         return exit_
 
@@ -487,7 +487,7 @@ def test_a_system_exit_while_handling_a_cancel_is_not_a_hang_up() -> None:
         try:
             raise asyncio.CancelledError()
         except asyncio.CancelledError:
-            raise SystemExit(1)  # noqa: B904
+            raise SystemExit(1) from None
     except SystemExit as exit_:
         assert is_client_closure(exit_) is False
 
