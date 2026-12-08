@@ -400,7 +400,8 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 #     union definitions are filtered after every retrieval stage.
 # 35: the generic "start from / verify against the top file" hints are no
 #     longer stored; the projection writes one verify line naming path:line.
-_ANSWER_SCHEMA_VERSION = 35
+# 36: the synthesis prompt asks for 80-200 words instead of 150-400.
+_ANSWER_SCHEMA_VERSION = 36
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.
