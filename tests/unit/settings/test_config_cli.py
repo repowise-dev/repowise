@@ -202,6 +202,15 @@ def test_unknown_key_is_refused_with_a_suggestion(repo):
     assert "commit_limit" in out["message"]
 
 
+def test_an_area_or_section_name_suggests_the_keys_under_it(repo):
+    out = _json(repo, "explain", "mcp")
+    assert out["error"] == "unknown_setting"
+    assert "mcp.tools" in out["message"]
+    assert "--area mcp" in out["remedy"]
+    out = _json(repo, "explain", "decisions.sources")
+    assert "decisions.sources." in out["message"].split("Did you mean", 1)[1]
+
+
 def test_explain_text_and_json(repo):
     out = _json(repo, "explain", "commit_limit")
     assert out["accepts"] == "a whole number, at least 1"

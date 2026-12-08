@@ -223,7 +223,6 @@ class InstrumentedGroup(click.Group):
             elif isinstance(exc, IntendedExit):
                 status = exc.status
             else:
-                status = "error"
                 # Mirror the ``Exit`` branch above and name the class, or this
                 # bucket records a failure with no error type at all. Commands
                 # that raise ``SystemExit`` directly rather than via
@@ -241,8 +240,16 @@ class InstrumentedGroup(click.Group):
                 # below.
                 if isinstance(cause, BaseExceptionGroup):
                     cause = None
-                error_type = type(cause).__name__ if cause else "SystemExit"
-                _record_group_leaves(exc)
+                if cause is not None and _stdout_closed(cause):
+                    # Rich's console catches a closed pipe itself: it points
+                    # stdout at devnull and raises ``SystemExit(1)`` while
+                    # handling the ``BrokenPipeError``. Same outcome as the
+                    # closed-pipe branch below, so record it the same way.
+                    telemetry.add_command_outcome(pipe_closed=True)
+                else:
+                    status = "error"
+                    error_type = type(cause).__name__ if cause else "SystemExit"
+                    _record_group_leaves(exc)
             raise
         except (KeyboardInterrupt, click.exceptions.Abort):
             # User cancelled (Ctrl-C / declined a prompt). Not a failure — long-
@@ -258,6 +265,9 @@ class InstrumentedGroup(click.Group):
             # branch must sit *before* the ClickException one below.
             status = "usage_error"
             error_type = type(exc).__name__  # class name only, never the message
+            from repowise.cli._usage_hints import add_usage_hint
+
+            add_usage_hint(exc)
             raise
         except click.ClickException as exc:
             status = "error"
