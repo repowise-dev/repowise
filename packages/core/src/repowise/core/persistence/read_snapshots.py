@@ -204,12 +204,17 @@ def _invalidate(session: Session) -> None:
 
 def _overlaid(kind: str | None) -> bool:
     """Whether a host's finding statuses (``finding_status.status_overlay``)
-    cover an input of *kind*: they count as a write to those tables, so the
-    stored view is stale. A self-keyed kind survives a status write, so it
-    survives the overlay too."""
+    or decision log (``crud.host_authority``) cover an input of *kind*: they
+    count as a write to those tables, so the stored view is stale. A
+    self-keyed kind survives a status write, so it survives the overlay too."""
     if kind in SELF_KEYED_KINDS:
         return False
-    return bool(overlaid_tables() - NOT_READ_BY.get(kind or "", frozenset()))
+    from .crud.host_authority import current_authority  # crud imports this module's store
+
+    tables = overlaid_tables()
+    if current_authority() is not None:
+        tables = tables | {"decision_acceptances", "decision_records"}
+    return bool(tables - NOT_READ_BY.get(kind or "", frozenset()))
 
 
 def stale(session: Session, kind: str | None = None) -> bool:

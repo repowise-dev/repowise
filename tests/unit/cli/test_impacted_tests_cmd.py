@@ -748,3 +748,23 @@ def test_inferred_candidates_say_no_per_test_coverage(capsys) -> None:
     assert "1 candidate(s) for 1 file(s)" in output
     assert "with no per-test coverage" in output
     assert "with no coverage." not in output
+
+
+def test_an_unreadable_index_cannot_evaluate(repo, monkeypatch) -> None:
+    # A store that cannot answer used to end in a raw traceback (#3284).
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.cli.commands import impacted_tests_cmd
+
+    async def broken(*_args, **_kwargs):
+        raise OperationalError("SELECT", {}, Exception("no such table: health_file_metrics"))
+
+    monkeypatch.setattr(impacted_tests_cmd, "_collect", broken)
+
+    result = _run(repo, "main...feat", "--format", "json")
+
+    assert result.exit_code == 2
+    data = json.loads(result.stdout)
+    assert data["error"] == "index_unreadable"
+    assert "repowise update" in data["message"]
+    assert "SELECT" not in data["message"]

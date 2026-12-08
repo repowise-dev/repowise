@@ -365,3 +365,71 @@ class TestSearchPatternAlias:
 
         assert "error" not in payload
         assert payload["mode"] == "symbol"
+
+
+async def _call(name: str, arguments: dict) -> dict:
+    """*name* called through the server, as a client calls it, decoded."""
+    import json
+
+    from repowise.server.mcp_server import mcp
+
+    result = await mcp.call_tool(name, arguments)
+    content = result.content if hasattr(result, "content") else result[0]
+    return json.loads(content[0].text)
+
+
+class TestClientArgumentShapes:
+    # Clients send arguments in shapes the schema does not name. FastMCP turned
+    # the first two into a validation error before the tool ran, and dropped
+    # the third without a word, so the tool said a required argument was missing.
+
+    @pytest.mark.asyncio
+    async def test_bare_string_for_a_list_is_one_item(self, setup_mcp):
+        as_list = await _call("get_context", {"targets": ["src/auth/service.py"]})
+        as_string = await _call("get_context", {"targets": "src/auth/service.py"})
+
+        assert "error" not in as_string
+        assert as_string["targets"].keys() == as_list["targets"].keys()
+
+    @pytest.mark.asyncio
+    async def test_bare_string_include_is_one_item(self, setup_mcp):
+        result = await _call(
+            "get_context", {"targets": ["src/auth/service.py"], "include": "callers"}
+        )
+
+        assert "error" not in result
+        assert "ignored_arguments" not in result
+
+    @pytest.mark.asyncio
+    async def test_json_encoded_list_is_still_parsed(self, setup_mcp):
+        result = await _call("get_context", {"targets": '["src/auth/service.py"]'})
+
+        assert list(result["targets"]) == ["src/auth/service.py"]
+
+    @pytest.mark.asyncio
+    async def test_null_optional_argument_takes_its_default(self, setup_mcp):
+        result = await _call("search_codebase", {"query": "AuthService", "limit": None})
+
+        assert "error" not in result
+        assert result["mode"] == "symbol"
+
+    @pytest.mark.asyncio
+    async def test_unknown_key_is_named_with_the_tool_arguments(self, setup_mcp):
+        result = await _call("get_risk", {"files": ["src/auth/service.py"]})
+
+        assert result["unrecognized_arguments"] == ["files"]
+        assert {"targets", "changed_files"} <= set(result["expected_arguments"])
+
+    @pytest.mark.asyncio
+    async def test_unknown_key_is_forgotten_after_the_call(self, setup_mcp):
+        await _call("get_symbol", {"name": "AuthService"})
+        result = await _call("get_symbol", {})
+
+        assert "requires `symbol_id`" in result["error"]
+        assert "unrecognized_arguments" not in result
+
+    @pytest.mark.asyncio
+    async def test_known_arguments_add_nothing_to_an_error(self, setup_mcp):
+        result = await _call("get_risk", {"targets": [], "since": "soon"})
+
+        assert "unrecognized_arguments" not in result

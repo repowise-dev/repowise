@@ -237,6 +237,12 @@ def error_reply(reason: str, reply: dict[str, Any]) -> dict[str, Any]:
     several) do not use it: they must not claim the call's reason.
     """
     note_error_reason(reason)
+    if reason == "invalid_args":
+        from repowise.server.mcp_server._argument_shapes import unrecognized
+
+        # A key the tool does not have was dropped before the tool ran; name
+        # it beside the tool's own, so the retry needs no schema lookup.
+        reply.update(unrecognized())
     return reply
 
 

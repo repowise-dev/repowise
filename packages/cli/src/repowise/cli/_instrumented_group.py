@@ -48,6 +48,23 @@ def _stdout_closed(exc: BaseException) -> bool:
         return False
 
 
+def _record_group_leaves(exc: BaseException) -> None:
+    """Record the class names a task-group crash stamped on its raised leaf.
+
+    Read off the exception or its direct cause, so a command that turns the
+    leaf into a reasoned exit keeps the siblings it was raised beside.
+    """
+    from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
+
+    leaves = getattr(exc, GROUP_LEAF_TYPES_ATTR, None) or getattr(
+        exc.__cause__, GROUP_LEAF_TYPES_ATTR, None
+    )
+    if isinstance(leaves, tuple) and leaves:
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(error_leaves=",".join(leaves), error_leaf_count=len(leaves))
+
+
 #: A well-formed long option name, e.g. ``--provider`` or ``--no-cost-tracking``.
 _LONG_OPT = re.compile(r"--[A-Za-z][\w-]*")
 
@@ -276,6 +293,11 @@ class InstrumentedGroup(click.Group):
                 cause = exc.__cause__
                 if cause is None and not exc.__suppress_context__:
                     cause = exc.__context__
+                # A task group's wrapper is not an explanation either: the exit
+                # is the leaf that ended the run, and its siblings are recorded
+                # below.
+                if isinstance(cause, BaseExceptionGroup):
+                    cause = None
                 if cause is not None and _stdout_closed(cause):
                     # Rich's console catches a closed pipe itself: it points
                     # stdout at devnull and raises ``SystemExit(1)`` while
@@ -285,6 +307,7 @@ class InstrumentedGroup(click.Group):
                 else:
                     status = "error"
                     error_type = type(cause).__name__ if cause else "SystemExit"
+                    _record_group_leaves(exc)
             raise
         except (KeyboardInterrupt, click.exceptions.Abort):
             # User cancelled (Ctrl-C / declined a prompt). Not a failure — long-
@@ -312,6 +335,7 @@ class InstrumentedGroup(click.Group):
             # reason. Recording at the raise site instead attributed a failure
             # to runs that caught it and went on to succeed.
             _report_reason(exc)
+            _record_group_leaves(exc)
             raise
         except Exception as exc:
             if _stdout_closed(exc):
@@ -330,15 +354,7 @@ class InstrumentedGroup(click.Group):
             # several. Read here rather than in the command, so every host of a
             # task group is covered and an interrupt - handled above, and not a
             # failure - never lands in the failure dimension.
-            from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
-
-            leaves = getattr(exc, GROUP_LEAF_TYPES_ATTR, None)
-            if isinstance(leaves, tuple) and leaves:
-                from repowise.cli.platform import telemetry
-
-                telemetry.add_command_outcome(
-                    error_leaves=",".join(leaves), error_leaf_count=len(leaves)
-                )
+            _record_group_leaves(exc)
             raise
         finally:
             # ``invoked_subcommand`` is only populated once ``super().invoke``
