@@ -359,3 +359,62 @@ def test_go_interface_variants_that_disagree_are_not_known(tmp_path: Path) -> No
     sources["p/i_windows.go"] = "package p\n\ntype I interface {\n\tM()\n\tN()\n}\n"
     sources["p/x.go"] += "func (X) N() {}\n"
     assert len(_dispatch(_build(tmp_path / "agree", sources))) == 2
+
+
+def test_go_methods_only_separate_builds_declare_certify_nothing(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": "package p\n\ntype I interface {\n\tM()\n\tN()\n}\n\ntype X struct{}\n",
+        "p/x_linux.go": "package p\n\nfunc (X) M() {}\n",
+        "p/x_windows.go": "package p\n\nfunc (X) N() {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+    sources["p/x_windows.go"] = "package p\n\nfunc (X) M() {}\n"
+    sources["p/x.go"] = "package p\n\nfunc (X) N() {}\n"
+    # M in each build, N in every build: three targets.
+    assert len(_dispatch(_build(tmp_path / "shared", sources))) == 3
+
+
+def test_go_types_named_through_an_unresolved_import_certify_nothing(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": (
+            'package p\n\nimport yaml "gopkg.in/yaml.v2"\n\n'
+            "type I interface {\n\tM(d *yaml.Decoder)\n\tN()\n}\n"
+        ),
+        "p/x.go": (
+            'package p\n\nimport "gopkg.in/yaml.v3"\n\n'
+            "type X struct{}\n\nfunc (X) M(d *yaml.Decoder) {}\nfunc (X) N() {}\n"
+        ),
+    }
+    assert ("p/p.go::I::N", "p/x.go::X::N") not in _dispatch(_build(tmp_path, sources))
+
+
+def test_go_predeclared_aliases_match(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": (
+            "package p\n\ntype I interface {\n\tM(v any) byte\n\tN(r rune)\n}\n\n"
+            "type X struct{}\n\nfunc (X) M(v interface{}) uint8 { return 0 }\nfunc (X) N(r int32) {}\n"
+        ),
+    }
+    assert len(_dispatch(_build(tmp_path, sources))) == 2
+
+
+def test_a_generic_go_receiver_variant_withholds_the_other_variant(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": "package p\n\ntype I interface {\n\tM(n int)\n\tN()\n}\n\nfunc (X) N() {}\n",
+        "p/x_linux.go": "package p\n\ntype X struct{}\n\nfunc (X) M(n int) {}\n",
+        "p/x_windows.go": "package p\n\ntype X[T any] struct{}\n\nfunc (X[T]) M(v T) {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_an_external_test_package_never_answers_for_unexported_methods(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": "package p\n\ntype I interface {\n\tA()\n\tb()\n}\n",
+        "p/p_test.go": "package p_test\n\ntype X struct{}\n\nfunc (X) A() {}\nfunc (X) b() {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()

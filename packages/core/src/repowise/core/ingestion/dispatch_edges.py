@@ -119,7 +119,10 @@ def _is_parent_edge(graph, child: str, parent: str, data: dict) -> bool:
     if graph.nodes[child].get("language") != "go":
         return edge_type in _HERITAGE_EDGE_TYPES
     if edge_type == "method_implements":
-        return data.get("hint_source") == GO_METHOD_SET_HINT
+        return (
+            data.get("hint_source") == GO_METHOD_SET_HINT
+            and graph.nodes[parent].get("kind") == "interface"
+        )
     return (
         edge_type == "extends"
         and graph.nodes[child].get("kind") == "interface"

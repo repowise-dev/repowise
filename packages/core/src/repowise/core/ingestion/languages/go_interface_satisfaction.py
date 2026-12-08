@@ -113,6 +113,12 @@ def _receiver_type_name(method_node: Node, src: bytes) -> str | None:
 
 Shape = tuple[tuple[str, ...], tuple[str, ...]]
 
+# A type this pass cannot name for certain: a shape holding it certifies nothing.
+_UNKNOWN = "?"
+
+# Predeclared aliases, spelled one way.
+_PREDECLARED_ALIASES = {"byte": "uint8", "rune": "int32", "any": "interface{}"}
+
 # Predeclared Go types: written bare, they name no package's type.
 _BUILTIN_TYPES = frozenset(
     {
@@ -140,8 +146,12 @@ class _Spelling:
         self.qualifiers = qualifiers
 
 
-def _qualifiers(parsed: Any, go_files: dict[str, Any]) -> dict[str, str]:
-    """``{name a file's code uses for an import: the package it denotes}``."""
+def _spelling(src: bytes, pkg: str, parsed: Any, go_files: dict[str, Any]) -> _Spelling:
+    """How the file's type names read: ``{import name: package it denotes}``.
+
+    A dot import makes a bare name ambiguous between the file's package and
+    the imported one, so the file's own names read as unknown.
+    """
     out: dict[str, str] = {}
     for imp in getattr(parsed, "imports", ()) or ():
         resolved = imp.resolved_file
@@ -149,7 +159,11 @@ def _qualifiers(parsed: Any, go_files: dict[str, Any]) -> dict[str, str]:
         for binding in imp.bindings or ():
             if binding.local_name:
                 out[binding.local_name] = target
-    return out
+    return _Spelling(src, _UNKNOWN if "." in out else pkg, out)
+
+
+def _known(shape: Shape) -> bool:
+    return not any(_UNKNOWN in text for part in shape for text in part)
 
 
 def _type_text(node: Node, sp: _Spelling) -> str:
@@ -166,18 +180,28 @@ def _type_text(node: Node, sp: _Spelling) -> str:
             return "?"
         qualifier = sp.src[pkg.start_byte : pkg.end_byte].decode("utf-8", "ignore")
         bare = sp.src[name.start_byte : name.end_byte].decode("utf-8", "ignore")
-        return f"{sp.qualifiers.get(qualifier, '?' + qualifier)}.{bare}"
+        target = sp.qualifiers.get(qualifier)
+        return f"{target}.{bare}" if target else _UNKNOWN
     if node.type == "function_type":
         params = _param_types(node.child_by_field_name("parameters"), sp)
         results = _param_types(node.child_by_field_name("result"), sp)
         return f"func({','.join(params)})({','.join(results)})"
+    if node.type == "interface_type" and not node.named_children:
+        return "interface{}"
+    if node.type == "struct_type":
+        # Field names can be a package's own; ``struct{}`` has none.
+        fields = any(n.type == "field_declaration" for n in _descendants(node))
+        return _UNKNOWN if fields else "struct{}"
+    if node.type == "array_type" and (
+        # ``[N]byte``: N is a constant of the writing package.
+        getattr(node.child_by_field_name("length"), "type", "") != "int_literal"
+    ):
+        return _UNKNOWN
     if not node.children:
         text = sp.src[node.start_byte : node.end_byte].decode("utf-8", "ignore")
-        if text == "any":
-            return "interface{}"
         if node.type == "type_identifier" and text not in _BUILTIN_TYPES:
             return f"{sp.own}.{text}"
-        return text
+        return _PREDECLARED_ALIASES.get(text, text)
     return " ".join(_type_text(child, sp) for child in node.children)
 
 
@@ -195,7 +219,7 @@ def _param_types(node: Node | None, sp: _Spelling) -> tuple[str, ...]:
         if decl.type not in ("parameter_declaration", "variadic_parameter_declaration"):
             continue
         type_node = decl.child_by_field_name("type")
-        text = _type_text(type_node, sp) if type_node is not None else "?"
+        text = _type_text(type_node, sp) if type_node is not None else _UNKNOWN
         if decl.type == "variadic_parameter_declaration":
             text = "..." + text
         names = sum(1 for c in decl.children if c.type == "identifier")
@@ -324,10 +348,10 @@ def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> 
                     "utf-8", "ignore"
                 )
                 facts.concrete_methods.setdefault(recv, set()).add(mname)
-                if sp is not None and not _generic_receiver(node):
-                    facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(
-                        _shape(node, sp)
-                    )
+                if sp is not None:
+                    # A generic receiver's fit depends on the instantiation.
+                    shape = ((_UNKNOWN,), ()) if _generic_receiver(node) else _shape(node, sp)
+                    facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(shape)
         for child in node.children:
             walk(child)
 
@@ -388,6 +412,55 @@ def go_embedded_interfaces(type_source: str) -> list[tuple[str | None, str]]:
     return found
 
 
+# GOOS and GOARCH values a file name can end in (``x_linux.go``, ``x_arm64.go``).
+_GOOS = frozenset(
+    {
+        "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+        "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+    }
+)
+_GOARCH = frozenset(
+    {
+        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle",
+        "ppc64", "ppc64le", "riscv64", "s390x", "wasm",
+    }
+)
+_BUILD_PREFIXES = ("//go:build", "// +build", "//+build")
+
+
+def _build_tag(root: Node, src: bytes, path: str) -> str | None:
+    """The file's build constraint as written, or None when every build has it."""
+    for child in root.children:
+        if child.type == "package_clause":
+            break
+        if child.type == "comment":
+            text = src[child.start_byte : child.end_byte].decode("utf-8", "ignore").strip()
+            if text.startswith(_BUILD_PREFIXES):
+                return text.split(None, 1)[1].strip() if " " in text else text
+    parts = posixpath.basename(path).removesuffix(".go").removesuffix("_test").split("_")
+    suffix = [p for p in parts[1:][-2:] if p in _GOOS or p in _GOARCH]
+    return "_".join(suffix) or None
+
+
+def _one_build(tags: dict[str, set[str | None]], shapes: dict[str, Shape]) -> bool:
+    """Whether one build holds a declaration of every required method.
+
+    A method some file declares with no constraint is in every build; the
+    rest must share a constraint, compared as written (``x_linux.go`` and
+    ``//go:build linux`` read as the same). A ``linux`` file declaring ``M``
+    and a ``windows`` one declaring ``N`` never meet.
+    """
+    common: set[str | None] | None = None
+    for name in shapes:
+        found = tags.get(name, set())
+        if None in found:
+            continue
+        common = set(found) if common is None else common & found
+        if not common:
+            return False
+    return True
+
+
 def _spelled_out(
     key: tuple[str, str],
     interface_methods: dict[tuple[str, str], set[str]],
@@ -437,6 +510,8 @@ def _reaches(
     iface_file: str,
     shapes: dict[str, Shape],
     imports: set[tuple[str, str]],
+    *,
+    same_package: bool,
 ) -> bool:
     """Whether a value of type *ckey* can reach interface *ikey*: ``(package dir, name)``.
 
@@ -450,7 +525,7 @@ def _reaches(
     to it.
     """
     (ipkg, iface), cpkg = ikey, ckey[0]
-    if cpkg == ipkg:
+    if same_package:
         return True
     if (
         iface_file.endswith("_test.go")
@@ -458,6 +533,9 @@ def _reaches(
         or not all(name[:1].isupper() for name in shapes)
     ):
         return False
+    if cpkg == ipkg:
+        # ``package p_test`` beside ``p``: it imports p, and p never sees it.
+        return iface[:1].isupper()
     if not iface[:1].isupper():
         return (ipkg, cpkg) in imports
     return (ipkg, cpkg) in imports or (cpkg, ipkg) in imports
@@ -495,6 +573,10 @@ def resolve_go_interface_satisfaction(
     interface_shapes: dict[tuple[str, str], dict[str, Shape]] = {}
     interface_seen: dict[tuple[str, str], tuple] = {}
     unknown_methods: set[tuple[str, str]] = set()
+    # Build constraint of each file declaring a method (None: every build).
+    method_tags: dict[tuple[str, str, bool], dict[str, set[str | None]]] = {}
+    kinds_seen: dict[tuple[str, str], set[str]] = {}
+    clause: dict[str, str | None] = {}
 
     for path, parsed in go_files.items():
         try:
@@ -507,11 +589,14 @@ def resolve_go_interface_satisfaction(
         if root is None:
             continue
         pkg = posixpath.dirname(path)
-        facts = _extract_file_facts(root, data, _Spelling(data, pkg, _qualifiers(parsed, go_files)))
+        facts = _extract_file_facts(root, data, _spelling(data, pkg, parsed, go_files))
         is_test = path.endswith("_test.go")
+        tag = _build_tag(root, data, path)
+        clause[path] = getattr(parsed, "module_name", None)
 
         for tname, kind in facts.type_kind.items():
             type_def_file[(pkg, tname)] = path
+            kinds_seen.setdefault((pkg, tname), set()).add(kind)
             if kind == "interface":
                 iface = facts.interfaces[tname]
                 interface_methods.setdefault((pkg, tname), set()).update(iface.methods)
@@ -528,8 +613,10 @@ def resolve_go_interface_satisfaction(
             concrete_methods.setdefault((pkg, recv), set()).update(mnames)
         for recv, shapes in facts.concrete_shapes.items():
             held = concrete_shapes.setdefault((pkg, recv, is_test), {})
+            tags = method_tags.setdefault((pkg, recv, is_test), {})
             for mname, found in shapes.items():
                 held.setdefault(mname, set()).update(found)
+                tags.setdefault(mname, set()).add(tag)
 
     if not interface_methods:
         return 0
@@ -614,13 +701,24 @@ def resolve_go_interface_satisfaction(
                 continue
             attrs: dict[str, Any] = {}
             shapes = known_shapes.get(ikey)
-            declared = concrete_shapes.get((*ckey, concrete_file.endswith("_test.go")), {})
+            side = (*ckey, concrete_file.endswith("_test.go"))
+            declared = concrete_shapes.get(side, {})
             if (
                 shapes is not None
-                and _reaches(ikey, ckey, iface_file, shapes, imports)
+                # A name declared as an interface in one file and a type in
+                # another (build variants) is neither for certain.
+                and len(kinds_seen.get(ikey, ())) == 1
+                and len(kinds_seen.get(ckey, ())) == 1
+                and _reaches(
+                    ikey, ckey, iface_file, shapes, imports,
+                    same_package=ckey[0] == ikey[0] and clause.get(concrete_file) == clause.get(iface_file),
+                )
                 # Every declaration of each method: dispatch links them all,
                 # so build variants that disagree certify none of them.
-                and all(declared.get(name) == {shape} for name, shape in shapes.items())
+                and all(
+                    _known(shape) and declared.get(name) == {shape} for name, shape in shapes.items()
+                )
+                and _one_build(method_tags.get(side, {}), shapes)
             ):
                 attrs["hint_source"] = GO_METHOD_SET_HINT
             graph.add_edge(
