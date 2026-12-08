@@ -17,6 +17,7 @@ mirroring the ``DotNetProjectIndex`` / ``CargoWorkspaceIndex`` pattern.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -100,7 +101,10 @@ class GoPackageIndex:
         return self.packages.get(parent)
 
 
-_BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
+# A constraint directive: its keyword then a space or the line's end, so
+# ``//go:builder`` is no directive. go/build trims the space after ``//``.
+_BUILD_DIRECTIVE = re.compile(r"//(?:go:build|\s*\+build)(?:\s|$)")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 
 
 def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
@@ -147,12 +151,12 @@ def _scan_go_header(lines: Iterator[str]) -> tuple[str, tuple[str, ...]]:
         if in_block or line.startswith("/*"):
             in_block = "*/" not in line[0 if in_block else 2 :]
             continue
-        if line.startswith("//") and line[2:].lstrip().startswith("+build"):
-            line = "// " + line[2:].lstrip()
-        if line.startswith(_BUILD_TAG_PREFIXES):
-            build_lines.append(line)
+        if _BUILD_DIRECTIVE.match(line):
+            build_lines.append(line if line.startswith("//go:build") else "// " + line[2:].lstrip())
             continue
-        words = line.split()
+        words = _BLOCK_COMMENT.sub(" ", line).split()
+        if not words:
+            continue
         if words[0] == "package" and len(words) > 1:
             return words[1], tuple(build_lines)
     return "", tuple(build_lines)

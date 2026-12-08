@@ -35,15 +35,17 @@ def _binds(name: str) -> re.Pattern[str]:
     return re.compile(
         rf"(?<![\w.])(?:\w+[ \t]*,[ \t]*)*{n}[ \t]*(?:,[ \t]*\w+[ \t]*)*:="
         rf"|\bvar[ \t]+(?:\w+[ \t]*,[ \t]*)*{n}\b"
+        rf"|\bvar[ \t]*\([ \t]*{n}\b"
         rf"|[(,]\s*{n}[ \t]+[\w*\[(.]"
-        rf"|[(,]\s*{n}[ \t]*,[\w \t,]*\bfunc\("
+        # ``(F, G T)``: a parameter group, never the argument list ``g(F, x)``.
+        rf"|[(,]\s*{n}[ \t]*,(?:[ \t]*\w+[ \t]*,)*[ \t]*\w+[ \t]+[\w*\[(.]"
         # A line of a grouped ``var (...)``: ``F = ...``, ``F T = ...``.
         rf"|(?m:^[ \t]*{n}(?:[ \t]*,[ \t]*\w+)*(?:[ \t]+[\w.*\[\]() ]+?)?[ \t]*=(?!=))"
     )
 
 
 # ``import `C``` written as a raw string, which the import list may not carry.
-_RAW_CGO_IMPORT = re.compile(rb"(?m)^[ \t]*(?:import[ \t]*)?\(?[ \t]*`C`")
+_RAW_CGO_IMPORT = re.compile(rb"(?m)^[ \t]*(?:import[ \t]*)?\(?[ \t]*(?:/\*.*?\*/[ \t]*)?`C`")
 
 
 class GoBuildVariantsMixin:

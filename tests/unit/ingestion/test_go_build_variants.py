@@ -364,3 +364,30 @@ def test_raw_string_cgo_import_requires_cgo(tmp_path: Path) -> None:
 def test_a_local_binding_proves_no_copy(tmp_path: Path, body: str) -> None:
     files = {**_two_copies(), "p/u.go": ("go", "package p\n\ntype S struct{ F func() }\n\n" + body)}
     assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "fits"),
+    [
+        ("linux", "armbe", False),  # no such port
+        ("unix", "amd64", True),
+        ("plan9", "cgo", False),  # no cgo port
+        ("linux", "cgo", True),
+    ],
+)
+def test_ports_and_cgo(left: object, right: object, fits: bool) -> None:
+    assert compatible(left, right) is fits
+
+
+def test_directive_keyword_and_commented_clause() -> None:
+    from repowise.core.ingestion.resolvers.go_workspace import _scan_go_file
+
+    scanned = _scan_go_file("//go:builder\n//go:build windows\n\npackage /*x*/ p_test\n")
+    assert scanned[0] == "p_test"
+    assert scanned[2] == ("//go:build windows",)
+
+
+def test_a_parameter_group_proves_no_copy(tmp_path: Path) -> None:
+    body = "type Fn func()\n\nfunc U(F, G Fn) { F() }\n"
+    files = {**_two_copies(), "p/u.go": ("go", "package p\n\n" + body)}
+    assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1
