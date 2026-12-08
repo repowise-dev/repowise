@@ -20,6 +20,19 @@ from ..parser_helpers import (
 )
 
 
+def _strip_module_text(module_text: str, language: str) -> str:
+    """Strip surrounding quotes/backticks, and C/C++ angle brackets.
+
+    Every language keeps the historical quote/backtick stripping; C/C++
+    additionally unwraps ``<header.h>`` so a project header resolves.
+    """
+    module_text = module_text.strip("\"'` ")
+    if language in ("c", "cpp") and len(module_text) >= 2:
+        if module_text.startswith("<") and module_text.endswith(">"):
+            module_text = module_text[1:-1].strip()
+    return module_text
+
+
 def _extract_imports(
     matches: list[dict],
     config: LanguageConfig,
@@ -75,7 +88,7 @@ def _extract_imports(
             continue
         seen_imports[dedup_key] = []
 
-        module_text = node_text(module_nodes[0], src).strip().strip("\"'` ")
+        module_text = _strip_module_text(node_text(module_nodes[0], src).strip(), language)
         if language == "tcl" and module_nodes[0].type == "braced_word":
             module_text = unwrap_word(module_text)
         if not module_text:
