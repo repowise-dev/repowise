@@ -400,17 +400,22 @@ Sentry, through the `repowise-sentry` plugin:
 pip install repowise-sentry
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
+repowise config set plugins.sentry.runtime_root /app
 # .repowise/.env: an internal-integration token with org:read, project:read, event:read
 REPOWISE_PLUGIN_SENTRY_TOKEN=<token>
 repowise sources sync --source sentry
 ```
 
+The runtime root is the directory the deployed app's code lives in (a
+container's `/app`). Leave it out when the app runs from the checkout itself;
+set elsewhere and left out, groups name no function (`outside_root`).
+
 With no token, any event's JSON (the event page's JSON link) works offline:
-`repowise evidence add event.json --workload api`.
+`repowise evidence add event.json --workload api --runtime-root /app`.
 
 OpenTelemetry, through the Collector's `file` exporter (add `file` to the
 exporters the traces pipeline already lists), then
-`repowise evidence add traces.json --workload <service.name>`:
+`repowise evidence add traces.json --workload <service.name> --runtime-root /app`:
 
 ```yaml
 exporters:

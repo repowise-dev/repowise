@@ -65,16 +65,19 @@ service:
 _SENTRY_PURPOSE = (
     "Connect production errors from Sentry, so each error group names the function it was "
     "raised in. Replace <org> and <project> with the Sentry organization and project slugs, "
-    "and ask the person for a Sentry internal-integration token (scopes org:read, "
-    f"project:read, event:read) for <token>. Keep it as {SENTRY_TOKEN_ENV}=<token> in "
-    ".repowise/.env so later syncs have it. With no token, store any event's JSON (the "
-    "event page's JSON link) instead: repowise evidence add event.json --workload <service>."
+    "and <path> with the directory the deployed app's code lives in (a container's /app; "
+    "leave that step out when the app runs from this checkout). Ask the person for a Sentry "
+    "internal-integration token (scopes org:read, project:read, event:read) for <token>. "
+    f"Keep it as {SENTRY_TOKEN_ENV}=<token> in .repowise/.env so later syncs have it. With no "
+    "token, store any event's JSON (the event page's JSON link) instead: "
+    "repowise evidence add event.json --workload <service> --runtime-root <path>."
 )
 _OTEL_PURPOSE = (
     "Connect production errors from OpenTelemetry, so each error group names the function it "
-    "was raised in. Add the `file` exporter in `collector` to the Collector's config (keep the "
-    "exporters its traces pipeline already lists), copy the traces.json it writes here, and "
-    "replace <service> with the service.name."
+    "was raised in. Add this file exporter to the Collector's config (keep the exporters its "
+    "traces pipeline already lists), copy the traces.json it writes here, replace <service> "
+    "with the service.name and <path> with the directory the service's code lives in (a "
+    "container's /app; leave --runtime-root out when it runs from this checkout)."
 )
 
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
@@ -559,6 +562,7 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
             _step(root, "", "pip install repowise-sentry"),
             _step(root, "", "repowise config set plugins.sentry.org <org>"),
             _step(root, "", "repowise config set plugins.sentry.projects <project>"),
+            _step(root, "", "repowise config set plugins.sentry.runtime_root <path>"),
             {
                 **_step(root, "", "repowise sources sync --source sentry"),
                 "env": {SENTRY_TOKEN_ENV: "<token>"},
@@ -575,7 +579,13 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
         "declared_in": declared,
         "purpose": _OTEL_PURPOSE,
         "collector": OTEL_COLLECTOR_SNIPPET,
-        "steps": [_step(root, "", "repowise evidence add traces.json --workload <service>")],
+        "steps": [
+            _step(
+                root,
+                "",
+                "repowise evidence add traces.json --workload <service> --runtime-root <path>",
+            )
+        ],
     }
 
 

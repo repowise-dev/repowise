@@ -953,7 +953,7 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
 def _print_call_body(call: dict[str, Any], notices: Any) -> None:
     """A call's Collector config, when it has one, then its steps."""
     if call.get("collector"):
-        notices.print(f"  [dim]collector config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]")
+        notices.print(f"  [dim]add to the Collector's config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]")
     for step in call["steps"]:
         env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
         notices.print(

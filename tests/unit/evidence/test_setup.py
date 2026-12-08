@@ -501,10 +501,15 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
         "pip install repowise-sentry",
         "repowise config set plugins.sentry.org <org>",
         "repowise config set plugins.sentry.projects <project>",
+        "repowise config set plugins.sentry.runtime_root <path>",
         "repowise sources sync --source sentry",
     ]
     assert errors["steps"][-1]["env"] == {"REPOWISE_PLUGIN_SENTRY_TOKEN": "<token>"}
-    assert "repowise evidence add event.json --workload <service>" in errors["purpose"]
+    assert (
+        "repowise evidence add event.json --workload <service> --runtime-root <path>"
+        in errors["purpose"]
+    )
+    assert "leave that step out when the app runs from this checkout" in errors["purpose"]
     assert set(errors) == {"purpose", "steps"}
     assert plan["reason"] is None
 
@@ -533,7 +538,7 @@ def test_opentelemetry_is_offered_through_the_collector_file_exporter(tmp_path: 
     assert errors["collector"].splitlines()[0] == "exporters:"
     assert len(errors["collector"].splitlines()) == 6
     assert [s["run"] for s in errors["steps"]] == [
-        "repowise evidence add traces.json --workload <service>"
+        "repowise evidence add traces.json --workload <service> --runtime-root <path>"
     ]
 
 

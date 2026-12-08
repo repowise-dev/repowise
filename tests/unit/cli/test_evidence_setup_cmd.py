@@ -320,6 +320,7 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo:
     words = " ".join(text.split())
     assert "Production errors: Sentry is declared in pyproject.toml." in words
     assert "pip install repowise-sentry" in words
+    assert "repowise config set plugins.sentry.runtime_root <path>" in words
     assert "with REPOWISE_PLUGIN_SENTRY_TOKEN=<token> in its environment" in words
     # Everything else is printed as it was (log lines aside).
     offer = text[text.index("Production errors") : text.index("Next")]
@@ -341,7 +342,8 @@ def test_the_collector_config_prints_with_its_call() -> None:
 
     text = console.export_text()
     assert "traces: {exporters: [file]}" in text
-    assert "repowise evidence add traces.json --workload <service>" in text
+    assert "add to the Collector's config:" in text
+    assert "repowise evidence add traces.json --workload <service> --runtime-root <path>" in text
 
 
 def test_an_unreadable_dependency_list_costs_only_the_error_offer(repo: Path, monkeypatch) -> None:
