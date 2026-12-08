@@ -161,6 +161,9 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
+    #: ``(source, manifest)`` of each error tracker production code reports to
+    #: (:func:`error_reporters`), while no ``error_event`` run is stored.
+    error_reporters: tuple[tuple[str, str], ...] = ()
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -226,7 +229,43 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
             if run.kind == "profile" and run.workload_class in _ENTRY_RUN_CLASSES
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
+        error_reporters=()
+        if any(run.kind == ERROR_KIND for run in runs)
+        else await error_reporters(session, repository_id),
     )
+
+
+#: The evidence kind an error tracker's groups are stored as.
+ERROR_KIND = "error_event"
+
+
+async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, str], ...]:
+    """``(source, manifest)`` for each error tracker a production manifest declares a
+    runtime dependency reporting to (:func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`),
+    sorted. A dev dependency, or a manifest whose ``code_origin`` is not production
+    (tests, examples, tooling), does not count: that code reports nothing from production.
+    """
+    from sqlalchemy import select
+
+    from ..ingestion.external_systems.classifier import error_reporter
+    from ..persistence.models import ExternalSystem
+    from .ingest import load_origins
+
+    rows = await session.execute(
+        select(ExternalSystem.name, ExternalSystem.ecosystem, ExternalSystem.declared_in).where(
+            ExternalSystem.repository_id == repository_id,
+            ExternalSystem.is_dev_dep.is_(False),
+        )
+    )
+    found = {
+        (source, row.declared_in)
+        for row in rows
+        if (source := error_reporter(row.name, row.ecosystem)) is not None
+    }
+    if not found:
+        return ()
+    origins = await load_origins(session, repository_id, (m for _, m in found))
+    return tuple(sorted(f for f in found if origins.get(f[1]) == "production"))
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -1491,10 +1530,12 @@ def timed_target(
 
 __all__ = [
     "CLASS_ORDER",
+    "ERROR_KIND",
     "EVIDENCE_STATUS_COMMAND",
     "PERF_PROFILE",
     "PROFILE_DIR",
     "RuntimeInputs",
+    "error_reporters",
     "evidence_ingest_line",
     "is_offered",
     "load_runtime_inputs",

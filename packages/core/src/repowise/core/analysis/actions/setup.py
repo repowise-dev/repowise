@@ -62,6 +62,9 @@ class SetupFacts:
     coverage_reports: tuple[FoundFile, ...] = ()
     runtime_stored: bool | None = None
     evidence_files: tuple[FoundFile, ...] = ()
+    #: ``(source, manifest)`` of each error tracker production code reports to,
+    #: while no production error run is stored (``evidence.runtime_setup.error_reporters``).
+    error_reporters: tuple[tuple[str, str], ...] = ()
     #: Plugin sources whose settings are all set but that never synced, by name.
     unsynced_sources: tuple[str, ...] | None = None
     background_records: int | None = None

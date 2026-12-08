@@ -74,6 +74,61 @@ def classify(name: str) -> str:
     return "library"
 
 
+#: Packages that report a program's errors to a tracker ``evidence add`` reads, per
+#: manifest ecosystem, as the parsers name them (Maven and Gradle: ``group:artifact``).
+#: Left out: OpenTelemetry's API-only packages, which a library declares and which
+#: send nothing by themselves, and Sentry's build tooling (CLI, source-map upload
+#: plugins), which uploads files and reports no error. Ruby and PHP have no
+#: manifest parser, so a Gemfile or composer.json declares nothing here.
+_ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "pypi": (
+        ("sentry", re.compile(r"sentry-sdk")),
+        ("opentelemetry", re.compile(r"opentelemetry-(?!api$|semantic-conventions$|proto$).+")),
+    ),
+    "npm": (
+        (
+            "sentry",
+            re.compile(r"@sentry/(?!cli$|wizard$|types$|utils$|bundler-plugin-core$|.*-plugin$).+"),
+        ),
+        (
+            "opentelemetry",
+            re.compile(r"@opentelemetry/(?!api$|api-logs$|api-events$|semantic-conventions$).+"),
+        ),
+    ),
+    "go": (
+        ("sentry", re.compile(r"github\.com/getsentry/sentry-go(/.+)?")),
+        ("opentelemetry", re.compile(r"go\.opentelemetry\.io/otel/(sdk|exporters)(/.+)?")),
+    ),
+    "maven": (
+        ("sentry", re.compile(r"io\.sentry:.+")),
+        (
+            "opentelemetry",
+            re.compile(
+                r"io\.opentelemetry(\.[a-z.]+)?:"
+                r"(?!opentelemetry-api$|opentelemetry-context$|opentelemetry-semconv$).+"
+            ),
+        ),
+    ),
+    "nuget": (
+        ("sentry", re.compile(r"sentry(\..+)?")),
+        ("opentelemetry", re.compile(r"opentelemetry(?!\.api(\..+)?$)(\..+)?")),
+    ),
+    "cargo": (("sentry", re.compile(r"sentry(-(?!types$).+)?")),),
+}
+
+
+def error_reporter(name: str, ecosystem: str) -> str | None:
+    """``sentry`` or ``opentelemetry`` when *name*, declared in an *ecosystem*
+    manifest, is a package that reports errors there; None otherwise."""
+    key = name.strip().lower()
+    if ecosystem == "pypi":
+        key = re.sub(r"[-_.]+", "-", key)
+    for source, pattern in _ERROR_REPORTERS.get(ecosystem, ()):
+        if pattern.fullmatch(key):
+            return source
+    return None
+
+
 def display_name_for(name: str) -> str:
     """Best-effort prettifier: strip scope, replace separators, title-case."""
     base = name.split("/")[-1] if name.startswith("@") else name

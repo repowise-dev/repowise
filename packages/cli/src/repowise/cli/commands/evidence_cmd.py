@@ -910,7 +910,23 @@ def _print_setup(
     for unit in plan["units"]:
         for line in _setup_lines(unit):
             notices.print(line)
+    _print_errors(plan, notices)
     _print_next(plan, notices)
+
+
+def _print_errors(plan: dict[str, Any], notices: Any) -> None:
+    """The error tracker offer, unless ``next_call`` already is it."""
+    from repowise.core.evidence.setup import ERROR_TRACKERS
+
+    errors = plan.get("errors")
+    if errors is None or (plan["next_call"] or {}).get("steps") == errors["steps"]:
+        return
+    tracker = ERROR_TRACKERS[errors["source"]]
+    notices.print(
+        f"[bold]Production errors[/bold]: {tracker} is declared in "
+        f"{escape(', '.join(errors['declared_in']))}. {escape(errors['purpose'])}"
+    )
+    _print_call_body(errors, notices)
 
 
 def _print_next(plan: dict[str, Any], notices: Any) -> None:
@@ -921,11 +937,7 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
     if call is None:
         return
     notices.print(f"[bold]Next[/bold]: {escape(call['purpose'])}")
-    for step in call["steps"]:
-        env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
-        notices.print(
-            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
-        )
+    _print_call_body(call, notices)
     if call.get("fallback"):
         notices.print(
             f"[bold]If the program cannot run here[/bold]: {escape(call['fallback']['purpose'])} "
@@ -935,6 +947,17 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
         optional = call["optional"]
         notices.print(f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
                       f"{escape(optional['purpose'])}")
+
+
+def _print_call_body(call: dict[str, Any], notices: Any) -> None:
+    """A call's Collector config, when it has one, then its steps."""
+    if call.get("collector"):
+        notices.print(f"  [dim]collector config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]")
+    for step in call["steps"]:
+        env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
+        notices.print(
+            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
+        )
 
 
 def _write_ci(repo_path: Path, snippet: dict[str, Any], fmt: str) -> None:

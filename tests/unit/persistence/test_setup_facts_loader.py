@@ -208,3 +208,48 @@ def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
     assert len(probes) == first
     subscription.detect_free_route(None)
     assert len(probes) == 2 * first
+
+
+async def test_an_error_tracker_production_code_reports_to_is_read_until_an_error_run_is_stored(
+    indexed,
+) -> None:
+    from repowise.core.evidence.runtime_setup import load_runtime_inputs
+    from repowise.core.persistence.models import EvidenceRun, ExternalSystem, HealthFileMetric
+
+    root, factory, repo_id = indexed
+    declared = (
+        ("sentry-sdk", "pypi", "requirements.txt", False),
+        # Only a dev dependency, a test fixture's manifest, an API-only package, an example
+        # and a manifest stored as generated: none reports from production.
+        ("@sentry/react", "npm", "web/package.json", True),
+        ("opentelemetry-sdk", "pypi", "tests/fixtures/app/requirements.txt", False),
+        ("@opentelemetry/api", "npm", "web/package.json", False),
+        ("io.sentry:sentry", "maven", "examples/demo/pom.xml", False),
+        ("go.opentelemetry.io/otel/sdk", "go", "gen/go.mod", False),
+        ("go.opentelemetry.io/otel/sdk", "go", "svc/go.mod", False),
+    )
+    async with get_session(factory) as session:
+        session.add_all(
+            ExternalSystem(repository_id=repo_id, name=name, ecosystem=eco, declared_in=path,
+                           is_dev_dep=dev)
+            for name, eco, path, dev in declared
+        )  # fmt: skip
+        session.add(
+            HealthFileMetric(repository_id=repo_id, file_path="gen/go.mod", code_origin="generated")
+        )
+        await session.flush()
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        inputs = await load_runtime_inputs(session, repo_id)
+        session.add(
+            EvidenceRun(id="e", repository_id=repo_id, run_key="e", kind="error_event",
+                        format="repowise-evidence-v1", source="cli", workload_name="api",
+                        workload_class="production")
+        )  # fmt: skip
+        await session.flush()
+        stored = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        stored_inputs = await load_runtime_inputs(session, repo_id)
+
+    reporters = (("opentelemetry", "svc/go.mod"), ("sentry", "requirements.txt"))
+    assert facts.error_reporters == reporters and inputs.error_reporters == reporters
+    assert stored.error_reporters == () and stored_inputs.error_reporters == ()
+    assert "errors" not in facts.unavailable
