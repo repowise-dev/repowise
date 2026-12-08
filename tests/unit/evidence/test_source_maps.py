@@ -738,6 +738,32 @@ def test_a_column_past_the_end_of_the_bundles_line_places_nowhere(bundle):
                                executing=executing)
         assert mapped.frames[0].path.endswith("<unmapped position>"), executing
     # The last column of the line still maps.
-    last = replace(run, frames=(replace(run.frames[0], column=15),))
+    last = replace(run, frames=(replace(run.frames[0], column=16),))
     kept = remap_profile(last, root=str(root), read_lines=checkout_reader(root), executing=True)
     assert kept.frames[0].path.endswith("src/app.ts")
+
+
+def test_a_line_the_bundle_lacks_places_nowhere_and_its_line_end_still_maps(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\n", encoding="utf-8")
+    # Line 1 empty (where a CommonJS wrapper starts), line 2 code; the map has a third row.
+    (tmp_path / "bundle.js").write_text("\nfunction f(){}\n//# sourceMappingURL=bundle.js.map\n",
+                                        encoding="utf-8")
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[(0, 0, 0, 0)], [(0, 0, 0, 0)], [], [], [(0, 0, 0, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+
+    def mapped(line, column, executing):
+        frame = ProfileFrame(f"{root}/bundle.js", line, "javascript", function="f", column=column)
+        run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+        return remap_profile(run, root=root, read_lines=checkout_reader(tmp_path),
+                             executing=executing).frames[0].path
+
+    for executing in (False, True):
+        assert mapped(1, 1, executing).endswith("src/app.ts")  # 0:0 on the empty line
+        assert mapped(5, 1, executing).endswith("<unmapped position>")  # past the bundle's end

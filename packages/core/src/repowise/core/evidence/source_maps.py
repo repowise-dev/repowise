@@ -494,10 +494,15 @@ def _generated_position(
 
 
 def _past_line_end(bundle: Sequence[str] | None, line: int, column: int | None) -> bool:
-    """Whether 1-based *column* (UTF-16 units) lies past the end of *bundle*'s *line*."""
-    if column is None or bundle is None or not 1 <= line <= len(bundle):
+    """Whether *line*, or 1-based *column* (UTF-16 units) on it, lies past the
+    end of *bundle*: a line the bundle lacks, or a column beyond the one just
+    after the line's last character (where a module wrapper on an empty line
+    starts), as :func:`_inside` reads an inner bundle."""
+    if bundle is None:
         return False
-    return column > len(bundle[line - 1].encode("utf-16-le")) // 2
+    if not 1 <= line <= len(bundle):
+        return True
+    return column is not None and column > len(bundle[line - 1].encode("utf-16-le")) // 2 + 1
 
 
 def remap_profile(

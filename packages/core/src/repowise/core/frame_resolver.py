@@ -2764,13 +2764,18 @@ def _js_own_position(
     text = lines()
     if symbol is None or text is None:
         return "ambiguous"
-    enclosing = _js_functions_at(symbol.file_path, "\n".join(text), frame.line, frame.column)
-    if enclosing is None:
+    source = "\n".join(text)
+    enclosing = _js_functions_at(symbol.file_path, source, frame.line, frame.column)
+    if enclosing is None or _js_span_has_error(symbol, source):
+        return "ambiguous"  # unparsed, or a syntax error the parse may have swallowed a function into
+    inside = [(s, e) for s, e in enclosing if symbol.start_line <= s and e <= symbol.end_line]
+    if len(inside) > 1:
+        return "second_signal_mismatch"
+    # The one function holding the position must be the symbol's own: it
+    # starts where the symbol does (after its decorators), not later in it.
+    if not inside or not _js_starts_symbol(inside[0][0], symbol, text):
         return "ambiguous"
-    inside = [s for s, e in enclosing if symbol.start_line <= s and e <= symbol.end_line]
-    if len(inside) == 1:
-        return hit
-    return "second_signal_mismatch" if inside else "ambiguous"
+    return hit
 
 
 def _js_functions_at(
@@ -2784,10 +2789,10 @@ def _js_functions_at(
     if root is None or not 1 <= line <= len(rows):
         return None
     text = rows[line - 1]
-    if column is not None and column >= 1:
-        head = text.encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
-    else:
-        head = text[: len(text) - len(text.lstrip())]
+    if column is None or column < 1:
+        # No column: every function any part of the line runs in.
+        return _js_functions_on_row(root, line - 1)
+    head = text.encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     point = (line - 1, len(head.encode("utf-8")))
     node = root.descendant_for_point_range(point, point)
     out: list[tuple[int, int]] = []
@@ -2796,6 +2801,39 @@ def _js_functions_at(
             out.append((node.start_point[0] + 1, node.end_point[0] + 1))
         node = node.parent
     return out
+
+
+def _js_functions_on_row(root: Any, row: int) -> list[tuple[int, int]]:
+    """The 1-based (start, end) lines of every function any part of 0-based *row* lies in."""
+    out: list[tuple[int, int]] = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.start_point[0] <= row <= node.end_point[0]:
+            continue
+        if node.type in _JS_FUNCTION_NODES:
+            out.append((node.start_point[0] + 1, node.end_point[0] + 1))
+        pending.extend(node.children)
+    return out
+
+
+def _js_starts_symbol(start: int, symbol: IndexedSymbol, text: list[str]) -> bool:
+    """Whether a function starting on 1-based line *start* is *symbol*'s own:
+    it starts on the symbol's first line, or only decorators stand between."""
+    if start < symbol.start_line or start > len(text):
+        return False
+    return all(text[i].lstrip().startswith("@") for i in range(symbol.start_line - 1, start - 1))
+
+
+def _js_span_has_error(symbol: IndexedSymbol, source: str) -> bool:
+    """Whether the parse of *symbol*'s lines recovered from a syntax error
+    (Flow annotations, a template's script): an inner function may be hidden
+    in the error node."""
+    root = _js_tree(_js_grammar(symbol.file_path), source)
+    if root is None:
+        return True
+    start, end = (symbol.start_line - 1, 0), (symbol.end_line, 0)
+    return bool(root.descendant_for_point_range(start, end).has_error)
 
 
 def _js_grammar(path: str) -> str:

@@ -1464,3 +1464,52 @@ def test_a_named_callback_spanning_lines_blocks_its_same_named_enclosing_functio
     res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [outer]},
                          read_lines={"lib/x.ts": lines}.get, executing=True)
     assert res.skipped == {"second_signal_mismatch": 1}
+
+
+def test_a_named_frame_in_a_function_the_parse_could_not_read_is_not_guessed() -> None:
+    # A syntax error inside run(): the parse may have hidden an inner function.
+    lines = ["function run() {", "  let x = @@;", "  work();", "}"]
+    outer = _sym("lib/x.js", "x.run", 1, 4)
+    assert _ran_in(lines, [outer], 3, 3, "run").skipped == {"ambiguous": 1}
+
+
+def test_bound_arrows_class_fields_and_tsx_still_join_by_name() -> None:
+    lines = [
+        "const handler = async (req: Request) => {",  # 1
+        "  return <Page id={req.id} />;",  # 2
+        "};",  # 3
+        "class Cart {",  # 4
+        "  total = (items: number[]) => {",  # 5
+        "    return items.length;",  # 6
+        "  };",  # 7
+        "}",  # 8
+    ]
+    handler = _sym("lib/x.tsx", "x.handler", 1, 3, "variable")
+    total = _sym("lib/x.tsx", "x.Cart.total", 5, 7, "method")
+    for line, name, symbol in ((2, "handler", handler), (6, "total", total)):
+        frame = ProfileFrame(f"{ROOT}/lib/x.tsx", line, "javascript", function=name, column=5)
+        res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.tsx": [handler, total]},
+                             read_lines={"lib/x.tsx": lines}.get, executing=True)
+        assert _placed(res) == (symbol, False), name
+
+
+def test_a_function_starting_later_on_the_symbols_last_line_is_not_the_symbol() -> None:
+    lines = ["function run() {", "  setup();", '} ({ "run"() { throw new Error("x"); } }).run();']
+    outer = _sym("lib/x.js", "x.run", 1, 3)
+    assert _ran_in(lines, [outer], 3, 22, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_on_a_line_holding_an_unindexed_method_is_not_guessed() -> None:
+    lines = ["function run() {", '  const o = { run() { throw new Error("x"); } };', "  o.run();", "}"]
+    outer = _sym("lib/x.js", "x.run", 1, 4)
+    assert _ran_in(lines, [outer], 2, None, "Object.run").resolved == ()
+    assert _placed(_ran_in(lines, [outer], 3, None, "run")) == (outer, False)
+
+
+def test_a_decorated_method_still_joins_its_own_lines() -> None:
+    lines = ["class A {", "  @trace()", "  run(): void {", "    work();", "  }", "}"]
+    run = _sym("lib/x.ts", "x.A.run", 2, 5, "method")
+    frame = ProfileFrame(f"{ROOT}/lib/x.ts", 4, "javascript", function="A.run", column=5)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [run]},
+                         read_lines={"lib/x.ts": lines}.get, executing=True)
+    assert _placed(res) == (run, False)
