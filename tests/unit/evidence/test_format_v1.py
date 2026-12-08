@@ -344,3 +344,24 @@ def test_non_string_outcomes_and_scope_kinds_are_unknown_not_a_crash() -> None:
         )
     )
     assert (queries.entries, queries.skipped) == ((), {"no_scope": 1})
+
+
+@pytest.mark.parametrize(
+    ("window", "message"),
+    [
+        (
+            {"start": "0001-01-01T00:00:00+05:00", "end": "2026-12-06T00:00:00Z"},
+            r"window\.start is not an ISO 8601 time with its UTC offset",
+        ),
+        (
+            {"start": "2026-12-06T00:00:00Z", "end": "9999-12-31T23:59:59-01:00"},
+            r"window\.end is not an ISO 8601 time with its UTC offset",
+        ),
+    ],
+)
+def test_overflowing_window_instants_raise_evidence_format_error(
+    window: dict[str, str], message: str
+) -> None:
+    with pytest.raises(EvidenceFormatError, match=message) as caught:
+        parse_evidence(_doc(window=window))
+    assert caught.value.hint
