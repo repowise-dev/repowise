@@ -368,8 +368,8 @@ event, and only that sample's frames are joined, at that sample's commit:
   says why. The frame above it is never taken instead.
 - Each frame joins only when the sample's release is the full commit SHA and
   git can read that commit here. Set the SDK's `release` to the deployed
-  commit (`release=$(git rev-parse HEAD)`). A sample with no commit, or one
-  this checkout has not fetched, places no frame.
+  commit (`release=$(git rev-parse HEAD)`, one line per SDK below). A sample
+  with no commit, or one this checkout has not fetched, places no frame.
 - A file that changed between the sample's commit and the indexed commit
   joins nothing.
 - A route joins its handler only as an exact template, as route latency does.
@@ -408,6 +408,82 @@ With no error run stored, every one of these is unchanged.
 <img src="../../.github/assets/evidence/production-errors-answer.webp" alt="An excerpt of a get_answer reply to what failed in production on GET /api/v1/snapshot: it leads with the stored groups, the first a JSONDecodeError raised in _CurrentSnapshotCache.get with its route, handler, release and the repository functions on its stack" width="100%" />
 
 <img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, its events, route and the function it was raised in, with its test count and handler where known" width="100%" />
+
+A group is **new** when the newest run of its workload and environment holds
+it and no earlier stored run of that workload and environment does. Only an
+unhandled group at error or fatal level, with at least 5 events or 2 users,
+and placed on the function it was raised in counts. The first run of a
+workload and environment is a baseline, so nothing in it is new. A
+fingerprint version change re-keys every fingerprint group, so the first run
+at a new version is a baseline for those groups too. A group is remembered as
+far back as stored runs go (`history_runs`), and a group the tracker says it
+first saw before the oldest stored run is never new. When an earlier run
+kept only its first 500 groups, a group is new only if the tracker says it
+first saw it after that run started. Alerts read this one rule
+(`crud.new_error_groups`).
+
+#### Connect your error tracker
+
+When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
+run is stored, `repowise evidence setup` prints how to connect it (under
+`errors` in `--format json`), and `repowise next` lists it as the
+"Connect production errors from Sentry" setup step. The offer leaves once an
+error run is stored. A manifest counts only when its folder holds production
+code, so a test fixture's or an example's does not, and neither does a dev
+dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
+`package.json`, `go.mod`, Maven and Gradle builds, `.csproj`, `Cargo.toml` and
+CMake's `find_package(sentry)`.
+OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
+`go.opentelemetry.io/otel`) do not count, since a library declares them and
+they send nothing by themselves.
+
+Sentry, through the `repowise-sentry` plugin:
+
+```bash
+pip install repowise-sentry
+repowise config set plugins.sentry.org acme
+repowise config set plugins.sentry.projects api
+repowise config set plugins.sentry.runtime_root /app
+# .repowise/.env: an internal-integration token with org:read, project:read, event:read
+REPOWISE_PLUGIN_SENTRY_TOKEN=<token>
+repowise sources sync --source sentry
+```
+
+The runtime root is the directory the deployed app's code lives in (a
+container's `/app`). Leave it out when the app runs from the checkout itself;
+set elsewhere and left out, groups name no function (`outside_root`).
+
+With no token, any event's JSON (the event page's JSON link) works offline:
+`repowise evidence add event.json --workload api --runtime-root /app`.
+
+OpenTelemetry, through the Collector's `file` exporter (add `file` to the
+exporters the traces pipeline already lists), then
+`repowise evidence add traces.json --workload <service.name> --runtime-root /app`:
+
+```yaml
+exporters:
+  file:
+    path: ./traces.json
+service:
+  pipelines:
+    traces: {exporters: [file]}
+```
+
+Set the release to the deployed commit, so each sample is checked at the code
+that ran. Groups whose sample has no commit are counted as `release_unknown`
+and place no frame:
+
+| SDK | Release set to the commit |
+|---|---|
+| Python | `sentry_sdk.init(release=sha)`, or `SENTRY_RELEASE=$(git rev-parse HEAD)` in the environment |
+| Node | `Sentry.init({ release: sha })`, or `SENTRY_RELEASE` in the environment |
+| Browser JavaScript | `Sentry.init({ release: sha })`, with the SHA written in at build time |
+| Go | `sentry.Init(sentry.ClientOptions{Release: sha})`, or `SENTRY_RELEASE` |
+| Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE`. Set it explicitly: unset, Spring Boot takes the commit from `git.properties`, which names the commit the jar was built from, not always the one deployed |
+| .NET | `options.Release = sha`, or `SENTRY_RELEASE` |
+| Rust | `ClientOptions { release: Some(sha.into()), .. }`, or `SENTRY_RELEASE` |
+| C and C++ (sentry-native) | `sentry_options_set_release(options, sha)`, or `SENTRY_RELEASE` |
+| OpenTelemetry | `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=$(git rev-parse HEAD)` |
 
 ### Other services
 

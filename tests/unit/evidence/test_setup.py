@@ -486,3 +486,76 @@ def test_a_waiting_wsgi_app_is_named_once_beside_the_lead(tmp_path: Path) -> Non
     assert "Profile a real run of serve app.main:app" in call["purpose"]
     assert call["optional"]["workloads"] == ["serve wsgi:app"]
     assert call["optional"]["purpose"].endswith("its ingest line, where it has one.")
+
+
+_SENTRY = RuntimeInputs(error_reporters=(("sentry", "requirements.txt"),))
+
+
+def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_path: Path) -> None:
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
+
+    # One copy of the call: next_call holds it, `errors` names the tracker.
+    assert plan["errors"] == {"source": "sentry", "declared_in": ["requirements.txt"]}
+    errors = plan["next_call"]
+    assert [s["run"] for s in errors["steps"]] == [
+        "pip install repowise-sentry",
+        "repowise config set plugins.sentry.org <org>",
+        "repowise config set plugins.sentry.projects <project>",
+        "repowise config set plugins.sentry.runtime_root <path>",
+        "repowise sources sync --source sentry",
+    ]
+    assert errors["steps"][-1]["env"] == {"REPOWISE_PLUGIN_SENTRY_TOKEN": "<token>"}
+    assert (
+        "repowise evidence add event.json --workload <service> --runtime-root <path>"
+        in errors["purpose"]
+    )
+    assert "leave that step out when the app runs from this checkout" in errors["purpose"]
+    assert set(errors) == {"purpose", "steps"}
+    assert plan["reason"] is None
+
+
+def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
+    _python(tmp_path)
+    without = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=RuntimeInputs())
+
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
+
+    assert plan["next_call"] == without["next_call"]
+    # Not the call yet, so `errors` carries its steps.
+    assert plan["errors"]["source"] == "sentry"
+    assert plan["errors"]["steps"][0]["run"] == "pip install repowise-sentry"
+    assert "errors" not in without
+    assert {k: v for k, v in plan.items() if k != "errors"} == without
+
+
+def test_opentelemetry_is_offered_through_the_collector_file_exporter(tmp_path: Path) -> None:
+    runtime = RuntimeInputs(error_reporters=(("opentelemetry", "go.mod"),))
+
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)
+
+    assert plan["errors"] == {"source": "opentelemetry", "declared_in": ["go.mod"]}
+    errors = plan["next_call"]
+    assert errors["collector"].splitlines()[0] == "exporters:"
+    assert len(errors["collector"].splitlines()) == 6
+    assert [s["run"] for s in errors["steps"]] == [
+        "repowise evidence add traces.json --workload <service> --runtime-root <path>"
+    ]
+
+
+def test_sentry_wins_when_both_trackers_are_declared(tmp_path: Path) -> None:
+    runtime = RuntimeInputs(
+        error_reporters=(("opentelemetry", "go.mod"), ("sentry", "web/package.json"))
+    )
+
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)
+
+    assert (plan["errors"]["source"], plan["errors"]["declared_in"]) == (
+        "sentry",
+        ["web/package.json"],
+    )
+
+
+def test_coverage_setup_and_an_unindexed_repository_offer_no_error_tracker(tmp_path: Path) -> None:
+    assert "errors" not in evidence_setup(tmp_path, indexed=False)
+    plan = evidence_setup(tmp_path, indexed=True, runtime=_SENTRY, coverage_only=True)
+    assert "errors" not in plan and plan["next_call"] is None

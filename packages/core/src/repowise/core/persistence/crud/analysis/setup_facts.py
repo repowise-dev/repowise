@@ -69,6 +69,7 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
+    await read("errors", lambda: _error_reporters(session, repo_id))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
     if checkout is None:
@@ -109,6 +110,12 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
         select(EvidenceRun.id).where(EvidenceRun.repository_id == repo_id).limit(1)
     )
     return {"runtime_stored": row.first() is not None}
+
+
+async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+
+    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
 
 
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
