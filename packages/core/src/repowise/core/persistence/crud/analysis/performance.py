@@ -302,7 +302,7 @@ async def finalize_performance_opportunities(
     )
     if execution_roles is not None:
         rows = await _restamp_roles(session, rows, execution_roles)
-    measured = await _measured_functions(session, repository_id)
+    measured = await measured_functions(session, repository_id)
     opportunities = build_performance_opportunities(
         rows,
         evidence_limit=_EVIDENCE_LIMIT,
@@ -312,8 +312,8 @@ async def finalize_performance_opportunities(
         in_tests=measured.in_tests,
         hot_in_tests=measured.hot_in_tests,
         ranks=measured.ranks,
-        queries=await _query_readings(session, repository_id),
-        measured_rows=await _hotspot_rows(session, repository_id, measured),
+        queries=await query_readings(session, repository_id),
+        measured_rows=await hotspot_rows(session, repository_id, measured),
         statement_rows=await _statement_led_rows(session, repository_id),
     )
 
@@ -363,7 +363,7 @@ async def _restamp_roles(
     return out
 
 
-async def _measured_functions(session: AsyncSession, repository_id: str) -> MeasuredFold:
+async def measured_functions(session: AsyncSession, repository_id: str) -> MeasuredFold:
     """What the leading and ``unit_test`` workloads measured, per function
     (``evidence.measured_fold.fold_measured``).
 
@@ -377,7 +377,7 @@ async def _measured_functions(session: AsyncSession, repository_id: str) -> Meas
     return fold_measured(await ranked_by_workload(session, repository_id))
 
 
-async def _hotspot_rows(
+async def hotspot_rows(
     session: AsyncSession, repository_id: str, measured: MeasuredFold
 ) -> dict[str, dict[str, Any]]:
     """The action row (``evidence.action_row``, JSON form) of each function a
@@ -479,7 +479,7 @@ def _larger_share(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return kept
 
 
-async def _query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
+async def query_readings(session: AsyncSession, repository_id: str) -> dict[str, Any]:
     """Each call site's query-count reading (``evidence.query_counts``), by symbol id.
 
     ``evidence.measured_fold.fold_query_readings`` over this repository's
@@ -1133,7 +1133,7 @@ async def gated_performance_counts(
     )
 
 
-def _fold_rollups(groups: Any) -> list[PerformanceFileRollup]:
+def fold_rollups(groups: Any) -> list[PerformanceFileRollup]:
     """One rollup per file from the grouped ``performance_file_rollups`` rows."""
     folded: dict[str, dict[str, int]] = {}
     queued_states: dict[str, set[str]] = {}
@@ -1212,7 +1212,7 @@ async def performance_file_rollups(
             PerformanceOpportunity.queue_eligible,
         )
     )
-    rollups = _fold_rollups(result.all())
+    rollups = fold_rollups(result.all())
     # Best rank first, then path, so the order a cap is applied against is
     # total and does not move between two reads of the same store.
     rollups.sort(key=lambda r: (r.best_rank, r.file_path))
@@ -1602,7 +1602,8 @@ async def _benchmark_group(
     """Each workload's newest benchmark run: per result, the benchmark, the
     production function it measures and its numbers per operation
     (``evidence.benchmarks``). ``None`` when no benchmark result is stored."""
-    from ....evidence.benchmarks import benchmark_view, measured_functions
+    from ....evidence.benchmarks import benchmark_view
+    from ....evidence.benchmarks import measured_functions as benchmarked_functions
     from ....evidence.hotness import newest_runs
     from .evidence import benchmark_callees, benchmark_results, benchmark_runs
 
@@ -1615,7 +1616,7 @@ async def _benchmark_group(
     results = await benchmark_results(session, sorted(run.id for run in runs))
     callees = await benchmark_callees(session, repository_id, {r.symbol_id for r in results})
     view = benchmark_view(
-        runs, results, measured_functions(list(callees), callees), limit=max(limit, 0)
+        runs, results, benchmarked_functions(list(callees), callees), limit=max(limit, 0)
     )
     if view is None:
         return None
@@ -3127,25 +3128,34 @@ def _window_row(
     ).as_dict()
 
 
+#: The earlier private names, kept for code that still imports them.
+_measured_functions = measured_functions
+_query_readings = query_readings
+_fold_rollups = fold_rollups
+
 __all__ = [
     "PerformanceHeadline",
     "agent_hidden",
     "driven_through",
     "fill_static_costs",
     "finalize_performance_opportunities",
+    "fold_rollups",
     "function_row_tests",
     "gated_performance_counts",
     "get_health_finding_by_public_id",
     "get_performance_opportunity",
     "get_performance_plan_rows",
     "get_performance_summary",
+    "hotspot_rows",
     "list_evidence_for_opportunities",
     "list_opportunity_evidence",
     "list_performance_opportunities",
     "measured_costs",
+    "measured_functions",
     "measured_in_change",
     "opportunity_details",
     "performance_facet_counts",
     "performance_headline",
+    "query_readings",
     "rows_driven_by",
 ]

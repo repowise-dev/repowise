@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable, Mapping
 from functools import cache, lru_cache
 from itertools import pairwise
 from pathlib import PurePosixPath
@@ -48,6 +49,7 @@ __all__ = [
     "is_generated_header",
     "is_migration_path",
     "is_vendored_or_generated_path",
+    "origins_of",
     "owes_a_test",
     "path_origin",
     "ship_rank",
@@ -1494,6 +1496,12 @@ def path_origin(path: str) -> CodeOrigin:
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
     return code_origin(path)
+
+
+def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+    """Each of *paths*' ``code_origin``: its stored one in *stored*
+    (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
+    return {path: stored.get(path) or path_origin(path) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:

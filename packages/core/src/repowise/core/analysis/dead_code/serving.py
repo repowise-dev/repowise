@@ -8,7 +8,8 @@ mappings, read through :func:`field`), plain dicts out; no session.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
@@ -26,7 +27,7 @@ from repowise.core.analysis.finding_registry import (
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
-from repowise.core.code_origin import path_origin
+from repowise.core.code_origin import origins_of, path_origin
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -276,6 +277,31 @@ def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
     """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
     path = field(f, "file_path")
     return origins.get(path) or path_origin(path)
+
+
+def finding_origins_from(
+    findings: Iterable[Any], stored: Mapping[str, str | None]
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`,
+    over *stored* (``health_file_metrics.code_origin`` by path, holding every
+    stored file under a zombie package's folder).
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: it is production when any file stored under
+    it is, else the origin most of its files share (tokio's ``stress-test``
+    holds one docs example), else its path's.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = origins_of(files, stored)
+    for folder in {field(f, "file_path") for f in findings} - files:
+        prefix = folder.rstrip("/") + "/"
+        held = Counter(o for path, o in stored.items() if o and path.startswith(prefix))
+        if "production" in held or not held:
+            origins[folder] = "production" if held else path_origin(folder)
+        else:
+            origins[folder] = held.most_common(1)[0][0]
+    return origins
 
 
 def split_production(
