@@ -57,22 +57,37 @@ agent such as `opencode` (`unknown` when nothing matches).
 |---|---|---|
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
-| `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1) |
+| `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
 | `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
-`failure_reason` codes include `store_open_failed`, `db_url_unreachable` and
-`workspace_default_failed` for `mcp`, and `no_index`, `no_sync_base`,
-`no_provider_configured` and `embed_failed` for `update`. An `mcp` run also
+`failure_reason` codes include `store_open_failed`, `db_url_unreachable`,
+`workspace_default_failed` and `missing_dependency` for `mcp`, and `no_index`, `no_sync_base`,
+`no_provider_configured` and `embed_failed` for `update`. A refused or missing
+option reports `invalid_<option>` or `missing_<option>`, named by the option as
+the command declares it (`invalid_runs`, `missing_workload`, `missing_class`),
+never by what was typed; an unknown option reports no reason. A refusal that
+prints a JSON `error` code reports that code (`no_index`, `invalid_evidence`,
+`ci_file_exists`). `evidence add` and `perf profile` report why nothing was
+stored (`nothing_matched`, `mostly_unmapped`, `max_workloads`) and `perf
+profile` why nothing ran (`profiler_missing`, `not_a_checkout`, `timed_out`,
+`baseline_failed`, among others). A `perf` verdict reports `slower`,
+`behaviour_changed` or `regressed` with `status: check_failed`. An `mcp` run also
 reports `served_no_index` (`true` when it serves a directory with no index),
 and an `update` that defers to one already running reports `outcome: deferred`.
 
 `init` exiting 2 reports `gap_kinds`, the fixed labels of what it left undone
 (`pages_failed`, `embed_failed`, `cost_unconfirmed`, `docs_failed`,
-`index_warnings`, `repos_failed`, `other`). A `distill` whose wrapped command
+`index_warnings`, `repos_failed`, `other`). With `index_warnings` it also
+reports `warning_kinds`, the fixed labels of the indexing steps that warned
+(`git`, `git_partial_clone`, `parse_skipped`, `grammar_missing`,
+`grammar_queries`, `graph_resolve`, `graph_step`, `graph_frameworks`,
+`manifests`, `api_contracts`, `flows`, `dead_code`, `doc_drift`, `coverage`, `health`, `decisions`,
+`checkpoint`, `other`). An `init` refused because an update holds the repo
+reports `failure_reason: update_running`. A `distill` whose wrapped command
 exits non-zero reports `status: ok` with `child_exit_nonzero: true`. Any
 command whose output reader closed early (`repowise status | head`) reports
 `status: ok` with `pipe_closed: true`.
@@ -127,12 +142,13 @@ response, **never the question, query, results, paths, or repo/symbol names**:
 |---|---|---|
 | `properties.tool` | `get_answer`, `search_codebase` | Which tool was called |
 | `properties.status` | `ok` / `error` | Tool error rate |
-| `properties.error_reason` | `not_found` / `invalid_args` / `no_index` / `index_behind` / `server_stale` / `internal` / `other` | Why an `error` call failed, a fixed code |
+| `properties.error_reason` | `not_found` / `invalid_args` / `no_index` / `index_behind` / `server_stale` / `internal` / `git_unavailable` / `no_repository` / `timeout` / `no_provider` / `other` | Why an `error` call failed, a fixed code |
 | `properties.duration_ms` | `820` | Tool latency in the wild |
 | `properties.confidence` | `high` / `medium` / `low` | Answer confidence distribution |
 | `properties.retrieval_quality` | `high` / `partial` / `weak` | Retrieval quality distribution; sent only when the call asked for `include=["diagnostics"]` |
 | `properties.results_bucket` | `1-3`, `4-10` | Result count for searches (a range) |
-| `properties.index_behind` | `true` / `false` | How often served content is stale |
+| `properties.index_behind` | `true` / `false` | How often served content is stale: HEAD moved to a different tree since the last sync. Not sent on a call from another checkout |
+| `properties.checkout_borrowed` | `true` | The call came from a git worktree reading the main checkout's index, so its staleness is not lag `repowise update` would clear |
 | `properties.embedder_degraded` | `true` / `false` | How often search runs on mock vectors |
 | `properties.grounding` | `symbol_body` / `extracted` | What a confident answer rests on |
 | `properties.degraded` | `no-llm-provider` / `synthesis-failed` | Why an answer carries no synthesised prose |

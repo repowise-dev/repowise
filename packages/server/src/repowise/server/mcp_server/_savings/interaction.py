@@ -141,6 +141,7 @@ def first_credit(read: bytes) -> bool:
 
 #: Every ``error_reason`` a tool call can report. Fixed slugs, never message text.
 #: ``git_unavailable``: git is missing or cannot read the repository.
+#: ``no_repository``: the served path is not inside a git repository.
 #: ``timeout``: a bounded git read ran out of time. ``no_provider``: the tool
 #: needs an LLM provider and none is configured.
 ERROR_REASONS = frozenset(
@@ -152,6 +153,7 @@ ERROR_REASONS = frozenset(
         "server_stale",
         "internal",
         "git_unavailable",
+        "no_repository",
         "timeout",
         "no_provider",
     }

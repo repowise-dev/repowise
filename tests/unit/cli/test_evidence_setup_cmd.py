@@ -242,10 +242,17 @@ def test_write_picks_gitlab_for_a_gitlab_repository(repo: Path) -> None:
     assert "include it from .gitlab-ci.yml" in result.stdout
 
 
-def test_ci_needs_write(repo: Path) -> None:
-    result = _setup("--ci", "gitlab")
+def test_ci_needs_write(repo: Path, instrumented) -> None:
+    from repowise.cli.platform import telemetry
+
+    # Left behind by a helper a test called outside the group; not this run's.
+    telemetry.add_command_outcome(interactive=False)
+    result, event = instrumented(evidence_cmd.evidence_group, ["setup", "--ci", "gitlab"])
 
     assert result.exit_code == 2
+    assert "repowise evidence setup --write --ci gitlab" in result.stderr
+    assert event["status"] == "usage_error"
+    assert event["extra"] == {"failure_reason": "ci_needs_write"}
     assert not (repo / ".gitlab").exists()
 
 

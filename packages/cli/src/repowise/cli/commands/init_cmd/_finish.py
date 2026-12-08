@@ -623,6 +623,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
+        from_code=run.effective_index_only,
     )
 
 

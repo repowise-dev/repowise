@@ -198,9 +198,30 @@ _VALUE_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# file.py:123 / file.py:123-145 — line refs the LLM adds for citations are
-# not value assertions and must not feed the grounding check.
-_FILE_LINE_REF_RE = re.compile(r"[\w./-]+:\d+(?:-\d+)?")
+# file.py:123 / file.py:123-145 / file.py:123–145 — line refs the LLM adds for
+# citations are not value assertions and must not feed the grounding check.
+# Models write ranges with an en dash as often as a hyphen. No space around the
+# dash: "a.py:12 — 30 seconds" asserts 30.
+_FILE_LINE_REF_RE = re.compile(r"[\w./-]+:\d+(?:[-–]\d+)?")
+
+# "1. ", "2) ", "## 3. ": an ordered-list or heading counter at a line start.
+_LIST_MARKER_RE = re.compile(r"(?m)^([ \t>]*(?:#{1,6}[ \t]+)?)(\d+)([.)])(?=[ \t])")
+
+
+def _strip_list_counters(text: str) -> str:
+    """*text* with the counters of a numbered list blanked.
+
+    A counter numbers the answer's steps, it does not assert a value. Only a
+    counter with a neighbour (n-1 or n+1 also counts a line) is one: a lone
+    "30. After that it retries." on a wrapped line still asserts 30.
+    """
+    counters = {int(m[2]) for m in _LIST_MARKER_RE.finditer(text)}
+
+    def blank(m: re.Match) -> str:
+        n = int(m[2])
+        return f"{m[1]} " if {n - 1, n + 1} & counters else m[0]
+
+    return _LIST_MARKER_RE.sub(blank, text)
 
 # "(line 27)", "`a.go`, lines 26-27", "at line 40": the prompt prints each body's
 # line range, so answers cite it in prose. Only a citation context counts, so
@@ -214,8 +235,9 @@ _LINE_REF_LEAD_RE = re.compile(
 
 
 def _strip_line_refs(text: str) -> str:
-    """*text* with citation line refs blanked, file:line and prose forms alike."""
-    text = _FILE_LINE_REF_RE.sub(" ", text)
+    """*text* with citation line refs and list counters blanked, file:line and
+    prose forms alike."""
+    text = _strip_list_counters(_FILE_LINE_REF_RE.sub(" ", text))
 
     def blank_citation(m: re.Match) -> str:
         lead = text[max(0, m.start() - 40) : m.start()]

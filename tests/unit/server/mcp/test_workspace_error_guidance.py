@@ -66,15 +66,15 @@ class TestWorkspaceErrors:
         assert cards["src/probe.py"].get("unresolved_reason") is None
         assert cards["missing.py"]["hint"] == _MISS_HINT
 
-    async def test_change_risk_unknown_ref_keeps_fatal_without_cli_advice(self):
+    async def test_change_risk_unknown_ref_names_it_without_cli_advice(self):
+        """The member's own repository is read: the ref is named, with MCP arguments to pass."""
         result = await get_change_risk(revspec="not-a-ref", repo="backend")
 
-        assert result["error"] == (
-            "Could not read change 'not-a-ref': fatal: ambiguous argument 'not-a-ref': "
-            "unknown revision or path not in the working tree."
-        )
-        assert "Use '--'" not in result["error"]
-        assert "git <command>" not in result["error"]
+        assert result["error"] == "Could not read change 'not-a-ref': 'not-a-ref' names no commit here."
+        assert result["remedy"].startswith("Pass a commit sha, a ref, or a base..head range.")
+        for text in (result["error"], result["remedy"]):
+            assert "Use '--'" not in text
+            assert "git <command>" not in text
 
     async def test_change_risk_error_leaves_no_task_to_race_the_workspace_close(
         self, workspace_mcp

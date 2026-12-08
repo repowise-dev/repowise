@@ -61,6 +61,14 @@ class TestTelemetryProperties:
             "empty_result": False,
         }
 
+    def test_a_call_from_another_checkout_is_not_counted_as_index_lag(self):
+        """A worktree on its own branch differs from the main checkout's index by
+        design; ``repowise update`` cannot clear it, so it is not ``index_behind``."""
+        result = {"_meta": {"index_behind": True, "checkout_borrowed": True}}
+        props = wrapper._telemetry_properties("get_context", result, 5)
+        assert props["checkout_borrowed"] is True
+        assert "index_behind" not in props
+
     def test_degraded_answer_reports_why_synthesis_was_missing(self):
         """"No provider" and "the provider failed" are different products.
 
