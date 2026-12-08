@@ -77,13 +77,24 @@ async def errors_block(
         for brief, group in zip(groups, shown, strict=True):
             brief["suspects"] = await _suspects(session, repository, group)
     total = len(ranked) if files is not None else sum(r["groups"] for r in found["runs"])
+    return _block(found, groups, shown, total, req.cursor)
+
+
+def _block(
+    found: Mapping[str, Any],
+    groups: list[dict[str, Any]],
+    shown: Sequence[Mapping[str, Any]],
+    total: int,
+    cursor: int,
+) -> dict[str, Any]:
+    """The block: every run, the page's groups, the total, where the next page starts."""
     block: dict[str, Any] = {
         "runs": [run_brief(r) for r in found["runs"]],
         "groups": groups,
         "groups_total": total,
     }
-    if shown and req.cursor + len(shown) < total:
-        block["next_cursor"] = req.cursor + len(shown)
+    if shown and cursor + len(shown) < total:
+        block["next_cursor"] = cursor + len(shown)
     note = release_note(shown)
     if note:
         block["note"] = note

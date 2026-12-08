@@ -135,12 +135,8 @@ def errors_line(
     over 2026-11-29 to 2026-12-06``. A file's line says ``raised in this
     file`` only of groups raised in one of its functions, naming each; the
     groups it only handles follow under ``handles``."""
-    if kind == "symbol":
-        raised = [g for g in groups if g["raised_in"] == key]
-        head = "raised here"
-    else:
-        raised = [g for g in groups if g["raised_in"] and file_of_symbol(g["raised_in"]) == key]
-        head = "raised in this file"
+    head = "raised here" if kind == "symbol" else "raised in this file"
+    raised = [g for g in groups if _raised_in(kind, key, g["raised_in"])]
     handled = [g for g in groups if g not in raised]
     parts = []
     if raised:
@@ -151,6 +147,11 @@ def errors_line(
         parts.append(f"handles {served}: {_items(handled, where=True)}")
     line = f"{'; '.join(parts)}; {_basis(groups, runs)}"
     return f'{line}; include=["errors"] lists them' if pointer else line
+
+
+def _raised_in(kind: str, key: str, raised: str | None) -> bool:
+    """Whether a group raised in *raised* was raised in the card's function or file."""
+    return bool(raised) and (raised == key if kind == "symbol" else file_of_symbol(raised) == key)
 
 
 def _items(groups: Sequence[Mapping[str, Any]], *, where: bool) -> str:
