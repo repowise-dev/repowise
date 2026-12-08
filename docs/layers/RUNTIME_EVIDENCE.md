@@ -373,7 +373,13 @@ Where the groups show up (each reads every error workload's newest run):
   in, or whose route it handles; `include=["errors"]` lists the groups.
 - `get_health(include=["errors"])`: the groups, most users first;
   `include=["errors", "suspects"]` adds the changes to read for each one.
-- `GET /api/repos/{id}/evidence/errors`: the same groups over REST.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
+  with the tests of the function it was raised in (`tests`, `tests_basis`, as
+  a measured row names them).
+- Dashboard: Code Health, Performance tab, a Production errors list under the
+  production route windows: each group's type, its window's events and users,
+  the sample's route and release, the function it was raised in (or why none
+  is named) and its tests, with a prompt that hands the group to an agent.
 - The agent instruction files gain one line pointing at
   `get_context(include=["errors"])` once an error run is stored.
 
@@ -446,7 +452,7 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
 | MCP | `get_answer` leads speed questions with up to 3 measured rows. `get_health(include=["performance"])` lists them under `performance_measured`. `get_context` adds a `measured` line to a function. `get_change_risk` adds the `measured` block |
-| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings |
+| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
 | REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
 | Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
