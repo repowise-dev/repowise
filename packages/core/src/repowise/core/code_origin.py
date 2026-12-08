@@ -1455,36 +1455,66 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
     return keyword is not None and _APEX_IS_TEST_RE.search(code, 0, keyword.start()) is not None
 
 
-_GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?$')
-_GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?$')
-_GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\($")
+_GO_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\((?:\s*//.*)?$")
+_GO_IMPORT_BLOCK_END_RE = re.compile(r"^\);?(?:\s*//.*)?$")
 
 
-def _strip_go_line_comment(line: str) -> str:
-    """Strip a trailing ``//`` comment outside quotes."""
-    in_double = False
-    in_backtick = False
-    escaped = False
-    for i, ch in enumerate(line):
-        if escaped:
-            escaped = False
+def _go_constraint_expr(line: str, prefixes: tuple[str, ...]) -> str | None:
+    """Return the build constraint expression if *line* starts with a Go build tag prefix."""
+    for prefix in prefixes:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return None
+
+
+def _split_go_header_and_body(
+    header: str, prefixes: tuple[str, ...]
+) -> tuple[list[str], list[str]] | None:
+    """Return ``(constraint_exprs, body_lines)`` around the ``package`` clause, or None."""
+    cleaned = _GO_BLOCK_COMMENT_RE.sub("", header)
+    constraints: list[str] = []
+    lines = cleaned.splitlines()
+    for idx, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
             continue
-        if in_double:
-            if ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_double = False
-        elif in_backtick:
-            if ch == "`":
-                in_backtick = False
+        expr = _go_constraint_expr(line, prefixes)
+        if expr is not None:
+            constraints.append(expr)
+            continue
+        if line.startswith("//"):
+            continue
+        if line.startswith("package "):
+            return constraints, lines[idx + 1 :]
+        return None
+    return None
+
+
+def _go_body_is_only_blank_imports(body_lines: list[str]) -> bool:
+    """Return True when *body_lines* contain at least one blank import and no other code."""
+    in_block = False
+    blank_imports = 0
+    for raw in body_lines:
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        if in_block:
+            if _GO_IMPORT_BLOCK_END_RE.match(line):
+                in_block = False
+            elif _GO_BLOCK_BLANK_IMPORT_RE.match(line):
+                blank_imports += 1
+            else:
+                return False
+        elif _GO_IMPORT_BLOCK_START_RE.match(line):
+            in_block = True
+        elif _GO_SINGLE_BLANK_IMPORT_RE.match(line):
+            blank_imports += 1
         else:
-            if ch == '"':
-                in_double = True
-            elif ch == "`":
-                in_backtick = True
-            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
-                return line[:i].strip()
-    return line.strip()
+            return False
+    return not in_block and blank_imports > 0
 
 
 def _is_go_tooling_content(name: str, header: str) -> bool:
@@ -1499,73 +1529,13 @@ def _is_go_tooling_content(name: str, header: str) -> bool:
     # Imported here: the ingestion package imports this module.
     from .ingestion.resolvers.go_workspace import _BUILD_TAG_PREFIXES
 
-    has_constraint = False
-    is_ignore = False
-    seen_package = False
-    in_import_block = False
-    in_block_comment = False
-    blank_imports = 0
-
-    for raw in header.splitlines():
-        line = raw.strip()
-        if in_block_comment:
-            end = line.find("*/")
-            if end == -1:
-                continue
-            line = line[end + 2 :].strip()
-            in_block_comment = False
-        if not line:
-            continue
-        if not seen_package:
-            if line.startswith(_BUILD_TAG_PREFIXES):
-                has_constraint = True
-                for prefix in _BUILD_TAG_PREFIXES:
-                    if line.startswith(prefix):
-                        if line[len(prefix) :].strip() == "ignore":
-                            is_ignore = True
-                        break
-                continue
-            if line.startswith("/*"):
-                if "*/" not in line[2:]:
-                    in_block_comment = True
-                continue
-            if line.startswith("//"):
-                continue
-            if line.startswith("package "):
-                if is_ignore:
-                    return True
-                if not has_constraint:
-                    return False
-                seen_package = True
-                continue
-            return False
-
-        if line.startswith("/*"):
-            end = line.find("*/", 2)
-            if end == -1:
-                in_block_comment = True
-                continue
-            line = line[end + 2 :].strip()
-            if not line:
-                continue
-        code = _strip_go_line_comment(line)
-        if not code:
-            continue
-        if in_import_block:
-            if code in (")", ");"):
-                in_import_block = False
-            elif _GO_BLOCK_BLANK_IMPORT_RE.match(code):
-                blank_imports += 1
-            else:
-                return False
-        elif _GO_IMPORT_BLOCK_START_RE.match(code):
-            in_import_block = True
-        elif _GO_SINGLE_BLANK_IMPORT_RE.match(code):
-            blank_imports += 1
-        else:
-            return False
-
-    return seen_package and has_constraint and not in_import_block and blank_imports > 0
+    parsed = _split_go_header_and_body(header, _BUILD_TAG_PREFIXES)
+    if parsed is None:
+        return False
+    constraints, body_lines = parsed
+    if not constraints:
+        return False
+    return "ignore" in constraints or _go_body_is_only_blank_imports(body_lines)
 
 
 def _maintained_origin(
