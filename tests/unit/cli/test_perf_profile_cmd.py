@@ -684,3 +684,23 @@ def test_the_thread_run_of_a_short_run_samples_every_millisecond() -> None:
     # Under 600 samples at 10 ms: too few to rank short functions, so 1 ms.
     assert perf_profile_cmd._rate_for(spy, first(400)).run[3] == "1000"
     assert perf_profile_cmd._rate_for(spy, first(600)) is spy
+
+
+def test_a_refusal_records_its_status_as_the_reason(repo, monkeypatch, instrumented) -> None:
+    refusal = ProfileRefusal("profiler_missing", "py-spy is not on PATH")
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: refusal)
+
+    result, event = instrumented(perf_group, ["profile", "--format", "json", "--", "pytest"])
+
+    assert result.exit_code == 2
+    assert event["status"] == "error" and event["error_type"] == "Exit"
+    assert event["extra"] == {"failure_reason": "profiler_missing"}
+
+
+def test_outside_a_checkout_records_not_a_checkout(tmp_path: Path, monkeypatch, instrumented) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result, event = instrumented(perf_group, ["profile", "--", "python", "-c", "pass"])
+
+    assert result.exit_code == 2 and "not a git checkout" in result.output
+    assert event["extra"] == {"failure_reason": "not_a_checkout"}
