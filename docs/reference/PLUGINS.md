@@ -66,7 +66,9 @@ Each plugin shows its status, such as `loaded` or `failed` with the error. A
 plugin that needs settings lists the missing ones with the command that sets
 each, so you or an agent can finish setup from the listing. Plain settings go in
 `.repowise/config.yaml`. Secrets such as tokens come from the environment only
-and are never written down:
+and are never written down. So does a URL a token is sent to (a destination
+setting): only the variable you export counts, never the repository's config
+or `.repowise/.env`, which anyone can commit:
 
 ```bash
 repowise config set plugins.linear.teams '["ENG"]'

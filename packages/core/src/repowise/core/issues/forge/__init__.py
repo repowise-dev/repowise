@@ -151,23 +151,24 @@ def _undeclared(remote: Any) -> tuple[str, str] | None:
 def _checked(api_url: str, remote: Any) -> str:
     """*api_url* when it is set outside the checkout and https on the remote's host (or ``api.``).
 
-    The token goes wherever this points. A repository's own config is
-    anyone's to commit, so only the process environment's
-    ``REPOWISE_PLUGIN_FORGE_API_URL`` may move it, and only on the remote's
-    host. Ceiling: a host that passes its own settings (no checkout config)
-    sets the variable too.
+    The token goes wherever this points. A repository's own config and
+    ``.env`` are anyone's to commit, so only the process environment's
+    ``REPOWISE_PLUGIN_FORGE_API_URL`` may move it (a destination setting, never
+    read from either), and only on the remote's host. Ceiling: a host that
+    passes its own settings sets the variable too.
     """
-    variable = FORGE_API_URL.env.name if FORGE_API_URL.env else ""
+    variable = FORGE_API_URL.key
     if os.environ.get(variable, "").strip() != api_url:
         raise SourceRefused(
-            f"{FORGE_API_URL.key} in the repository's config never receives the forge token. "
-            f"Set it outside the repository with export {variable}={shlex.quote(api_url)}."
+            f"an API URL from anywhere but this process's {variable} never receives the "
+            f"forge token. Set it outside the repository with "
+            f"export {variable}={shlex.quote(api_url)}."
         )
     parts = urlsplit(api_url)
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or host not in (remote.host, f"api.{remote.host}"):
         raise SourceRefused(
-            f"{FORGE_API_URL.key} must be an https URL on {remote.host}, the remote's host, "
+            f"{variable} must be an https URL on {remote.host}, the remote's host, "
             f"since the token is sent there; it names {parts.scheme}://{host}."
         )
     return api_url

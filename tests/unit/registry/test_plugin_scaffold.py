@@ -81,7 +81,7 @@ def test_a_scaffolded_issue_source_loads_and_passes_plugins_check(tmp_path, monk
     assert report["ok"] is True
     assert {(c["kind"], c["name"], c["status"]) for c in report["checks"]} == {
         ("issue-source", "acme", "pass"),
-        ("setting", "plugins.acme.url", "skipped"),
+        ("setting", "REPOWISE_PLUGIN_ACME_URL", "skipped"),
         ("setting", "REPOWISE_PLUGIN_ACME_TOKEN", "skipped"),
     }
 
@@ -135,7 +135,7 @@ def test_agents_md_runs_update_then_checks_the_effect_for_a_fetching_seam(seam, 
     steps = [
         'pip install -e ".[test]"',
         "repowise plugins check",
-        "repowise config set plugins.pg.url",
+        "export REPOWISE_PLUGIN_PG_URL=https://example.com",
         "export REPOWISE_PLUGIN_PG_TOKEN=",
         "repowise sources sync --source pg",
         "repowise update\n",
