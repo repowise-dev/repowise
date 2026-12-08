@@ -235,6 +235,9 @@ class InstrumentedGroup(click.Group):
             # branch must sit *before* the ClickException one below.
             status = "usage_error"
             error_type = type(exc).__name__  # class name only, never the message
+            from repowise.cli._usage_hints import add_usage_hint
+
+            add_usage_hint(exc)
             raise
         except click.ClickException as exc:
             status = "error"

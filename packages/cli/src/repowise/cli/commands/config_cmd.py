@@ -68,14 +68,19 @@ def _setting(key: str, fmt: str) -> Setting:
     try:
         return get(key)
     except KeyError:
-        near = get_close_matches(key, [s.key for s in all_settings()], n=3)
+        keys = [s.key for s in all_settings()]
+        # A section name (``mcp``, ``decisions.sources``) is a prefix of the
+        # keys meant, which a spelling match ranks below unrelated keys.
+        under = [k for k in keys if k.startswith(f"{key}.")]
+        near = under[:3] or get_close_matches(key, keys, n=3)
         hint = f" Did you mean {', '.join(near)}?" if near else ""
-        emit_refusal(
-            "unknown_setting",
-            f"No setting named {key}.{hint}",
-            fmt,
-            remedy="`repowise config list` shows every setting.",
+        more = f" ({len(under)} settings start with {key}.)" if len(under) > 3 else ""
+        remedy = (
+            f"`repowise config list --area {key}` shows every setting in that area."
+            if key in AREAS
+            else "`repowise config list` shows every setting."
         )
+        emit_refusal("unknown_setting", f"No setting named {key}.{hint}{more}", fmt, remedy=remedy)
         raise AssertionError("unreachable") from None
 
 
