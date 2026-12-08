@@ -45,18 +45,55 @@ def _bind(sock: socket.socket, host: str, port: int) -> None:
         raise
 
 
-def _is_port_free(host: str, port: int) -> bool:
-    """Return True if *port* can be bound on *host* right now.
+def _probe_bind(family: int, bind_host: str, port: int, *, own_host: bool = True) -> bool:
+    """Return True if *port* can be bound on *bind_host* with *family* now.
 
-    Raises a ``ClickException`` when *host* itself cannot be bound (see ``_bind``).
+    For the user's own host (*own_host*), a host this machine cannot bind raises
+    a ``ClickException`` (see ``_bind``). For the extra wildcard probe of the
+    other stack it means that stack is off (IPv6 disabled), so nothing can hold
+    the port there.
     """
-    with socket.socket(_family(host), socket.SOCK_STREAM) as sock:
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:
+        # The address family is unavailable, so nothing can hold the port on it.
+        return True
+    with sock:
         if os.name != "nt":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            _bind(sock, host, port)
+            _bind(sock, bind_host, port)
+        except click.ClickException:
+            if own_host:
+                raise
+            return True
         except OSError:
             return False
+    return True
+
+
+#: Hosts whose port a browser can also reach over IPv6, so both stacks are probed.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_IPV4_WILDCARDS = frozenset({"", "0.0.0.0"})
+
+
+def _is_port_free(host: str, port: int) -> bool:
+    """Return True if *port* can be bound on *host* right now.
+
+    A port held on the other address family is invisible to a bind on this
+    one: the stacks are independent on Windows and other platforms, and
+    browsers try `localhost` on both. Loopback and wildcard hosts therefore
+    probe the IPv6 wildcard too, so an IPv6-only listener (a typical `vite`
+    dev server on `::3000`) counts as in use.
+    """
+    if ":" in host:
+        if not _probe_bind(socket.AF_INET6, host, port):
+            return False
+        return host != "::" or _probe_bind(socket.AF_INET, "", port, own_host=False)
+    if not _probe_bind(socket.AF_INET, host, port):
+        return False
+    if host in _LOOPBACK_HOSTS or host in _IPV4_WILDCARDS:
+        return _probe_bind(socket.AF_INET6, "::", port, own_host=False)
     return True
 
 

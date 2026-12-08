@@ -814,8 +814,8 @@ async def test_a_named_unit_test_run_verifies_with_its_stored_command(
     await session.commit()
     (shown,) = (await _ask("Why is w-r3 slow?"))["measured"]["runs"]
     assert shown["verify"] == (
-        "repowise perf measure --save before -- python -m pytest -q tests/test_app.py "
-        "before the change, then --against before after it"
+        "repowise perf measure --save before -- python -m pytest -q tests/test_app.py\n"
+        "repowise perf measure --against before -- python -m pytest -q tests/test_app.py"
     )
     # get_health lists the test run as before.
     assert await _costs._measured() == before

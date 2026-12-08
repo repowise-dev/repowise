@@ -204,3 +204,17 @@ class TestBadHost:
             pytest.skip("IPv6 loopback unavailable")
         port = _ports._find_free_port("::1", 17997, "API server")
         assert isinstance(port, int) and port > 0
+
+
+def test_ipv6_off_does_not_fail_an_ipv4_host(monkeypatch) -> None:
+    """With IPv6 disabled the extra ``::`` probe cannot bind; that is no reason to fail."""
+    real_bind = _ports._bind
+
+    def bind(sock, host, port):
+        if host == "::":
+            raise _ports._bad_host(host, OSError(errno.EADDRNOTAVAIL, "not available"))
+        real_bind(sock, host, port)
+
+    monkeypatch.setattr(_ports, "_bind", bind)
+    port = _ports._find_free_port("127.0.0.1", 17996, "API server")
+    assert isinstance(port, int) and port > 0

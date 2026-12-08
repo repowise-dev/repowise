@@ -744,6 +744,12 @@ What it returns, one `IssueLink` per commit and issue:
 - Links read before a failure are kept. Only a fetch that finished removes
   links the tracker no longer returns. When two sources return the same key
   for the same commit, the later sync wins.
+- To say something about the fetch, yield an `IssueNote("...")` among the
+  links: `repowise sources sync` prints it after what it stored. It links
+  nothing and is cut at 300 characters.
+- A tracker that forgets old issues while their fixes stay fixes (Sentry
+  deletes issues past its retention) sets `keeps_links = True` on the source.
+  Each of its fetches then only adds links and never removes one.
 
 `repowise update` syncs issue sources before it reads git history, so a new
 commit is counted with its issue in the same update. `repowise init` does the

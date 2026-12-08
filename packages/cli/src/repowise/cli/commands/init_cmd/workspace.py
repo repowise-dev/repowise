@@ -1014,6 +1014,10 @@ def _workspace_init(
         cross_repo=None if dry_run else cross_repo_finding(root),
     )
     console.print()
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    if not dry_run:
+        warn_truncated_embed_pages()
     gaps = _workspace_gaps(ctx, totals)
     from repowise.cli.agent_events import active
 

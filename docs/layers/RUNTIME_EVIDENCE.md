@@ -67,7 +67,7 @@ collect, and reports what is stored. The commands always come from `setup`, so
 the prompt is the same for every stack.
 
 ```text
-Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
+Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead, when it has one. A `next_call` whose `purpose` asks for what only I have (a token, an account's names) waits for me: ask me once, never make a value up, and skip it if I give none. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
 Workloads already measured at HEAD are not asked for again, so rerunning
@@ -436,7 +436,8 @@ Where the groups show up (each reads every error workload's newest run):
   the sample's route and release, the function it was raised in (or why none
   is named) and its tests, with a prompt that hands the group to an agent.
 - The agent instruction files gain one line pointing at
-  `get_context(include=["errors"])` once an error run is stored.
+  `get_context(include=["errors"])` once an error run is stored, rewritten by
+  the `evidence add` or `sources sync` that stores it.
 
 With no error run stored, every one of these is unchanged.
 
@@ -487,6 +488,11 @@ repowise sources sync --source sentry
 The runtime root is the directory the deployed app's code lives in (a
 container's `/app`). Leave it out when the app runs from the checkout itself;
 set elsewhere and left out, groups name no function (`outside_root`).
+
+An agent running this step from `evidence setup` asks you once for the
+organization and project slugs and to save the token in `.repowise/.env`
+yourself. It never asks for the token in the chat and never makes one up, and
+it checks that the SDK's release is set to the deployed commit (below).
 
 With no token, any event's JSON (the event page's JSON link) works offline:
 `repowise evidence add event.json --workload api --runtime-root /app`.
@@ -586,10 +592,10 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 | Surface | What it gives |
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
-| MCP | `get_answer` leads speed questions with up to 3 measured rows. `get_health(include=["performance"])` lists them under `performance_measured`. `get_context` adds a `measured` line to a function. `get_change_risk` adds the `measured` block |
+| MCP | `get_answer` leads speed questions with up to 3 measured rows, and production failure questions with up to 3 error groups. `get_health(include=["performance"])` lists measured rows under `performance_measured`, `get_health(include=["errors"])` the error groups. `get_context` adds a `measured` line to a function and an `errors` line where a group was raised. `get_change_risk` adds the `measured` block |
 | Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
-| Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
-| REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
+| Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function, and production errors at `get_context(targets=["<file>"], include=["errors"])` once an error run is stored |
+| REST | The measured view, `GET /api/repos/{repo_id}/evidence/tests` and `GET /api/repos/{repo_id}/evidence/errors` |
 | Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
 
 Fields of each MCP row:

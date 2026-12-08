@@ -4162,6 +4162,275 @@ export interface PatchCoverageTestHint {
   total: number;
 }
 
+/** The queried causes by area (``serving.area_facet``). */
+export interface PerformanceAreaFacet {
+  depth: number;
+  items: PerformanceAreaFacetEntry[];
+  more: number;
+  total: number;
+}
+
+/** One area of the queried causes, with its actionability split. */
+export interface PerformanceAreaFacetEntry {
+  area: string;
+  total: number;
+  actionability: Record<string, number>;
+  own?: boolean | null;
+}
+
+/** The queue a caller gets with no filter, and what it leaves out per reason. */
+export interface PerformanceDefaultQueue {
+  total: number;
+  excluded: Record<string, number>;
+}
+
+/** What runtime evidence says about one cause (``serving.evidence_mark``). */
+export interface PerformanceEvidenceMark {
+  state: string;
+  basis?: string | null;
+  workload?: string | null;
+  workloads?: string[] | null;
+}
+
+/** One value of a filter and how many causes carry it. */
+export interface PerformanceFacetCount {
+  value: string;
+  total: number;
+}
+
+/** The supported intervention, when one is provable. */
+export interface PerformanceFix {
+  strategy: string;
+  safety: string | null;
+  rationale: string;
+  api?: string | null;
+}
+
+/** What a language gate (or a file hold) held back. */
+export interface PerformanceGatedCount {
+  count: number;
+  reason: string;
+}
+
+/** Whether a quoted id still names something this index can resolve. */
+export interface PerformanceModelState {
+  state: string;
+  opportunity_id: string;
+  requested_model_version: number | null;
+  performance_model_version: number;
+  refresh_required: boolean;
+}
+
+/** One cause on a queue page, with its first evidence rows. */
+export interface PerformanceOpportunity {
+  opportunity_id: string;
+  performance_model_version: number;
+  biomarker_type: string;
+  biomarker_types: string[];
+  boundary_kind: string | null;
+  execution_context: string;
+  terminal_sink: string | null;
+  intervention_symbol: string | null;
+  intervention_kind: string | null;
+  file_path: string;
+  affected_call_sites_total: number;
+  affected_files_total: number;
+  observations_total: number;
+  confidence: string;
+  actionability_state: string;
+  rank_score: number;
+  rank_position: number;
+  why_ranked: PerformanceWhyRanked[];
+  may_lead: boolean;
+  plan_id: string | null;
+  plan_status: string;
+  plan_reason: string;
+  lower_priority: string | null;
+  investigate?: boolean | null;
+  runtime_evidence?: PerformanceEvidenceMark | null;
+  gain_text: string;
+  fix: PerformanceFix | null;
+  plan_economics?: PerformancePlanEconomics | null;
+  terminal_sinks?: string[] | null;
+  shared_path_suffix?: string[] | null;
+  resource_fingerprints?: string[] | null;
+  reliable_entry_reachability?: boolean | null;
+  provenance?: string | null;
+  facets?: Record<string, unknown> | null;
+  actionability_reason?: string | null;
+  prerequisites?: string[] | null;
+  rank_factors?: Record<string, number> | null;
+  siblings?: PerformanceSibling[] | null;
+  validation?: PerformanceValidation | null;
+  plan_steps?: Record<string, unknown>[] | null;
+  evidence: PerformanceOpportunityEvidence[];
+  evidence_total: number;
+  evidence_emitted: number;
+  evidence_truncated: boolean;
+  evidence_reduced_reason?: string | null;
+  evidence_next_cursor?: number | null;
+  preview?: string | null;
+}
+
+/** One cause by id, with a bounded page of its evidence. */
+export interface PerformanceOpportunityDetail {
+  opportunity_id: string;
+  performance_model_version: number;
+  biomarker_type: string;
+  biomarker_types: string[];
+  boundary_kind: string | null;
+  execution_context: string;
+  terminal_sink: string | null;
+  intervention_symbol: string | null;
+  intervention_kind: string | null;
+  file_path: string;
+  affected_call_sites_total: number;
+  affected_files_total: number;
+  observations_total: number;
+  confidence: string;
+  actionability_state: string;
+  rank_score: number;
+  rank_position: number;
+  why_ranked: PerformanceWhyRanked[];
+  may_lead: boolean;
+  plan_id: string | null;
+  plan_status: string;
+  plan_reason: string;
+  lower_priority: string | null;
+  investigate?: boolean | null;
+  runtime_evidence?: PerformanceEvidenceMark | null;
+  gain_text: string;
+  fix: PerformanceFix | null;
+  plan_economics?: PerformancePlanEconomics | null;
+  terminal_sinks?: string[] | null;
+  shared_path_suffix?: string[] | null;
+  resource_fingerprints?: string[] | null;
+  reliable_entry_reachability?: boolean | null;
+  provenance?: string | null;
+  facets?: Record<string, unknown> | null;
+  actionability_reason?: string | null;
+  prerequisites?: string[] | null;
+  rank_factors?: Record<string, number> | null;
+  siblings?: PerformanceSibling[] | null;
+  validation?: PerformanceValidation | null;
+  plan_steps?: Record<string, unknown>[] | null;
+  found: true;
+  lifecycle_status: string;
+  analyzed_commit: string | null;
+  model_state: PerformanceModelState;
+  evidence: PerformanceOpportunityEvidence[];
+  evidence_total: number;
+  evidence_emitted: number;
+  evidence_truncated: boolean;
+  evidence_reduced_reason?: string | null;
+  evidence_next_cursor?: number | null;
+  preview?: string | null;
+}
+
+/** One raw observation behind a cause (``serving.evidence_payload``). */
+export interface PerformanceOpportunityEvidence {
+  finding_id: string;
+  file_path: string;
+  biomarker_type: string;
+  function_name: string | null;
+  line_start: number | null;
+  line_end: number | null;
+  reason: string | null;
+  path: (string | null)[];
+  provenance: string | null;
+  preview?: string | null;
+}
+
+/** One page of the raw observations behind a cause. */
+export interface PerformanceOpportunityFindingsPage {
+  items: PerformanceOpportunityEvidence[];
+  total: number;
+  has_more: boolean;
+  next_offset: number | null;
+}
+
+/** An id that resolved to no stored cause, with what to do about it. */
+export interface PerformanceOpportunityNotFound {
+  found: false;
+  opportunity_id: string;
+  model_state: PerformanceModelState;
+  detail: string;
+}
+
+/** One page of the queue, with the counts its controls are drawn from. */
+export interface PerformanceOpportunityPage {
+  items: PerformanceOpportunity[];
+  total: number;
+  has_more: boolean;
+  next_offset: number | null;
+  facets: Record<string, PerformanceFacetCount[]>;
+  summary: PerformanceOpportunitySummary;
+  counts: QueueCounts;
+  gated: Record<string, PerformanceGatedCount>;
+  scopes: Record<string, number>;
+  areas: PerformanceAreaFacet;
+  ignored_arguments?: Record<string, string> | null;
+}
+
+/**
+ * The headline over the selected context (``serving.summary_payload``).
+ *
+ * Only ``status`` is always sent: an index with no materialized analysis
+ * answers ``status``, ``reason`` and ``detail`` alone.
+ */
+export interface PerformanceOpportunitySummary {
+  status: string;
+  performance_model_version?: number | null;
+  materialized_model_version?: number | null;
+  analyzed_commit?: string | null;
+  total?: number | null;
+  actionability?: Record<string, number> | null;
+  context?: Record<string, number> | null;
+  boundary?: Record<string, number> | null;
+  proof?: Record<string, number> | null;
+  with_plan_total?: number | null;
+  default_queue?: PerformanceDefaultQueue | null;
+  refresh_required?: boolean | null;
+  reason?: string | null;
+  detail?: string | null;
+  repository_total?: number | null;
+  gated?: Record<string, PerformanceGatedCount> | null;
+}
+
+/** Ranking inputs behind a stored plan, not a cost/benefit ledger. */
+export interface PerformancePlanEconomics {
+  effort_bucket: string | null;
+  benefit: number | null;
+  cost: number | null;
+  risk: number | null;
+}
+
+/** Another cause observed on the same source lines. */
+export interface PerformanceSibling {
+  opportunity_id: string;
+  biomarker_type: string;
+  strategy: string | null;
+  relation: string;
+}
+
+/** How to validate the stored plan (``serving.plan_brief``). */
+export interface PerformanceValidation {
+  basis: string | null;
+  via: string | null;
+  total: number | null;
+  tests: string[] | null;
+  reasons: Record<string, string> | null;
+  commands: string[] | null;
+  prerequisite: string | null;
+}
+
+/** One rank term, the input it read, and the points it contributed. */
+export interface PerformanceWhyRanked {
+  factor: string;
+  value: unknown;
+  points: number;
+}
+
 /**
  * A period headline: items that made health better first, then worse.
  *
