@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 from urllib.parse import quote
 
@@ -188,6 +188,12 @@ def system_map_section(system_map: SystemMap, repo_name: str) -> str:
     drops parts or arrows claims more coverage than it has, and a bare count
     reads as missing from the page when the parts table lists those parts.
     """
+    body = compile_mermaid(system_map)
+    return f"{HEADING}\n\n{map_caption(system_map, repo_name)}\n\n```mermaid\n{body}\n```\n"
+
+
+def map_caption(system_map: SystemMap, repo_name: str) -> str:
+    """The caption the section prints above the diagram."""
     caption = system_map.caption or f"The main parts of {repo_name} and how they connect."
     if system_map.omitted:
         names = [_clean(name, 6) for name in system_map.omitted[:_MAX_OMITTED_NAMED]]
@@ -196,8 +202,25 @@ def system_map_section(system_map: SystemMap, repo_name: str) -> str:
         caption += f" Not drawn here: {listed}."
     if system_map.arrows_cut:
         caption += " Only the strongest links are drawn."
-    body = compile_mermaid(system_map)
-    return f"{HEADING}\n\n{caption}\n\n```mermaid\n{body}\n```\n"
+    return caption
+
+
+def system_map_data(system_map: SystemMap, repo_name: str) -> dict[str, Any]:
+    """*system_map* as JSON-ready data, so a reader gets the structure, not the mermaid.
+
+    The dataclass fields as they are (box names unsanitised), plus what the
+    section derives when it draws: ``shown_caption`` (the caption as printed),
+    ``tier_titles`` for the tiers drawn, and each box's ``wiki_page_id``, the
+    page its click opens (``page_id`` is the module key that id is minted from).
+    """
+    data = asdict(system_map)
+    for node in data["nodes"]:
+        key = node["page_id"]
+        node["wiki_page_id"] = compute_page_id("module_page", key) if key else ""
+    used = {n.tier for n in system_map.nodes}
+    data["tier_titles"] = {t: _TIER_TITLES[t] for t in TIERS if t in used}
+    data["shown_caption"] = map_caption(system_map, repo_name)
+    return data
 
 
 def embed_system_map(content: str, section: str | None) -> str:

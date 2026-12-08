@@ -9,7 +9,9 @@ structure drew, through a JSON block that never reaches the page.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from urllib.parse import quote
 
 import pytest
 
@@ -17,7 +19,7 @@ from repowise.core.generation.architecture_map import SystemMap, build_system_ma
 from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.models import GeneratedPage
 from repowise.core.generation.page_generator import PageGenerator, PriorPage
-from repowise.core.generation.page_generator.pertype import SYSTEM_MAP_NAMES
+from repowise.core.generation.page_generator.pertype import SYSTEM_MAP, SYSTEM_MAP_NAMES
 from repowise.core.providers.llm.base import GeneratedResponse
 from repowise.core.providers.llm.mock import MockProvider
 
@@ -126,6 +128,34 @@ async def test_no_map_available_leaves_the_page_alone(model_gen, sample_repo_str
     page = await _overview(model_gen, sample_repo_structure, None)
     assert "```mermaid" not in page.content
     assert page.content.strip()
+
+
+@pytest.mark.parametrize("gen_name", ["naming_gen", "deterministic_gen", "outage_gen"])
+async def test_the_page_stores_the_drawn_map_as_data(gen_name, request, sample_repo_structure):
+    """Every path stores the map it drew, so a reader never parses the mermaid back."""
+    page = await _overview(request.getfixturevalue(gen_name), sample_repo_structure, _map())
+    data = json.loads(json.dumps(page.metadata[SYSTEM_MAP]))
+    for node in data["nodes"]:
+        assert f"  {node['id']}" in page.content and f":::{node['tier']}" in page.content
+        if node["wiki_page_id"]:
+            assert f'"?page={quote(node["wiki_page_id"], safe="")}"' in page.content
+    for edge in data["edges"]:
+        assert f'{edge["source"]} -->|"{edge["verb"]}"| {edge["target"]}' in page.content
+    for tier, title in data["tier_titles"].items():
+        assert f'subgraph tier_{tier}["{title}"]' in page.content
+    assert f"\n\n{data['shown_caption']}\n\n```mermaid" in page.content
+
+
+async def test_the_stored_map_carries_the_model_names(naming_gen, sample_repo_structure):
+    page = await _overview(naming_gen, sample_repo_structure, _map())
+    data = page.metadata[SYSTEM_MAP]
+    assert {n["id"]: n["name"] for n in data["nodes"]}["n_core"] == "Processing engine"
+    assert data["caption"] == "Commands reach the engine."
+
+
+async def test_no_map_stores_no_data(model_gen, sample_repo_structure):
+    page = await _overview(model_gen, sample_repo_structure, None)
+    assert SYSTEM_MAP not in page.metadata
 
 
 async def test_overview_prompt_includes_repository_source_evidence(
