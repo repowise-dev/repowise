@@ -99,6 +99,8 @@ def test_a_window_becomes_one_sentry_issues_export(sentry: FakeSentry) -> None:
     assert first["sample"] == latest_event()
     # No latest event (404): the issue is kept, with no sample.
     assert (second["count"], second["users"], second["sample"]) == (5, None, None)
+    # Its type comes from the list item, so it is known without a sample.
+    assert second["type"] == "KeyError"
     assert SECRET.encode() not in batch.data
 
 

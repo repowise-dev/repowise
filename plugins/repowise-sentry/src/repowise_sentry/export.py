@@ -90,6 +90,8 @@ def issue_row(issue: Mapping[str, Any], sample: Any) -> dict[str, Any]:
         "seen_scope": "window",
         "status": issue.get("status"),
         "level": issue.get("level"),
+        # The exception type from the list item, so an issue with no sample keeps it.
+        "type": _issue_type(issue),
         "sample": sample if isinstance(sample, Mapping) else None,
     }
 
@@ -117,6 +119,12 @@ def export_bytes(
         "truncated": truncated,
     }
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _issue_type(issue: Mapping[str, Any]) -> str | None:
+    metadata = issue.get("metadata")
+    value = metadata.get("type") if isinstance(metadata, Mapping) else None
+    return value if isinstance(value, str) and value else None
 
 
 def _count(value: Any) -> int | None:
