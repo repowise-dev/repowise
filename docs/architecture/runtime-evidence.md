@@ -860,10 +860,10 @@ joins it, the same way for every format:
   the first repository frame stops the search (`nested_panic`). A Go error
   carries no stack, so a stack with no `panic` frame is where the error was
   recorded (`span.RecordError`, `CaptureException`), and its innermost
-  repository frame stops the search (`capture_site`). The exception is a
-  sample sentry-go records as `fatal`, a recovered panic whose runtime frames
-  it already dropped. A `go.mod` changed since the sample's commit stops
-  `-trimpath` frames from being placed.
+  repository frame stops the search (`capture_site`). That includes sentry-go's
+  recovered panics, whose runtime frames it drops, so the deferred function
+  that recovered can read as the leaf. A `go.mod` changed since the sample's
+  commit stops `-trimpath` frames from being placed.
 - **Source maps** read from disk (a build's bundle and map, which git does not
   hold) are used only for a sample at the checkout's own commit.
 - **Commit.** A sample joins only at a full commit SHA: OpenTelemetry's

@@ -418,16 +418,14 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     # Two panics: the raising frame cannot be told, so the first repository frame stops.
     stops = _frames(_convert(root, new, _group((recover, panic, recover, panic, frame), new)))
     assert stops[0]["reason"] == "nested_panic" and stops[0]["in_app"] is True
+    # Even a library frame above the last panic stops: it is not the panic reported.
+    lib = replace(recover, in_app=False)
+    stops = _frames(_convert(root, new, _group((lib, panic, recover, panic, frame), new)))
+    assert stops[0] == {"in_app": True, "reason": "nested_panic", "chain": 0, "depth": 0, "line": 4}
     # No panic: the stack is where the error was recorded, which names no raising function.
     (site,) = _frames(_convert(root, new, _group((frame,), new)))
     assert site == {"in_app": True, "reason": "capture_site", "chain": 0, "depth": 0, "line": 4}
-    # sentry-go records a recovered panic as fatal with the runtime's frames dropped:
-    # its leaf is the code that panicked.
-    fatal = _group((frame,), new)
-    fatal = replace(fatal, sample=replace(fatal.sample, level="fatal"))
-    (recovered,) = _frames(_convert(root, new, fatal))
-    assert (recovered["path"], recovered["function"]) == ("app/main.go", "handler")
-    # A fatal issue whose sample is an ordinary capture is still a capture site.
+    # sentry-go drops a recovered panic's runtime frames, so a fatal sample reads the same.
     (site,) = _frames(_convert(root, new, _group((frame,), new, level="fatal")))
     assert site["reason"] == "capture_site"
     # Unflagged OTel Go frames (no SDK language) follow the same rules.

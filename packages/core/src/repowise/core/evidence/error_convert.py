@@ -67,6 +67,11 @@ _NESTED_PANIC = "nested_panic"
 #: Go: a stack with no ``panic`` frame is where the error was recorded
 #: (``span.RecordError``, ``CaptureException``), not where it was made: a Go
 #: error carries no stack. Its innermost repository frame stops the search.
+#: sentry-go drops the runtime's frames of a recovered panic too, and a
+#: deferred function that called ``recover`` then reads as the leaf, so its
+#: stacks stop the same way. Ceiling: an error a deferred function records
+#: while another panic unwinds reads as that panic's (upgrade path: compare
+#: the recorded value with the panic's once a tracker reports both).
 _CAPTURE_SITE = "capture_site"
 _GO_PANIC_FUNCTIONS = frozenset({"panic", "gopanic", "runtime.gopanic"})
 _LIBRARY = "library"
@@ -260,10 +265,10 @@ def _kept(frames: Sequence[RawFrame]) -> list[int]:
     return sorted(order[:MAX_FRAMES])
 
 
-def _capped_sample(frames: Sequence[RawFrame], recovered: bool) -> _Sample:
+def _capped_sample(frames: Sequence[RawFrame]) -> _Sample:
     """*frames* capped, with the Go recovery rules read on the whole stack
     first, so a cut never hides the ``panic`` frame they turn on."""
-    preset = dict(_recovery_frames(frames, recovered))
+    preset = dict(_recovery_frames(frames))
     depths = _depths(frames)
     kept = _kept(frames)
     return _Sample([(depths[i], frames[i]) for i in kept], [preset.get(i) for i in kept], [])
@@ -376,8 +381,11 @@ def _v1_frame(
     placed: ProfileFrame | str | None,
     outcome: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    if raw.in_app is False or placed == _LIBRARY:
-        body: dict[str, Any] = {"in_app": False, "reason": _LIBRARY}
+    if placed == _NESTED_PANIC:
+        # Stops whatever the frame is: past it lies a panic that is not the one reported.
+        body: dict[str, Any] = {"in_app": True, "reason": _NESTED_PANIC}
+    elif raw.in_app is False or placed == _LIBRARY:
+        body = {"in_app": False, "reason": _LIBRARY}
     elif placed == _PANIC_HANDLER:
         body = {"in_app": False, "reason": _PANIC_HANDLER}
     elif isinstance(placed, str):
@@ -459,7 +467,7 @@ async def convert_errors(
     groups, env, skipped = select_series(run, workload, environment)
     keyed, no_group = group_events(groups, runtime_root)
     grouped, truncated = cap_groups(keyed)
-    samples = [_capped_sample(g.sample.frames, _recovered(run.format, g)) for g, _, _ in grouped]
+    samples = [_capped_sample(g.sample.frames) for g, _, _ in grouped]
     commits = [sample_commit(g.sample) for g, _, _ in grouped]
     codes = {c: code_for(c) for c in dict.fromkeys(commits) if c is not None}
     loaded: dict[str, Any] = {}
@@ -557,14 +565,11 @@ def _is_go_panic(raw: RawFrame) -> bool:
     return (
         _is_go(raw)
         and raw.function in _GO_PANIC_FUNCTIONS
-        and (raw.module == "runtime" or (raw.abs_path or raw.path).endswith("runtime/panic.go"))
+        and (
+            raw.module == "runtime"
+            or ("/" + (raw.abs_path or raw.path).replace("\\", "/")).endswith("/runtime/panic.go")
+        )
     )
-
-
-def _recovered(fmt: str, group: ErrorGroup) -> bool:
-    """sentry-go records a recovered panic as a ``fatal`` event (the sample's own
-    level, not its issue's), with the runtime's and its handler's frames dropped."""
-    return fmt.startswith("sentry") and group.sample.level == "fatal"
 
 
 def _is_go(raw: RawFrame) -> bool:
@@ -574,13 +579,13 @@ def _is_go(raw: RawFrame) -> bool:
     return raw.platform == "go" or frame_language(raw.abs_path or raw.path) == "go"
 
 
-def _recovery_frames(frames: Sequence[RawFrame], recovered: bool = False) -> list[tuple[int, str]]:
+def _recovery_frames(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
     """The reported exception's frames above Go's ``panic`` frame, with why they
     are not where it was raised: the recovery that recorded it, or, with two
     panics on the stack, a raising frame that cannot be told."""
     panics = [i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
     if not panics:
-        return [] if recovered else _capture_site(frames)
+        return _capture_site(frames)
     reason = _PANIC_HANDLER if len(panics) == 1 else _NESTED_PANIC
     return [(i, reason) for i in range(panics[-1]) if frames[i].chain == 0]
 
@@ -589,9 +594,9 @@ def _capture_site(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
     """A Go stack with no panic: its innermost repository frame recorded the
     error, which may have been made deeper, so it names no raising function."""
     for i, raw in enumerate(frames):
-        if raw.chain != 0 or not _is_go(raw):
+        if raw.chain != 0:
             return []
-        if raw.in_app is not False and not _known_library(_bare_frame(raw)):
+        if _is_go(raw) and raw.in_app is not False and not _known_library(_bare_frame(raw)):
             return [(i, _CAPTURE_SITE)]
     return []
 

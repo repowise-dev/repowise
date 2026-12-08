@@ -158,7 +158,6 @@ def event_sample(event: Mapping[str, Any]) -> ErrorSample | None:
         transaction=_str(event.get("transaction")) or _tag(event, "transaction"),
         method=_method(event),
         frames_dropped=dropped,
-        level=_str(event.get("level")) or None,
     )
 
 
