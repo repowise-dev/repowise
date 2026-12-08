@@ -70,6 +70,8 @@ class ErrorSample:
     #: The HTTP method, uppercased.
     method: str | None = None
     frames_dropped: int = 0
+    #: The event's own level (an issue's may differ).
+    level: str | None = None
 
 
 @dataclass(frozen=True)

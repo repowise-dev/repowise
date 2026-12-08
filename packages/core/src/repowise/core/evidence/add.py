@@ -2077,12 +2077,20 @@ def _error_commit_code(
     """How the code an error sample ran at *commit* compares with the indexed
     code (:func:`_one_sample`, the rule ingest re-applies), with a reader of
     that commit's lines (a file git does not hold there, a build's map, from disk)."""
+    from repowise.core.analysis.health.coverage import live_head_commit
+
     from .error_convert import CommitCode
 
     sample = _one_sample(root, commit, index_commit, edits)
     if sample.refused is not None:
         return CommitCode(sample)
-    return CommitCode(sample, _commit_reader(root, commit, set()))
+    from_disk: set[str] = set()
+    return CommitCode(
+        sample,
+        _commit_reader(root, commit, from_disk),
+        from_disk,
+        at_head=live_head_commit(root, None) == commit,
+    )
 
 
 def _working_tree_files(

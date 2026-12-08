@@ -855,6 +855,17 @@ joins it, the same way for every format:
   (`resolve_frames(..., executing=True)`), not where its function starts: a
   JavaScript frame joins the innermost function holding that line whose name
   agrees, a Go frame the one whose qualified name agrees.
+- **Go stacks.** Frames above the runtime's `panic` frame ran the recovery
+  that recorded the error and are passed over. With two panics on one stack,
+  the first repository frame stops the search (`nested_panic`). A Go error
+  carries no stack, so a stack with no `panic` frame is where the error was
+  recorded (`span.RecordError`, `CaptureException`), and its innermost
+  repository frame stops the search (`capture_site`). The exception is a
+  sample sentry-go records as `fatal`, a recovered panic whose runtime frames
+  it already dropped. A `go.mod` changed since the sample's commit stops
+  `-trimpath` frames from being placed.
+- **Source maps** read from disk (a build's bundle and map, which git does not
+  hold) are used only for a sample at the checkout's own commit.
 - **Commit.** A sample joins only at a full commit SHA: OpenTelemetry's
   `vcs.ref.head.revision`, else a `release` or `service.version` that is one.
   `1.4.2`, an abbreviated SHA or `api@<sha>` read as unknown.

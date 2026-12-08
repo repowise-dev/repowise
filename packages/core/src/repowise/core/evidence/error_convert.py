@@ -82,10 +82,15 @@ _TOOLS = {"sentry-event": "sentry", "sentry-issues": "sentry", "otlp-json": "ope
 class CommitCode:
     """How the code at one sample commit compares with the indexed code
     (*check*, the rule ingest re-applies: a refused commit joins no frame, a
-    changed file none of its frames), and a reader of that commit's lines."""
+    changed file none of its frames), and a reader of that commit's lines.
+    *from_disk* collects the files that reader took from disk because git does
+    not hold them at the commit (a build's bundle and map); *at_head* says the
+    commit is the checkout's, whose build those files can be."""
 
     check: SampleCode
     read_lines: Callable[[str], Sequence[str] | None] | None = None
+    from_disk: set[str] = field(default_factory=set)
+    at_head: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,16 +240,33 @@ def cap_frames(frames: Sequence[RawFrame]) -> list[tuple[int, RawFrame]]:
     """At most :data:`~.error_groups.MAX_FRAMES` ``(depth, frame)``, in order:
     frames not marked library first, then library ones, each keeping its depth
     (its index within its chain)."""
-    from .error_groups import MAX_FRAMES
+    depths = _depths(frames)
+    return [(depths[i], frames[i]) for i in _kept(frames)]
 
+
+def _depths(frames: Sequence[RawFrame]) -> list[int]:
     depths: list[int] = []
     seen: dict[int, int] = {}
     for f in frames:
         depths.append(seen.get(f.chain, 0))
         seen[f.chain] = depths[-1] + 1
+    return depths
+
+
+def _kept(frames: Sequence[RawFrame]) -> list[int]:
+    from .error_groups import MAX_FRAMES
+
     order = sorted(range(len(frames)), key=lambda i: frames[i].in_app is False)
-    kept = sorted(order[:MAX_FRAMES])
-    return [(depths[i], frames[i]) for i in kept]
+    return sorted(order[:MAX_FRAMES])
+
+
+def _capped_sample(frames: Sequence[RawFrame], recovered: bool) -> _Sample:
+    """*frames* capped, with the Go recovery rules read on the whole stack
+    first, so a cut never hides the ``panic`` frame they turn on."""
+    preset = dict(_recovery_frames(frames, recovered))
+    depths = _depths(frames)
+    kept = _kept(frames)
+    return _Sample([(depths[i], frames[i]) for i in kept], [preset.get(i) for i in kept], [])
 
 
 # --- raw frame to profile frame ----------------------------------------------
@@ -381,11 +403,10 @@ class _Sample:
     """One group's capped frames and what each became."""
 
     frames: list[tuple[int, RawFrame]]
+    #: Per frame: what it became before any join (a reason, or a Go recovery
+    #: rule's preset), else the profile frame the resolver reads.
     placed: list[ProfileFrame | str | None]
     outcomes: list[dict[str, Any] | None]
-    #: Sentry's own record of a recovered panic (``fatal``): sentry-go drops the
-    #: runtime's and its handler's frames, so the leaf is the code that panicked.
-    recovered: bool = False
 
 
 def _resolution_outcomes(
@@ -438,10 +459,7 @@ async def convert_errors(
     groups, env, skipped = select_series(run, workload, environment)
     keyed, no_group = group_events(groups, runtime_root)
     grouped, truncated = cap_groups(keyed)
-    samples = [
-        _Sample(cap_frames(g.sample.frames), [], [], _recovered(run.format, g))
-        for g, _, _ in grouped
-    ]
+    samples = [_capped_sample(g.sample.frames, _recovered(run.format, g)) for g, _, _ in grouped]
     commits = [sample_commit(g.sample) for g, _, _ in grouped]
     codes = {c: code_for(c) for c in dict.fromkeys(commits) if c is not None}
     loaded: dict[str, Any] = {}
@@ -517,12 +535,16 @@ async def _place_at_commit(
 def _to_resolve(s: _Sample, runtime_root: str) -> list[tuple[_Sample, int, ProfileFrame, RawFrame]]:
     """*s*'s frames as profile frames, and those the resolver is to place; the
     others (a library, an installed copy) are never resolved."""
+    preset = s.placed or [None] * len(s.frames)
     s.placed = [
-        profile_frame(raw, runtime_root) if raw.in_app is not False else None for _, raw in s.frames
+        reason
+        if reason is not None
+        else profile_frame(raw, runtime_root)
+        if raw.in_app is not False
+        else None
+        for reason, (_, raw) in zip(preset, s.frames, strict=True)
     ]
     s.outcomes = [None] * len(s.frames)
-    for i, reason in _recovery_frames(s.frames, s.recovered):
-        s.placed[i] = reason
     todo: list[tuple[_Sample, int, ProfileFrame, RawFrame]] = []
     for i, placed in enumerate(s.placed):
         if placed is None or isinstance(placed, str):
@@ -533,34 +555,41 @@ def _to_resolve(s: _Sample, runtime_root: str) -> list[tuple[_Sample, int, Profi
 
 def _is_go_panic(raw: RawFrame) -> bool:
     return (
-        raw.platform == "go"
+        _is_go(raw)
         and raw.function in _GO_PANIC_FUNCTIONS
         and (raw.module == "runtime" or (raw.abs_path or raw.path).endswith("runtime/panic.go"))
     )
 
 
 def _recovered(fmt: str, group: ErrorGroup) -> bool:
-    return fmt.startswith("sentry") and group.level == "fatal"
+    """sentry-go records a recovered panic as a ``fatal`` event (the sample's own
+    level, not its issue's), with the runtime's and its handler's frames dropped."""
+    return fmt.startswith("sentry") and group.sample.level == "fatal"
 
 
-def _recovery_frames(
-    frames: Sequence[tuple[int, RawFrame]], recovered: bool = False
-) -> list[tuple[int, str]]:
+def _is_go(raw: RawFrame) -> bool:
+    """A Go frame, by its platform or, unsaid (OTel with no SDK language), its file."""
+    from .profile_formats.model import frame_language
+
+    return raw.platform == "go" or frame_language(raw.abs_path or raw.path) == "go"
+
+
+def _recovery_frames(frames: Sequence[RawFrame], recovered: bool = False) -> list[tuple[int, str]]:
     """The reported exception's frames above Go's ``panic`` frame, with why they
     are not where it was raised: the recovery that recorded it, or, with two
     panics on the stack, a raising frame that cannot be told."""
-    panics = [i for i, (_, raw) in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
+    panics = [i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
     if not panics:
         return [] if recovered else _capture_site(frames)
     reason = _PANIC_HANDLER if len(panics) == 1 else _NESTED_PANIC
-    return [(i, reason) for i in range(panics[-1]) if frames[i][1].chain == 0]
+    return [(i, reason) for i in range(panics[-1]) if frames[i].chain == 0]
 
 
-def _capture_site(frames: Sequence[tuple[int, RawFrame]]) -> list[tuple[int, str]]:
+def _capture_site(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
     """A Go stack with no panic: its innermost repository frame recorded the
     error, which may have been made deeper, so it names no raising function."""
-    for i, (_, raw) in enumerate(frames):
-        if raw.chain != 0 or raw.platform != "go":
+    for i, raw in enumerate(frames):
+        if raw.chain != 0 or not _is_go(raw):
             return []
         if raw.in_app is not False and not _known_library(_bare_frame(raw)):
             return [(i, _CAPTURE_SITE)]
@@ -606,7 +635,11 @@ async def _placed(
     if any(f.language == "go" for f in frames):
         from .add import _anchor_modules
 
-        if where.checkout is not None:
+        # The checkout's go.mod files say where each module sits; one changed
+        # since the sample's commit may place a module elsewhere, so none is read.
+        if where.checkout is not None and not any(
+            p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed
+        ):
             run = ProfileRun(tuple(frames), (), "samples")
             frames = list(_anchor_modules(run, where.checkout, runtime_root, "").frames)
     if any(f.language == "csharp" for f in frames):
@@ -615,7 +648,7 @@ async def _placed(
         frames = list(place_clr_frames(frames, root=runtime_root, symbols_by_file=loaded["clr"]))
     if any(f.language in _MAPPED_LANGUAGES for f in frames):
         run = ProfileRun(tuple(frames), (), "samples")
-        frames = list(
+        mapped = list(
             remap_profile(
                 run,
                 root=runtime_root,
@@ -624,6 +657,9 @@ async def _placed(
                 executing=True,
             ).frames
         )
+        # A map read from disk for another commit than the checkout's may be a
+        # later build's: its positions are not the release's, so none is used.
+        frames = mapped if code.at_head or not code.from_disk else frames
     return frames
 
 

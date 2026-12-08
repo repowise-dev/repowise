@@ -423,8 +423,29 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     assert site == {"in_app": True, "reason": "capture_site", "chain": 0, "depth": 0, "line": 4}
     # sentry-go records a recovered panic as fatal with the runtime's frames dropped:
     # its leaf is the code that panicked.
-    (recovered,) = _frames(_convert(root, new, _group((frame,), new, level="fatal")))
+    fatal = _group((frame,), new)
+    fatal = replace(fatal, sample=replace(fatal.sample, level="fatal"))
+    (recovered,) = _frames(_convert(root, new, fatal))
     assert (recovered["path"], recovered["function"]) == ("app/main.go", "handler")
+    # A fatal issue whose sample is an ordinary capture is still a capture site.
+    (site,) = _frames(_convert(root, new, _group((frame,), new, level="fatal")))
+    assert site["reason"] == "capture_site"
+    # Unflagged OTel Go frames (no SDK language) follow the same rules.
+    unsaid = replace(frame, platform="")
+    (site,) = _frames(_convert(root, new, _group((unsaid,), new)))
+    assert site["reason"] == "capture_site"
+    # The panic frame below the 30-frame cut still turns the rule on.
+    marked = replace(panic, in_app=False)  # sentry marks the runtime not in-app: cut first
+    deep = (
+        recover,
+        marked,
+        *[replace(recover, line=i + 1) for i in range(30)],
+        recover,
+        marked,
+        frame,
+    )
+    stops = _frames(_convert(root, new, _group(deep, new)))
+    assert stops[0]["reason"] == "nested_panic"
 
 
 def test_fingerprint_groups_merge_and_no_message_written(indexed) -> None:
