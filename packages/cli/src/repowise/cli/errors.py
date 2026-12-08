@@ -34,8 +34,9 @@ _E = TypeVar("_E", bound=BaseException)
 #: Every ``failure_reason`` a command can end with, slug to one-line meaning.
 #:
 #: The CLI twin of the MCP ``ERROR_REASONS``: where a condition is the same on
-#: both sides the slug is the same (``no_index``, ``no_provider``,
-#: ``git_unavailable``, ``invalid_args``, ``index_behind``, ``not_found``).
+#: both sides the slug is the same. Every MCP reason is here too: the commands
+#: that run an MCP tool in process (``ask``, ``context``, ``symbol``, ``why``,
+#: ``search``, ``risk <file>``) end with the reason the tool noted.
 #: A guard test fails when a literal reason passed to :func:`reasoned_error` or
 #: :func:`failed_exit`, a refusal code, or a class-level ``reason`` is missing
 #: here. Some are built at run time and not listed one by one: a refused or
@@ -50,6 +51,11 @@ FAILURE_REASONS: dict[str, str] = {
     "invalid_args": "The arguments given cannot be used together or are malformed.",
     "index_behind": "The index is older than the code it is asked about.",
     "not_found": "The thing named (a ref, an id) does not exist here.",
+    "internal": "The tool failed unexpectedly while answering.",
+    "no_repository": "The path the tool serves is not inside a git repository.",
+    "timeout": "A bounded git read ran out of time.",
+    "server_stale": "The installed package changed while running or is half-installed.",
+    "tool_error": "The tool answered with an error and noted no reason for it.",
     # Index and store.
     "stale_index": "The index is too far behind the checkout to answer.",
     "store_unreadable": "The index store exists but could not be read.",

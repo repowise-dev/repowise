@@ -67,9 +67,10 @@ agent such as `opencode` (`unknown` when nothing matches).
 `failure_reason` is set only when a failure ends the run, and only to a code
 from the catalog in `packages/cli/src/repowise/cli/errors.py`
 (`FAILURE_REASONS`). A code means the same thing in every command, and the codes
-shared with the MCP `error_reason` (`no_index`, `no_provider`,
-`git_unavailable`, `invalid_args`, `index_behind`, `not_found`) mean the same
-condition on both. Some codes are built at run time from a fixed part: a
+shared with the MCP `error_reason` (every MCP code is also a CLI code) mean the
+same condition on both. The commands that run an MCP tool in process (`ask`,
+`context`, `symbol`, `why`, `search`, `risk` on files) report the reason the tool
+gave, the same one the MCP call would report, and `tool_error` when it gave none. Some codes are built at run time from a fixed part: a
 refused or missing option reports `invalid_<option>` or `missing_<option>`, named
 by the option as the command declares it (`invalid_runs`, `missing_workload`),
 never by what was typed, and an unknown option reports no reason; a decision
@@ -85,6 +86,11 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `invalid_args` | The arguments given cannot be used together or are malformed. |
 | `index_behind` | The index is older than the code it is asked about. |
 | `not_found` | The thing named (a ref, an id) does not exist here. |
+| `internal` | The tool failed unexpectedly while answering. |
+| `no_repository` | The path the tool serves is not inside a git repository. |
+| `timeout` | A bounded git read ran out of time. |
+| `server_stale` | The installed package changed while running or is half-installed. |
+| `tool_error` | The tool answered with an error and noted no reason for it. |
 | `stale_index` | The index is too far behind the checkout to answer. |
 | `store_unreadable` | The index store exists but could not be read. |
 | `index_unreadable` | The index could not be read for this question. |
