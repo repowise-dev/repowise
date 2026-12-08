@@ -58,6 +58,12 @@
          "value": {
           "stringValue": "System.InvalidOperationException: D1F001: order store unavailable\n   at D1.Services.OrderService.GetOrder(Int32 id) in /work/repo/Services/OrderService.cs:line 16\n   at lambda_method2(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F001"
+         }
         }
        ],
        "flags": 1,
@@ -88,6 +94,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.FormatException: The input string 'D1F002' was not in a correct format.\n   at System.Number.ThrowFormatException[TChar](ReadOnlySpan`1 value)\n   at System.Int32.Parse(String s)\n   at D1.Services.PriceMath.ParseDiscount(String sku) in /work/repo/Services/PriceMath.cs:line 11\n   at D1.Services.PriceMath.Quote(String sku) in /work/repo/Services/PriceMath.cs:line 19\n   at Program.<>c.<<Main>$>b__0_7(String sku) in /work/repo/Program.cs:line 53\n   at lambda_method4(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F002"
          }
         }
        ],
@@ -120,6 +132,12 @@
          "value": {
           "stringValue": "System.Collections.Generic.KeyNotFoundException: D1F003: catalog index missing widget\n   at D1.Services.Catalog.Indexer.Lookup(String name) in /work/repo/Services/Catalog.cs:line 19\n   at Program.<>c.<<Main>$>b__0_8(String name, Catalog catalog) in /work/repo/Program.cs:line 55\n   at lambda_method5(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F003"
+         }
         }
        ],
        "flags": 1,
@@ -150,6 +168,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.TimeoutException: D1F004: inventory backend timed out\n   at D1.Services.InventoryService.CheckStockAsync(String sku) in /work/repo/Services/InventoryService.cs:line 10\n   at Program.<>c.<<<Main>$>b__0_9>d.MoveNext() in /work/repo/Program.cs:line 58\n--- End of stack trace from previous location ---\n   at Microsoft.AspNetCore.Http.RequestDelegateFactory.ExecuteTaskResult[T](Task`1 task, HttpContext httpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.<Invoke>g__AwaitRequestTask|7_0(Endpoint endpoint, Task requestTask, ILogger logger)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F004"
          }
         }
        ],
@@ -182,6 +206,12 @@
          "value": {
           "stringValue": "System.InvalidOperationException: D1F005: sale line has no total\n   at D1.Services.ReportService.<>c.<Summarize>b__1_1(SaleLine x) in /work/repo/Services/ReportService.cs:line 22\n   at System.Linq.Enumerable.WhereSelectListIterator`2.ToList()\n   at System.Linq.Enumerable.ToList[TSource](IEnumerable`1 source)\n   at D1.Services.ReportService.Summarize(String region) in /work/repo/Services/ReportService.cs:line 16\n   at lambda_method7(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F005"
+         }
         }
        ],
        "flags": 1,
@@ -212,6 +242,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.ArgumentOutOfRangeException: Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\n   at System.Collections.Generic.List`1.get_Item(Int32 index)\n   at D1.Services.ShippingService.<Quote>g__RateFor|0_0(Int32 band, <>c__DisplayClass0_0&) in /work/repo/Services/ShippingService.cs:line 13\n   at D1.Services.ShippingService.Quote(String zone) in /work/repo/Services/ShippingService.cs:line 19\n   at Program.<>c.<<Main>$>b__0_11(String zone, ShippingService shipping) in /work/repo/Program.cs:line 62\n   at lambda_method8(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F006"
          }
         }
        ],
@@ -244,6 +280,12 @@
          "value": {
           "stringValue": "System.InvalidOperationException: D1F007: posting rejected for cash\n ---> System.FormatException: The input string 'D1F007' was not in a correct format.\n   at System.Number.ThrowFormatException[TChar](ReadOnlySpan`1 value)\n   at System.Number.ParseDecimal[TChar](ReadOnlySpan`1 value, NumberStyles styles, NumberFormatInfo info)\n   at System.Decimal.Parse(String s, IFormatProvider provider)\n   at D1.Services.Ledger.ParseAmount(String text) in /work/repo/Services/Ledger.Posting.cs:line 27\n   at D1.Services.Ledger.Post(String account, String amount) in /work/repo/Services/Ledger.Posting.cs:line 13\n   --- End of inner exception stack trace ---\n   at D1.Services.Ledger.Post(String account, String amount) in /work/repo/Services/Ledger.Posting.cs:line 17\n   at lambda_method9(Closure, Object, HttpContext, Object)\n   at Microsoft.AspNetCore.Http.RequestDelegateFactory.<>c__DisplayClass102_2.<<HandleRequestBodyAndCompileRequestDelegateForJson>b__2>d.MoveNext()\n--- End of stack trace from previous location ---\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.<Invoke>g__AwaitRequestTask|7_0(Endpoint endpoint, Task requestTask, ILogger logger)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F007"
+         }
         }
        ],
        "flags": 1,
@@ -274,6 +316,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.InvalidCastException: D1F008: cached value is not Int32\n   at D1.Services.TypedCache.Coerce[T](Object value, T fallback) in /work/repo/Services/TypedCache.cs:line 20\n   at D1.Services.TypedCache.Get[T](String key, T fallback) in /work/repo/Services/TypedCache.cs:line 13\n   at Program.<>c.<<Main>$>b__0_13(String key, TypedCache cache) in /work/repo/Program.cs:line 66\n   at lambda_method10(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F008"
          }
         }
        ],
@@ -306,6 +354,12 @@
          "value": {
           "stringValue": "System.FormatException: String 'D1F009' was not recognized as a valid DateTime.\n   at System.DateTime.ParseExact(String s, String format, IFormatProvider provider)\n   at D1.Text.StringExtensions.ToSlug(String title) in /work/repo/Text/StringExtensions.cs:line 11\n   at Program.<>c.<<Main>$>b__0_14(SlugRequest req) in /work/repo/Program.cs:line 68\n   at lambda_method11(Closure, Object, HttpContext, Object)\n   at Microsoft.AspNetCore.Http.RequestDelegateFactory.<>c__DisplayClass102_2.<<HandleRequestBodyAndCompileRequestDelegateForJson>b__2>d.MoveNext()\n--- End of stack trace from previous location ---\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.<Invoke>g__AwaitRequestTask|7_0(Endpoint endpoint, Task requestTask, ILogger logger)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F009"
+         }
         }
        ],
        "flags": 1,
@@ -336,6 +390,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.OverflowException: D1F010: amount cannot be displayed\n   at D1.Models.Money.get_Display() in /work/repo/Models/Money.cs:line 13\n   at Program.<>c.<<Main>$>b__0_15(Decimal amount) in /work/repo/Program.cs:line 70\n   at lambda_method12(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F010"
          }
         }
        ],
@@ -368,6 +428,12 @@
          "value": {
           "stringValue": "System.InvalidOperationException: D1F011: status probe failed for db\n   at Program.<>c.<<Main>$>b__0_16(String component) in /work/repo/Program.cs:line 77\n   at lambda_method13(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F011"
+         }
         }
        ],
        "flags": 1,
@@ -398,6 +464,12 @@
          "key": "exception.stacktrace",
          "value": {
           "stringValue": "System.InvalidOperationException: D1F012: order cannot be cancelled\n ---> System.ArgumentException: order is shipped (Parameter 'status')\n   at D1.Services.OrderService.EnsureCancellable(String status) in /work/repo/Services/OrderService.cs:line 48\n   at D1.Services.OrderService.Cancel(Int32 id) in /work/repo/Services/OrderService.cs:line 29\n   --- End of inner exception stack trace ---\n   at D1.Services.OrderService.Cancel(Int32 id) in /work/repo/Services/OrderService.cs:line 33\n   at lambda_method3(Closure, Object, HttpContext)\n   at Microsoft.AspNetCore.Routing.EndpointMiddleware.Invoke(HttpContext httpContext)\n   at Microsoft.AspNetCore.HostFiltering.HostFilteringMiddleware.Invoke(HttpContext context)\n   at Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http.HttpProtocol.ProcessRequests[TContext](IHttpApplication`1 application)"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "D1F012"
          }
         }
        ],

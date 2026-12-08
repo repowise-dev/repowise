@@ -97,7 +97,7 @@ def _ingest(root: Path, data: bytes, runtime_root: str | None) -> list:
         try:
             async with get_session(create_session_factory(engine)) as session:
                 repo = await session.get(Repository, "r1")
-                await ingest_evidence(
+                result = await ingest_evidence(
                     session,
                     repo,
                     data,
@@ -107,7 +107,10 @@ def _ingest(root: Path, data: bytes, runtime_root: str | None) -> list:
                     workload_class=None,
                     runtime_root=runtime_root,
                 )
-                return list((await session.execute(select(EvidenceErrorGroup))).scalars().all())
+                query = select(EvidenceErrorGroup).where(
+                    EvidenceErrorGroup.run_id == result["run_id"]
+                )
+                return list((await session.execute(query)).scalars().all())
         finally:
             await engine.dispose()
 
@@ -118,12 +121,25 @@ def _joined(row) -> list[str]:
     return [f["symbol_id"] for f in json.loads(row.frames_json) if f["symbol_id"]]
 
 
-def _fault_of(row, truth: dict[str, dict]) -> str:
-    """The planted fault a stored group names, by its raised_in, or "" when it names none."""
-    hits = [
-        f for f, t in truth.items() if t["symbol_id"] and t["symbol_id"] == row.raised_symbol_id
-    ]
-    return hits[0] if len(hits) == 1 else ""
+def _records(lang: str, source: str) -> dict[str, str]:
+    """Each planted fault's record of *source* as a file of its own, by fault id."""
+    text = (FIXTURES / SOURCES[source].format(lang=lang)).read_text(encoding="utf-8")
+    if source == "sentry":
+        return {
+            json.loads(line)["tags"]["fault"]: line for line in text.splitlines() if line.strip()
+        }
+    doc = json.loads(text)
+    (key,) = doc
+    (resource,) = doc[key]
+    scopes_key = "scopeSpans" if key == "resourceSpans" else "scopeLogs"
+    out = {}
+    for scope in resource[scopes_key]:
+        (item,) = next(v for k, v in scope.items() if k != "scope")
+        fault = next(
+            a["value"]["stringValue"] for a in item["attributes"] if a["key"] == "test.fault"
+        )
+        out[fault] = json.dumps({key: [{**resource, scopes_key: [scope]}]})
+    return out
 
 
 @pytest.mark.parametrize("lang", sorted(APPS))
@@ -133,24 +149,17 @@ def test_each_planted_fault_names_its_function_and_only_right_frames(
 ) -> None:
     built, runtime_root = APPS[lang]
     root, commit = _checkout(tmp_path, lang)
-    text = (
-        (FIXTURES / SOURCES[source].format(lang=lang))
-        .read_text(encoding="utf-8")
-        .replace(built, commit)
-    )
-    rows = _ingest(root, text.encode(), runtime_root)
     truth = _truth(lang)
-    assert len(rows) == len(truth) == 12
-    placed = {}
-    for row in rows:
-        fault = _fault_of(row, truth)
-        if fault:
-            placed[fault] = row
-            assert set(_joined(row)) <= set(truth[fault]["frames"]), fault
+    records = _records(lang, source)
+    assert sorted(records) == sorted(truth)
+    for fault, record in records.items():
+        (row,) = _ingest(root, record.replace(built, commit).encode(), runtime_root)
+        want = truth[fault]
+        if want["expect"] == "join":
+            assert row.raised_symbol_id == want["symbol_id"], fault
+            assert _joined(row) and set(_joined(row)) <= set(want["frames"]), fault
         else:
-            assert row.raised_symbol_id is None and _joined(row) == []
-    want = {f for f, t in truth.items() if t["expect"] == "join"}
-    assert set(placed) == want
+            assert row.raised_symbol_id is None and _joined(row) == [], fault
 
 
 @pytest.mark.parametrize("lang", sorted(APPS))
@@ -208,6 +217,10 @@ def test_no_frame_joins_without_a_release_of_the_checkout(tmp_path, lang, releas
         ("void Program.<Main>$(string[] args)+(string component) => { }", None),
         ("Program.<>c.<<Main>$>b__0_16", None),
         ("D1.X.<.cctor>b__0_0", None),
+        ("", None),
+        ("a ) (", None),
+        ("Shop.Repo`1.Get", None),
+        ("Shop.Svc.<<Run>b__0_0>b__0_1", None),
     ],
 )
 def test_dotnet_error_frame_names(text, written) -> None:
@@ -224,6 +237,7 @@ def test_dotnet_error_frame_names(text, written) -> None:
         ("object OrderService.Cancel(int id)", "second_signal_mismatch"),  # another method's name
         ("object Billing.GetOrder(int id)", "second_signal_mismatch"),  # another type's
         ("void Program.<Main>$(string[] args)+(int id) => { }", "no_second_signal"),
+        ("object OrderService.Find(int id)", "ambiguous"),  # two overloads on one line
     ],
 )
 def test_a_dotnet_error_frame_joins_the_function_holding_its_line_only_by_its_name(
@@ -238,8 +252,16 @@ def test_a_dotnet_error_frame_joins_the_function_holding_its_line_only_by_its_na
             qualified_name="Services.OrderService.OrderService.GetOrder", kind="method", signature="",
             file_path="Services/OrderService.cs", start_line=12, end_line=20, visibility="",
         )
+    ] + [
+        IndexedSymbol(
+            symbol_id=f"Services/OrderService.cs::OrderService::Find#{i}", name="Find",
+            qualified_name="Services.OrderService.OrderService.Find", kind="method", signature="",
+            file_path="Services/OrderService.cs", start_line=30, end_line=30, visibility="",
+        )
+        for i in (1, 2)
     ]  # fmt: skip
+    line = 30 if "Find" in function else 16
     got = _csharp_executing(
-        ProfileFrame("/work/repo/Services/OrderService.cs", 16, "csharp", function), symbols
+        ProfileFrame("/work/repo/Services/OrderService.cs", line, "csharp", function), symbols
     )
     assert (got if isinstance(got, str) else "joined") == outcome

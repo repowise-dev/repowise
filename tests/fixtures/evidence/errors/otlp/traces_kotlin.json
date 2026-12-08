@@ -67,6 +67,12 @@
          "value": {
           "stringValue": "/orders/{id}"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F001"
+         }
         }
        ],
        "events": [
@@ -125,6 +131,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/orders/{id}/status"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F002"
          }
         }
        ],
@@ -185,6 +197,12 @@
          "value": {
           "stringValue": "/pricing/quote"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F003"
+         }
         }
        ],
        "events": [
@@ -243,6 +261,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/orders/{id}/line"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F004"
          }
         }
        ],
@@ -303,6 +327,12 @@
          "value": {
           "stringValue": "/invoices/parse"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F005"
+         }
         }
        ],
        "events": [
@@ -361,6 +391,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/catalog/{sku}"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F006"
          }
         }
        ],
@@ -421,6 +457,12 @@
          "value": {
           "stringValue": "/shipping/rates/{zone}"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F007"
+         }
         }
        ],
        "events": [
@@ -479,6 +521,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/orders/totals"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F008"
          }
         }
        ],
@@ -539,6 +587,12 @@
          "value": {
           "stringValue": "/orders/{id}/due"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F009"
+         }
         }
        ],
        "events": [
@@ -597,6 +651,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/tax/{region}"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F010"
          }
         }
        ],
@@ -657,6 +717,12 @@
          "value": {
           "stringValue": "/inventory/{sku}/reserve"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F011"
+         }
         }
        ],
        "events": [
@@ -715,6 +781,12 @@
          "key": "http.route",
          "value": {
           "stringValue": "/inventory/{sku}/restock"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F012"
          }
         }
        ],

@@ -771,7 +771,7 @@ async def _placed(
     if any(f.language in ("java", "kotlin") for f in frames):
         if "jvm" not in loaded:
             loaded["jvm"] = await load_jvm_source_paths(session, repo_id)
-        frames = list(place_jvm_frames(frames, root=runtime_root, files=loaded["jvm"]))
+        frames = list(place_jvm_frames(frames, root=runtime_root, files=loaded["jvm"], by_file_name=True))
     if any(f.language == "go" for f in frames):
         frames = _go_modules(frames, where, code)
     if any(f.language == "csharp" for f in frames):

@@ -250,11 +250,11 @@ def _route_handler(
     """The handler of the sample's route, like a ``route_latency`` row's, only
     at a sample commit the index can vouch for and when its file did not change.
 
-    In a repository of several services, the handler's service must also be
-    one the error ran in: one of *joined* (the sample's joined frames' files)
-    lies under it. Two services may serve one route template, and the one the
-    index read need not be the one that failed (a Django router's route the
-    index cannot see, beside a FastAPI service's)."""
+    In a repository of several services (:func:`_ran_in_service`), the
+    handler's service must also be the one the error ran in. Two services may
+    serve one route template, and the one the index read need not be the one
+    that failed (a Django router's route the index cannot see, beside a
+    FastAPI service's)."""
     from repowise.core.ingestion.symbol_identity import file_of_symbol
 
     from .route_join import match_route
@@ -265,16 +265,32 @@ def _route_handler(
     handler = match_route(entry["method"], entry["route"], routes).symbol_id
     if handler is None or file_of_symbol(handler) in code.changed:
         return None
-    services = {
+    return handler if _ran_in_service(handler, routes, joined) else None
+
+
+def _ran_in_service(handler: str, routes: Any, joined: Sequence[str]) -> bool:
+    """Whether the sample's joined frames (*joined*, their files) ran in
+    *handler*'s service: one lies under it and none under another service the
+    stored routes name. True when the routes name no services (one service).
+    Ceiling: a service with no stored route is unknown, so a frame there does
+    not count against the handler."""
+    named = {getattr(r, "service", None) for rows in routes.values() for r in rows}
+    own = {
         getattr(r, "service", None)
         for rows in routes.values()
         for r in rows
         if r.handler_symbol_id == handler
     }
-    if services & {None, "", "."}:
-        return handler
-    ran = any(path.startswith(f"{service.rstrip('/')}/") for path in joined for service in services)
-    return handler if ran else None
+    if own & {None, "", "."}:
+        return True
+
+    def under(path: str, services: set[Any]) -> bool:
+        return any(
+            isinstance(s, str) and s not in ("", ".") and path.startswith(f"{s.rstrip('/')}/")
+            for s in services
+        )
+
+    return any(under(p, own) for p in joined) and not any(under(p, named - own) for p in joined)
 
 
 def join_stack(

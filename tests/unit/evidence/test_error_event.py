@@ -192,8 +192,13 @@ _BY_FILE = {
         ]
     ),
     "src/vendor/lib.py": symbol_lookup([IndexedSymbol("src/vendor/lib.py::v", "v", "v", 1)]),
+    "lib/shared.py": symbol_lookup([IndexedSymbol("lib/shared.py::run", "run", "run", 1)]),
 }
-_ORIGINS = {"src/app.py": "production", "src/vendor/lib.py": "vendored"}
+_ORIGINS = {
+    "src/app.py": "production",
+    "src/vendor/lib.py": "vendored",
+    "lib/shared.py": "production",
+}
 _OK = {SHA: SampleCode()}
 
 
@@ -587,22 +592,35 @@ def test_a_route_joins_no_handler_the_sample_release_cannot_vouch_for(samples) -
 
 
 @pytest.mark.parametrize(
-    ("service", "joined"),
-    [("src", True), ("other", False), (None, True)],
-    ids=["service_it_ran_in", "another_service", "one_service_repo"],
+    ("service", "frames", "joined"),
+    [
+        ("src", ["src/app.py"], True),
+        ("src/", ["src/app.py"], True),
+        ("other", ["src/app.py"], False),
+        (None, ["src/app.py"], True),
+        (".", ["src/app.py"], True),
+        # The stack also ran in another service the routes name: not this handler's request.
+        ("src", ["lib/shared.py", "src/app.py"], False),
+    ],
+    ids=["ran_in_it", "trailing_slash", "another_service", "one_service", "root", "two_services"],
 )
-def test_a_route_handler_joins_only_in_a_service_the_error_ran_in(service, joined) -> None:
+def test_a_route_handler_joins_only_in_the_service_the_error_ran_in(
+    service, frames, joined
+) -> None:
     routes = [
         SimpleNamespace(
             method="GET",
             path="/health",
             handler_symbol_id=f"{service or 'x'}/h.py::health",
             service=service,
-        )
+        ),
+        SimpleNamespace(
+            method="GET", path="/lib", handler_symbol_id="lib/shared.py::run", service="lib"
+        ),
     ]
-    (row,) = _joined(
-        [_frame("src/app.py", "build")], routes=routes, method="GET", route="/health"
-    ).rows
+    names = {"src/app.py": "build", "lib/shared.py": "run"}
+    stack = [_frame(path, names[path]) for path in frames]
+    (row,) = _joined(stack, routes=routes, method="GET", route="/health").rows
     assert (row["handler_symbol_id"] is not None) is joined
 
 

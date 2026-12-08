@@ -1422,7 +1422,7 @@ def _jvm_params(text: str) -> tuple[str, ...]:
 
 
 def place_jvm_frames(
-    frames: Sequence[ProfileFrame], *, root: str, files: Collection[str]
+    frames: Sequence[ProfileFrame], *, root: str, files: Collection[str], by_file_name: bool = False
 ) -> tuple[ProfileFrame, ...]:
     """*frames* with each JVM frame put on the indexed source file of its class.
 
@@ -1433,11 +1433,14 @@ def place_jvm_frames(
     ``.kt``, and a Kotlin file class ``UtilKt`` -> ``.../Util.kt``. A line
     written into the name (``:42``) becomes the frame's line. With no such
     file, or more than one (two modules declaring one class), the frame keeps
-    its path and stays outside the checkout. A class found by neither name
-    whose frame names its source file (a Kotlin class in ``Rules.kt``, as the
-    class file's ``SourceFile`` records it) gets the one file of that name in
-    its package directories. Ceiling: a class outside its package directories
-    is not found.
+    its path and stays outside the checkout.
+
+    *by_file_name* (error frames, which carry the class file's ``SourceFile``):
+    a frame naming its file is placed only on a file of that name, the one in
+    its package directories, so a Kotlin class in ``Rules.kt`` is found and a
+    class file of the class's own name elsewhere is never taken against it.
+    Profiles leave it off. Ceiling: a class outside its package directories is
+    not found.
     """
     by_name: dict[str, list[str]] = {}
     for rel in files:
@@ -1451,16 +1454,11 @@ def place_jvm_frames(
             out.append(frame)
             continue
         outer = name.cls.split("$", 1)[0]
-        key = (*name.package, outer)
+        named = frame.path if by_file_name and frame.path.endswith(JVM_SOURCE_SUFFIXES) else ""
+        key = (*name.package, outer, named)
         if key not in placed:
-            placed[key] = _class_file(name.package, outer, by_name)
+            placed[key] = _class_file(name.package, outer, by_name, file_name=named)
         rel = placed[key]
-        named = frame.path.replace("\\", "/")
-        if rel is None and named.endswith(JVM_SOURCE_SUFFIXES):
-            key = (*name.package, "/" + named)
-            if key not in placed:
-                placed[key] = _class_file(name.package, outer, by_name, file_name=named)
-            rel = placed[key]
         if rel is None:
             out.append(frame)
             continue
@@ -2219,18 +2217,23 @@ def _csharp_executing(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> 
     line that ran. It joins the innermost indexed callable holding the line
     when the frame's type and method name it (:func:`_clr_written`): a lambda,
     local function or async state machine folds into the method it is written
-    in. A ``dotnet-trace`` name (``Module!Type.Method(...)``) reads as a profile's."""
+    in. Two methods of that name holding the line (overloads on one line) are
+    ``ambiguous``: the frame's parameters are not read. A ``dotnet-trace``
+    name (``Module!Type.Method(...)``) reads as a profile's."""
     if parse_clr_frame(frame.function) is not None:
         return _csharp(frame, symbols)
     written = _clr_written(frame.function)
     if written is None:
         return "no_second_signal"
-    symbol = symbol_at((s for s in symbols if s.kind in _CALLABLE_KINDS), frame.line)
+    callables = [s for s in symbols if s.kind in _CALLABLE_KINDS]
+    symbol = symbol_at(callables, frame.line)
     if symbol is None:
         return "no_span"
     owner, method, folded = written
     if symbol.name != method or not symbol.qualified_name.endswith(f".{owner}.{method}"):
         return "second_signal_mismatch"
+    if any(s is not symbol and s.name == method and s.start_line <= frame.line <= s.end_line for s in callables):
+        return "ambiguous"
     return (symbol, folded)
 
 
@@ -2244,20 +2247,31 @@ def _clr_written(text: str) -> tuple[str, str, bool] | None:
     ``Coerce[T]``, ``<CheckStockAsync>d__3.MoveNext``, a nested type after a dot).
     """
     text = text.strip()
-    folded = False
     if ".cctor" in text:
         return None
+    folded = False
     if "(" in text:
         cut = text.find(")+")
         if cut >= 0:
             text, folded = text[: cut + 1], True
-        text = _clr_method_head(text)
-        if text is None:
+        head = _clr_method_head(text)
+        if head is None:
             return None
+        text = head
+    return _clr_owner_method(_clr_no_type_args(text), folded)
+
+
+def _clr_no_type_args(text: str) -> str:
+    """*text* without generic arguments: ``Coerce[T]``, ``Coerce<T>``, nested ones."""
     text = re.sub(r"\[[^\[\]]*\]", "", text)
     while re.search(r"(?<=\w)<[^<>]*>", text):
-        text = re.sub(r"(?<=\w)<[^<>]*>", "", text)  # generic arguments: ``Coerce<T>``
-    parts = text.replace("..ctor", ".#ctor").split(".")
+        text = re.sub(r"(?<=\w)<[^<>]*>", "", text)
+    return text
+
+
+def _clr_owner_method(dotted: str, folded: bool) -> tuple[str, str, bool] | None:
+    """``(type, method, folded)`` from a dotted runtime name, compiler-made parts read."""
+    parts = dotted.replace("..ctor", ".#ctor").split(".")
     method, owners = parts[-1], parts[:-1]
     machine = _CLR_MACHINE_TYPE_RE.fullmatch(owners[-1]) if owners and method == "MoveNext" else None
     lambda_ = _CLR_WRITTEN_IN_RE.match(method)
@@ -2284,10 +2298,13 @@ def _clr_method_head(text: str) -> str | None:
     for i in range(len(text) - 1, -1, -1):
         depth += {")": 1, "(": -1}.get(text[i], 0)
         if depth == 0:
-            break
-    else:
-        return None
-    head, angle, start = text[:i], 0, 0
+            return _clr_last_word(text[:i])
+    return None
+
+
+def _clr_last_word(head: str) -> str | None:
+    """The last space-separated word of *head*, a space inside ``<...>`` kept."""
+    angle, start = 0, 0
     for j, ch in enumerate(head):
         if ch == "<":
             angle += 1

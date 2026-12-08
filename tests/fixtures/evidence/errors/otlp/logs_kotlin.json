@@ -58,6 +58,12 @@
          "value": {
           "stringValue": "java.lang.IllegalStateException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F001"
+         }
         }
        ],
        "flags": 3,
@@ -87,6 +93,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.lang.NumberFormatException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F002"
          }
         }
        ],
@@ -118,6 +130,12 @@
          "value": {
           "stringValue": "java.time.format.DateTimeParseException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F003"
+         }
         }
        ],
        "flags": 3,
@@ -147,6 +165,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.lang.UnsupportedOperationException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F004"
          }
         }
        ],
@@ -178,6 +202,12 @@
          "value": {
           "stringValue": "java.lang.IllegalArgumentException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F005"
+         }
         }
        ],
        "flags": 3,
@@ -207,6 +237,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.util.NoSuchElementException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F006"
          }
         }
        ],
@@ -238,6 +274,12 @@
          "value": {
           "stringValue": "java.lang.NumberFormatException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F007"
+         }
         }
        ],
        "flags": 3,
@@ -267,6 +309,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.lang.ArithmeticException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F008"
          }
         }
        ],
@@ -298,6 +346,12 @@
          "value": {
           "stringValue": "java.time.format.DateTimeParseException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F009"
+         }
         }
        ],
        "flags": 3,
@@ -327,6 +381,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.lang.IllegalArgumentException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F010"
          }
         }
        ],
@@ -358,6 +418,12 @@
          "value": {
           "stringValue": "java.util.NoSuchElementException"
          }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F011"
+         }
         }
        ],
        "flags": 3,
@@ -387,6 +453,12 @@
          "key": "exception.type",
          "value": {
           "stringValue": "java.lang.IllegalArgumentException"
+         }
+        },
+        {
+         "key": "test.fault",
+         "value": {
+          "stringValue": "K1F012"
          }
         }
        ],

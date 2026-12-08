@@ -710,23 +710,36 @@ def test_jvm_frames_join_by_class_name_under_any_runtime_root() -> None:
     assert at_app.reasons == at_checkout.reasons
 
 
-def test_a_class_in_a_file_named_otherwise_is_placed_by_the_file_its_frame_names() -> None:
+def test_an_error_frame_is_placed_by_the_file_its_frame_names() -> None:
     files = [
         "src/main/kotlin/dev/acme/pricing/Rules.kt",
         "src/main/kotlin/dev/acme/other/Rules.kt",
         "a/src/main/kotlin/dev/acme/twin/Models.kt",
         "b/src/main/kotlin/dev/acme/twin/Models.kt",
+        "a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
+        "b/src/main/kotlin/dev/acme/tax/Rules.kt",
     ]
     frames = [
         ProfileFrame("Rules.kt", 16, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
         ProfileFrame("Models.kt", 4, "kotlin", "dev.acme.twin.Order.total"),
         ProfileFrame("", 3, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
         ProfileFrame("Rules.kt", 9, "kotlin", "dev.acme.billing.TaxRules.rateFor"),
+        # A class file of the class's own name never wins against the file the frame names.
+        ProfileFrame("Rules.kt", 5, "kotlin", "dev.acme.tax.TaxRules.rateFor"),
     ]
-    placed = place_jvm_frames(frames, root="/app", files=files)
+    placed = place_jvm_frames(frames, root="/app", files=files, by_file_name=True)
     assert [f.path for f in placed] == [
         "/app/src/main/kotlin/dev/acme/pricing/Rules.kt",
         "Models.kt",  # two modules hold that file: neither
         "",  # no file named: not found by its class
         "Rules.kt",  # no Rules.kt in its package
+        "/app/b/src/main/kotlin/dev/acme/tax/Rules.kt",
+    ]
+    # Profiles place by the class's name only, as before.
+    assert [f.path for f in place_jvm_frames(frames, root="/app", files=files)] == [
+        "Rules.kt",
+        "Models.kt",
+        "",
+        "Rules.kt",
+        "/app/a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
     ]
