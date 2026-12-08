@@ -478,3 +478,29 @@ def test_a_system_exit_with_no_closed_pipe_still_raises(
 
     with pytest.raises(SystemExit):
         _server.run_mcp(transport="stdio")
+
+
+def test_a_system_exit_while_handling_a_cancel_is_not_a_hang_up() -> None:
+    import asyncio
+
+    try:
+        try:
+            raise asyncio.CancelledError()
+        except asyncio.CancelledError:
+            raise SystemExit(1)  # noqa: B904
+    except SystemExit as exit_:
+        assert is_client_closure(exit_) is False
+
+
+def test_the_real_error_is_raised_over_a_broken_pipe_beside_it(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    """Raised first, the pipe error filed a real crash as a closed pipe."""
+
+    def boom(**_kw):
+        raise ExceptionGroup("mixed", [BrokenPipeError(), ValueError("real bug")])
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    with pytest.raises(ValueError, match="real bug"):
+        _server.run_mcp(transport="stdio")

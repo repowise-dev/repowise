@@ -126,7 +126,12 @@ def _exit_on_closed_pipe(exc: BaseException) -> bool:
     client hanging up arrives, and it was filed as a fault.
     """
     context = exc.__context__
-    return isinstance(exc, SystemExit) and context is not None and is_client_closure(context)
+    # Only a broken pipe: a SystemExit raised while handling a cancellation or
+    # an EOF is some code choosing to exit, not rich losing its stream.
+    return isinstance(exc, SystemExit) and (
+        isinstance(context, (BrokenPipeError, ConnectionResetError))
+        or (context is not None and _windows_pipe_closed(context))
+    )
 
 
 def is_client_closure(exc: BaseException) -> bool:

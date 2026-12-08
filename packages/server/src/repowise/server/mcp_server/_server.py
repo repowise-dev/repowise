@@ -1241,14 +1241,20 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """The leaf that says what ended the run.
 
     An interrupt first, so Ctrl-C is still a stop whatever else failed beside
-    it. Then the first error. A SystemExit or a cancellation that rode along
-    beside a real error is not the explanation: raised first, it filed the
-    crash under the group's wrapper class and hid the error. A group with
-    neither raises its first leaf.
+    it. Then the first error that is not a hang-up, then any error. A
+    SystemExit, a cancellation or a broken pipe that rode along beside a real
+    error is not the explanation: raised first, it filed the crash under the
+    group's wrapper class, or as a closed pipe. A group with none of these
+    raises its first leaf.
     """
-    for wanted in (KeyboardInterrupt, Exception):
+    ranked = (
+        lambda leaf: isinstance(leaf, KeyboardInterrupt),
+        lambda leaf: isinstance(leaf, Exception) and not is_client_closure(leaf),
+        lambda leaf: isinstance(leaf, Exception),
+    )
+    for wanted in ranked:
         for leaf in leaves:
-            if isinstance(leaf, wanted):
+            if wanted(leaf):
                 return leaf
     return leaves[0]
 

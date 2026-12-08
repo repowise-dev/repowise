@@ -705,3 +705,33 @@ def test_releasing_stdout_redirects_its_descriptor(monkeypatch, tmp_path: Path) 
         os.write(handle.fileno(), b"dropped")
 
     assert path.read_text() == ""
+
+
+def test_a_failed_import_inside_repowise_stays_a_fault(
+    monkeypatch, tmp_path: Path, isolated_run_mcp
+) -> None:
+    """A broken import of repowise's own code is a bug, not a missing dependency."""
+    from repowise.server.mcp_server import _server
+
+    (tmp_path / ".repowise").mkdir()
+    runs = _record_runs(monkeypatch)
+
+    def boom(**_kw):
+        raise ImportError("cannot import name 'x'", name="repowise.core.thing")
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    CliRunner().invoke(cli, ["mcp", str(tmp_path)])
+
+    assert runs[-1]["error_type"] == "ImportError"
+    assert runs[-1]["extra"]["transport_outcome"] == "server_fault"
+
+
+def test_releasing_pipes_tolerates_missing_streams(monkeypatch) -> None:
+    import sys
+
+    from repowise.cli.commands import mcp_cmd
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    mcp_cmd._release_closed_pipes()

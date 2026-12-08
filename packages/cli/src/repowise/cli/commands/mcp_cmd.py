@@ -247,6 +247,11 @@ def _reinstall_command() -> str:
     return f'"{sys.executable}" -m pip install --force-reinstall repowise'
 
 
+def _own_module(exc: ImportError) -> bool:
+    """Whether the import that failed is one of repowise's own modules."""
+    return bool(exc.name) and (exc.name == "repowise" or exc.name.startswith("repowise."))
+
+
 def _missing_module_error(exc: ImportError) -> click.ClickException:
     """One line naming the missing module and the fix, instead of a traceback.
 
@@ -279,17 +284,22 @@ def _release_closed_pipes() -> None:
 
     streams = [sys.stdout]
     try:
-        sys.stderr.flush()
+        if sys.stderr is not None:
+            sys.stderr.flush()
     except (OSError, ValueError):
         streams.append(sys.stderr)
     for stream in streams:
+        if stream is None:  # pythonw has no standard streams
+            continue
         with contextlib.suppress(OSError, ValueError):
             target = stream.fileno()
             devnull = os.open(os.devnull, os.O_WRONLY)
-            try:
-                os.dup2(devnull, target)
-            finally:
-                os.close(devnull)
+            # A target already closed hands its own number back to the open.
+            if devnull != target:
+                try:
+                    os.dup2(devnull, target)
+                finally:
+                    os.close(devnull)
 
 
 def _serve_and_record(*, transport: str, **run_kwargs: object) -> None:
@@ -325,6 +335,10 @@ def _serve_and_record(*, transport: str, **run_kwargs: object) -> None:
     except ImportError as exc:
         # A dependency the surface or the transport loads is missing. The same
         # refusal as above: the install cannot be served until it is repaired.
+        # A failed import inside repowise itself is a bug, not an install
+        # problem, and stays a fault.
+        if _own_module(exc):
+            raise
         outcome = SERVER_REFUSED
         raise _missing_module_error(exc) from exc
     except KeyboardInterrupt:
