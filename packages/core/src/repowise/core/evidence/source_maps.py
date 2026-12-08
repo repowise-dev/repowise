@@ -484,13 +484,26 @@ def _generated_position(
     nowhere. A frame the map cannot place refuses a profile, which names
     function starts, and skips an error frame alone.
     """
+    if 1 <= frame.line <= len(lines) and _past_line_end(bundle, frame.line, frame.column):
+        return None  # a row the map has and the bundle does not, or past the line's end
     try:
-        position = _position(frame.line, frame.column, lines)
+        return _position(frame.line, frame.column, lines)
     except EvidenceFormatError as exc:
         if not executing:
             raise _named(exc, rel) from None
         return None  # one error frame the map cannot place: skipped, the rest still map
-    return None if _past_line_end(bundle, frame.line, frame.column) else position
+
+
+#: What ends a line of script, as engines and source maps count lines.
+_SCRIPT_LINE_END_RE = re.compile("\r\n|[\n\r  ]")
+
+
+def _script_lines(text: Sequence[str] | None) -> list[str] | None:
+    """*text* split where a script's lines end: U+2028 and U+2029 too, which
+    V8 and every map count and a checkout reader does not."""
+    if text is None:
+        return None
+    return _SCRIPT_LINE_END_RE.split("\n".join(text))
 
 
 def _past_line_end(bundle: Sequence[str] | None, line: int, column: int | None) -> bool:
@@ -561,6 +574,7 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
+    scripts: dict[str, list[str] | None] = {}
     # A position that ran need not be where a function starts, but it must exist.
     starts_at = _in_source if executing else _starts_function_at
     frames: list[ProfileFrame] = []
@@ -580,7 +594,9 @@ def remap_profile(
         map_path, lines = mapping
         if is_dirty(rel) or is_dirty(map_path):
             raise _refuse("the bundle or map differs from the indexed commit")
-        position = _generated_position(frame, lines, original(rel), rel, executing)
+        if rel not in scripts:
+            scripts[rel] = _script_lines(original(rel))
+        position = _generated_position(frame, lines, scripts[rel], rel, executing)
         if position is not None:
             position = _follow(position, load_chained)
         if (

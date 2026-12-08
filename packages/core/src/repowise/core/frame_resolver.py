@@ -2755,85 +2755,98 @@ _JS_FUNCTION_NODES = frozenset(
 def _js_own_position(
     frame: ProfileFrame, hit: _Hit, lines: Callable[[], list[str] | None]
 ) -> _Hit | SkipReason:
-    """*hit* when no function the index lacks, written inside its symbol on an
-    earlier line, still holds the frame's position: an inner ``function run()``
-    declared inside the indexed ``run()`` ran it, not ``run()``. The parse
-    names every function holding the position; inside the symbol's span there
-    must be exactly one, the symbol's own."""
+    """*hit* when the function the parse finds running the frame's position is
+    *hit*'s symbol's own: an inner ``function run()`` the index lacks, a
+    callback, or a method written later on one of the symbol's lines ran it
+    otherwise. Without a column, every function on the line must be the
+    symbol's own or one around it. A syntax error in the symbol's lines, where
+    the parse may have hidden a function, or no own function found, skips."""
     symbol = hit[0]
     text = lines()
     if symbol is None or text is None:
         return "ambiguous"
-    source = "\n".join(text)
-    enclosing = _js_functions_at(symbol.file_path, source, frame.line, frame.column)
-    if enclosing is None or _js_span_has_error(symbol, source):
-        return "ambiguous"  # unparsed, or a syntax error the parse may have swallowed a function into
-    inside = [(s, e) for s, e in enclosing if symbol.start_line <= s and e <= symbol.end_line]
-    if len(inside) > 1:
-        return "second_signal_mismatch"
-    # The one function holding the position must be the symbol's own: it
-    # starts where the symbol does (after its decorators), not later in it.
-    if not inside or not _js_starts_symbol(inside[0][0], symbol, text):
+    root = _js_tree(_js_grammar(symbol.file_path), "\n".join(text))
+    if root is None or _js_has_error(root, symbol.start_line - 1, symbol.end_line - 1):
         return "ambiguous"
-    return hit
+    own = _js_own_node(root, symbol, text)
+    holders = _js_holders(root, text, frame.line, frame.column)
+    if own is None or holders is None:
+        return "ambiguous"
+    mine = any(_js_same(node, own) for node in holders)
+    if mine and all(_js_same(node, own) or _js_around(node, own) for node in holders):
+        return hit
+    return "second_signal_mismatch"
 
 
-def _js_functions_at(
-    path: str, source: str, line: int, column: int | None
-) -> list[tuple[int, int]] | None:
-    """The 1-based (start, end) lines of every function holding *line* and
-    *column* (UTF-16 units; the line's first code without one), innermost
-    first; None when the file does not parse."""
-    root = _js_tree(_js_grammar(path), source)
-    rows = source.split("\n")
-    if root is None or not 1 <= line <= len(rows):
+def _js_function_node(node: Any) -> bool:
+    """A function of its own: not the ``function`` keyword's token."""
+    return bool(node.is_named) and node.type in _JS_FUNCTION_NODES
+
+
+def _js_same(a: Any, b: Any) -> bool:
+    return bool(a.start_byte == b.start_byte and a.end_byte == b.end_byte)
+
+
+def _js_around(outer: Any, inner: Any) -> bool:
+    return bool(outer.start_byte <= inner.start_byte and inner.end_byte <= outer.end_byte)
+
+
+def _js_rows(root: Any, first: int, last: int) -> Iterator[Any]:
+    """Every node any part of 0-based rows *first*..*last* lies in."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.start_point[0] <= last and first <= node.end_point[0]:
+            yield node
+            pending.extend(node.children)
+
+
+def _js_own_node(root: Any, symbol: IndexedSymbol, text: list[str]) -> Any:
+    """*symbol*'s own function node: the first function starting on its first
+    line, or after its decorators only, that ends inside it; None when none."""
+    first = symbol.start_line - 1
+    last = first
+    while last < len(text) - 1 and text[last].lstrip().startswith("@"):
+        last += 1
+    candidates = [
+        node
+        for node in _js_rows(root, first, last)
+        if _js_function_node(node)
+        and first <= node.start_point[0] <= last
+        and node.end_point[0] <= symbol.end_line - 1
+    ]
+    return min(candidates, key=lambda node: node.start_byte, default=None)
+
+
+def _js_holders(root: Any, text: list[str], line: int, column: int | None) -> list[Any] | None:
+    """The function nodes holding *line* and *column* (UTF-16 units), or
+    without a column every function node any part of the line lies in."""
+    if not 1 <= line <= len(text):
         return None
-    text = rows[line - 1]
     if column is None or column < 1:
-        # No column: every function any part of the line runs in.
-        return _js_functions_on_row(root, line - 1)
-    head = text.encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+        return [node for node in _js_rows(root, line - 1, line - 1) if _js_function_node(node)]
+    head = text[line - 1].encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
     point = (line - 1, len(head.encode("utf-8")))
     node = root.descendant_for_point_range(point, point)
-    out: list[tuple[int, int]] = []
+    out: list[Any] = []
     while node is not None:
-        if node.type in _JS_FUNCTION_NODES:
-            out.append((node.start_point[0] + 1, node.end_point[0] + 1))
+        if _js_function_node(node):
+            out.append(node)
         node = node.parent
     return out
 
 
-def _js_functions_on_row(root: Any, row: int) -> list[tuple[int, int]]:
-    """The 1-based (start, end) lines of every function any part of 0-based *row* lies in."""
-    out: list[tuple[int, int]] = []
+def _js_has_error(root: Any, first: int, last: int) -> bool:
+    """Whether the parse recovered from a syntax error on 0-based rows *first*..*last*."""
     pending = [root]
     while pending:
         node = pending.pop()
-        if not node.start_point[0] <= row <= node.end_point[0]:
+        if not node.has_error or node.end_point[0] < first or last < node.start_point[0]:
             continue
-        if node.type in _JS_FUNCTION_NODES:
-            out.append((node.start_point[0] + 1, node.end_point[0] + 1))
+        if node.is_error or node.is_missing:
+            return True
         pending.extend(node.children)
-    return out
-
-
-def _js_starts_symbol(start: int, symbol: IndexedSymbol, text: list[str]) -> bool:
-    """Whether a function starting on 1-based line *start* is *symbol*'s own:
-    it starts on the symbol's first line, or only decorators stand between."""
-    if start < symbol.start_line or start > len(text):
-        return False
-    return all(text[i].lstrip().startswith("@") for i in range(symbol.start_line - 1, start - 1))
-
-
-def _js_span_has_error(symbol: IndexedSymbol, source: str) -> bool:
-    """Whether the parse of *symbol*'s lines recovered from a syntax error
-    (Flow annotations, a template's script): an inner function may be hidden
-    in the error node."""
-    root = _js_tree(_js_grammar(symbol.file_path), source)
-    if root is None:
-        return True
-    start, end = (symbol.start_line - 1, 0), (symbol.end_line, 0)
-    return bool(root.descendant_for_point_range(start, end).has_error)
+    return False
 
 
 def _js_grammar(path: str) -> str:

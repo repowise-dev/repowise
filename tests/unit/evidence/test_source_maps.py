@@ -767,3 +767,46 @@ def test_a_line_the_bundle_lacks_places_nowhere_and_its_line_end_still_maps(tmp_
     for executing in (False, True):
         assert mapped(1, 1, executing).endswith("src/app.ts")  # 0:0 on the empty line
         assert mapped(5, 1, executing).endswith("<unmapped position>")  # past the bundle's end
+
+
+
+def test_line_separators_count_as_bundle_lines(tmp_path):
+    # V8 and maps end a line at U+2028; a checkout reader does not split there.
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "var s='  ';\nfunction f(){}\n//# sourceMappingURL=bundle.js.map\n",
+        encoding="utf-8",
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[], [], [], [(0, 0, 0, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 4, "javascript", function="f", column=1)
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    for executing in (False, True):
+        mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path),
+                               executing=executing)
+        assert mapped.frames[0].path.endswith("src/app.ts"), executing
+
+
+def test_a_columnless_frame_on_a_row_the_bundle_lacks_places_nowhere(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\nfunction g() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text("f()\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8")
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[], [], [], [], [(0, 0, 0, 0), (14, 0, 1, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 5, "javascript", function="f")
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path))
+    assert mapped.frames[0].path.endswith("<unmapped position>")

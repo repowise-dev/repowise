@@ -1513,3 +1513,29 @@ def test_a_decorated_method_still_joins_its_own_lines() -> None:
     res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [run]},
                          read_lines={"lib/x.ts": lines}.get, executing=True)
     assert _placed(res) == (run, False)
+
+
+
+def test_a_sibling_method_on_the_symbols_own_line_is_not_the_symbol() -> None:
+    lines = ['function run() {} ({ run() { throw new Error("x"); } }).run();']
+    decl = _sym("lib/x.js", "x.run", 1, 1)
+    assert _ran_in(lines, [decl], 1, 30, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_beside_a_sibling_spanning_lines_is_not_guessed() -> None:
+    lines = ["class C { run() {} } ({ run() {", '  throw new Error("x");', "} }).run();"]
+    method = _sym("lib/x.js", "x.C.run", 1, 1, "method")
+    assert _ran_in(lines, [method], 1, None, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_on_a_one_line_function_joins_it() -> None:
+    lines = ['function run() { throw new Error("x"); }']
+    decl = _sym("lib/x.js", "x.run", 1, 1)
+    assert _placed(_ran_in(lines, [decl], 1, None, "run")) == (decl, False)
+    assert _placed(_ran_in(lines, [decl], 1, 1, "run")) == (decl, False)
+
+
+def test_a_syntax_error_outside_the_symbol_does_not_block_it() -> None:
+    lines = ["function run() {", "  work();", "}", "let x = @@;"]
+    run = _sym("lib/x.js", "x.run", 1, 3)
+    assert _placed(_ran_in(lines, [run], 2, 3, "run")) == (run, False)
