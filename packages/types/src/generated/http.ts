@@ -685,6 +685,7 @@ export interface ChangeFeaturesResponse {
   ns: number;
   entropy: number;
   exp: number | null;
+  lines_set_aside?: Record<string, number>;
 }
 
 export interface ChangeFile {
