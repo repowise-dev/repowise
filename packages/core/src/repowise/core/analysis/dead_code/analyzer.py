@@ -646,9 +646,10 @@ class DeadCodeAnalyzer:
         parts = key.split("/")
         if parts[-1] == "index" and len(parts) > 2:
             parts = parts[:-1]
-        # Two segments at least, matching what the specifier scan keeps.
-        for start in range(len(parts) - 1):
-            tail = "/".join(parts[start:])
+        # The whole path, or a tail of three segments or more: a short tail
+        # (``lib/utils``) recurs in every package of a monorepo.
+        tails = ["/".join(parts)] + ["/".join(parts[i:]) for i in range(1, len(parts) - 2)]
+        for tail in tails:
             if tail in self._unindexed_specifiers:
                 return tail
         return None
@@ -892,12 +893,14 @@ class DeadCodeAnalyzer:
 
 def _module_key(path: str) -> str:
     """*path* as an import would spell it: POSIX, no leading ``./``, no source extension."""
-    key = path.replace("\\", "/").lstrip("./")
+    key = _LEADING_RELATIVE_RE.sub("", path.replace("\\", "/"))
     stem, dot, ext = key.rpartition(".")
     if dot and "/" not in ext and ext.lower() in _MODULE_EXTENSIONS:
         key = stem
     return key
 
+
+_LEADING_RELATIVE_RE = re.compile(r"^(?:\.{1,2}/)+")
 
 _MODULE_EXTENSIONS = frozenset(
     {"ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "py"}
