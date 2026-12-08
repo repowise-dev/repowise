@@ -9,6 +9,7 @@ import type { AiPromptRequest } from "../ai-prompt-action";
 import { buildErrorGroupPrompt, errorGroupQuestion, errorRoute } from "../ai-prompts/error-group-prompt";
 import { RowPromptAction } from "../row-prompt-action";
 import type { PerformanceViewAdapter } from "./adapter";
+import { ROW_TESTS_CAP } from "./measured-format";
 import { humanizeToken, symbolSubject } from "./presentation";
 import { QUIET_LINK_CLS } from "./queue";
 
@@ -24,12 +25,6 @@ import { QUIET_LINK_CLS } from "./queue";
 export const ERRORS_PREVIEW = 10;
 /** Run lines shown before "N more workloads" (a repository may keep up to 20). */
 export const RUN_LINES = 3;
-/**
- * Tests a group's function lists at most (core's `_MEASURED_TESTS`, the
- * measured row's cap). A list this long may have more, so it reads "3+".
- * Ceiling: a mirrored constant; the upgrade is the server sending a flag.
- */
-export const ROW_TESTS_CAP = 3;
 
 /** Why a group names no function, in the words a developer would use. */
 const REASONS: Record<string, string> = {

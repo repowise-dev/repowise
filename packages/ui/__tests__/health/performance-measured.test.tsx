@@ -341,6 +341,22 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[2]!).queryByText(/^(Act|Waits|Covered|Expected|Investigate):/)).toBeNull();
   });
 
+  it("reads a row's capped test list as possibly more", async () => {
+    const lists = [["test_a", "test_b", "test_c"], ["test_a", "test_b"], ["test_a"], [], null];
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const rows = res.measured?.rows.map((row, i) => (i < lists.length ? { ...row, tests: lists[i]! } : row));
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(within(rows[0]!).getByText("3+ tests")).toBeTruthy();
+    expect(within(rows[1]!).getByText("2 tests")).toBeTruthy();
+    expect(within(rows[2]!).getByText("1 test")).toBeTruthy();
+    expect(within(rows[3]!).getByText("no tests found")).toBeTruthy();
+    expect(within(rows[4]!).getByText("tests unknown")).toBeTruthy();
+  });
+
   it("names the callers that construct a constructor row's class", async () => {
     const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
       const res = await measured(opts);
