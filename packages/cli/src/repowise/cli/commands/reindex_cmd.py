@@ -317,14 +317,7 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     await engine.dispose()
 
     if provider_circuit_error is not None:
-        raise reasoned_error(
-            _circuit_message(provider_circuit_error),
-            reason="embedder_failed",
-            # A missing model's message already ends on the command that fixes it.
-            next_step=None
-            if isinstance(provider_circuit_error, OllamaModelMissingError)
-            else "repowise reindex",
-        )
+        raise _circuit_error(provider_circuit_error)
     # Nothing failed, so the keyless marker has done its job; kept, it would
     # propose this re-embed on every ``update`` of a wiki whose pages all sit
     # below the information floor (no vector is ever written). After a failure
@@ -389,16 +382,18 @@ def _refuse_mock_over_semantic_store(store_dir, embedder_impl: object) -> None:
     )
 
 
-def _circuit_message(error: Exception) -> str:
+def _circuit_error(error: Exception) -> click.ClickException:
     """Why the reindex stopped early: a missing model says its own fix."""
     from repowise.core.providers.embedding.ollama import OllamaModelMissingError
 
     if isinstance(error, OllamaModelMissingError):
-        return str(error)
-    return (
+        return reasoned_error(str(error), reason="embedder_failed")
+    return reasoned_error(
         "Embedding provider failed in two consecutive batches; stopped the reindex "
         "so the same failure is not repeated across the corpus. "
-        f"Last error: {error}. Check the embedder's key, quota and network."
+        f"Last error: {error}. Check the embedder's key, quota and network.",
+        reason="embedder_failed",
+        next_step="repowise reindex",
     )
 
 
