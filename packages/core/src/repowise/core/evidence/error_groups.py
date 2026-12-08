@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -128,6 +129,11 @@ def fingerprint(exc_type: str, frames: Sequence[Mapping[str, Any]]) -> str:
     return digest.hexdigest()
 
 
+#: A key :func:`fingerprint_key` made: ``fp`` and its version past 1, then a
+#: whole fingerprint, so a provider id shaped like ``fp2:payments`` is not one.
+_FP_KEY_RE = re.compile(r"fp([0-9]*):[0-9a-f]{64}")
+
+
 def fingerprint_key(fingerprint_hex: str) -> str:
     """The ``fp:`` group key of a fingerprint. Past version 1 the key names its
     :data:`ERROR_FINGERPRINT_VERSION` (``fp2:<hex>``), so a reader can tell a
@@ -139,13 +145,10 @@ def fingerprint_key(fingerprint_hex: str) -> str:
 def fingerprint_version(key: str) -> int | None:
     """The fingerprint version an ``fp`` group key was made at
     (:func:`fingerprint_key`); None for any other key."""
-    head, sep, _ = key.partition(":")
-    if not sep or not head.startswith("fp"):
+    found = _FP_KEY_RE.fullmatch(key)
+    if found is None:
         return None
-    tail = head[2:]
-    if not tail:
-        return 1
-    return int(tail) if tail.isdigit() else None
+    return int(found[1]) if found[1] else 1
 
 
 def group_key(
@@ -305,6 +308,7 @@ def new_groups(
     earlier_keys: Collection[str] | None,
     *,
     remembered_since: datetime | None = None,
+    cut_since: datetime | None = None,
     unhandled_only: bool = True,
     levels: Collection[str] | None = NEW_GROUP_LEVELS,
     min_count: int = NEW_GROUP_MIN_COUNT,
@@ -324,8 +328,12 @@ def new_groups(
       used while they used another (:func:`fingerprint_version`): a version
       bump re-keys every ``fp`` group, so its first run is a baseline too;
     * the provider does not say it was first seen (``seen_scope`` lifetime)
-      before *remembered_since*, the oldest earlier run still stored: pruned
-      runs may have held it;
+      before *remembered_since*, where the oldest earlier run still stored
+      starts: pruned runs may have held it. On purpose this also holds back a
+      group that went quiet and came back, an old group and not a new one;
+    * when an earlier run dropped groups at a cap, so *earlier_keys* may miss
+      it, the provider says it was first seen at or after *cut_since*, where
+      the newest such run starts;
     * it passes the precision rule: unhandled (``handled`` false, so unknown
       is left out), a level in *levels* (None: any), at least *min_count*
       events or *min_users* users, and raised in a function (``raised_in``).
@@ -340,7 +348,7 @@ def new_groups(
         for g in groups
         if g["group_key"] not in seen
         and not _rekeyed(g["group_key"], versions)
-        and not _seen_before(g, remembered_since)
+        and not _seen_before(g, remembered_since, cut_since)
         and _worth_saying(g, *rule)
     ]
 
@@ -352,12 +360,13 @@ def _rekeyed(key: str, versions: set[int]) -> bool:
     return version is not None and bool(versions) and version not in versions
 
 
-def _seen_before(group: Mapping[str, Any], since: datetime | None) -> bool:
-    """The provider says *group* was first seen before *since*."""
-    if since is None or group.get("seen_scope") != "lifetime":
-        return False
-    first = as_utc(group.get("first_seen"))
-    return first is not None and first < as_utc(since)
+def _seen_before(group: Mapping[str, Any], since: datetime | None, cut: datetime | None) -> bool:
+    """The provider says *group* was first seen before *since*, or, with
+    *cut*, does not say it was first seen at or after *cut*."""
+    first = as_utc(group.get("first_seen")) if group.get("seen_scope") == "lifetime" else None
+    if cut is not None and (first is None or first < as_utc(cut)):
+        return True
+    return since is not None and first is not None and first < as_utc(since)
 
 
 def _worth_saying(

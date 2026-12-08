@@ -125,3 +125,28 @@ async def test_a_group_the_provider_saw_before_retention_is_not_new(async_sessio
     )
     found = await new_error_groups(async_session, r)
     assert [g["group_key"] for g in found["groups"]] == ["sentry:fresh"]
+
+
+async def test_a_run_cut_at_the_group_cap_needs_a_provider_first_seen(async_session):
+    repo = await insert_repo(async_session)
+    r = repo.id
+    cut = _run(r, "p1", 4)
+    cut.skipped_json = '{"groups_truncated": 12}'
+    await _seed(
+        async_session,
+        [
+            cut,
+            _run(r, "p2", 5),
+            # May have been among the 12 cut from p1: says nothing about its life.
+            _group(r, "p2", "sentry:maybe_cut"),
+            _group(
+                r,
+                "p2",
+                "sentry:fresh",
+                first_seen=datetime(2026, 12, 5, 6, tzinfo=UTC),
+                seen_scope="lifetime",
+            ),
+        ],
+    )
+    found = await new_error_groups(async_session, r)
+    assert [g["group_key"] for g in found["groups"]] == ["sentry:fresh"]

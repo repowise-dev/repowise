@@ -74,6 +74,9 @@ def test_a_fingerprint_version_bump_is_a_baseline_for_fp_groups_only(monkeypatch
     assert bumped == f"fp2:{'b' * 64}" and fingerprint_version(bumped) == 2
     assert fingerprint_version("sentry:sentry.io/acme/api:1") is None
     assert fingerprint_version("event:9f1c") is None
+    # A provider id shaped like a versioned key is not one: no whole fingerprint.
+    assert fingerprint_version("fp2:payments") is None
+    assert fingerprint_version("fp²:abc") is None  # not an ASCII digit
 
     earlier = {old, "sentry:a"}
     found = new_groups([_g(bumped), _g("sentry:b")], earlier)
@@ -81,6 +84,8 @@ def test_a_fingerprint_version_bump_is_a_baseline_for_fp_groups_only(monkeypatch
     assert _keys(found) == ["sentry:b"]
     # Once an earlier run holds a key of the new version, its fp groups compare again.
     assert _keys(new_groups([_g(bumped)], {fingerprint_key("c" * 64)})) == [bumped]
+    # Earlier runs at both versions: the new version's keys compare as usual.
+    assert _keys(new_groups([_g(bumped)], {old, fingerprint_key("c" * 64)})) == [bumped]
     # Earlier runs with no fp group at all: nothing to re-key, so a fp group is new.
     assert _keys(new_groups([_g(bumped)], {"sentry:a"})) == [bumped]
 
@@ -96,3 +101,14 @@ def test_a_group_the_provider_saw_before_the_oldest_stored_run_is_not_new():
     ]
     found = new_groups(groups, set(), remembered_since=since)
     assert _keys(found) == ["fresh", "windowed", "unknown"]
+
+
+def test_after_a_run_cut_groups_only_a_group_first_seen_since_is_new():
+    cut = datetime(2026, 12, 7, tzinfo=UTC)
+    groups = [
+        _g("before", first_seen="2026-12-06T00:00:00+00:00", seen_scope="lifetime"),
+        _g("after", first_seen="2026-12-07T01:00:00+00:00", seen_scope="lifetime"),
+        # No lifetime first_seen: the cut run may have held it.
+        _g("windowed", first_seen="2026-12-07T01:00:00+00:00", seen_scope="window"),
+    ]
+    assert _keys(new_groups(groups, set(), cut_since=cut)) == ["after"]

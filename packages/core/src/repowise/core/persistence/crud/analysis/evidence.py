@@ -11,6 +11,7 @@ repository (one delete, bulk inserts) by ``repowise.core.evidence.hotness``;
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -2058,7 +2059,7 @@ async def new_error_groups(
         return None
     newest = newest_runs(runs)
     kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
-    earlier, since = await _earlier_error_keys(session, [r for r in runs if r.id not in newest])
+    earlier, bounds = await _earlier_error_keys(session, [r for r in runs if r.id not in newest])
     # A first run is the baseline: nothing in it is new, so it is not read.
     series_of = {r.id: (r.workload_name, r.environment) for r in kept}
     compared = [run_id for run_id, series in series_of.items() if series in earlier]
@@ -2072,7 +2073,7 @@ async def new_error_groups(
     groups: list[dict[str, Any]] = []
     for run_id, found in by_run.items():
         series = series_of[run_id]
-        fresh = new_groups(found, earlier[series], remembered_since=since[series], **rule)
+        fresh = new_groups(found, earlier[series], **bounds[series], **rule)
         groups.extend(cast("list[dict[str, Any]]", fresh))
     tally = await error_group_tally(session, [r.id for r in kept])
     return {
@@ -2083,17 +2084,24 @@ async def new_error_groups(
 
 async def _earlier_error_keys(
     session: AsyncSession, runs: list[EvidenceRun]
-) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], datetime | None]]:
-    """The group keys of *runs* per (workload, environment), and when the
-    oldest of each series' runs starts (its window, else its age). A series
-    with an empty run still has an entry, so its groups are compared."""
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], dict[str, datetime | None]]]:
+    """The group keys of *runs* per (workload, environment), and per series
+    the bounds ``error_groups.new_groups`` reads: where its oldest run starts
+    (``remembered_since``) and, when one of its runs dropped groups at a cap,
+    where the newest such run starts (``cut_since``). A series with an empty
+    run still has an entry, so its groups are compared."""
     from ....evidence.hotness import run_age_key
 
     series_of = {r.id: (r.workload_name, r.environment) for r in runs}
     keys: dict[tuple[str, str], set[str]] = {s: set() for s in series_of.values()}
-    since: dict[tuple[str, str], datetime | None] = {}
-    for run in sorted(runs, key=run_age_key, reverse=True):
-        since[series_of[run.id]] = as_utc(run.window_start or run.measured_at or run.ingested_at)
+    bounds: dict[tuple[str, str], dict[str, datetime | None]] = {}
+    # Oldest first: the first run of a series sets where memory starts, and
+    # the last cut one where its keys may be incomplete.
+    for run in sorted(runs, key=run_age_key):
+        start = as_utc(run.window_start or run.measured_at or run.ingested_at)
+        found = bounds.setdefault(series_of[run.id], {"remembered_since": start, "cut_since": None})
+        if _cut_groups(run):
+            found["cut_since"] = start
     ids = list(series_of)
     for i in range(0, len(ids), _BATCH_SIZE):
         result = await session.execute(
@@ -2103,7 +2111,19 @@ async def _earlier_error_keys(
         )
         for run_id, key in result:
             keys[series_of[run_id]].add(key)
-    return keys, since
+    return keys, bounds
+
+
+def _cut_groups(run: EvidenceRun) -> bool:
+    """*run* stored fewer groups than its source held: cut at ingest
+    (``units_truncated``) or by the converter (``groups_truncated``)."""
+    if run.units_truncated:
+        return True
+    try:
+        skipped = json.loads(run.skipped_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(skipped, dict) and bool(skipped.get("groups_truncated"))
 
 
 def _error_group_filter(symbols: Collection[str] | None, files: Collection[str] | None) -> Any:

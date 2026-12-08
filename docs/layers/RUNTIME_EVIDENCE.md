@@ -413,8 +413,10 @@ workload and environment is a baseline, so nothing in it is new. A
 fingerprint version change re-keys every fingerprint group, so the first run
 at a new version is a baseline for those groups too. A group is remembered as
 far back as stored runs go (`history_runs`), and a group the tracker says it
-first saw before the oldest stored run is never new. Alerts read this one
-rule (`crud.new_error_groups`).
+first saw before the oldest stored run is never new. When an earlier run
+kept only its first 500 groups, a group is new only if the tracker says it
+first saw it after that run started. Alerts read this one rule
+(`crud.new_error_groups`).
 
 ### Other services
 
