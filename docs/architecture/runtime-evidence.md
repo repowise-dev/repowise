@@ -523,12 +523,12 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
-| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A v1 document |
+| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
 `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, or one a plugin registers).
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
@@ -811,6 +811,78 @@ production): 41 groups over 11-29..12-06, 33 placed on a function.`, with a
 second line naming the groups whose release could not be checked and how to
 set it. Its JSON carries `errors: {groups, placed, unplaced}` (unplaced by
 reason) on that run only.
+
+#### Error files as the tracker wrote them
+
+```bash
+repowise evidence add event.json --workload "api" --runtime-root /srv/app        # one Sentry event
+repowise evidence add traces.jsonl --workload "otel:api" --runtime-root /app      # the collector's file exporter
+```
+
+| Format | Written by | What a group carries |
+|---|---|---|
+| `sentry-event` | One Sentry event's JSON (the event page's JSON link, or `GET /api/0/organizations/{org}/issues/{id}/events/latest/`), an array of them, or JSON Lines; detected by `event_id` (or `eventID`) and a field every event has, or by the `exception.values` interface an SDK's own payload writes first | One group per event (an event id seen twice is read once; grouped by fingerprint at conversion); the type and `mechanism.handled` of the exception reported, `level`, `release`, `environment`, `transaction` and the request method |
+| `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
+| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+
+A reader only reads the file; the conversion (`evidence/error_convert.py`)
+joins it, the same way for every format:
+
+- **One run is one series.** A file holding errors of several workloads or
+  environments is refused unless `--workload` or `--environment` names one of
+  them; the others are counted (`other_workload`, `other_environment`). A file's
+  one environment is the run's.
+- **Groups.** A Sentry issue stays one group. Events with no provider group are
+  grouped by their fingerprint (the exception type and the in-app frames' file
+  and function, no line), computed before any join; an event with no in-app
+  frame stays its own, or, with no event id (OpenTelemetry), is counted as
+  `no_group` and not stored.
+- **Frames** go through the profile resolver only (`frame_resolver`), under
+  the runtime root: an absolute path under `--runtime-root` (default the
+  checkout; an absolute path outside it is never re-read by its name), an
+  in-app Python frame's relative `filename`, when it has no absolute path and
+  the index holds that file, JVM classes and .NET types by name, Go files by the module path a
+  `go.mod` declares, JavaScript through the checkout's build-matched source map
+  (from the event's `raw_stacktrace` when Sentry symbolicated it). A frame the
+  tracker marks not in-app is a library's and never joins. A frame with no
+  in-app flag (OpenTelemetry) is a library's only at a runtime or
+  installed-package location (a standard library root, `site-packages`,
+  `node_modules`, the Go module cache, a JDK or .NET class); any other frame
+  that does not join, such as a container path when `--runtime-root` is not
+  given, stops the search for the raising function rather than being passed
+  over. An in-app frame in an installed copy (`site-packages`) stops it too
+  (`installed_copy`). Every error frame is read as the line that ran
+  (`resolve_frames(..., executing=True)`), not where its function starts: a
+  JavaScript frame joins the innermost function holding that line whose name
+  agrees, a Go frame the one whose qualified name agrees.
+- **Go stacks.** Frames above the runtime's `panic` frame ran the recovery
+  that recorded the error and are passed over. With two panics on one stack,
+  the first repository frame stops the search (`nested_panic`). A Go error
+  carries no stack, so a stack with no `panic` frame is where the error was
+  recorded (`span.RecordError`, `CaptureException`), and its innermost
+  repository frame stops the search (`capture_site`). That includes sentry-go's
+  recovered panics, whose runtime frames it drops, so the deferred function
+  that recovered can read as the leaf. A `go.mod` changed since the sample's
+  commit stops `-trimpath` frames from being placed.
+- **Source maps** read from disk (a build's bundle and map, which git does not
+  hold) are used only for a sample at the checkout's own commit.
+- **Commit.** A sample joins only at a full commit SHA: OpenTelemetry's
+  `vcs.ref.head.revision`, else a `release` or `service.version` that is one.
+  `1.4.2`, an abbreviated SHA or `api@<sha>` read as unknown.
+- **Route.** OpenTelemetry's `http.route` with its method (`http.request.method`,
+  or `http.method` from conventions before 1.21), on the span or on the nearest
+  span above it in the same trace and service anywhere in the file, never past
+  the request's own server span. A Sentry transaction is a route only when it
+  is a path template whose dynamic segments are all parameters (`/users/{id}`,
+  `GET /users/:id`, `/users/<int:id>`) and a stored route has that template, or
+  is exactly a stored route with no parameter, as stored; a view name, a URL,
+  or a static path in another case is no route.
+- **Never read**: exception messages, URLs, query strings, users, request
+  bodies, locals, breadcrumbs, log bodies.
+- **Caps**: 100,000 events (or issues) and 256 raw frames per sample are
+  read; then the caps above apply before the join. Every cut is counted in
+  the run's `skipped` (`events_dropped`, `frames_dropped`, `groups_truncated`,
+  `duplicate_event`).
 
 #### Route latency from a Micrometer scrape
 
