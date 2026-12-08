@@ -1428,3 +1428,39 @@ def test_a_go_init_function_joins_by_its_runtime_name() -> None:
     frame = ProfileFrame(f"{ROOT}/command.go", 152, "go", function="main.init.0")
     res = resolve_frames([frame], root=ROOT, symbols_by_file={"command.go": [init]}, executing=True)
     assert _placed(res) == (init, False)
+
+
+def test_a_named_frame_inside_an_unindexed_inner_function_of_that_name_is_not_the_outer() -> None:
+    # Only the outer run() is indexed; the inner run(), declared on an earlier
+    # line, encloses the throw, so the frame is the inner one's.
+    lines = [
+        "function run() {",  # 1
+        "  setup();",  # 2
+        "  function run() {",  # 3
+        "    work();",  # 4
+        "    throw new Error('x');",  # 5
+        "  }",  # 6
+        "  return run();",  # 7
+        "}",  # 8
+    ]
+    outer = _sym("lib/x.js", "x.run", 1, 8)
+    assert _ran_in(lines, [outer], 5, 5, "run").skipped == {"second_signal_mismatch": 1}
+    assert _ran_in(lines, [outer], 5, None, "run").skipped == {"second_signal_mismatch": 1}
+    # The outer function's own lines still join it.
+    assert _placed(_ran_in(lines, [outer], 2, 3, "run")) == (outer, False)
+    assert _placed(_ran_in(lines, [outer], 7, 3, "run")) == (outer, False)
+
+
+def test_a_named_callback_spanning_lines_blocks_its_same_named_enclosing_function() -> None:
+    lines = [
+        "export function load(items: string[]): void {",  # 1
+        "  items.forEach(function load(item) {",  # 2
+        "    use(item);",  # 3
+        "  });",  # 4
+        "}",  # 5
+    ]
+    outer = _sym("lib/x.ts", "x.load", 1, 5)
+    frame = ProfileFrame(f"{ROOT}/lib/x.ts", 3, "javascript", function="load", column=5)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [outer]},
+                         read_lines={"lib/x.ts": lines}.get, executing=True)
+    assert res.skipped == {"second_signal_mismatch": 1}

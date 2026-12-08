@@ -2731,9 +2731,94 @@ def _javascript_executing(
         # A function bound to a name (``const h = async () => ...``), only when no function holds it.
         named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
     outcome = _js_named_executing(frame.line, named, holding)
-    if isinstance(outcome, tuple) and _js_opens_before(frame, outcome[0], lines):
+    if not isinstance(outcome, tuple):
+        return outcome
+    if _js_opens_before(frame, outcome[0], lines):
         return "ambiguous"  # a function the index lacks opens on the line before the column
-    return outcome
+    return _js_own_position(frame, outcome, lines)
+
+
+#: Tree-sitter nodes that are a JavaScript or TypeScript function of their own.
+_JS_FUNCTION_NODES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "function",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    }
+)
+
+
+def _js_own_position(
+    frame: ProfileFrame, hit: _Hit, lines: Callable[[], list[str] | None]
+) -> _Hit | SkipReason:
+    """*hit* when no function the index lacks, written inside its symbol on an
+    earlier line, still holds the frame's position: an inner ``function run()``
+    declared inside the indexed ``run()`` ran it, not ``run()``. The parse
+    names every function holding the position; inside the symbol's span there
+    must be exactly one, the symbol's own."""
+    symbol = hit[0]
+    text = lines()
+    if symbol is None or text is None:
+        return "ambiguous"
+    enclosing = _js_functions_at(symbol.file_path, "\n".join(text), frame.line, frame.column)
+    if enclosing is None:
+        return "ambiguous"
+    inside = [s for s, e in enclosing if symbol.start_line <= s and e <= symbol.end_line]
+    if len(inside) == 1:
+        return hit
+    return "second_signal_mismatch" if inside else "ambiguous"
+
+
+def _js_functions_at(
+    path: str, source: str, line: int, column: int | None
+) -> list[tuple[int, int]] | None:
+    """The 1-based (start, end) lines of every function holding *line* and
+    *column* (UTF-16 units; the line's first code without one), innermost
+    first; None when the file does not parse."""
+    root = _js_tree(_js_grammar(path), source)
+    rows = source.split("\n")
+    if root is None or not 1 <= line <= len(rows):
+        return None
+    text = rows[line - 1]
+    if column is not None and column >= 1:
+        head = text.encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    else:
+        head = text[: len(text) - len(text.lstrip())]
+    point = (line - 1, len(head.encode("utf-8")))
+    node = root.descendant_for_point_range(point, point)
+    out: list[tuple[int, int]] = []
+    while node is not None:
+        if node.type in _JS_FUNCTION_NODES:
+            out.append((node.start_point[0] + 1, node.end_point[0] + 1))
+        node = node.parent
+    return out
+
+
+def _js_grammar(path: str) -> str:
+    """The tree-sitter grammar *path* is read with: TypeScript, TSX or JavaScript."""
+    lower = path.lower()
+    if lower.endswith(".tsx"):
+        return "tsx"
+    return "typescript" if lower.endswith((".ts", ".mts", ".cts")) else "javascript"
+
+
+@functools.lru_cache(maxsize=8)
+def _js_tree(grammar: str, source: str) -> Any:
+    """*source*'s tree root under *grammar*, or None when it cannot be parsed."""
+    try:
+        from tree_sitter import Parser
+
+        from repowise.core.ingestion.parser.grammars import _get_language
+    except ImportError:
+        return None
+    language = _get_language(grammar)
+    if language is None:
+        return None
+    return Parser(language).parse(source.encode("utf-8")).root_node
 
 
 def _js_opens_before(

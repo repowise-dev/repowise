@@ -470,6 +470,36 @@ def _chained_map(
     return [len(line.encode("utf-16-le")) // 2 for line in text], mapping[1]
 
 
+def _generated_position(
+    frame: ProfileFrame,
+    lines: list[list[_Position]],
+    bundle: Sequence[str] | None,
+    rel: str,
+    executing: bool,
+) -> _Position | None:
+    """The original position of *frame*'s place in bundle *rel*, or None.
+
+    A column past the end of the bundle's line is no position the bundle
+    has: the map would hand it the line's last segment, so it places
+    nowhere. A frame the map cannot place refuses a profile, which names
+    function starts, and skips an error frame alone.
+    """
+    try:
+        position = _position(frame.line, frame.column, lines)
+    except EvidenceFormatError as exc:
+        if not executing:
+            raise _named(exc, rel) from None
+        return None  # one error frame the map cannot place: skipped, the rest still map
+    return None if _past_line_end(bundle, frame.line, frame.column) else position
+
+
+def _past_line_end(bundle: Sequence[str] | None, line: int, column: int | None) -> bool:
+    """Whether 1-based *column* (UTF-16 units) lies past the end of *bundle*'s *line*."""
+    if column is None or bundle is None or not 1 <= line <= len(bundle):
+        return False
+    return column > len(bundle[line - 1].encode("utf-16-le")) // 2
+
+
 def remap_profile(
     run: ProfileRun,
     *,
@@ -483,7 +513,8 @@ def remap_profile(
 
     A column-less format can use a line only when it has one mapped segment;
     otherwise it cannot distinguish functions on that line and is refused.
-    A frame at a position the map leaves unmapped is skipped as ``not_indexed``.
+    A frame at a position the map leaves unmapped, or at a column past the
+    end of the bundle's line, is skipped as ``not_indexed``.
     Generated files with a usable map are included; vendored files stay libraries.
 
     *executing* maps positions that ran (an error's stack) rather than
@@ -544,12 +575,7 @@ def remap_profile(
         map_path, lines = mapping
         if is_dirty(rel) or is_dirty(map_path):
             raise _refuse("the bundle or map differs from the indexed commit")
-        try:
-            position = _position(frame.line, frame.column, lines)
-        except EvidenceFormatError as exc:
-            if not executing:
-                raise _named(exc, rel) from None
-            position = None  # one error frame the map cannot place: skipped, the rest still map
+        position = _generated_position(frame, lines, original(rel), rel, executing)
         if position is not None:
             position = _follow(position, load_chained)
         if (

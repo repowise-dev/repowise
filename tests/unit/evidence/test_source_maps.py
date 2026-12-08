@@ -719,3 +719,25 @@ def test_an_error_frame_the_map_cannot_place_is_skipped_not_the_run(tmp_path):
         remap_profile(run, root=root, read_lines=checkout_reader(tmp_path))
     mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path), executing=True)
     assert mapped.frames[0].path.endswith("<unmapped position>")
+
+
+def test_a_column_past_the_end_of_the_bundles_line_places_nowhere(bundle):
+    # bundle.js line 1 is ``function a() {}``: 15 columns. Before, column 40 took
+    # the line's last mapped segment and joined it.
+    from dataclasses import replace
+
+    from repowise.core.evidence.source_maps import remap_profile
+
+    root, _ = bundle
+    run = _run(root, "speedscope")
+    valid = remap_profile(run, root=str(root), read_lines=checkout_reader(root))
+    assert valid.frames[0].path.endswith("src/app.ts")
+    past = replace(run, frames=(replace(run.frames[0], column=40),))
+    for executing in (False, True):
+        mapped = remap_profile(past, root=str(root), read_lines=checkout_reader(root),
+                               executing=executing)
+        assert mapped.frames[0].path.endswith("<unmapped position>"), executing
+    # The last column of the line still maps.
+    last = replace(run, frames=(replace(run.frames[0], column=15),))
+    kept = remap_profile(last, root=str(root), read_lines=checkout_reader(root), executing=True)
+    assert kept.frames[0].path.endswith("src/app.ts")
