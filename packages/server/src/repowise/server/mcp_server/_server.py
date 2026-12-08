@@ -911,6 +911,16 @@ class _RepowiseMCP(FastMCP):
 
         reset = current_principal.set(principal)
         try:
+            if tool is not None and isinstance(arguments, dict):
+                rejected = _argument_shapes.validation_errors(tool, arguments)
+                if rejected:
+                    # FastMCP would raise before any layer of ours ran: no
+                    # telemetry, and pydantic's text as an isError result.
+                    # Run the layers instead; the failure shield answers with
+                    # the invalid_args reply in place of the tool body. With
+                    # no arguments, the layers file it under the default repo.
+                    _argument_shapes.reject(name, rejected, tool.parameters)
+                    return tool.fn_metadata.convert_result(await tool.fn())
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)

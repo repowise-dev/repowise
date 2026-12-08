@@ -32,9 +32,14 @@ logger = logging.getLogger(__name__)
 # minutes; the bound exists only so a pathological environment degrades to a slow answer rather than a stuck one.
 _WARMUP_TIMEOUT_S = 60.0
 
-# _get_repo raises LookupError with these two message shapes; matching on the
-# message keeps _helpers.py free of any import back-reference to this module.
+# _get_repo raises LookupError with these message shapes, and a workspace
+# member's store with no row for its repository says "No repository ...";
+# matching on the message keeps _helpers.py free of any import back-reference
+# to this module. Any other LookupError (a KeyError or IndexError inside a
+# tool) is a bug, not an unknown repo, and is shaped as one.
 _NOT_INDEXED_MARKER = "No repositories found"
+_NO_REPOSITORY_ROW_PREFIX = "No repository "
+_UNKNOWN_REPO_PREFIX = "Repository not found"
 
 # SQLite's wording when the ORM selects a column or table the store does not
 # have. Matched on the message rather than on an exception class so this module
@@ -230,7 +235,10 @@ def _shape_internal_error(tool: str, exc: Exception) -> dict[str, Any]:
 def _exception_reason(exc: Exception) -> str:
     """The coarse telemetry reason for a shielded exception: a fixed slug."""
     if isinstance(exc, LookupError):
-        return "no_index" if _NOT_INDEXED_MARKER in str(exc) else "not_found"
+        if _NOT_INDEXED_MARKER in str(exc) or str(exc).startswith(_NO_REPOSITORY_ROW_PREFIX):
+            return "no_index"
+        if str(exc).startswith(_UNKNOWN_REPO_PREFIX):
+            return "not_found"
     # Workspace mode raises ValueError("Unknown repo '<alias>'. Available:
     # [...]") from the registry — same expected condition, different type.
     if isinstance(exc, ValueError) and str(exc).startswith("Unknown repo"):
@@ -309,6 +317,13 @@ def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        from repowise.server.mcp_server._argument_shapes import rejected_reply
+
+        # Arguments that failed validation never reach the tool body: the
+        # reply says which argument takes what (see _RepowiseMCP.call_tool).
+        rejected = rejected_reply()
+        if rejected is not None:
+            return rejected
         try:
             await _await_import_warmup(tool)
             return await fn(*args, **kwargs)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.database import get_session
 from repowise.core.registry import mcp_tool_registry as mcp
 
@@ -171,7 +172,8 @@ async def get_symbol(
             "invalid_args",
             {
                 "symbol_id": symbol_id,
-                "error": 'get_symbol requires `symbol_id`, e.g. "path/to/file.py::Name".',
+                "error": "get_symbol requires `symbol_id`, e.g. 'path/to/file.py::Name'.",
+                "remedy": render_call("search_codebase", {"query": "Name"}) + " finds the id.",
                 "_meta": _build_meta(timing_ms=_elapsed_ms(t0)),
             },
         )
