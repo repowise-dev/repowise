@@ -193,18 +193,24 @@ async def test_a_definition_link_skips_a_body_of_another_kind(session, repositor
     assert card["docs"]["definition"] == "core/Gate.cpp::Gate::Admit"
 
 
-async def test_a_dotted_head_is_a_file_for_lookup_and_note_alike(session, repository) -> None:
-    """``pkg.impl.Store::Find`` names a file head, in the lookup and in ``match_note``.
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("pkg.metrics.Exporter::get", "pkg/metrics.py::Exporter::get"),
+        ("metrics.Exporter::get", "pkg/metrics.py::Exporter::get"),
+        ("svc.service.Store::Find", "svc/service.go::Store::Find"),
+        ("pkg/metrics.py::get", "pkg/metrics.py::Exporter::get"),
+    ],
+)
+async def test_a_dotted_type_head_resolves_and_a_file_head_stays_a_file(
+    session, repository, target, expected
+) -> None:
+    """A dotted head is a qualified type unless it ends in a file extension."""
+    assert await _ids(session, repository, target) == [expected]
 
-    Read repo-wide, it served the case-folded ``store.Find``-style rows while
-    the note read the head as a file and stayed silent; both now agree.
-    """
-    assert await _ids(session, repository, "pkg.impl.STORE::Find") == []
 
-    class Row:
-        symbol_id = "svc/service.go::Store::Find"
-        name = "Find"
-        qualified_name = "svc.service.Store.Find"
-
-    assert match_note("pkg.impl.STORE::Find", Row, 1) is None
-    assert "case" in match_note("STORE::Find", Row, 1)
+async def test_a_case_only_mismatch_under_a_dotted_type_head_is_noted(session, repository) -> None:
+    rows = await resolve_symbol_rows(session, repository.id, "metrics.EXPORTER::get")
+    assert [r.symbol_id for r in rows] == ["pkg/metrics.py::Exporter::get"]
+    assert "case" in match_note("metrics.EXPORTER::get", rows[0], 1)
+    assert match_note("metrics.Exporter::get", rows[0], 1) is None

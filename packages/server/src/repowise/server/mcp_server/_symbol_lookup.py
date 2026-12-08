@@ -18,12 +18,14 @@ matched as given, since ``.`` and ``/`` are meaningful inside them.
 from __future__ import annotations
 
 import difflib
+import os
 from typing import Any
 
 from sqlalchemy import func, or_, select
 
 from repowise.core.code_origin import path_origin
 from repowise.core.exclusion import is_excluded
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
     id_segment_name,
@@ -390,13 +392,15 @@ def _file_head(base: str) -> tuple[str, bool]:
     """``(name half, whether a file head was split off)`` for a discriminator-free id.
 
     The head before the first ``::`` is a file when it has a path separator or
-    an extension dot (``src/a.py::f``, ``main.go::F``, ``pkg.impl.Svc::Find``);
-    otherwise (``Store::Find``) it is a type and the whole id is the name. One
-    rule for both the lookup ladder and ``match_note``, so they never disagree
-    about what a target names.
+    ends in a registered file extension (``src/a.py::f``, ``main.go::F``);
+    otherwise (``Store::Find``, ``httpx.Client::send``) it is a type and the
+    whole id is the name. One rule for both the lookup ladder and
+    ``match_note``, so they never disagree about what a target names.
     """
     head, sep, tail = base.partition("::")
-    if any(c in head for c in "/\\") or (sep and "." in head):
+    if any(c in head for c in "/\\") or (
+        sep and os.path.splitext(head)[1] in REGISTRY.all_extensions()
+    ):
         return (tail if sep else base), True
     return base, False
 
