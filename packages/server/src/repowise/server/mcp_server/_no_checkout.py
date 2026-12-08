@@ -203,22 +203,23 @@ def without_arguments(definition: dict[str, Any], names: Iterable[str]) -> dict[
     if schema.get("required"):
         schema["required"] = [n for n in schema["required"] if n in properties]
 
-    def kept(name: str) -> bool:
-        if name.endswith("*"):
-            return any(p.startswith(name[:-1]) for p in properties)
-        return name in properties
-
     head, heading, args = definition.get("description", "").partition("\nArgs:\n")
-    lines = []
-    for line in args.split("\n") if heading else ():
-        listed, colon, rest = line.partition(": ")
-        if not colon or not _ARG_NAMES.fullmatch(listed):
-            lines.append(line)
-            continue
-        joiner = "/" if "/" in listed else ", "
-        left = [n for n in listed.split(joiner) if kept(n)]
-        if left:
-            lines.append(f"{joiner.join(left)}: {rest}")
     if heading:
+        lines = [kept for line in args.split("\n") if (kept := _args_line(line, properties))]
         definition["description"] = head + (heading + "\n".join(lines) if lines else "")
     return definition
+
+
+def _args_line(line: str, properties: dict[str, Any]) -> str:
+    """*line* naming only the arguments left in *properties*; empty when none is."""
+    listed, colon, rest = line.partition(": ")
+    if not colon or not _ARG_NAMES.fullmatch(listed):
+        return line
+    joiner = "/" if "/" in listed else ", "
+    left = [
+        name
+        for name in listed.split(joiner)
+        if name in properties
+        or (name.endswith("*") and any(p.startswith(name[:-1]) for p in properties))
+    ]
+    return f"{joiner.join(left)}: {rest}" if left else ""
