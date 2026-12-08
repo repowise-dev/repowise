@@ -25,6 +25,7 @@ from repowise.core.ingestion.git_indexer.prior_defects import (
 from repowise.core.issues import (
     IssueCommit,
     IssueLink,
+    IssueNote,
     IssueRequest,
     SourceRefused,
     SourceUnavailable,
@@ -136,6 +137,16 @@ def test_a_bad_link_fails_the_fetch_and_keeps_the_good_ones() -> None:
     outcome, handed = _fetch(_Source([good, IssueLink(key="ENG-9", type="epic", sha=A)]))
     assert outcome.status == "failed"
     assert "type 'epic'" in outcome.error
+    assert [[link.key for link in links] for links, _ in handed] == [["ENG-42"]]
+
+
+def test_a_note_is_shown_and_never_stored() -> None:
+    request = IssueRequest("r", commits=_COMMITS, credentials={"tok": "tok-secret"})
+    link = IssueLink(key="ENG-42", type="bug", sha=A)
+    notes = [IssueNote("from ENG-42, read with tok-secret"), IssueNote("  "), IssueNote("x" * 400)]
+    outcome, handed = _fetch(_Source([link, *notes]), request)
+    assert outcome.status == "ok"
+    assert outcome.notes == ["from ENG-42, read with ***", "x" * 300]
     assert [[link.key for link in links] for links, _ in handed] == [["ENG-42"]]
 
 

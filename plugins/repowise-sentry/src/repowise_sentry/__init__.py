@@ -1,4 +1,5 @@
-"""Production errors from Sentry: the ``evidence-source`` named ``sentry``.
+"""Production errors from Sentry: the ``evidence-source`` named ``sentry``,
+and the commits Sentry says resolved one: the ``issue-source`` of the same name.
 
 Each sync reads, per configured project and environment, the unresolved
 issues seen since the previous sync (explicit ``start`` and ``end``, most
@@ -8,6 +9,10 @@ event in that environment as its sample. It hands repowise one
 repowise's own reader joins each sample's frames to the function that raised
 it. The plugin never joins, stores or logs anything, never reads the
 checkout, and sends the token only to the instance the user exported.
+
+The issue source (``fixes.py``) links each commit in the defect window that
+Sentry records as resolving an error, so it counts as a fix. Same settings,
+same token.
 
 Settings: the token is a secret and the instance URL a destination, both read
 from the environment only; the rest live in ``.repowise/config.yaml`` under
@@ -32,6 +37,7 @@ from repowise.core.evidence.sources import (
     SourceRequest,
     evidence_sources,
 )
+from repowise.core.issues import IssueLink, IssueNote, IssueRequest, issue_sources
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
 from .api import SCOPES, SentryApi
@@ -45,6 +51,7 @@ from .export import (
     issue_row,
     window,
 )
+from .fixes import resolved_links
 
 TOKEN = plugin_setting(
     "sentry",
@@ -150,6 +157,50 @@ class SentrySource:
                 )
         finally:
             api.close()
+
+
+class SentryFixes:
+    """Links the commits Sentry records as resolving an error issue (see ``fixes.py``)."""
+
+    name = "sentry"
+    settings = (TOKEN, ORG, PROJECTS, BASE_URL)
+
+    def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
+        self._transport = transport
+
+    def fetch(self, request: IssueRequest) -> Iterator[IssueLink | IssueNote]:
+        settings = request.settings or {}
+        token = _token(request.credentials)
+        base_url, _ = _instance(str(settings.get(BASE_URL.key) or BASE_URL.default))
+        org = str(settings.get(ORG.key) or "").strip()
+        projects = _names(settings.get(PROJECTS.key))
+        if not org or not projects:
+            raise SourceRefused("set plugins.sentry.org and plugins.sentry.projects")
+        _check_slugs(org, projects)
+        api = SentryApi(
+            base_url,
+            token,
+            token_name=TOKEN.key,
+            transport=self._transport,
+            deadline=request.deadline,
+        )
+        try:
+            yield from resolved_links(
+                api, org, projects, request.commits, _issue_url(base_url, org)
+            )
+        finally:
+            api.close()
+
+
+def _issue_url(base_url: str, org: str) -> str:
+    """Where the instance shows an issue, up to its id; https only, else no link.
+
+    Built from the instance URL, which only the environment sets, and the
+    checked org slug: nothing from Sentry's answers or the checkout.
+    """
+    if not base_url.startswith("https://"):
+        return ""
+    return f"{base_url}/organizations/{org}/issues/"
 
 
 def _project_export(
@@ -267,6 +318,7 @@ def _runtime_root(value: Any) -> dict[str, Any]:
 def register() -> None:
     register_settings(*SETTINGS)
     evidence_sources.register(SentrySource.name, SentrySource())
+    issue_sources.register(SentryFixes.name, SentryFixes())
 
 
 # The oldest plugin API this plugin works with; `repowise plugins` shows the current one.
@@ -281,6 +333,7 @@ __all__ = [
     "RUNTIME_ROOT",
     "SETTINGS",
     "TOKEN",
+    "SentryFixes",
     "SentrySource",
     "register",
 ]

@@ -1,9 +1,12 @@
-"""A fake Sentry instance that answers the three endpoints the plugin reads, and records each request.
+"""A fake Sentry instance that answers the endpoints the plugin reads, and records each request.
 
 Its answers follow the shapes in Sentry's API reference (List an
-Organization's Issues, Retrieve an Issue Event, Retrieve a Project, the
-pagination and rate limit headers); ``fixtures/latest_event.json`` is an
-event in the REST ``entries`` shape. An unexpected request fails the test.
+Organization's Issues, Retrieve an Issue Event, Retrieve a Project, Resolve
+a Short ID, Retrieve an Issue, the pagination and rate limit headers);
+``fixtures/latest_event.json`` is an event in the REST ``entries`` shape.
+``fixtures/shortid.json`` and ``fixtures/issue_details.json`` are answers
+recorded from a live Sentry organization, with its names and ids replaced.
+An unexpected request fails the test.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SECRET = "sntryu_s3cr3t-sentinel-77c1"
 #: The window end tests pass as ``until``.
 END = datetime(2026, 12, 6, 0, 0, tzinfo=UTC)
-PROJECT_IDS = {"api": "1801", "web": "1802"}
+PROJECT_IDS = {"api": "1801", "web": "1802", "my-api": "1803"}
 
 
 def latest_event() -> dict[str, Any]:
@@ -62,11 +65,16 @@ class FakeSentry:
         #: path fragment -> headers added to every answer for that path.
         self.headers: dict[str, dict[str, str]] = {}
         self.requests: list[httpx.Request] = []
+        #: Short id, upper case -> the short id lookup's answer (``fixtures/shortid.json`` shape).
+        self.short_ids: dict[str, dict[str, Any]] = {}
+        #: Issue id -> its details with activity, or an int status to answer with.
+        self.details: dict[str, Any] = {}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         assert request.headers["authorization"] == f"Bearer {SECRET}"
-        path = request.url.path
+        # A self-hosted instance may live under a path.
+        path = request.url.path.removeprefix("/tools")
         extra: dict[str, str] = {}
         for fragment, headers in self.headers.items():
             if fragment in path:
@@ -81,6 +89,16 @@ class FakeSentry:
             return httpx.Response(200, headers=extra, json={"id": PROJECT_IDS[slug], "slug": slug})
         if path == "/api/0/organizations/acme/issues/":
             return self._issues(request, extra)
+        if path.startswith("/api/0/organizations/acme/shortids/"):
+            short = path.rstrip("/").rsplit("/", 1)[-1].upper()
+            if short not in self.short_ids:
+                return httpx.Response(404, headers=extra, json={"detail": "Short ID not found"})
+            return httpx.Response(200, headers=extra, json=self.short_ids[short])
+        if path.startswith("/api/0/organizations/acme/issues/") and path.count("/") == 7:
+            answer = self.details.get(path.split("/")[6], 404)
+            if isinstance(answer, int):
+                return httpx.Response(answer, headers=extra, json={"detail": "nope"})
+            return httpx.Response(200, headers=extra, json=answer)
         if path.endswith("/events/latest/"):
             issue_id = path.split("/")[-4]
             answer = self.events.get((issue_id, request.url.params["environment"]), 404)

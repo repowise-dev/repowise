@@ -1,0 +1,238 @@
+"""Commits Sentry records as resolving an error: what the ``issue-source`` named ``sentry`` links.
+
+A commit counts as a fix only when Sentry itself says it resolved the issue:
+
+* the issue's activity has ``set_resolved_in_commit`` naming the commit (an
+  issue resolved in that commit), or ``set_resolved_in_release`` naming it
+  (Sentry resolved the issue when a release shipped the commit whose message
+  says ``Fixes API-4F2``);
+* or the issue is resolved now and its ``statusDetails.inCommit`` is the commit.
+
+A commit message naming an issue is not enough, nor an issue resolved with no
+commit, in the next release, or in a release without one: a release's commit
+list is everything it shipped, not what fixed the issue. Sentry finds the
+issues to ask about the way it reads them itself, from fix words before short
+ids in the commit messages, for the configured projects only. Only errors
+count: unhandled, or at level error or fatal. A commit Sentry names that is
+not one the request asked about (another repository, a branch commit that
+never landed) is skipped and counted, never linked.
+
+Ceiling: an issue resolved in a commit whose message does not name it (the
+API's resolve-in-commit with no fix words anywhere) is not found. Finding it
+would mean listing every resolved issue on each sync.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any
+
+from repowise.core.git_sha import is_full_sha
+from repowise.core.issues import IssueCommit, IssueLink, IssueNote
+from repowise.core.issues.sources import MAX_KEY
+
+from .api import SentryApi
+
+#: A commit naming this many issues or more is a rollup (release notes, a
+#: branch merge) listing work done elsewhere: it links nothing, as the built-in
+#: forge source and repowise-linear rule.
+ROLLUP = 5
+#: The most issues one sync asks Sentry about, newest commits first: two
+#: requests each.
+MAX_ISSUES = 200
+#: Levels that make an issue a defect when it was handled.
+DEFECT_LEVELS = frozenset({"error", "fatal"})
+#: The activity that names the commit Sentry resolved an issue in.
+RESOLVED_ACTIVITY = frozenset({"set_resolved_in_commit", "set_resolved_in_release"})
+#: Key prefix: a Sentry short id reads like a Jira key (``API-42``), so both
+#: can sit on one commit without one replacing the other.
+KEY_PREFIX = "sentry:"
+
+# Sentry's own reading of a commit message (sentry.utils.groupreference): fix
+# words, then a run of short ids.
+_FIX_WORDS = re.compile(
+    r"\b(?:Fix|Fixes|Fixed|Close|Closes|Closed|Resolve|Resolves|Resolved):?\s+"
+    r"([A-Za-z0-9_\-\s\,]+)\b",
+    re.IGNORECASE,
+)
+_SHORT_ID = re.compile(r"\b([A-Z0-9_-]+-[A-Z0-9]+)\b", re.IGNORECASE)
+#: The alphabet of a short id's number (sentry.utils.numbers.base32_encode).
+_BASE32 = frozenset("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+
+def short_ids(message: str, projects: Iterable[str]) -> list[str]:
+    """Short ids of *projects*' issues that *message* says it fixes, first mention first.
+
+    ``Fixes API-4F2`` gives ``API-4F2`` when ``api`` is a configured project.
+    The prefix is the project slug, so ``MY-API-1A`` is issue ``1A`` of ``my-api``.
+    """
+    wanted = {p.lower() for p in projects}
+    found: dict[str, None] = {}
+    for words in _FIX_WORDS.finditer(message or ""):
+        for short in _SHORT_ID.findall(words.group(1)):
+            prefix, _, number = short.rpartition("-")
+            number = number.upper()
+            if prefix.lower() in wanted and set(number) <= _BASE32:
+                found.setdefault(f"{prefix.upper()}-{number}", None)
+    return list(found)
+
+
+def is_defect(issue: Mapping[str, Any]) -> bool:
+    """An error Sentry captured: unhandled, or handled at level error or fatal.
+
+    Performance, cron and feedback issues are not errors, and a handled
+    warning is a log line, so neither counts.
+    """
+    if issue.get("issueCategory") not in (None, "error"):
+        return False
+    return issue.get("isUnhandled") is True or str(issue.get("level") or "") in DEFECT_LEVELS
+
+
+def resolving_commits(issue: Mapping[str, Any]) -> list[str]:
+    """The commits Sentry records as resolving *issue*, as full lowercase shas, each once."""
+    found: list[Any] = []
+    if issue.get("status") == "resolved":
+        found.append(_commit_id((issue.get("statusDetails") or {}).get("inCommit")))
+    for activity in issue.get("activity") or ():
+        if isinstance(activity, Mapping) and activity.get("type") in RESOLVED_ACTIVITY:
+            found.append(_commit_id((activity.get("data") or {}).get("commit")))
+    shas = (str(sha).lower() for sha in found if isinstance(sha, str))
+    return list(dict.fromkeys(sha for sha in shas if is_full_sha(sha)))
+
+
+def _commit_id(commit: Any) -> Any:
+    return commit.get("id") if isinstance(commit, Mapping) else None
+
+
+def resolved_links(
+    api: SentryApi,
+    org: str,
+    projects: Sequence[str],
+    commits: Sequence[IssueCommit],
+    issue_url: str,
+) -> Iterator[IssueLink | IssueNote]:
+    """One link per (asked commit, issue) Sentry resolved in it, then a note on what was found.
+
+    *issue_url* is the issue pages' address up to the issue id
+    (``https://sentry.io/organizations/acme/issues/``), or empty for no link.
+    """
+    asked = {c.sha for c in commits}
+    ignored = {c.sha for c in commits if _ignored(c, projects)}
+    named = list(
+        dict.fromkeys(s for c in commits if c.sha not in ignored for s in _named(c, projects))
+    )
+    fixed: dict[str, list[str]] = {}
+    outside: set[str] = set()
+    for short in named[:MAX_ISSUES]:
+        found = _issue(api, org, short, projects)
+        if found is None:
+            continue
+        issue_id, issue = found
+        shown = str(issue.get("shortId") or short)
+        for sha in resolving_commits(issue):
+            if sha not in asked:
+                outside.add(sha)
+            elif sha not in ignored:
+                link = _link(sha, shown, issue_id, issue, issue_url)
+                if link is not None and shown not in fixed.get(sha, ()):
+                    fixed.setdefault(sha, []).append(shown)
+                    yield link
+    if text := _note(fixed, len(outside), max(0, len(named) - MAX_ISSUES)):
+        yield IssueNote(text)
+
+
+def _named(commit: IssueCommit, projects: Sequence[str]) -> list[str]:
+    return short_ids(f"{commit.subject}\n{commit.body}", projects)
+
+
+def _ignored(commit: IssueCommit, projects: Sequence[str]) -> bool:
+    """A revert (it quotes the fix it undoes) or a rollup: Sentry may still name it, it never counts."""
+    return commit.subject.startswith('Revert "') or len(_named(commit, projects)) >= ROLLUP
+
+
+def _issue(
+    api: SentryApi, org: str, short: str, projects: Sequence[str]
+) -> tuple[str, Mapping[str, Any]] | None:
+    """``(issue id, issue)`` for *short* in one of *projects*, when it is a defect Sentry still has."""
+    found = api.short_id(org, short)
+    if found is None:
+        return None
+    issue_id = str(found.get("groupId") or "")
+    project = str(found.get("projectSlug") or "").lower()
+    if not issue_id.isdigit() or project not in {p.lower() for p in projects}:
+        return None
+    issue = api.issue(org, issue_id)
+    if issue is None or not is_defect(issue):
+        return None
+    return issue_id, issue
+
+
+def _link(
+    sha: str, short: str, issue_id: str, issue: Mapping[str, Any], issue_url: str
+) -> IssueLink | None:
+    key = f"{KEY_PREFIX}{short}"
+    if len(key) > MAX_KEY:
+        return None
+    return IssueLink(
+        key=key,
+        type="bug",
+        sha=sha,
+        status=_status(issue),
+        title=_title(issue),
+        url=f"{issue_url}{issue_id}/" if issue_url else "",
+        basis=f"Sentry resolved {short} in this commit",
+    )
+
+
+def _status(issue: Mapping[str, Any]) -> str:
+    """Sentry's status now: ``resolved``, or ``regressed`` once the error came back."""
+    if issue.get("substatus") == "regressed":
+        return "regressed"
+    return str(issue.get("status") or "")
+
+
+def _title(issue: Mapping[str, Any]) -> str:
+    """The exception type and where Sentry says it was raised, never its message.
+
+    A Sentry title quotes the error's message, which can hold user data;
+    repowise never stores one (the error readers drop it too).
+    """
+    kind = str((issue.get("metadata") or {}).get("type") or "").strip()
+    culprit = str(issue.get("culprit") or "").strip()
+    return f"{kind} in {culprit}" if kind and culprit else kind
+
+
+def _note(fixed: Mapping[str, list[str]], outside: int, unread: int) -> str:
+    """What the sync found, in plain words; empty when it found nothing to say."""
+    parts = []
+    if fixed:
+        shorts = list(dict.fromkeys(s for found in fixed.values() for s in found))
+        listed = ", ".join(shorts[:3]) + (f" and {len(shorts) - 3} more" if len(shorts) > 3 else "")
+        verb = "counts" if len(fixed) == 1 else "count"
+        parts.append(f"{_plural(len(fixed), 'commit')} {verb} as fixes: Sentry resolved {listed}.")
+    if outside:
+        parts.append(
+            f"{_plural(outside, 'commit')} Sentry resolved issues in "
+            f"{'is' if outside == 1 else 'are'} not in this repository's recent history, "
+            "so not counted."
+        )
+    if unread:
+        parts.append(f"{_plural(unread, 'older issue')} the messages name were not read.")
+    return " ".join(parts)
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+__all__ = [
+    "DEFECT_LEVELS",
+    "KEY_PREFIX",
+    "MAX_ISSUES",
+    "ROLLUP",
+    "is_defect",
+    "resolved_links",
+    "resolving_commits",
+    "short_ids",
+]

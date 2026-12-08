@@ -38,6 +38,9 @@ The contract:
   that breaks the rules above, fails the fetch. The links read before a
   failure are stored, but only a complete fetch drops the links it no
   longer returns.
+* A source may also yield an :class:`IssueNote`: one sentence the host
+  prints after what the sync stored (``repowise sources sync``), such as
+  which issues the links came from. It links nothing.
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ MAX_STATUS = 64
 MAX_TITLE = 200
 MAX_BASIS = 200
 MAX_URL = 2048
+MAX_NOTE = 300
 
 
 @dataclass(frozen=True)
@@ -117,6 +121,16 @@ class IssueLink:
     basis: str = ""
 
 
+@dataclass(frozen=True)
+class IssueNote:
+    """A sentence about the fetch for the host to show next to what it stored.
+
+    Plain text with no secret in it; cut to :data:`MAX_NOTE` characters.
+    """
+
+    text: str
+
+
 @runtime_checkable
 class IssueSource(Protocol):
     """A plugin that links commits to tracker issues."""
@@ -124,8 +138,11 @@ class IssueSource(Protocol):
     #: The name it registers under, e.g. ``"linear"``.
     name: str
 
-    def fetch(self, request: IssueRequest) -> Iterable[IssueLink]:
-        """The links for *request*'s commits; a commit with no issue yields nothing."""
+    def fetch(self, request: IssueRequest) -> Iterable[IssueLink | IssueNote]:
+        """The links for *request*'s commits; a commit with no issue yields nothing.
+
+        An :class:`IssueNote` among them is shown, never stored.
+        """
         ...
 
 
@@ -275,6 +292,10 @@ async def run_issue_fetch(
         # Checked as each link arrives: the first bad one stops the fetch, and
         # the links before it are stored as a partial fetch.
         for link in batches:
+            if isinstance(link, IssueNote):
+                if text := str(link.text or "").strip():
+                    outcome.notes.append(_masked(text[:MAX_NOTE], request.credentials))
+                continue
             resolved.extend(index.resolve(link))
     except Exception as exc:
         outcome.status, outcome.error = _failure(exc, request.credentials)
@@ -301,9 +322,13 @@ def _failure(exc: BaseException, credentials: Any) -> tuple[str, str]:
     else:
         status, message = "failed", f"{type(exc).__name__}: {exc}"
     # An HTTP client's error can quote the request it sent, token included.
+    return status, _masked(message, credentials)
+
+
+def _masked(text: str, credentials: Any) -> str:
     for secret in _secret_texts(credentials):
-        message = message.replace(secret, "***")
-    return status, message
+        text = text.replace(secret, "***")
+    return text
 
 
 def _secret_texts(credentials: Any) -> list[str]:
@@ -316,6 +341,7 @@ __all__ = [
     "ISSUE_TYPES",
     "IssueCommit",
     "IssueLink",
+    "IssueNote",
     "IssueRequest",
     "IssueSource",
     "SourceRefused",
