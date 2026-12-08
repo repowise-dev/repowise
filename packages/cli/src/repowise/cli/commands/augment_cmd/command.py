@@ -238,6 +238,8 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         return
 
     if event == "SessionStart":
+        # Claude Code lifecycle hook: live index-freshness + trust context,
+        # plus the relevance-ranked standing-decisions block.
         session_id = payload.get("session_id", "")
         session_id = session_id if isinstance(session_id, str) else ""
         result = _handle_claude_session_start(cwd, session_id)

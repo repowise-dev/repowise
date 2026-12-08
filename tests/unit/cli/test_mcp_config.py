@@ -1058,7 +1058,6 @@ def test_migrate_backfills_the_stop_hook_beside_a_user_stop_hook(
     settings_path.parent.mkdir(parents=True)
     mine = {"hooks": [{"type": "command", "command": "notify-send done"}]}
     augment = {"type": "command", "command": claude_config._augment_hook_command()}
-
     settings_path.write_text(
         json.dumps(
             {
@@ -1077,6 +1076,7 @@ def test_migrate_backfills_the_stop_hook_beside_a_user_stop_hook(
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert saved["hooks"]["Stop"][0] == mine
     assert _repowise_entries(saved, "Stop") == [(None, claude_config._stop_hook_command())]
+    # Listed like every other user-settings hook, so doctor and `agents refresh` see it.
     assert (
         claude_config.CLAUDE_SETTINGS_LABEL,
         claude_config._stop_hook_command(),

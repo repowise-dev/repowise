@@ -207,6 +207,26 @@ def test_claude_subagent_start_parallel_emits_for_each_agent(
     assert recorded_sessions == [parent_session_id, parent_session_id]
 
 
+def test_claude_subagent_start_same_agent_twice_emits_once(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    from repowise.core.agent_steer import AGENT_STEER_DEFERRED
+
+    _init_repowise_repo(tmp_path)
+    payload = {
+        "hook_event_name": "SubagentStart",
+        "cwd": str(tmp_path),
+        "session_id": f"parent-session-{tmp_path.name}",
+        "agent_id": "agent-sub-1",
+    }
+    first = _invoke_augment(runner, payload)
+    second = _invoke_augment(runner, payload)
+
+    assert AGENT_STEER_DEFERRED in _hook_context(first.output)
+    assert second.exit_code == 0
+    assert second.output == ""
+
+
 def test_claude_subagent_start_outside_repo_returns_empty(
     runner: CliRunner, tmp_path: Path
 ) -> None:
