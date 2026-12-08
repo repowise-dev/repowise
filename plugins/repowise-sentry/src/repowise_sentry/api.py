@@ -23,6 +23,8 @@ from repowise.core.evidence.sources import SourceRefused, SourceUnavailable
 SCOPES = "org:read, project:read and event:read"
 #: Sentry's largest page.
 PAGE = 100
+#: Longest pause for a spent rate limit budget before the sync stops instead.
+SHORT_WAIT = 5.0
 
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next";\s*results="(true|false)"')
 
@@ -143,8 +145,7 @@ class SentryApi:
         self._check_deadline()
         spent = self._spent.get(endpoint)
         if spent is not None:
-            if spent > datetime.now(UTC):
-                raise _rate_limited(spent)
+            self._wait_for(spent)
             del self._spent[endpoint]
         try:
             response = self._http.get(url, params=params, timeout=self._timeout())
@@ -157,6 +158,21 @@ class SentryApi:
         if response.headers.get("X-Sentry-Rate-Limit-Remaining", "").strip() == "0":
             self._spent[endpoint] = _reset_at(response.headers) or datetime.now(UTC)
         return response
+
+    def _wait_for(self, reset: datetime) -> None:
+        """Wait out a budget that resets within :data:`SHORT_WAIT` seconds; else stop, cursor kept.
+
+        Sentry's budgets are short windows, so a sync that reads many issues
+        usually only has to pause a moment. Never past the host's deadline.
+        """
+        wait = (reset - datetime.now(UTC)).total_seconds()
+        if wait <= 0:
+            return
+        if wait > SHORT_WAIT or (
+            self._deadline is not None and time.monotonic() + wait >= self._deadline
+        ):
+            raise _rate_limited(reset)
+        time.sleep(wait)
 
     def _check_deadline(self) -> None:
         if self._deadline is not None and time.monotonic() >= self._deadline:

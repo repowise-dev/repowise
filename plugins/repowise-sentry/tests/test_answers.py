@@ -161,3 +161,18 @@ def test_a_refusal_never_quotes_the_answer(sentry: FakeSentry) -> None:
     with pytest.raises(SourceRefused) as caught:
         _fetch(sentry, _request())
     assert SECRET not in str(caught.value)
+
+
+def test_a_budget_that_resets_in_a_moment_is_waited_out(
+    sentry: FakeSentry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_issues(sentry)
+    sentry.headers["/events/latest/"] = {
+        "X-Sentry-Rate-Limit-Remaining": "0",
+        "X-Sentry-Rate-Limit-Reset": str(int(time.time()) + 2),
+    }
+    slept: list[float] = []
+    monkeypatch.setattr(api.time, "sleep", slept.append)
+    (batch,) = _fetch(sentry, _request())
+    assert len(_issues(batch)) == 2
+    assert len(slept) == 1 and 0 < slept[0] <= api.SHORT_WAIT
