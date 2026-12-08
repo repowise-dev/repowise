@@ -889,8 +889,9 @@ async def store_evidence(
     asked, and the index is taken as read from a clean clone. *read_text*
     reads the indexed code for such a host: a repo-relative ``/``-separated
     path (a key: never URL-decoded or passed as an argument) to the text at
-    the indexed commit, None when it holds no such file. Given, frames are placed on what
-    it reads in place of the checkout's files (:func:`_indexed_reader`):
+    the indexed commit, None when it holds no such file. Given, frames are
+    placed on what it reads in place of the checkout's files, for a run
+    whose code reads the same as the indexed code (:func:`_indexed_reader`):
     the file as git holds it there, looked up by its exact name, never a
     build output git does not hold. With no checkout, :func:`ingest_evidence`
     takes error files only; a profile comes here. Raises
@@ -2014,9 +2015,7 @@ async def _convert(
             symbols.update(original_symbols)
             origins.update(original_origins)
         working_tree = _working_tree_files(root, symbols, code)
-        jinja_setup = await _jinja_setup(
-            session, repo_id, mapped.frames, root, code, reader, indexed=indexed is not None
-        )
+        jinja_setup = await _jinja_setup(session, repo_id, mapped.frames, root, code, reader)
         conversion = convert_profile(
             mapped,
             root=seen,
@@ -2045,13 +2044,11 @@ def _profile_source(
     bundle or map may not be read from (:func:`_convert`)."""
     from repowise.core.frame_resolver import checkout_reader
 
-    if indexed is not None:
-        # The host's reader has only the indexed text: a bundle or map changed
-        # since is refused as at the indexed commit.
-        return indexed, code.changed
     # Read at the commit that ran, a bundle and its map place frames as they
     # ran; the functions they land on are checked like any other.
     map_dirty = code.changed if code.reason is None else frozenset()
+    if indexed is not None:
+        return indexed, map_dirty
     if code.ran_at is None:
         return checkout_reader(root), map_dirty
     return _commit_reader(root, code.ran_at, from_disk), map_dirty
@@ -2190,7 +2187,7 @@ def _error_commit_code(
     code (:func:`_one_sample`, the rule ingest re-applies), with a reader of
     that commit's lines (a file git does not hold there, a build's map, from
     disk), or a host's reader of the indexed code (*read_text*) in place of
-    the checkout; no reader with neither."""
+    the checkout, which reads only when no file differs; no reader with neither."""
     from repowise.core.analysis.health.coverage import live_head_commit
 
     from .error_convert import CommitCode
@@ -2199,8 +2196,7 @@ def _error_commit_code(
     if sample.refused is not None:
         return CommitCode(sample)
     if read_text is not None:
-        # A sample that is not refused knows which files differ: they join no frame.
-        return CommitCode(sample, _indexed_reader(read_text, True))
+        return CommitCode(sample, _indexed_reader(read_text, not sample.changed))
     if root is None:
         return CommitCode(sample)
     from_disk: set[str] = set()
@@ -2486,18 +2482,14 @@ async def _jinja_setup(
     root: Path,
     code: _CodeState,
     reader: Any,
-    *,
-    indexed: bool = False,
 ) -> Any:
     """The repo's Jinja whitespace settings, read from its Python as *code*
     ran it, for a run that rendered Jinja; None otherwise: a template frame
     then maps under all four. None too when git cannot list the files, or
     when a file read from disk differs from the commit (or git cannot say):
     the run may have had either text. Vendored and generated files are not
-    the app's settings, and None when *reader* is a host's reader of the
-    indexed code (*indexed*): a settings file changed since reads as indexed,
-    not as the run had it."""
-    if indexed or not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
+    the app's settings."""
+    if not any("jinja2/" in frame.path.replace("\\", "/") for frame in frames):
         return None
     from repowise.core.jinja_setup import read_jinja_setup
 
@@ -2573,7 +2565,7 @@ def _repo_relative(rel: str) -> str | None:
 
 
 def _indexed_reader(
-    read_text: Callable[[str], str | None], compared: bool
+    read_text: Callable[[str], str | None], same: bool
 ) -> Callable[[str], Sequence[str] | None]:
     """A ``read_lines`` over a host's reader of the indexed code's text.
 
@@ -2581,13 +2573,14 @@ def _indexed_reader(
     (:func:`_repo_relative`); one that is not reads as no file and is never
     asked for. Text is split as the checkout's is (``source_lines``).
 
-    A file that differs between the indexed code and the code that ran is
-    read too, as indexed: it still counts as there when a frame is placed
-    (two definitions of a name stay ambiguous), and the join skips every
-    frame in it, as it does for a checkout. When what differs is unknown
-    (*compared* False) nothing is read: an indexed text could then stand for
-    code that never ran. Answers are cached, a profile asks for one file
-    once per frame.
+    Nothing is read unless the code that ran reads the same as the indexed
+    code (*same*): a file changed or deleted since, read as indexed or as
+    missing, would still decide where frames in unchanged files land (a
+    name's definitions, the namespaces a run vouches for, which of two
+    copies a source map names). Ceiling: a run at another commit with any
+    file changed places no frame that needs source; a reader of each commit's
+    text would lift it. Answers are cached, a profile asks for one file once
+    per frame.
     """
     from repowise.core.analysis.security.masking import source_lines
 
@@ -2595,7 +2588,7 @@ def _indexed_reader(
 
     def read(rel: str) -> Sequence[str] | None:
         path = _repo_relative(rel)
-        if path is None or not compared:
+        if path is None or not same:
             return None
         if path not in cache:
             text = read_text(path)
@@ -2614,17 +2607,21 @@ def _profile_indexed_reader(
 ) -> Callable[[str], Sequence[str] | None] | None:
     """A profile's reader over the host's *read_text* (None without one).
 
-    It reads only when the files the run had that differ from the indexed
-    code are known (:func:`_indexed_reader`): not for a run with uncommitted
-    edits, an index with no commit, or a run whose commit is unknown or was
-    not compared. A run that does not say it was dirty is read as clean, as
-    the index is."""
+    It reads only when the run's code reads the same as the indexed code
+    (:func:`_indexed_reader`): the run is at the indexed commit, or at a
+    commit compared with it that no file differs from. Never for a run with
+    uncommitted edits, an index with no commit, or a run whose commit is
+    unknown or was not compared. A run that does not say it was dirty is
+    read as clean, as the index is."""
     if read_text is None:
         return None
-    compared = not dirty and index_commit is not None and (
-        prepared.commit == index_commit or code.checked is True
+    same = (
+        not dirty
+        and index_commit is not None
+        and not code.changed
+        and (prepared.commit == index_commit or code.checked is True)
     )
-    return _indexed_reader(read_text, compared)
+    return _indexed_reader(read_text, same)
 
 
 def _maps_from_disk(code: _CodeState, from_disk: set[str], remapped: bool) -> _CodeState:

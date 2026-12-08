@@ -2,7 +2,7 @@
 
 ``read_text`` on ``store_evidence``, ``ingest_evidence`` and ``ingest_batch``:
 the paths it is asked for are put under the repository root first, and nothing
-is read when which files differ from the code that ran is unknown.
+is read unless the code that ran reads the same as the indexed code.
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ def test_a_host_reader_joins_a_javascript_frame_as_the_checkout_does(indexed) ->
     assert _frames(_convert_hosted(root, new, group, None)) != local
 
 
-def test_a_file_changed_since_the_release_joins_no_frame_through_a_host_reader(indexed) -> None:  # noqa: F811
+def test_a_release_with_a_changed_file_reads_nothing_through_a_host_reader(indexed) -> None:  # noqa: F811
     import git as gitpython
 
     from tests.unit.evidence.test_error_convert import _add_symbol, _frame, _frames, _group
@@ -272,9 +272,13 @@ def test_a_file_changed_since_the_release_joins_no_frame_through_a_host_reader(i
         ),
         released,
     )
-    changed, unchanged = _frames(_convert_hosted(root, index, group, _text(root)))
+    asked: list[str] = []
+    changed, unchanged = _frames(_convert_hosted(root, index, group, _recording(root, asked)))
+    # The indexed text of the unchanged file is the release's, but a changed
+    # file's could still steer where frames land: nothing is read.
+    assert asked == []
     assert changed["reason"] == "changed_since_release"
-    assert unchanged["function"] == "listUsers"
+    assert unchanged.get("function") is None
 
 
 # --- a profile ---------------------------------------------------------------------
@@ -458,9 +462,25 @@ def test_a_dirty_profile_reads_nothing_through_a_host_reader(cpp_checkout) -> No
     assert asked == []
 
 
-def test_a_name_defined_in_a_changed_file_and_its_copy_stays_ambiguous(tmp_path: Path) -> None:
-    """The changed file is read as indexed, so its definition still counts: the
-    frame is placed nowhere, as from the checkout, never on the copy."""
+def test_a_profile_at_a_commit_no_file_differs_from_is_read(tmp_path: Path) -> None:
+    from tests.unit.evidence.test_cpp_collapsed import SOURCES
+
+    repo = _git_repo(tmp_path)
+    ran = _commit_all(repo, tmp_path, SOURCES, "engine")
+    index = repo.index.commit("empty").hexsha
+    repo.close()
+    _index_cpp(tmp_path, SOURCES, index)
+
+    _, local = _profile(tmp_path, tmp_path, tmp_path, commit=ran)
+    payload, hosted = _hosted_profile(tmp_path, commit=ran, read_text=_text(tmp_path))
+    assert payload["commit_checked"] is True
+    assert hosted == local
+    assert "src/tree.cpp::Tree::FindPairs" in {row[0] for row in hosted}
+
+
+def test_a_profile_at_a_commit_with_a_changed_file_reads_nothing(tmp_path: Path) -> None:
+    """Read as indexed or as missing, the changed file could decide where an
+    unchanged file's frames land (here a second definition of each method)."""
     from tests.unit.evidence.test_cpp_collapsed import SOURCES
 
     sources = {**SOURCES, "src/tree_copy.cpp": COPY}
@@ -471,21 +491,10 @@ def test_a_name_defined_in_a_changed_file_and_its_copy_stays_ambiguous(tmp_path:
     repo.close()
     _index_cpp(tmp_path, later, index)
 
-    _, local = _profile(tmp_path, tmp_path, tmp_path, commit=ran)
     asked: list[str] = []
     payload, hosted = _hosted_profile(tmp_path, commit=ran, read_text=_recording(tmp_path, asked))
-    assert payload["commit_checked"] is True and "src/tree.cpp" in asked
-    assert hosted == local
-    assert not {row[0] for row in hosted} & {
-        "src/tree_copy.cpp::Tree::FindPairs",
-        "src/tree.cpp::Tree::FindPairs",
-    }
-    # Read as no file, the changed definition would leave the copy looking unique.
-    disk = _text(tmp_path)
-    _, absent = _hosted_profile(
-        tmp_path, commit=ran, read_text=lambda rel: None if rel == "src/tree.cpp" else disk(rel)
-    )
-    assert "src/tree_copy.cpp::Tree::FindPairs" in {row[0] for row in absent}
+    assert payload["commit_checked"] is True and asked == []
+    assert hosted == []
 
 
 def test_a_batch_hands_the_reader_on(monkeypatch) -> None:

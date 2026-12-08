@@ -802,11 +802,13 @@ sample's frames are joined, and only at that sample's commit
   `ingest_evidence` and `ingest_batch` take error files only. Each path is
   put under the repository root before the callable sees it: an absolute
   path, a drive, a NUL or a `..` that climbs out reads as no file and is
-  never asked for. A file that changed between the indexed commit and the
-  code that ran is still read, so a definition in it keeps a name
-  ambiguous, and every frame in it is skipped as the checkout's would be; a
-  bundle or source map that changed refuses the profile. A profile with
-  uncommitted edits, or one whose commit was not compared, reads nothing; a
+  never asked for. It is read only for a run whose code reads the same as
+  the indexed code: at the indexed commit, or at a commit no file differs
+  from. A file changed or deleted since, read as indexed or as missing,
+  could decide where an unchanged file's frames land (which definitions a
+  name has, which of two copies a source map names), so a release or
+  profile with any changed file, uncommitted edits, or a commit that was not
+  compared reads nothing and its frames that need source do not join. A
   profile that does not say it was dirty is read as clean. Left out, the
   checkout's files are read as before.
 - **Frames** join by the exact lookup every location kind uses, by `path`,
