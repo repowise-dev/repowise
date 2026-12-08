@@ -215,7 +215,7 @@ async def replace_dead_code_findings(
         batch = writable[i : i + _BATCH_SIZE]
         session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
         await session.flush()
-    await stamp_analysis_ran(session, repository_id, "dead_code")
+    await stamp_analysis_ran(session, repository_id, "dead_code", whole_repo=scope is None)
 
 
 async def _replace_open_rows(

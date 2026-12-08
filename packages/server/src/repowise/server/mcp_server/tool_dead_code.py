@@ -29,7 +29,7 @@ from repowise.core.analysis.dead_code.serving import (
     summary_counts,
 )
 from repowise.core.analysis.finding_registry import excluded_types, is_shown, served_previews
-from repowise.core.components.store import dead_code_completed
+from repowise.core.components.store import dead_code_failed
 from repowise.core.persistence.crud import get_dead_code_findings
 from repowise.core.persistence.crud.analysis.dead_code import (
     finding_origins,
@@ -69,7 +69,7 @@ async def _get_dead_code_all_repos(
     ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
-            completed = await dead_code_completed(session, repository.id)
+            failed = await dead_code_failed(session, repository.id)
             repo_findings = filter_rows_by_attr(
                 await get_dead_code_findings(session, repository.id, include_withheld=True),
                 "file_path",
@@ -84,7 +84,7 @@ async def _get_dead_code_all_repos(
         serialized = [
             serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated, outside, completed
+        return serialized, summary_counts(served), withheld, gated, outside, failed
 
     fed = Federation()
     answered = await fed.run(_one_repo)
@@ -111,7 +111,7 @@ async def _get_dead_code_all_repos(
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
 
-    unfinished = [ctx.alias for ctx, part in answered if not part[5]]
+    unfinished = [ctx.alias for ctx, part in answered if part[5]]
     result_ws: dict[str, Any] = {
         "headline": _headline(summary, tiers, unfinished=unfinished),
         "workspace": True,
@@ -288,7 +288,7 @@ async def get_dead_code(
     collector = OmissionCollector("get_dead_code", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
-        completed = await dead_code_completed(session, repository.id)
+        failed = await dead_code_failed(session, repository.id)
 
         # Fetch all open findings for summary computation. Withheld kinds are
         # read too, so the summary can count what it leaves out.
@@ -339,7 +339,7 @@ async def get_dead_code(
     # reachability finding is only as strong as the edges that reached.
     _attach_resolution_basis(summary, resolution_basis)
     _drop_empty_tier_descriptions(tiers)
-    result = {"headline": _headline(summary, tiers, unfinished=not completed), **result}
+    result = {"headline": _headline(summary, tiers, unfinished=failed), **result}
     # A list that holds every match can read as exhaustive; say what no pass judged.
     if _shows_every_match(tiers) and (
         line := coverage_line(

@@ -165,18 +165,16 @@ async def dead_code_ran(session: Any, repository_id: str) -> bool:
     return found is not None
 
 
-async def dead_code_completed(session: Any, repository_id: str) -> bool:
-    """Whether the stored dead-code findings are a finished pass's: one ran, and no later run failed.
+async def dead_code_failed(session: Any, repository_id: str) -> bool:
+    """Whether the last run that tried the dead-code pass raised.
 
-    False when the pass never persisted a result, or when the last run that
-    tried it raised, which leaves the previous run's rows standing.
+    Its stored findings are then missing or the previous run's. An index that
+    never stamped (written before stamps existed) reads as not failed.
     """
     raw = await session.scalar(
         select(Repository.settings_json).where(Repository.id == repository_id)
     )
-    if _stamped(raw, failed_stage("dead_code")):
-        return False
-    return await dead_code_ran(session, repository_id)
+    return _stamped(raw, failed_stage("dead_code"))
 
 
 async def component_rollups(

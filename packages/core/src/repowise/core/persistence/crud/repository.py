@@ -204,14 +204,18 @@ def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str
     repo.settings_json = json.dumps(settings)
 
 
-async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: str) -> None:
+async def stamp_analysis_ran(
+    session: AsyncSession, repository_id: str, stage: str, *, whole_repo: bool = True
+) -> None:
     """Record that *stage* ("security" or "dead_code") just persisted a result.
 
     Called only on the success path of the stage's own write, so the stamp
-    proves the stage ran, which a completed index job does not. It clears the
-    stage's failure stamp.
+    proves the stage ran, which a completed index job does not. A write for
+    the whole repository clears the stage's failure stamp; one scoped to some
+    files leaves it, as the rest still hold what the failed run left.
     """
-    await _write_stamp(session, repository_id, stage, clear=failed_stage(stage))
+    clear = failed_stage(stage) if whole_repo else None
+    await _write_stamp(session, repository_id, stage, clear=clear)
 
 
 def failed_stage(stage: str) -> str:

@@ -72,7 +72,7 @@ async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeR
     """
     from sqlalchemy.exc import SQLAlchemyError
 
-    from repowise.core.components.store import dead_code_completed
+    from repowise.core.components.store import dead_code_failed
     from repowise.core.persistence.crud import finding_data_from_row, get_dead_code_findings
 
     async with repo_index_session(repo_path) as opened:
@@ -80,7 +80,7 @@ async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeR
             return None
         session, repo_id = opened
         try:
-            if not await dead_code_completed(session, repo_id):
+            if await dead_code_failed(session, repo_id):
                 notices.print(
                     "[yellow]Dead-code analysis did not finish on the last index run, so "
                     "the index holds no clean result; computing live. Run 'repowise init' "

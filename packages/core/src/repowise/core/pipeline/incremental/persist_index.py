@@ -544,6 +544,8 @@ DEAD_CODE_FAILED_STEP = Step(
     "Dead-code failure record",
     record_dead_code_failed,
     when=lambda ctx: ctx.dead_code_failed,
+    # A lost record would let the range move on with the last success shown.
+    range_scoped=True,
 )
 
 #: Shared with the docs-mode writer. Skipped when no graph build ran here.
