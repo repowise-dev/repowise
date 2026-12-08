@@ -504,11 +504,8 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
                 card.session, card.repo_id, sym_node_id, card.query.exclude_spec
             )
         )
-    if sym_matches and (note := match_note(card.query.target, sym, len(sym_matches))):
-        docs["match_note"] = note
-    if sym_matches and is_header_declaration(sym.file_path, sym.kind, sym.language):
-        if definition := await _source_definition(card, sym):
-            docs["definition"] = definition
+    if sym_matches:
+        await _match_fields(card, sym, len(sym_matches), docs)
     # Candidates
     if len(sym_matches) > 1:
         docs["candidates"] = filter_dicts_by_key(
@@ -524,6 +521,17 @@ async def _symbol_docs(card: CardState, docs: dict[str, Any]) -> None:
             "file_path",
             card.query.exclude_spec,
         )
+
+
+async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str, Any]) -> None:
+    """``match_note`` when *sym* is not the exact unique match, and a header
+    declaration's ``definition``."""
+    if note := match_note(card.query.target, sym, matches):
+        docs["match_note"] = note
+    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
+        definition := await _source_definition(card, sym)
+    ):
+        docs["definition"] = definition
 
 
 async def _source_definition(card: CardState, sym: Any) -> str | None:

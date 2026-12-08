@@ -370,15 +370,20 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 ),
             )
         )
-        rows = list(res.scalars().all())
-        # SQL LIKE folds ASCII case on SQLite, so ``Service.Search`` also
-        # reads ``service.Search``; an exact-case hit is the one asked for.
-        # Ceiling: exclusion runs after this, so an excluded exact-case row
-        # still hides a visible case-folded one; passing the spec in is the fix.
-        exact = [r for r in rows if _names_query(dotted, None, r.qualified_name)]
-        return order_candidates(exact or rows, None, dotted)
+        return order_candidates(_exact_case_first(list(res.scalars().all()), dotted), None, dotted)
 
     return []
+
+
+def _exact_case_first(rows: list[WikiSymbol], dotted: str) -> list[WikiSymbol]:
+    """The rows naming *dotted* in its exact case, else every row.
+
+    SQL LIKE folds ASCII case on SQLite, so ``Service.Search`` also reads
+    ``service.Search``; an exact-case hit is the one asked for. Ceiling:
+    exclusion runs after this, so an excluded exact-case row still hides a
+    visible case-folded one; passing the spec in is the fix.
+    """
+    return [r for r in rows if _names_query(dotted, None, r.qualified_name)] or rows
 
 
 def _pathless_qualified_name(symbol_id: str) -> str | None:

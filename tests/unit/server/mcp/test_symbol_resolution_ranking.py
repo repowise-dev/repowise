@@ -21,9 +21,33 @@ from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
 ROWS = [
     # path, id tail, name, qualified_name, kind, language, parent
     ("pkg/routes.py", "get", "get", "pkg.routes.get", "function", "python", None),
-    ("pkg/metrics.py", "Exporter::get", "get", "pkg.metrics.Exporter.get", "method", "python", "Exporter"),
-    ("tests/support/solver.py", "solve", "solve", "tests.support.solver.solve", "function", "python", None),
-    ("src/opt/solver.py", "Solver::solve", "solve", "src.opt.solver.Solver.solve", "method", "python", "Solver"),
+    (
+        "pkg/metrics.py",
+        "Exporter::get",
+        "get",
+        "pkg.metrics.Exporter.get",
+        "method",
+        "python",
+        "Exporter",
+    ),
+    (
+        "tests/support/solver.py",
+        "solve",
+        "solve",
+        "tests.support.solver.solve",
+        "function",
+        "python",
+        None,
+    ),
+    (
+        "src/opt/solver.py",
+        "Solver::solve",
+        "solve",
+        "src.opt.solver.Solver.solve",
+        "method",
+        "python",
+        "Solver",
+    ),
     ("svc/service.go", "Store", "Store", "svc.service.Store", "interface", "go", None),
     ("svc/service.go", "Store::Find", "Find", "svc.service.Store.Find", "method", "go", "Store"),
     ("svc/service.go", "store::Find", "Find", "svc.service.store.Find", "method", "go", "store"),
@@ -78,7 +102,9 @@ async def test_a_definition_leads_its_header_declaration(session, repository) ->
 
 def test_rank_key_reads_a_class_qualifier_against_the_qualified_name() -> None:
     def key(name, qualified, kind, path):
-        return symbol_rank_key("Exporter.get", name=name, qualified_name=qualified, kind=kind, path=path)
+        return symbol_rank_key(
+            "Exporter.get", name=name, qualified_name=qualified, kind=kind, path=path
+        )
 
     member = key("get", "pkg.metrics.Exporter.get", "method", "pkg/metrics.py")
     other = key("get", "pkg.routes.get", "function", "pkg/routes.py")

@@ -18,10 +18,10 @@ from repowise.server.mcp_server._helpers import (
     _unsupported_repo_all,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._symbol_lookup import match_note
 from repowise.server.mcp_server._references import (
     omission_reference,
 )
+from repowise.server.mcp_server._symbol_lookup import match_note
 from repowise.server.mcp_server._workspace_routing import (
     default_repo_in_scope,
     hint_misses,
