@@ -26,7 +26,7 @@ from repowise.core.analysis.dead_code.risk_factors import (
     SAFE_CONFIDENCE_THRESHOLD,
     path_risk_factors,
 )
-from repowise.core.analysis.dead_code.symbol_rules import _non_importable_kinds
+from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
     split_gated,
     verification_label,
@@ -229,10 +229,11 @@ def safe_only_note(total: int, safe: int) -> str | None:
     )
 
 
-#: Public symbol kinds no pass judges, by the word the coverage line uses: the
-#: export pass skips what :func:`_non_importable_kinds` names (reached through
-#: a container) and the internal pass judges private symbols only.
-_PUBLIC_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+#: Symbol kinds no pass judges at any visibility, by the word the coverage line
+#: uses: the export pass skips what :func:`_non_importable_kinds` names (reached
+#: through a container), and the internal pass judges private symbols only and
+#: skips the same kinds.
+_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("methods", frozenset({"method"})),
     ("fields", frozenset({"field", "property"})),
     ("constants", frozenset({"constant", "variable"})),
@@ -242,7 +243,14 @@ _PUBLIC_MEMBER_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
 #: script is entered by whatever runs it) nor entered by a runtime the graph
 #: cannot see; ``external:`` package nodes carry no code language at all.
 _IMPORTED_CODE_LANGUAGES: frozenset[str] = (
-    REGISTRY.code_languages() - _DEAD_CODE_EXEMPT_LANGUAGES - _RUN_NOT_IMPORTED_LANGUAGES
+    REGISTRY.code_languages()
+    - _DEAD_CODE_EXEMPT_LANGUAGES
+    - _RUN_NOT_IMPORTED_LANGUAGES
+    # A single-file component's exports are its props, so the export pass
+    # judges almost none of them; Razor pages are never flagged at all. The
+    # line makes no claim about these.
+    - _SFC_LANGUAGES
+    - {"razor"}
 )
 
 #: Languages a coverage line names before it counts the rest.
@@ -266,7 +274,7 @@ def coverage_line(
     if (extra := len(judged) - _COVERAGE_LANGUAGES_SHOWN) > 0:
         named += f" and {extra} more"
     groups = []
-    for word, kinds in _PUBLIC_MEMBER_GROUPS:
+    for word, kinds in _MEMBER_GROUPS:
         langs = [lang for lang in judged if kinds & _non_importable_kinds(lang)]
         if langs:
             groups.append(word if len(langs) == len(judged) else f"{word} ({', '.join(langs)})")
@@ -274,19 +282,19 @@ def coverage_line(
     no_internal = [lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES]
     if not private_listed:
         private = (
-            f"private symbols unless {private_opt_in}"
+            f"other private symbols unless {private_opt_in}"
             if private_opt_in
-            else "private symbols (withheld)"
+            else "other private symbols are withheld"
         )
         if no_internal and private_opt_in:
             private += f" (never {', '.join(no_internal)})"
     elif no_internal:
-        private = f"private {', '.join(no_internal)} symbols"
+        private = f"other private {', '.join(no_internal)} symbols"
     else:
         private = ""
     return (
         f"Judged for {named}: unreachable files, unused exports, zombie packages. "
-        f"Not judged: public {members}" + (f"; {private}." if private else ".")
+        f"Not judged: {members}" + (f"; {private}." if private else ".")
     )
 
 

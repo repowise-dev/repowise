@@ -362,9 +362,9 @@ async def test_a_complete_list_says_what_was_not_judged(setup_mcp):
     result = await get_dead_code()
     assert list(result)[:2] == ["headline", "coverage"]
     assert result["coverage"].startswith("Judged for python:")
-    assert "public methods" in result["coverage"]
+    assert "Not judged: methods, fields and constants" in result["coverage"]
     # The registry withholds unused_internal even when asked for, so no
     # switch is offered for private symbols.
-    assert result["coverage"].endswith("; private symbols (withheld).")
+    assert result["coverage"].endswith("; other private symbols are withheld.")
     assert (await get_dead_code(include_internals=True))["coverage"] == result["coverage"]
     assert "coverage" not in await get_dead_code(limit=1)

@@ -114,8 +114,10 @@ async def _production_languages(repo_path: Path) -> list[str]:
     """The indexed languages of production files, most files first; empty with
     no readable index.
 
-    Deliberate shortcut: a live run over a repository never indexed prints no
-    coverage line. Reading the languages off the live graph is the upgrade path.
+    Deliberate shortcut: a live run reads the indexed languages, so it prints no
+    coverage line over a repository never indexed, and names the indexed
+    languages when the working tree has changed them. Reading the languages
+    off the live graph is the upgrade path.
     """
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -393,12 +395,18 @@ def dead_code_command(
             notices.print(f"[dim]{note}[/dim]")
         findings = safe
 
-    # The CLI lists every finding, so the list always reads as exhaustive.
-    coverage = coverage_line(
-        run_async(_production_languages(repo_path)),
-        private_listed=bool(config["detect_unused_internals"]),
-        private_opt_in="--include-internals",
-    )
+    # The CLI lists every finding, so the list always reads as exhaustive. The
+    # line names the three default passes, so a run with one off prints none.
+    coverage = None
+    if all(
+        config[switch]
+        for switch in ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
+    ):
+        coverage = coverage_line(
+            run_async(_production_languages(repo_path)),
+            private_listed=bool(config["detect_unused_internals"]),
+            private_opt_in="--include-internals",
+        )
     if coverage and fmt == "json":
         notices.print(f"[dim]{coverage}[/dim]")
 

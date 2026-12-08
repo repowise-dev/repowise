@@ -345,8 +345,13 @@ async def finding_origins(
 async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
     """The languages of the repository's production files, most files first,
     for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
-    files every dead-code surface lists findings for."""
+    files every dead-code surface lists findings for. Empty when dead-code
+    analysis never stored a result, so no surface says what it judged."""
     from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.components.store import dead_code_ran
+
+    if not await dead_code_ran(session, repository_id):
+        return []
 
     rows = await session.execute(
         select(GraphNode.node_id, GraphNode.language).where(

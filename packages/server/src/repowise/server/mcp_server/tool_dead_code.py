@@ -304,7 +304,6 @@ async def get_dead_code(
             session, repository.id, cache_key=index_state_key(repository)
         )
         origins = await finding_origins(session, repository.id, all_findings)
-        languages = await production_languages(session, repository.id)
 
     served, outside = split_production(
         serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
@@ -340,7 +339,7 @@ async def get_dead_code(
     # A list that holds every match can read as exhaustive; say what no pass judged.
     if _shows_every_match(tiers) and (
         line := coverage_line(
-            languages,
+            await _production_languages(ctx),
             private_listed=_private_shown(include_internals, filters),
             private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
         )
@@ -415,6 +414,12 @@ async def _knows_directory(
         .limit(1)
     )
     return row.first() is not None
+
+
+async def _production_languages(ctx: Any) -> list[str]:
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        return await production_languages(session, repository.id)
 
 
 def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
