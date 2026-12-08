@@ -67,7 +67,6 @@ Or set it in code:
 | .NET | `SentrySdk.Init(o => { o.Dsn = dsn; o.Release = Environment.GetEnvironmentVariable("GIT_SHA"); });` |
 | Ruby | `Sentry.init { \|c\| c.dsn = DSN; c.release = ENV["GIT_SHA"] }` |
 | PHP | `\Sentry\init(['dsn' => $dsn, 'release' => getenv('GIT_SHA')]);` |
-
 | C / C++ (sentry-native) | `sentry_options_set_release(options, GIT_SHA);` (or `SENTRY_RELEASE` in the environment) |
 
 `GIT_SHA` here is the full commit SHA your build or deploy sets.
