@@ -91,6 +91,15 @@ def _failure_reason(exc: BaseException) -> str | None:
     return None
 
 
+def _report_reason(exc: BaseException) -> None:
+    """Record *exc*'s :func:`_failure_reason` on this run's event, when it has one."""
+    reason = _failure_reason(exc)
+    if reason:
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(failure_reason=reason)
+
+
 def _own_args(argv: list[str]) -> list[str]:
     """*argv* up to and including the first bare ``--``.
 
@@ -225,9 +234,7 @@ class InstrumentedGroup(click.Group):
             else:
                 status = "error"
                 error_type = "Exit"
-                reason = _failure_reason(exc)
-                if reason:
-                    telemetry.add_command_outcome(failure_reason=reason)
+                _report_reason(exc)
             raise
         except SystemExit as exc:
             if exc.code in (0, None):
@@ -236,9 +243,7 @@ class InstrumentedGroup(click.Group):
                 status = "interrupted"
             elif isinstance(exc, IntendedExit):
                 status = exc.status
-                reason = _failure_reason(exc)
-                if reason:
-                    telemetry.add_command_outcome(failure_reason=reason)
+                _report_reason(exc)
             else:
                 status = "error"
                 # Mirror the ``Exit`` branch above and name the class, or this
@@ -269,9 +274,7 @@ class InstrumentedGroup(click.Group):
             # branch must sit *before* the ClickException one below.
             status = "usage_error"
             error_type = type(exc).__name__  # class name only, never the message
-            reason = _failure_reason(exc)
-            if reason:
-                telemetry.add_command_outcome(failure_reason=reason)
+            _report_reason(exc)
             raise
         except click.ClickException as exc:
             status = "error"
@@ -279,9 +282,7 @@ class InstrumentedGroup(click.Group):
             # Only the exception that actually ends the command reports its
             # reason. Recording at the raise site instead attributed a failure
             # to runs that caught it and went on to succeed.
-            reason = _failure_reason(exc)
-            if reason:
-                telemetry.add_command_outcome(failure_reason=reason)
+            _report_reason(exc)
             raise
         except Exception as exc:
             if _stdout_closed(exc):

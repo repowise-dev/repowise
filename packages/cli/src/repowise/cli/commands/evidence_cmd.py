@@ -274,7 +274,7 @@ def evidence_add(
     commit = commit.lower() if commit is not None else None
     named_environment = environment
     # The options left out, so a refusal of one reads as missing, not invalid.
-    unset = {o for o, v in (("--commit", commit), ("--class", workload_class)) if v is None}
+    unset = _unset(("--commit", commit), ("--class", workload_class))
     try:
         check_options(
             workload, workload_class, environment or detect_environment(), commit, command=command
@@ -502,6 +502,11 @@ def _refuse(exc: EvidenceRefusedError, fmt: str, unset: Collection[str] = ()) ->
         raise with_reason(click.BadParameter(str(exc), param_hint=exc.option), reason) from None
     emit_refusal(exc.code, str(exc), fmt, remedy=exc.hint)
     raise exc  # unreachable: emit_refusal exits
+
+
+def _unset(*options: tuple[str, object]) -> set[str]:
+    """The names of *options* given no value."""
+    return {name for name, value in options if value is None}
 
 
 def _option_reason(option: str, *, missing: bool = False) -> str:

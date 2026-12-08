@@ -51,5 +51,5 @@ def with_reason(exc: _E, reason: str) -> _E:
     refusal or a "nothing was stored" outcome raises after printing its message.
     The root group records it only when *exc* ends the command.
     """
-    exc.reason = reason  # type: ignore[attr-defined]
+    setattr(exc, "reason", reason)  # noqa: B010 - a plain attribute on any exception class
     return exc
