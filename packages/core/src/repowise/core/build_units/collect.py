@@ -22,6 +22,7 @@ from repowise.core.build_units.adapters import (
     pascal,
     php,
     python,
+    ruby,
     scala,
     swift,
 )
@@ -50,6 +51,7 @@ _ADAPTERS: tuple[tuple[str, Callable[[ResolverContext], Found]], ...] = (
     ("pascal", pascal.units),
     ("elixir", elixir.units),
     ("cmake", cmake.units),
+    ("ruby", ruby.units),
 )
 
 
