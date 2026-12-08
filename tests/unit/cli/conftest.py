@@ -48,6 +48,9 @@ def instrumented(monkeypatch):
     monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: recorded.append(kw))
 
     def run(group, args):
+        # Outcome fields are per process; a test that called a command's helper
+        # outside the group (init's, say) leaves some behind in this worker.
+        telemetry.drain_command_outcome()
         root = InstrumentedGroup("repowise")
         root.add_command(group)
         result = CliRunner(mix_stderr=False).invoke(root, [group.name, *args])

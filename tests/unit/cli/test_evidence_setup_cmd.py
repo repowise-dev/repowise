@@ -243,6 +243,10 @@ def test_write_picks_gitlab_for_a_gitlab_repository(repo: Path) -> None:
 
 
 def test_ci_needs_write(repo: Path, instrumented) -> None:
+    from repowise.cli.platform import telemetry
+
+    # Left behind by a helper a test called outside the group; not this run's.
+    telemetry.add_command_outcome(interactive=False)
     result, event = instrumented(evidence_cmd.evidence_group, ["setup", "--ci", "gitlab"])
 
     assert result.exit_code == 2
