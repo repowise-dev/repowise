@@ -127,4 +127,3 @@ def test_a_file_as_health_path_is_the_file_to_deep_dive(tmp_path):
 
     # With --score it is one more file to score.
     assert _split_file_path(str(target), None, ("a.py",)) == (None, None, ("a.py", str(target)))
-
