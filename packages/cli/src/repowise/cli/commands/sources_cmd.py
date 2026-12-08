@@ -304,9 +304,10 @@ def _refresh_agent_files(repo_path: Path, results: list[dict[str, Any]], notices
     raises: the runs are stored, and a stale agent file costs only that line."""
     try:
         from repowise.cli.commands.evidence_cmd import _refresh_agent_files as refresh
-        from repowise.core.evidence.sources import evidence_sources
 
-        if any(r["state"] == "stored" and r["seam"] == evidence_sources.seam for r in results):
+        # ``runs`` is the evidence seam's tally (an issue sync counts links), read
+        # from the result so the source seam stays the runner's import alone.
+        if any(r["state"] == "stored" and (r.get("counts") or {}).get("runs") for r in results):
             refresh(repo_path, notices)
     except Exception:
         _log.debug("sources sync: agent file refresh skipped", exc_info=True)

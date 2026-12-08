@@ -207,6 +207,9 @@ def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkey
     assert refreshed == []
     _configure(root, monkeypatch)
     assert _sync(root, "--source", "synctest")[0] == 0  # stdout stays one JSON document
+    sources_cmd.sync_after_update(root)  # nothing new past the cursor: no run, no refresh
+    assert refreshed == [root]
+    installed.batches = 3
     sources_cmd.sync_after_update(root)
     assert refreshed == [root, root]
     # An issue source's links change no agent file line.
