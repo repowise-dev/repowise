@@ -49,8 +49,10 @@ def test_shell_mentions_are_not_launches():
     assert shell_launched_paths("run.sh", text) == set()
     # One line, several commands: the ``cd`` moves the one after it.
     assert shell_launched_paths("run.sh", "cd sub && python daemon.py\n") == {"sub/daemon.py"}
-    text = 'cd "$APP_DIR"\n./late.py\n'
-    assert shell_launched_paths("run.sh", text) == set()
+    # ``cd "$DIR"`` is the script's own directory by the usual idiom, never
+    # the directory a plain ``cd`` moved to before it.
+    text = 'cd tools\ncd "$DIR"\ncd app && ./main.py\n'
+    assert shell_launched_paths("bin/run.sh", text) == {"bin/app/main.py", "app/main.py"}
 
 
 def test_only_the_launched_class_decides_a_flutter_host(tmp_path: Path):

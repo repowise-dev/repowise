@@ -241,10 +241,11 @@ def shell_launched_paths(script_path: str, text: str) -> set[str]:
 
     A relative path resolves against both places a launcher is run from, its
     own directory and the repo root, each moved by every plain ``cd <dir>``
-    line before it. Ceiling: a path built from a variable (``$DIR/x.py``) or
-    a ``cd`` into one is not followed.
+    before it; a ``cd`` into a variable goes back to those two. Ceiling: a
+    path built from a variable (``$DIR/x.py``) is not followed.
     """
-    cwds = {PurePosixPath(script_path).parent, PurePosixPath(".")}
+    start = {PurePosixPath(script_path).parent, PurePosixPath(".")}
+    cwds = start
     found: set[str] = set()
     commands = (
         cmd.strip()
@@ -256,9 +257,10 @@ def shell_launched_paths(script_path: str, text: str) -> set[str]:
             continue
         if m := _SHELL_CD_RE.match(command):
             target = m.group(1)
-            if not _SHELL_PLAIN_DIR_RE.fullmatch(target):
-                break  # ``cd "$DIR"``: later relative paths point nowhere known
-            cwds = {_join_posix(cwd, target) for cwd in cwds}
+            # ``cd "$DIR"`` is, by the usual idiom, back to the script's own
+            # directory; the caller keeps only paths that exist.
+            plain = _SHELL_PLAIN_DIR_RE.fullmatch(target)
+            cwds = {_join_posix(cwd, target) for cwd in cwds} if plain else start
             continue
         if m := _SHELL_RUNS_PY_RE.match(command):
             script = m.group(1) or m.group(2)
