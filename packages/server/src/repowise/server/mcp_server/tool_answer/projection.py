@@ -13,6 +13,7 @@ from typing import Any
 from repowise.server.mcp_server._code_rationale import can_lead_answer
 from repowise.server.mcp_server._helpers import resolve_enum_argument
 from repowise.server.mcp_server._meta import answer_hint
+from repowise.server.mcp_server._submodules import attach_submodules_note
 from repowise.server.mcp_server.tool_answer.config import (
     _BODY_NOTE,
     _BODY_NOTE_TAIL,
@@ -1147,6 +1148,7 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         await attach_measured(payload, repo, question, scope)
         # Read per call too: the newest error window leads a production-failure question.
         await attach_errors(payload, repo, question, scope)
+        await attach_submodules_note(payload, repo, question)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)

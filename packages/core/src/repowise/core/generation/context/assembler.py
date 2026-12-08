@@ -32,7 +32,11 @@ from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbo
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
 from ..categories import file_category
-from ..entry_points import orientation_entry_points, rank_entry_point_paths
+from ..entry_points import (
+    orientation_entry_points,
+    orientation_entry_points_view,
+    rank_entry_point_paths,
+)
 from ..models import GenerationConfig
 from ..public_api import is_public_api
 from .contexts import (
@@ -1026,8 +1030,11 @@ class ContextAssembler:
             # Ranked, not filtered, and ranked by the helper every other
             # orientation surface now calls so they cannot name different
             # front doors. Why it is ranked at all is on
-            # ``orientation_entry_points``.
-            entry_points=orientation_entry_points(repo_structure),
+            # ``orientation_entry_points``. The production view is the one
+            # get_overview's own list passes, so the essay and the list agree.
+            entry_points=orientation_entry_points_view(
+                orientation_entry_points(repo_structure, graph_builder=graph_builder)
+            ),
             top_files_by_pagerank=top_files,
             circular_dependency_count=circular_count,
             communities=communities_list,
