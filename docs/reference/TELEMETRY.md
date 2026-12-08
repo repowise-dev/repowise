@@ -58,26 +58,167 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
-| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message |
+| `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message; one of the codes listed below |
 | `properties.update_notice_shown` | `true` | The run printed the "newer release available" line (`serve`, `update`, `doctor`) |
 
-`failure_reason` codes include `store_open_failed`, `db_url_unreachable`,
-`workspace_default_failed` and `missing_dependency` for `mcp`, and `no_index`, `no_sync_base`,
-`no_provider_configured` and `embed_failed` for `update`. A refused or missing
-option reports `invalid_<option>` or `missing_<option>`, named by the option as
-the command declares it (`invalid_runs`, `missing_workload`, `missing_class`),
-never by what was typed; an unknown option reports no reason. A refusal that
-prints a JSON `error` code reports that code (`no_index`, `invalid_evidence`,
-`ci_file_exists`). `evidence add` and `perf profile` report why nothing was
-stored (`nothing_matched`, `mostly_unmapped`, `max_workloads`) and `perf
-profile` why nothing ran (`profiler_missing`, `not_a_checkout`, `timed_out`,
-`baseline_failed`, among others). A `perf` verdict reports `slower`,
-`behaviour_changed` or `regressed` with `status: check_failed`. An `mcp` run also
-reports `served_no_index` (`true` when it serves a directory with no index),
-and an `update` that defers to one already running reports `outcome: deferred`.
+`failure_reason` is set only when a failure ends the run, and only to a code
+from the catalog in `packages/cli/src/repowise/cli/errors.py`
+(`FAILURE_REASONS`). A code means the same thing in every command, and the codes
+shared with the MCP `error_reason` (`no_index`, `no_provider`,
+`git_unavailable`, `invalid_args`, `index_behind`, `not_found`) mean the same
+condition on both. Some codes are built at run time from a fixed part: a
+refused or missing option reports `invalid_<option>` or `missing_<option>`, named
+by the option as the command declares it (`invalid_runs`, `missing_workload`),
+never by what was typed, and an unknown option reports no reason; a decision
+command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
+`perf` verdict (`slower`, `behaviour_changed`, `regressed`) comes with
+`status: check_failed`.
+
+| Code | Meaning |
+|---|---|
+| `no_index` | No Repowise index here yet. |
+| `no_provider` | The step needs an LLM provider and none is configured. |
+| `git_unavailable` | git is missing or the folder is not a git checkout. |
+| `invalid_args` | The arguments given cannot be used together or are malformed. |
+| `index_behind` | The index is older than the code it is asked about. |
+| `not_found` | The thing named (a ref, an id) does not exist here. |
+| `stale_index` | The index is too far behind the checkout to answer. |
+| `store_unreadable` | The index store exists but could not be read. |
+| `index_unreadable` | The index could not be read for this question. |
+| `store_open_failed` | The index store could not be created or opened. |
+| `db_url_unreachable` | The database REPOWISE_DB_URL names is unreachable. |
+| `workspace_default_failed` | The workspace's default repo store could not open. |
+| `missing_dependency` | A module the command needs is missing from the install. |
+| `home_folder` | The path is the home folder, which cannot hold an index. |
+| `invalid_path` | The path given does not exist or is not a folder. |
+| `no_source_files` | The folder has no source files to index. |
+| `not_a_git_repository` | The folder is not a git repository. |
+| `no_provider_configured` | No LLM provider is configured for a step that needs one. |
+| `provider_extra_missing` | The provider's Python package is not installed. |
+| `provider_setup_failed` | The provider could not be built from its settings. |
+| `provider_validation_failed` | The provider refused the key or model. |
+| `invalid_reasoning` | The reasoning mode named is not a known one. |
+| `unsupported_reasoning` | The provider does not support the reasoning mode named. |
+| `no_embedder` | No embedder is configured or detectable. |
+| `embedder_unavailable` | The embedder named could not start (key or package missing). |
+| `embedder_failed` | The embedder failed on consecutive batches, so the run stopped. |
+| `embed_failed` | Embedding failed for every item, so nothing was stored. |
+| `embedder_cannot_refresh` | The index needs an embedder to refresh and this run has none. |
+| `mock_would_replace_store` | Test vectors would replace a store a real embedder built. |
+| `no_real_embedder` | The step needs a real embedder, not the mock. |
+| `no_vector_store` | The step needs a vector store and there is none. |
+| `cost_gate_no_tty` | The run would spend money and there is no terminal to confirm. |
+| `wiki_overwrite_unconfirmed` | Replacing model-written pages needs --yes. |
+| `seed_from_is_target` | --seed-from names the folder being indexed. |
+| `no_sync_base` | update has no recorded commit to update from. |
+| `missing_sync_base` | The recorded commit to update from is gone from git. |
+| `git_diff_failed` | git could not diff the recorded commit against HEAD. |
+| `full_needs_one_repo` | --full runs on one repo, not a workspace. |
+| `full_catch_up_json_progress` | --progress json is not supported by this --full run. |
+| `defer_docs_needs_index_only` | --defer-docs needs an index-only repo. |
+| `defer_docs_needs_one_repo` | --defer-docs runs on one repo, not a workspace. |
+| `refresh_git_conflicts_with_full` | --refresh-git and --full cannot be combined. |
+| `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
+| `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
+| `update_running` | An update is running on this repo, so init waits for it. |
+| `bad_host` | --host names an address this machine cannot bind. |
+| `bind_failed` | The API server could not bind its host and port. |
+| `port_in_use` | The port was taken before the API server could bind it. |
+| `startup_failed` | The API server failed to start. |
+| `uvicorn_missing` | uvicorn, which serve needs, is not installed. |
+| `editor_config_malformed` | An editor config file does not parse. |
+| `editor_config_unmergeable` | An editor config cannot take the Repowise entry safely. |
+| `editor_config_unreadable` | An editor config file could not be read. |
+| `unknown_setting` | No setting has the key named. |
+| `config_unreadable` | A config file does not parse. |
+| `env_only` | The setting can only be set through its environment variable. |
+| `invalid_value` | The value is not one the setting accepts. |
+| `workspace_not_found` | No workspace at or above the folder. |
+| `no_system_graph` | The workspace has no cross-repo graph yet. |
+| `unknown_alias` | No repo in the workspace has the alias named. |
+| `alias_exists` | A repo in the workspace already has that alias. |
+| `decision_not_found` | No decision has the id named. |
+| `ambiguous_id` | The id prefix matches more than one decision. |
+| `already_accepted` | The decision is already in force. |
+| `acceptance_refused` | The decision lacks what acceptance requires. |
+| `supersede_refused` | The successor named cannot replace the decision. |
+| `decisions_refused` | More than one id was refused, for different reasons. |
+| `no_decision_ids` | No decision id was named. |
+| `agent_cannot_force` | --force is a person's call, so an agent cannot pass it. |
+| `decision_store_busy` | The index could not be used, usually while an update runs. |
+| `push_incomplete` | Some decisions were refused or not sent to repowise.dev. |
+| `manifest_conflict` | decisions.yaml and the store disagree. |
+| `manifest_unreadable` | decisions.yaml could not be read. |
+| `no_snapshot` | No decision snapshot to push or pull. |
+| `pull_failed` | Pulling decisions from repowise.dev failed. |
+| `read_only` | Decisions only come down for this repo; nothing is pushed. |
+| `decisions_off` | Decision capture is off for this repo. |
+| `sync_off` | Decision sync is off for this repo. |
+| `offline` | REPOWISE_OFFLINE is set, so nothing goes over the network. |
+| `not_github` | The repo has no GitHub origin to sync with. |
+| `signed_out` | Not signed in to repowise.dev. |
+| `plan_not_found` | No refactoring plan has the id named. |
+| `no_refactoring_analysis` | The index has no refactoring analysis yet. |
+| `no_health_analysis` | The index has no health analysis yet. |
+| `policy_invalid` | The check policy file does not parse. |
+| `change_unreadable` | The change named could not be read from git. |
+| `no_baseline` | There is no baseline to compare against. |
+| `base_not_found` | The base revision does not exist. |
+| `baseline_unreadable` | The stored baseline could not be read. |
+| `baseline_unwritable` | The baseline could not be written. |
+| `diff_failed` | git could not produce the diff. |
+| `git_failed` | A git command failed. |
+| `internal_error` | The evaluation failed unexpectedly. |
+| `unknown_seam` | No plugin seam has the name given. |
+| `bad_name` | The plugin name is not a valid package name. |
+| `dir_not_empty` | The target folder is not empty. |
+| `write_failed` | Files could not be written. |
+| `unknown_source` | No issue source has the name given. |
+| `ci_file_exists` | The CI file to write already exists. |
+| `ci_needs_write` | --ci names a file that only --write writes. |
+| `no_ci_command` | No CI command to write for this repo. |
+| `invalid_checkout_root` | --checkout-root is not a folder. |
+| `missing_workload` | The evidence names no workload and --workload was not given. |
+| `unreadable_file` | An evidence file could not be read. |
+| `missing_class` | --class was not given and the file does not imply one. |
+| `invalid_class` | --class names a class the file cannot be. |
+| `invalid_evidence` | The evidence file does not parse as its format. |
+| `not_stored` | The evidence run stored nothing. |
+| `nothing_matched` | No row in the evidence matched an indexed file. |
+| `mostly_unmapped` | Most of the evidence names files the index does not have. |
+| `max_workloads` | The repo already holds the most workloads it keeps. |
+| `profiler_missing` | The profiler the command needs is not installed. |
+| `unsupported` | The command cannot be profiled here. |
+| `not_a_checkout` | The folder is not a checkout to profile in. |
+| `timed_out` | The profiled command ran past its time limit. |
+| `duration_refused` | The profile duration given is out of range. |
+| `slower` | perf measure found the change slower (a verdict, check_failed). |
+| `behaviour_changed` | The check fails on head, so there is no speed verdict. |
+| `regressed` | perf check found a regression (a verdict, check_failed). |
+| `baseline_failed` | The baseline run failed, so there is nothing to compare. |
+| `usage` | The perf options given cannot be used together. |
+| `unrenderable_command` | The command to time cannot be written out to run again. |
+| `command_failed` | The timed command failed. |
+| `command_mismatch` | The baseline timed a different command. |
+| `check_failed` | The check command fails on the base, so nothing was timed. |
+| `check_flaky` | The check command failed, then passed on a second run. |
+| `check_mismatch` | The baseline was saved with a different check command. |
+| `check_timed_out` | The check command timed out. |
+| `machine_mismatch` | The baseline was measured on other hardware. |
+| `baseline` | The baseline could not be found or prepared. |
+| `io_error` | A file the run needs could not be read or written. |
+| `interrupted` | Interrupted before anything was measured or saved. |
+| `unmeasurable` | The run times cannot be compared (a run timed at zero). |
+| `cannot_judge` | Nothing stored to judge the run against. |
+| `no_exact_evidence` | No measured evidence to save as a baseline. |
+| `store_error` | The evidence store could not be read. |
+
+An `mcp` run also reports `served_no_index` (`true` when it serves a directory
+with no index), and an `update` that defers to one already running reports
+`outcome: deferred`.
 
 `init` exiting 2 reports `gap_kinds`, the fixed labels of what it left undone
 (`pages_failed`, `embed_failed`, `cost_unconfirmed`, `docs_failed`,

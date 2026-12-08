@@ -908,12 +908,16 @@ class _RepowiseMCP(FastMCP):
         # Bound before the auth check, so a repo-less call is checked against the repo it reads.
         tokens = _caller_repo.bind(binding)
         try:
-            return await self._authorized_call(principal, name, arguments)
+            return await self._authorized_call(principal, name, arguments, tool)
         finally:
             _caller_repo.unbind(tokens)
             _argument_shapes.clear()
 
-    async def _authorized_call(self, principal: Any, name: str, arguments: dict[str, Any]):
+    async def _authorized_call(
+        self, principal: Any, name: str, arguments: dict[str, Any], tool: Any
+    ):
+        from repowise.server.mcp_server import _argument_shapes
+
         if principal is not None:
             from mcp.server.fastmcp.exceptions import ToolError
 
@@ -926,6 +930,16 @@ class _RepowiseMCP(FastMCP):
 
         reset = current_principal.set(principal)
         try:
+            if tool is not None and isinstance(arguments, dict):
+                rejected = _argument_shapes.validation_errors(tool, arguments)
+                if rejected:
+                    # FastMCP would raise before any layer of ours ran: no
+                    # telemetry, and pydantic's text as an isError result.
+                    # Run the layers instead; the failure shield answers with
+                    # the invalid_args reply in place of the tool body. With
+                    # no arguments, the layers file it under the default repo.
+                    _argument_shapes.reject(name, rejected, tool.parameters)
+                    return tool.fn_metadata.convert_result(await tool.fn())
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)

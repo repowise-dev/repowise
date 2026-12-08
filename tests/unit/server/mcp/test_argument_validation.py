@@ -433,3 +433,152 @@ class TestClientArgumentShapes:
         result = await _call("get_risk", {"targets": [], "since": "soon"})
 
         assert "unrecognized_arguments" not in result
+
+
+async def _call_raw(name: str, arguments: dict):
+    """*name* called through the server, the result as the client receives it."""
+    from repowise.server.mcp_server import mcp
+
+    return await mcp.call_tool(name, arguments)
+
+
+class TestArgumentValidation:
+    # A value of the wrong type failed FastMCP's validation before any layer of
+    # ours ran: the agent read pydantic's text as an isError result, and the
+    # call left no mcp_tool_call event.
+
+    @pytest.mark.asyncio
+    async def test_wrong_type_is_named_with_the_type_and_a_value(self, setup_mcp):
+        raw = await _call_raw(
+            "get_symbol", {"symbol_id": "src/auth/service.py::AuthService", "depth": "two"}
+        )
+        result = await _call("get_symbol", {"symbol_id": "x", "depth": "two"})
+
+        assert not getattr(raw, "isError", False)
+        assert result["error"] == "get_symbol: `depth` takes an integer, got a string."
+        assert result["remedy"] == "Retry with depth=1."
+        assert "symbol_id" in result["expected_arguments"]
+        assert "pydantic" not in str(result)
+
+    @pytest.mark.asyncio
+    async def test_missing_required_argument_is_named(self, setup_mcp):
+        result = await _call("get_context", {"include": ["callers"]})
+
+        assert result["error"] == "get_context: `targets` is required (a list of strings)."
+        assert result["remedy"] == 'Retry with targets=["..."].'
+
+    @pytest.mark.asyncio
+    async def test_a_list_for_a_string_is_named(self, setup_mcp):
+        result = await _call("search_codebase", {"query": ["AuthService", "login"]})
+
+        assert result["error"] == "search_codebase: `query` takes a string, got a list."
+
+    @pytest.mark.asyncio
+    async def test_the_rejected_call_is_counted_under_invalid_args(self, setup_mcp, monkeypatch):
+        from repowise.core.platform import telemetry
+
+        events: list[tuple[str, dict]] = []
+        monkeypatch.setattr(telemetry, "record_event", lambda e, p: events.append((e, p)))
+
+        await _call("get_symbol", {"symbol_id": "x", "depth": "two"})
+
+        calls = [p for e, p in events if e == "mcp_tool_call"]
+        assert len(calls) == 1
+        assert calls[0]["tool"] == "get_symbol"
+        assert calls[0]["error_reason"] == "invalid_args"
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_call_beside_a_valid_one_leaves_it_alone(self, setup_mcp):
+        import asyncio
+
+        rejected, ok = await asyncio.gather(
+            _call("get_symbol", {"symbol_id": "x", "depth": "two"}),
+            _call("search_codebase", {"query": "AuthService"}),
+        )
+
+        assert rejected["error"].startswith("get_symbol: `depth`")
+        assert ok["results"]
+
+    def test_a_constraint_failure_is_not_called_a_type_mismatch(self):
+        from repowise.server.mcp_server import _argument_shapes
+        from repowise.server.mcp_server._savings import interaction
+
+        error = {
+            "loc": ("depth",),
+            "type": "greater_than_equal",
+            "msg": "Input should be greater than or equal to 1",
+            "input": 0,
+        }
+        _argument_shapes.reject("t", [error], {"properties": {"depth": {"type": "integer"}}})
+        try:
+            with interaction.begin("t"):
+                reply = _argument_shapes.rejected_reply()
+        finally:
+            _argument_shapes.clear()
+
+        assert reply["error"] == "t: `depth`: Input should be greater than or equal to 1."
+
+    @pytest.mark.asyncio
+    async def test_the_rejection_is_forgotten_after_the_call(self, setup_mcp):
+        await _call("get_symbol", {"symbol_id": "x", "depth": "two"})
+        result = await _call("search_codebase", {"query": "AuthService"})
+
+        assert "error" not in result
+        assert result["results"]
+
+
+class TestMissRemedies:
+    # Each remedy names a call that answers, checked by making that call.
+
+    @pytest.mark.asyncio
+    async def test_get_symbol_without_an_id_names_the_search_that_finds_one(self, setup_mcp):
+        result = await _call("get_symbol", {})
+        found = await _call("search_codebase", {"query": "AuthService"})
+
+        assert result["remedy"] == 'search_codebase(query="Name") finds the id.'
+        assert found["results"][0]["symbol_id"] == "src/auth/service.py::AuthService"
+
+    @pytest.mark.asyncio
+    async def test_unknown_symbol_in_a_file_names_the_files_symbol_list(self, setup_mcp):
+        result = await _call("get_symbol", {"symbol_id": "src/auth/service.py::Nope"})
+        listed = await _call(
+            "get_context", {"targets": ["src/auth/service.py"], "include": ["symbols"]}
+        )
+
+        assert result["remedy"] == (
+            "List the file's symbols: "
+            'get_context(targets=["src/auth/service.py"], include=["symbols"]).'
+        )
+        assert listed["targets"]["src/auth/service.py"]["docs"]["symbols"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_symbol_in_an_unknown_file_names_the_search(self, setup_mcp):
+        result = await _call("get_symbol", {"symbol_id": "src/gone.py::Nope"})
+
+        assert "get_context" not in result["remedy"]
+        assert 'search_codebase(query="Nope")' in result["remedy"]
+
+    @pytest.mark.asyncio
+    async def test_bare_unknown_name_names_the_id_shape_and_the_search(self, setup_mcp):
+        result = await _call("get_symbol", {"symbol_id": "Nope"})
+
+        assert result["error"] == "Symbol not found: 'Nope'."
+        assert "'path/to/file.py::Name'" in result["remedy"]
+        assert 'search_codebase(query="Nope")' in result["remedy"]
+
+    @pytest.mark.asyncio
+    async def test_get_why_unknown_path_names_the_path_search(self, setup_mcp):
+        result = await _call("get_why", {"query": "src/gone/service.py"})
+        found = await _call("search_codebase", {"query": "service.py", "mode": "path"})
+
+        assert result["remedy"] == (
+            'Pass a repo-relative path. search_codebase(query="service.py", mode="path") finds it.'
+        )
+        assert found["results"][0]["path"] == "src/auth/service.py"
+
+    @pytest.mark.asyncio
+    async def test_repo_all_on_one_repo_says_to_omit_repo(self, setup_mcp):
+        result = await _call("get_answer", {"question": "how does login work", "repo": "all"})
+
+        assert result["error"] == "get_answer reads one repo at a time, not repo='all'."
+        assert result["remedy"] == "Omit repo: this server serves one repository."
