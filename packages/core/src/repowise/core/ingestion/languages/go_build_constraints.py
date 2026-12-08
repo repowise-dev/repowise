@@ -268,36 +268,41 @@ def satisfiable(expr: Expr) -> bool | None:
     tags = _tags(expr, set())
     if any(_ARCH_LEVEL.match(t) for t in tags):
         return None  # an architecture feature level (amd64.v2) is not modelled
-    free = sorted(t for t in tags if t not in KNOWN_OS and t not in KNOWN_ARCH and t != "unix")
-    free = [t for t in free if t != "ignore"]
+    free = sorted(
+        t for t in tags if t not in KNOWN_OS and t not in KNOWN_ARCH and t not in ("unix", "ignore")
+    )
     if len(free) > _MAX_FREE_TAGS:
         return None
-    named_os = {t for t in tags if t in KNOWN_OS}
-    # Every OS named, every OS that answers to a named one's tag, and one
-    # unnamed OS from each side of ``unix``: the rest behave like those.
-    # The wasm-only systems pair with one arch, so they are always tried.
-    os_domain = [
-        o for o in KNOWN_OS if o in named_os or _OS_ALSO.get(o) in named_os or o in _WASM_OS
+    targets = [
+        (goos, goarch)
+        for goos in _os_domain(tags)
+        for goarch in _arch_domain(goos, [a for a in KNOWN_ARCH if a in tags])
     ]
-    for want_unix in (True, False):
-        spare = next(
-            (o for o in KNOWN_OS
-             if o not in os_domain and (o in UNIX_OS) == want_unix and o not in _OS_ALSO),
-            None,
-        )  # fmt: skip
-        if spare is not None:
-            os_domain.append(spare)
-    arch_named = [a for a in KNOWN_ARCH if a in tags]
     versions = [(int(m.group(1)), t) for t in free if (m := _GO_VERSION.match(t))]
     for bits in product((False, True), repeat=len(free)):
         on = frozenset(t for t, bit in zip(free, bits, strict=True) if bit)
         if versions and not _monotone(on, versions):
             continue
-        for goos in os_domain:
-            for goarch in _arch_domain(goos, arch_named):
-                if _holds(expr, goos, goarch, on):
-                    return True
+        if any(_holds(expr, goos, goarch, on) for goos, goarch in targets):
+            return True
     return False
+
+
+def _os_domain(tags: set[str]) -> list[str]:
+    """Every OS named, every OS that answers to a named one's tag, and one
+    unnamed OS from each side of ``unix``: the rest behave like those. The
+    wasm-only systems pair with one arch, so they are always tried."""
+    named = {t for t in tags if t in KNOWN_OS}
+    domain = [o for o in KNOWN_OS if o in named or _OS_ALSO.get(o) in named or o in _WASM_OS]
+    for want_unix in (True, False):
+        spare = next(
+            (o for o in KNOWN_OS
+             if o not in domain and (o in UNIX_OS) == want_unix and o not in _OS_ALSO),
+            None,
+        )  # fmt: skip
+        if spare is not None:
+            domain.append(spare)
+    return domain
 
 
 def _arch_domain(goos: str, named: list[str]) -> list[str]:
