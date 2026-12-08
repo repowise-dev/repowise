@@ -15,6 +15,7 @@ from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     ServedFinding,
+    finding_origins_from,
     is_safe,
     serve_findings,
     split_production,
@@ -317,20 +318,15 @@ async def update_dead_code_status(
 async def finding_origins(
     session: AsyncSession, repository_id: str, findings: Sequence[Any]
 ) -> dict[str, str]:
-    """The ``code_origin`` of each finding's path, for :func:`split_production`.
-
-    A file reads its stored origin, else its path's. A zombie package's path is
-    its folder, which has no row: it is production when any file stored under
-    it is, else the origin most of its files share (tokio's ``stress-test``
-    holds one docs example), else its path's.
-    """
-    from collections import Counter
-
-    from repowise.core.code_origin import path_origin
-    from repowise.core.evidence.ingest import load_origins
+    """The ``code_origin`` of each finding's path, for :func:`split_production`:
+    :func:`~repowise.core.analysis.dead_code.serving.finding_origins_from` over
+    the stored origins of the findings' files and of every file under a zombie
+    package's folder."""
+    from repowise.core.analysis.test_reach.db import stored_origins
 
     files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
-    origins = await load_origins(session, repository_id, files) if files else {}
+    stored = await stored_origins(session, repository_id, list(files)) if files else {}
+    held: dict[str, list[str | None]] = {}
     # One read per zombie package; a repository has a handful at most.
     for folder in {field(f, "file_path") for f in findings} - files:
         rows = await session.execute(
@@ -339,12 +335,8 @@ async def finding_origins(
                 HealthFileMetric.file_path.startswith(folder.rstrip("/") + "/", autoescape=True),
             )
         )
-        held = Counter(origin for (origin,) in rows if origin)
-        if "production" in held or not held:
-            origins[folder] = "production" if held else path_origin(folder)
-        else:
-            origins[folder] = held.most_common(1)[0][0]
-    return origins
+        held[folder] = list(rows.scalars())
+    return finding_origins_from(findings, stored, held=held)
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:

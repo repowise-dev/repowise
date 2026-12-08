@@ -713,7 +713,7 @@ async def load_origins(
     """``code_origin`` of *paths*: the stored one, else :func:`path_origin`."""
     from sqlalchemy import select
 
-    from repowise.core.code_origin import path_origin
+    from repowise.core.code_origin import origins_of
     from repowise.core.persistence.models import HealthFileMetric
 
     wanted = sorted(set(paths))
@@ -726,7 +726,7 @@ async def load_origins(
             )
         )
         stored.update({row.file_path: row.code_origin for row in result if row.code_origin})
-    return {path: stored.get(path) or path_origin(path) for path in wanted}
+    return origins_of(wanted, stored)
 
 
 async def stamp_bodies(

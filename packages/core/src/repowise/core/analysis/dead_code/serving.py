@@ -8,7 +8,8 @@ mappings, read through :func:`field`), plain dicts out; no session.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Protocol
@@ -26,7 +27,7 @@ from repowise.core.analysis.finding_registry import (
     withheld_summary,
 )
 from repowise.core.analysis.health.rows import field
-from repowise.core.code_origin import path_origin
+from repowise.core.code_origin import origins_of, path_origin
 from repowise.core.references import path_identity, stable_entity_id
 
 # The bands findings are tiered by, in one place: the tier descriptions quote
@@ -276,6 +277,44 @@ def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
     """The ``code_origin`` of a finding's path: *origins* (the stored one), else its path's."""
     path = field(f, "file_path")
     return origins.get(path) or path_origin(path)
+
+
+def finding_origins_from(
+    findings: Iterable[Any],
+    stored: Mapping[str, str | None],
+    *,
+    held: Mapping[str, Iterable[str | None]] | None = None,
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`,
+    over *stored* (``health_file_metrics.code_origin`` by path).
+
+    A file reads its stored origin, else its path's. A zombie package's path is
+    its folder, which has no row: :func:`folder_origin` over the stored origins
+    of the files under it. *held* gives those by folder when the caller read
+    them per folder; without it they are read off *stored* by path prefix, so
+    *stored* must then hold every stored file.
+    """
+    findings = list(findings)
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    origins = origins_of(files, stored)
+    for folder in {field(f, "file_path") for f in findings} - files:
+        if held is not None:
+            under = held.get(folder, ())
+        else:
+            prefix = folder.rstrip("/") + "/"
+            under = (o for path, o in stored.items() if path.startswith(prefix))
+        origins[folder] = folder_origin(folder, under)
+    return origins
+
+
+def folder_origin(folder: str, under: Iterable[str | None]) -> str:
+    """A folder's ``code_origin`` from the stored origins of the files under it:
+    production when any is, else the origin most share (tokio's ``stress-test``
+    holds one docs example), else the folder path's."""
+    counts = Counter(origin for origin in under if origin)
+    if "production" in counts or not counts:
+        return "production" if counts else path_origin(folder)
+    return counts.most_common(1)[0][0]
 
 
 def split_production(
