@@ -25,6 +25,7 @@ is compared through the commits after it).
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ COMMIT_CHAIN_VERSION = 1
 MAX_COMMITS = 1000
 #: File names recorded over every commit, counted once per commit that changed them.
 MAX_PATHS = 100_000
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,8 @@ class CommitChain:
             raise ValueError("a commit chain record holds lists of commits, paths and changes")
         if len(commits) > MAX_COMMITS or sum(map(len, changes)) > MAX_PATHS:
             raise ValueError("a commit chain record is larger than any the indexer writes")
+        if not all(map(_path_name, names)):
+            raise ValueError("a commit chain record names a file no index holds")
         files: list[frozenset[str]] = []
         for entry in changes:
             if not all(type(i) is int and 0 <= i < len(names) for i in entry):
@@ -160,34 +164,43 @@ def read_commit_chain(
 def _records(out: bytes) -> list[tuple[str, list[bytes]]] | None:
     """``(commit, files)`` per commit of ``git log -z --format=%x00%x00%H --name-only``.
 
-    A file name is never empty, so an empty field starts a commit; the first
-    name after a commit id carries the newline git writes before it. None when
-    the output is not of that shape.
+    Git writes each commit as two empty fields, its id, then its file names,
+    the first after a newline. A file name is never empty, so exactly two
+    empty fields start a commit. None when the output is not of that shape.
     """
-    fields = out.split(b"\0")
     records: list[tuple[str, list[bytes]]] = []
-    header = False
-    for field in fields:
+    empty = 0
+    for field in out.split(b"\0"):
         if not field:
-            header = True
+            empty += 1
             continue
-        if header:
+        if empty == 2:
             sha = field.decode("ascii", errors="replace")
             if not is_full_sha(sha):
                 return None
             records.append((sha, []))
-            header = False
-            continue
-        if not records:
+        elif empty or not records:
             return None
-        names = records[-1][1]
-        names.append(field[1:] if not names and field.startswith(b"\n") else field)
-    return records
+        else:
+            names = records[-1][1]
+            if not names:
+                if not field.startswith(b"\n") or field == b"\n":
+                    return None
+                field = field[1:]
+            names.append(field)
+        empty = 0
+    return records if empty <= 1 else None
+
+
+def _path_name(name: str) -> bool:
+    """A file name as the index spells one: not empty, no control character
+    (git keeps a carriage return the index's reads may not)."""
+    return bool(name) and not _CONTROL.search(name)
 
 
 def _bounded(records: Sequence[tuple[str, list[bytes]]], max_paths: int) -> CommitChain:
     """The chain over *records*, ending at the first commit whose files do not
-    fit in *max_paths* or do not decode as UTF-8 (that commit kept as the last,
+    fit in *max_paths*, or do not decode as UTF-8 to plain names (that commit kept as the last,
     since its own files are never read)."""
     commits: list[str] = []
     changes: list[frozenset[str]] = []
@@ -197,6 +210,8 @@ def _bounded(records: Sequence[tuple[str, list[bytes]]], max_paths: int) -> Comm
         try:
             files = frozenset(n.decode("utf-8") for n in names)
         except UnicodeDecodeError:
+            break
+        if not all(map(_path_name, files)):
             break
         total += len(files)
         if total > max_paths:

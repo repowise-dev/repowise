@@ -267,3 +267,29 @@ def test_a_v1_profile_at_an_older_commit_is_checked_through_the_chain(indexed) -
     assert payload["commit_checked"] is True
     assert payload["matched"] == 1
     assert payload["skipped"] == {"changed_since_profile": 1}
+
+
+def test_git_output_of_any_other_shape_reads_as_no_chain() -> None:
+    from repowise.core.evidence.commit_chain import _records
+
+    good = b"\0\0" + A.encode() + b"\0\nx.py\0y.py\0\0\0" + B.encode() + b"\0"
+    assert _records(good) == [(A, [b"x.py", b"y.py"]), (B, [])]
+    for bad in (
+        b"\0" + A.encode() + b"\0\nx.py\0",  # one empty field before an id
+        b"\0\0" + A.encode() + b"\0x.py\0",  # first name without its newline
+        b"\0\0" + A.encode() + b"\0\n\0",  # an empty name
+        b"\0\0" + A.encode() + b"\0\nx.py\0\0y.py\0",  # one empty field mid-list
+        b"x.py\0",  # a name before any commit
+    ):
+        assert _records(bad) is None
+
+
+def test_a_name_no_index_holds_ends_the_chain_or_refuses_the_record() -> None:
+    from repowise.core.evidence.commit_chain import _bounded
+
+    chain = _bounded([(A, [b"x.py"]), (B, [b"a\rb.py"]), (C, [])], 100)
+    assert chain.commits == (A, B)
+    data = CommitChain((A, B), (frozenset({"x.py"}),)).to_json()
+    for name in ("", "a\rb.py", "a\0b"):
+        with pytest.raises(ValueError):
+            CommitChain.from_json({**data, "paths": [name]})
