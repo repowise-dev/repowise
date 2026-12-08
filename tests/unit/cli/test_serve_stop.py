@@ -49,24 +49,24 @@ class _FakeProc:
 class TestStopFrontend:
     def test_graceful_exit_is_not_killed(self) -> None:
         proc = _FakeProc()
-        _frontend._stop_frontend(proc)  # type: ignore[arg-type]
+        _frontend._stop_frontend(proc)
         assert proc.calls == ["terminate", "wait"]
 
     def test_lingering_ui_is_killed_not_raised(self) -> None:
         # Next.js waits for open browser connections before exiting on SIGTERM.
         proc = _FakeProc(wait_raises=subprocess.TimeoutExpired("node", 5))
-        _frontend._stop_frontend(proc)  # type: ignore[arg-type]
+        _frontend._stop_frontend(proc)
         assert proc.calls == ["terminate", "wait", "kill", "wait"]
 
     def test_second_ctrl_c_while_waiting_kills(self) -> None:
         proc = _FakeProc(wait_raises=KeyboardInterrupt())
-        _frontend._stop_frontend(proc)  # type: ignore[arg-type]
+        _frontend._stop_frontend(proc)
         assert "kill" in proc.calls
 
     def test_already_exited_is_left_alone(self) -> None:
         proc = _FakeProc()
         proc.returncode = 0
-        _frontend._stop_frontend(proc)  # type: ignore[arg-type]
+        _frontend._stop_frontend(proc)
         assert proc.calls == []
 
     @pytest.mark.skipif(sys.platform == "win32", reason="terminate() already kills on Windows")
@@ -89,7 +89,7 @@ def _run_api_with(run, monkeypatch, tmp_path, proc=None):
     lock = tmp_path / "serve.lock.json"
     monkeypatch.setattr(_lock, "_serve_lock_path", lambda: lock)
     command._run_api(
-        SimpleNamespace(run=run),  # type: ignore[arg-type]
+        SimpleNamespace(run=run),
         host="127.0.0.1",
         port=17999,
         workers=1,
@@ -183,7 +183,7 @@ class TestBadHost:
                 raise socket.gaierror(11001, "getaddrinfo failed")
 
         with pytest.raises(click.ClickException) as info:
-            _ports._bind(_Sock(), "nosuchhost.invalid", 0)  # type: ignore[arg-type]
+            _ports._bind(_Sock(), "nosuchhost.invalid", 0)
         assert info.value.reason == "bad_host"
 
     def test_port_in_use_is_still_just_busy(self) -> None:
