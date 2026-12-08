@@ -104,6 +104,10 @@ class SourceRequest:
     #: The host's credentials object, passed through untouched. Left out of
     #: ``repr`` so a logged request never prints it.
     credentials: Any = field(default=None, repr=False, compare=False)
+    #: A :func:`time.monotonic` value after which the host stops waiting, or
+    #: None for no limit. A source that sends many requests stops sending once
+    #: it passes and raises :class:`SourceUnavailable`, keeping the cursor.
+    deadline: float | None = None
 
 
 @dataclass(frozen=True)

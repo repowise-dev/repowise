@@ -386,6 +386,7 @@ def register():
 | `cursor` | What the last stored batch returned as `next_cursor`; `None` on the first fetch |
 | `settings` | Plain settings such as a database or service name. Never secrets |
 | `credentials` | The host's credentials object, passed through untouched and left out of `repr` |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes, so the cursor stays |
 
 | `SourceBatch` field | Meaning |
 |---------------------|---------|
