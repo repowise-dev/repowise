@@ -803,6 +803,7 @@ Counts of different windows are listed side by side, never summed, and a route's
 | Field | Meaning |
 |-------|---------|
 | `headline` | What is shown, of how many match, and how many were withheld and of which kind |
+| `coverage` | When the tiers list every match: the languages the kinds were judged for, and what no pass judges (public methods and fields, constants outside TS/JS, private symbols while withheld). Absent when a tier is cut by `limit` |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id`; an empty tier has no `description` |
 | `finding` | With `finding_id`, at any triage status: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days` (the file's age), `last_meaningful_change`, and `ran` (the run that saw the code run, only on a finding stored runtime evidence contradicts) |
 | `summary` | Totals over all open findings in production code; `filtered_findings`, `filters` (non-default), `scope` |

@@ -27,6 +27,7 @@ from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     ServedFinding,
+    coverage_line,
     is_safe,
     safe_only_note,
     serve_findings,
@@ -107,6 +108,27 @@ async def _finding_origins(repo_path: Path, findings: list) -> dict[str, str]:
             return await finding_origins(session, repo_id, findings)
         except (SQLAlchemyError, OSError):
             return {}
+
+
+async def _production_languages(repo_path: Path) -> list[str]:
+    """The indexed languages of production files, most files first; empty with
+    no readable index.
+
+    Deliberate shortcut: a live run over a repository never indexed prints no
+    coverage line. Reading the languages off the live graph is the upgrade path.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.analysis.dead_code import production_languages
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            return []
+        session, repo_id = opened
+        try:
+            return await production_languages(session, repo_id)
+        except (SQLAlchemyError, OSError):
+            return []
 
 
 def _production_only(repo_path: Path, report: DeadCodeReport, notices: Any) -> DeadCodeReport:
@@ -371,6 +393,15 @@ def dead_code_command(
             notices.print(f"[dim]{note}[/dim]")
         findings = safe
 
+    # The CLI lists every finding, so the list always reads as exhaustive.
+    coverage = coverage_line(
+        run_async(_production_languages(repo_path)),
+        private_listed=bool(config["detect_unused_internals"]),
+        private_opt_in="--include-internals",
+    )
+    if coverage and fmt == "json":
+        notices.print(f"[dim]{coverage}[/dim]")
+
     if fmt == "json":
         output = []
         for f in findings:
@@ -405,6 +436,8 @@ def dead_code_command(
                 f"(confidence < {min_confidence:.2g}); "
                 f"pass `--min-confidence 0.0` to see them."
             )
+        if coverage:
+            click.echo(f"\n> {coverage}")
         return
 
     # Table format (default)
@@ -454,3 +487,5 @@ def dead_code_command(
             f"threshold (confidence < {min_confidence:.2g}); "
             f"pass --min-confidence 0.0 to see them.[/dim]"
         )
+    if coverage:
+        console.print(f"[dim]{coverage}[/dim]")

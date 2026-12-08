@@ -351,3 +351,20 @@ async def test_a_triaged_finding_still_resolves_by_id(setup_mcp, session, status
         assert found["resolved"] is True, asked
         assert found["finding"]["status"] == status
         assert found["finding"]["note"] == "kept for the migration"
+
+
+@pytest.mark.asyncio
+async def test_a_complete_list_says_what_was_not_judged(setup_mcp):
+    """A list holding every match can read as exhaustive, so it names the code
+    no pass judged; a list cut by the limit does not need to."""
+    from repowise.server.mcp_server import get_dead_code
+
+    result = await get_dead_code()
+    assert list(result)[:2] == ["headline", "coverage"]
+    assert result["coverage"].startswith("Judged for python:")
+    assert "public methods" in result["coverage"]
+    # The registry withholds unused_internal even when asked for, so no
+    # switch is offered for private symbols.
+    assert result["coverage"].endswith("; private symbols (withheld).")
+    assert (await get_dead_code(include_internals=True))["coverage"] == result["coverage"]
+    assert "coverage" not in await get_dead_code(limit=1)
