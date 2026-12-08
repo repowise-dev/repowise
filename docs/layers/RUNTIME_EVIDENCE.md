@@ -333,8 +333,8 @@ event, and only that sample's frames are joined, at that sample's commit:
   says why. The frame above it is never taken instead.
 - Each frame joins only when the sample's release is the full commit SHA and
   git can read that commit here. Set the SDK's `release` to the deployed
-  commit (`release=$(git rev-parse HEAD)`). A sample with no commit, or one
-  this checkout has not fetched, places no frame.
+  commit (`release=$(git rev-parse HEAD)`, one line per SDK below). A sample
+  with no commit, or one this checkout has not fetched, places no frame.
 - A file that changed between the sample's commit and the indexed commit
   joins nothing.
 - A route joins its handler only as an exact template, as route latency does.
@@ -346,6 +346,61 @@ frames first) and 500 groups per run (most users, then most events, first) are
 joined. Cut frames are counted as `frames_truncated` and cut groups as
 truncated. A file whose every group was refused (a message where the type
 belongs, a malformed stack) is not stored, so it never reads as a quiet window.
+
+#### Connect your error tracker
+
+When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
+run is stored, `repowise evidence setup` prints how to connect it (under
+`errors` in `--format json`), and `repowise next` lists it as the
+"Connect production errors from Sentry" setup step. The offer leaves once an
+error run is stored. A dev dependency, or a manifest under tests, examples or
+tooling, does not count. Read from `pyproject.toml` and `requirements*.txt`,
+`package.json`, `go.mod`, Maven and Gradle builds, `.csproj` and `Cargo.toml`.
+OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
+`go.opentelemetry.io/otel`) do not count, since a library declares them and
+they send nothing by themselves.
+
+Sentry, through the `repowise-sentry` plugin:
+
+```bash
+pip install repowise-sentry
+repowise config set plugins.sentry.org acme
+repowise config set plugins.sentry.projects api
+# .repowise/.env: an internal-integration token with org:read, project:read, event:read
+REPOWISE_PLUGIN_SENTRY_TOKEN=<token>
+repowise sources sync --source sentry
+```
+
+With no token, any event's JSON (the event page's JSON link) works offline:
+`repowise evidence add event.json --workload api`.
+
+OpenTelemetry, through the Collector's `file` exporter (add `file` to the
+exporters the traces pipeline already lists), then
+`repowise evidence add traces.json --workload <service.name>`:
+
+```yaml
+exporters:
+  file:
+    path: ./traces.json
+service:
+  pipelines:
+    traces: {exporters: [file]}
+```
+
+Set the release to the deployed commit, so each sample is checked at the code
+that ran. Groups whose sample has no commit are counted as `release_unknown`
+and place no frame:
+
+| SDK | Release set to the commit |
+|---|---|
+| Python | `sentry_sdk.init(release=sha)`, or `SENTRY_RELEASE=$(git rev-parse HEAD)` in the environment |
+| Node | `Sentry.init({ release: sha })`, or `SENTRY_RELEASE` in the environment |
+| Browser JavaScript | `Sentry.init({ release: sha })`, with the SHA written in at build time |
+| Go | `sentry.Init(sentry.ClientOptions{Release: sha})`, or `SENTRY_RELEASE` |
+| Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE` |
+| .NET | `options.Release = sha`, or `SENTRY_RELEASE` |
+| Rust | `ClientOptions { release: Some(sha.into()), .. }`, or `SENTRY_RELEASE` |
+| OpenTelemetry | `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=$(git rev-parse HEAD)` |
 
 ### Other services
 
