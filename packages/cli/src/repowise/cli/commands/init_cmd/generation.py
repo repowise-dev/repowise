@@ -343,6 +343,20 @@ def _run_vector_store(repo_path: Path, embedder_impl: Any, *, summaries: bool, v
     return store
 
 
+def _resume_fix(deterministic: bool) -> str:
+    """The command that writes a run's failed pages, said the way the run was made.
+
+    A run built from code resumes from code; ``--no-prose`` keeps it that way
+    on a machine where a model is also configured.
+    """
+    if deterministic:
+        return "[bold]repowise init --resume --no-prose[/bold] to build the pages that failed"
+    return (
+        "[bold]repowise init --resume[/bold] to generate the pages that "
+        "failed, without re-spending on the ones that succeeded"
+    )
+
+
 def run_repo_generation(
     *,
     repo_path: Any,
@@ -559,8 +573,7 @@ def run_repo_generation(
             f"\n  [{WARN}]The documentation is incomplete: some pages were not written.[/]\n"
             f"{placeholder_note}"
             f"{reason_note}"
-            "  [dim]Run [bold]repowise init --resume[/bold] to generate the pages that "
-            "failed, without re-spending on the ones that succeeded.[/dim]\n"
+            f"  [dim]Run {_resume_fix(deterministic)}.[/dim]\n"
         )
 
     # KG enrichment is layer naming and the guided tour, both pure prompting.
