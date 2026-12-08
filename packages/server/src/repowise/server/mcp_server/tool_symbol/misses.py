@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 
@@ -406,15 +407,22 @@ async def _not_found_response(
                 ),
             },
         )
+    file_part, name_part = _parse_symbol_id(symbol_id)
+    remedy = (
+        "List the file's symbols: "
+        + render_call("get_context", {"targets": [file_part], "include": ["symbols"]})
+        + "."
+        if name_part
+        else "symbol_id takes 'path/to/file.py::Name'. "
+        + render_call("search_codebase", {"query": symbol_id})
+        + " finds the path."
+    )
     return error_reply(
         "not_found",
         {
             "symbol_id": symbol_id,
-            "error": (
-                f"Symbol not found: {symbol_id!r}. Use get_context to list "
-                "available symbols in the file, then try again with the "
-                "exact symbol_id from that response."
-            ),
+            "error": f"Symbol not found: {symbol_id!r}.",
+            "remedy": remedy,
             "_meta": _build_meta(
                 timing_ms=_elapsed_ms(t0),
                 repository=repository,
