@@ -989,19 +989,31 @@ def test_a_profile_recorded_in_a_container_joins_under_its_runtime_root(indexed)
         workload_class="entry_point", commit=head, runtime_root="/app/",
     )
 
-    assert (payload["stored"], payload["matched"], payload["runtime_root"]) == (True, 1, "/app")
+    assert (payload["stored"], payload["matched"]) == (True, 1)
     (run,), costs = _stored(root)
     assert [c.symbol_id for c in costs] == ["src/app.py::build"]
     # The checkout the source was read from is still the one recorded.
     assert run.checkout_root == str(root.resolve())
 
 
-def test_a_profile_placed_under_the_checkout_records_no_runtime_root(indexed) -> None:
+def test_a_runtime_root_is_part_of_the_runs_identity_and_the_checkout_adds_nothing(
+    indexed, monkeypatch
+) -> None:
+    from repowise.core.evidence import ingest
+
     root, head = indexed
-    payload = _ingest(
-        root, _speedscope(root), workload="app", workload_class="entry_point", commit=head,
-    )
-    assert payload["stored"] is True and "runtime_root" not in payload
+    texts: list[str] = []
+    real = ingest.run_key
+    monkeypatch.setattr(ingest, "run_key", lambda text, *a, **k: texts.append(text) or real(text, *a, **k))
+    checkout = str(root.resolve()).replace("\\", "/")
+    for runtime_root in (None, checkout, "/app"):
+        path = (checkout if runtime_root is None else runtime_root) + "/src/app.py"
+        _ingest(root, _in_container(root, path), workload=f"app {runtime_root}",
+                workload_class="entry_point", commit=head, runtime_root=runtime_root)
+    plain, named, app = (json.loads(t) for t in texts)
+    assert "runtime_root" not in plain
+    assert named == {**plain, "runtime_root": checkout}
+    assert app == {**plain, "runtime_root": "/app"}
 
 
 @pytest.mark.parametrize(
@@ -1069,4 +1081,27 @@ def test_a_source_batch_names_the_runtime_root_its_profile_ran_under(indexed) ->
             await engine.dispose()
 
     payload = asyncio.run(run())
-    assert (payload["stored"], payload["matched"], payload["runtime_root"]) == (True, 1, "/app")
+    assert (payload["stored"], payload["matched"]) == (True, 1)
+
+
+@pytest.mark.parametrize(
+    ("go_mods", "refused"),
+    [({"": "example.com/pprofgo"}, False),
+     ({"old": "example.com/pprofgo", "new": "example.com/pprofgo"}, True),
+     ({"": "example.com/other"}, True)],
+    ids=["own_module", "declared_twice", "another_module"],
+)
+def test_a_trimpath_profile_anchors_only_a_module_one_go_mod_declares(indexed, go_mods, refused) -> None:
+    root, head = indexed
+    for directory, module in go_mods.items():
+        (root / directory).mkdir(exist_ok=True)
+        (root / directory / "go.mod").write_text(f"module {module}\n\ngo 1.21\n")
+    data = (Path(__file__).resolve().parents[2] / "fixtures" / "pprof_go" / "trimpath.pprof").read_bytes()
+    if refused:
+        with pytest.raises(EvidenceRefusedError, match="-trimpath"):
+            _ingest(root, data, workload="go", workload_class="entry_point", commit=head)
+        return
+    # Placed in the module's directory: calc/calc.go is not in this Python index.
+    payload = _ingest(root, data, workload="go", workload_class="entry_point", commit=head)
+    assert payload["stored"] is False
+    assert "not_indexed" in payload["conversion"]["skipped_share_by_reason"]

@@ -360,7 +360,7 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 | `--class` | The workload class (below). Required, except for a test report (JUnit XML, `go test -json`), which is `unit_test` unless named, and a production file. |
 | `--commit` | The full 40- or 64-character SHA measured. Required for a converted file. For a v1 file it defaults to `commit_sha`, must agree with it, and is required when the file has none. |
 | `--checkout-root` | The checkout the run used. Default: the repository root. |
-| `--runtime-root` | The directory a profile's code ran from, as the runtime saw it, when not the checkout: a container's `/app`, a deploy's `/srv/api`. An absolute path, never read. Frames are read under it and placed on the checkout's files. Default: the checkout. Recorded in the stored document as `runtime_root`. A file that names its files already (v1, benchmark results, a test report) refuses it. |
+| `--runtime-root` | The directory a profile's code ran from, as the runtime saw it, when not the checkout: a container's `/app`, a deploy's `/srv/api`. An absolute path, never read. Frames are read under it and placed on the checkout's files. Default: the checkout. Part of the run's identity (the converted document carries `runtime_root`), so the same profile under another root is another run. A file that names its files already (v1, benchmark results, a test report) refuses it. |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes. Default: the file's `dirty`, else the working tree when `--commit` is HEAD. |
 | `--environment` | Where it ran, one word of up to 32 characters. Default: the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`). |
 | `--input-format` | Read the file as this format instead of detecting it from the content. |
@@ -638,8 +638,9 @@ migration.
   into that function) are left as before.
 - **Go `-trimpath`.** A binary built with `-trimpath` names its files by import
   path (`example.com/api/users/handler.go`). A file of a module a `go.mod` of
-  the repository declares is placed in that module's directory, the longest
-  module path deciding; the standard library, dependencies and this module at
+  the checkout declares (or a local `replace` binds) is placed in that
+  module's directory, the longest module path deciding; a module path two
+  directories declare places nothing; the standard library, dependencies and this module at
   a released version (`example.com/api@v1.2.0/...`) stay outside. A profile
   with no Go file of the repository's modules is refused. A build made in
   another directory (CI, a container) joins with that directory as
@@ -920,9 +921,8 @@ runtime root: the directory the code ran from, as the runtime saw it
 (`--runtime-root`, default the checkout root, `--checkout-root`, default the
 repository). Its source is always read from the checkout. A profile can load
 the package from another checkout, so a path that only ends like a repo file
-never joins. A frame named `app:///<path>` (Sentry's JavaScript SDKs) is read
-relative to the runtime root. JVM and .NET frames name a class, not a file,
-and are placed by class name under any root.
+never joins. JVM and .NET frames name a class, not a file, and are placed by
+class name under any root.
 
 ### Two signals
 

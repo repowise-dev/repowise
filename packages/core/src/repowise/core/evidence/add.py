@@ -646,8 +646,8 @@ def runtime_root_option(value: str | None) -> str | None:
 
 
 def _runtime_fields(prepared: PreparedEvidence) -> dict[str, str]:
-    """The runtime root a run's frames were placed under, recorded with it; none
-    for the checkout, so such a run keeps its bytes and its key."""
+    """The runtime root a run's frames were placed under, in its document and so
+    in its key; none for the checkout, so such a run keeps its bytes and key."""
     return {} if prepared.runtime_root is None else {"runtime_root": prepared.runtime_root}
 
 
@@ -922,7 +922,6 @@ async def store_evidence(
     summary = _summary(doc, provenance, joined, partial, index_commit, head_sha)
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
-    summary.update(_runtime_fields(prepared))
     warnings: list[dict[str, Any]] = []
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
@@ -1694,7 +1693,7 @@ async def _convert(
     # ran; the functions they land on are checked like any other.
     map_dirty = changed if code.reason is None else ()
     run = await _anchor_relative(session, repo_id, run, seen)
-    run = await _anchor_modules(session, repo_id, run, seen, prepared.format)
+    run = _anchor_modules(run, root, seen, prepared.format)
     if any(f.language in ("java", "kotlin") for f in run.frames):
         # A JVM profile names classes, not files: put each frame on its class's file.
         files = await load_jvm_source_paths(session, repo_id)
@@ -1716,7 +1715,7 @@ async def _convert(
         session,
         repo_id,
         frame_paths(run.frames, root=seen),
-        fold_case=sys.platform == "win32",
+        fold_case=_folds_case(seen),
     )
     try:
         mapped = remap_profile(run, root=seen, read_lines=reader,
@@ -1726,7 +1725,7 @@ async def _convert(
         extra = frame_paths(mapped.frames, root=seen) - frame_paths(run.frames, root=seen)
         if extra:
             original_symbols, original_origins = await load_frame_symbols(
-                session, repo_id, extra, fold_case=sys.platform == "win32",
+                session, repo_id, extra, fold_case=_folds_case(seen),
             )
             symbols.update(original_symbols)
             origins.update(original_origins)
@@ -1769,30 +1768,35 @@ async def _anchor_relative(session: Any, repo_id: str, run: Any, root: str) -> A
     if not relative:
         return run
     found, _ = await load_frame_symbols(
-        session, repo_id, relative, fold_case=sys.platform == "win32"
+        session, repo_id, relative, fold_case=_folds_case(root)
     )
     if not found:
         return run
     return replace(run, frames=anchor_relative_frames(run.frames, root=root, indexed=found))
 
 
-async def _anchor_modules(session: Any, repo_id: str, run: Any, root: str, fmt: str) -> Any:
+def _anchor_modules(run: Any, checkout: Path, root: str, fmt: str) -> Any:
     """*run* with each Go file named by one of the repository's module paths put under *root*.
 
-    A ``-trimpath`` build names files by import path; the stored ``go`` build
-    units say which modules are this repository's and where they sit
-    (:func:`~repowise.core.frame_resolver.anchor_module_frames`). A pprof
-    profile with no Go file left under a directory names none of them and is
-    refused with the reason (:func:`~.profile_formats.pprof.refuse_trimmed_paths`).
+    A ``-trimpath`` build names files by import path; the checkout's
+    ``go.mod`` files (and their local ``replace`` targets) say which modules
+    are this repository's and where they sit, read as ``go-bench`` output's
+    packages are (:func:`~repowise.core.ingestion.resolvers.go.read_go_modules`).
+    A module path two directories declare names neither, so its files stay
+    outside (:func:`~repowise.core.frame_resolver.anchor_module_frames`). A
+    pprof profile with no Go file left under a directory names none of them
+    and is refused with the reason (:func:`~.profile_formats.pprof.refuse_trimmed_paths`).
     """
     from repowise.core.frame_resolver import anchor_module_frames
-    from repowise.core.persistence.crud.build_units import load_build_units
+    from repowise.core.ingestion.resolvers.go import read_go_modules
 
     from .profile_formats.pprof import refuse_trimmed_paths
 
-    if any(f.language == "go" and f.path and not _absolute(f.path) for f in run.frames):
-        units = await load_build_units(session, repo_id)
-        modules = {u.name: u.root for u in units.units.values() if u.ecosystem == "go"}
+    if any(f.language == "go" and f.path and not _rooted_path(f.path) for f in run.frames):
+        dirs: dict[str, set[str]] = {}
+        for module_dir, module_path in read_go_modules(checkout):
+            dirs.setdefault(module_path, set()).add(module_dir)
+        modules = {path: next(iter(found)) for path, found in dirs.items() if len(found) == 1}
         if modules:
             run = replace(run, frames=anchor_module_frames(run.frames, root=root, modules=modules))
     if fmt == "pprof":
@@ -1803,9 +1807,16 @@ async def _anchor_modules(session: Any, repo_id: str, run: Any, root: str, fmt: 
     return run
 
 
-def _absolute(path: str) -> bool:
+def _rooted_path(path: str) -> bool:
     """Whether *path* names a file under some directory (a POSIX or Windows absolute path)."""
     return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+
+
+def _folds_case(root: str | Path) -> bool:
+    """Whether paths under *root* compare without case: a Windows host, or a
+    Windows runtime root (a drive or a share) wherever the run is added."""
+    path = str(root).replace("\\", "/")
+    return sys.platform == "win32" or bool(re.match(r"[A-Za-z]:(?:/|$)", path)) or path.startswith("//")
 
 
 def _working_tree_files(

@@ -232,9 +232,7 @@ def resolve_frames(
     """Join *frames* to the symbols of one indexed commit.
 
     *root* is the directory the profiled code ran from, as the runtime saw it
-    (an OS path; ``file://`` URLs in frames are decoded, and an ``app:///``
-    path, as Sentry's JavaScript SDKs write one, is read relative to it): the
-    checkout by default, or the directory a container or deploy ran it from
+    (an OS path; ``file://`` URLs in frames are decoded): the checkout by default, or the directory a container or deploy ran it from
     (``/app``), whose files are the checkout's. *read_lines* reads the
     checkout, so the two need not be one directory. *symbols_by_file* holds the
     indexed commit's symbols per repo-relative file; an indexed file with no
@@ -472,23 +470,40 @@ def python_runtime_path(
     ``abs_path`` lies in an installed copy (``site-packages``,
     ``dist-packages``, a venv), even of this repository's own package: its
     relative name reads like a checkout file, but the code is the copy's. An
-    ``abs_path`` under *root* (the runtime root) is used as it is. Otherwise
-    the relative ``filename`` is used only for a frame marked in-app, for
+    absolute ``abs_path`` is the path, and the runtime root *root* decides
+    whether it is the repository's: one outside it stays outside, never
+    re-read by its relative name. Only a frame with no absolute ``abs_path``
+    falls back to its relative ``filename``, and only when marked in-app, for
     :func:`anchor_relative_frames` to put under the root when the index holds
-    that file. Any other absolute path is returned, and stays outside the
-    root. Nothing is matched by suffix.
+    that file. Nothing is matched by suffix.
     """
     if in_app is False:
         return None
     absolute = (abs_path or "").replace("\\", "/")
     if any(part in _INSTALL_DIRS for part in absolute.split("/")):
         return None
-    rooted = bool(absolute) and _PathMap(root, {}, ()).relative(absolute) is not None
-    if rooted:
+    if absolute.startswith("/") or _DRIVE_RE.match(absolute):
         return abs_path
     if in_app and filename and _relative_path(ProfileFrame(filename, 0, "python")) is not None:
         return filename
-    return abs_path or None
+    return None
+
+
+def app_url_path(path: str, *, root: str) -> str:
+    """*path* with an ``app:///`` URL put under the runtime root *root*.
+
+    Sentry's JavaScript SDKs (``RewriteFrames``, Node and the browser) write a
+    file relative to the app's root as ``app:///<path>``: the root the code ran
+    from, which *root* names. Only for a frame such an SDK reported; a
+    profile never names one. A URL that climbs out, or names nothing, and
+    any other path are returned as they are, and stay outside the root.
+    """
+    if path[:7].lower() != "app:///":
+        return path
+    rel = posixpath.normpath(path[len("app:///") :])
+    if rel in (".", "..") or rel.startswith(("../", "/")):
+        return path
+    return posixpath.join(posixpath.normpath(root.replace("\\", "/")), rel)
 
 
 def _relative_path(frame: ProfileFrame) -> str | None:
@@ -2814,19 +2829,13 @@ class _PathMap:
             path = unquote(path[len("file://") :])
             if _DRIVE_RE.match(path[1:]):
                 path = path[1:]  # file:///C:/x -> C:/x
-        if path[:7].lower() == "app:///":
-            # Sentry's JavaScript SDKs write a file relative to the app's root.
-            rel = posixpath.normpath(path[len("app:///") :])
-            if rel in (".", "..") or rel.startswith(("../", "/")):
-                return None
-        elif not (path.startswith("/") or _DRIVE_RE.match(path)):
+        if not (path.startswith("/") or _DRIVE_RE.match(path)):
             return None  # relative: under no root in particular
-        else:
-            path = posixpath.normpath(path)
-            prefix = self._root if self._root.endswith("/") else self._root + "/"
-            if not self._key(path).startswith(self._key(prefix)):
-                return None
-            rel = path[len(prefix) :]
+        path = posixpath.normpath(path)
+        prefix = self._root if self._root.endswith("/") else self._root + "/"
+        if not self._key(path).startswith(self._key(prefix)):
+            return None
+        rel = path[len(prefix) :]
         # An installed Python environment inside the checkout (the app's
         # ``.venv``: :data:`~repowise.core.fs_walk.PYTHON_ENV_DIRS`) holds
         # installed dependencies, outside the repo's code as anywhere else.
@@ -2857,6 +2866,7 @@ __all__ = [
     "WorkingTreeFile",
     "anchor_module_frames",
     "anchor_relative_frames",
+    "app_url_path",
     "checkout_reader",
     "dirty_path_checker",
     "frame_paths",

@@ -1613,7 +1613,7 @@ def test_runtime_root_reads_a_containers_profile_against_the_checkout(indexed) -
 
     added = _add(*args, "--runtime-root", "/app")
     assert added.exit_code == 0, added.output
-    assert (_json(added)["matched"], _json(added)["runtime_root"]) == (1, "/app")
+    assert _json(added)["matched"] == 1
 
     relative = _add(*args, "--runtime-root", "app")
     assert relative.exit_code == 2

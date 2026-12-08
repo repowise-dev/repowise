@@ -12,6 +12,7 @@ from repowise.core.frame_resolver import (
     WorkingTreeFile,
     anchor_module_frames,
     anchor_relative_frames,
+    app_url_path,
     checkout_reader,
     python_runtime_path,
     relative_frame_paths,
@@ -1084,13 +1085,19 @@ def test_a_posix_runtime_root_compares_with_case() -> None:
     assert _resolve(frame, root=APP).skipped == {"outside_root": 1}
 
 
-def test_an_app_url_is_read_relative_to_the_runtime_root() -> None:
+def test_an_app_url_is_put_under_the_runtime_root() -> None:
     # Sentry's JavaScript SDKs write app:///<path under the app's root>.
-    frame = ProfileFrame("app:///lib/response.js", 5, "javascript", column=1)
+    assert app_url_path("app:///lib/response.js", root=APP) == "/app/lib/response.js"
+    frame = ProfileFrame(app_url_path("app:///lib/response.js", root=APP), 5, "javascript", column=1)
     assert _one(_resolve(frame, root=APP)) is JS_SEND
-    for path in ("app:///../lib/response.js", "app:///", "app:///node_modules/qs/lib/parse.js"):
-        res = _resolve(replace(frame, path=path), root=APP)
-        assert res.resolved == (), path
+    for path in ("app:///../lib/response.js", "app:///", "/srv/lib/response.js", "lib/response.js"):
+        assert app_url_path(path, root=APP) == path, path
+
+
+def test_the_resolver_itself_never_reads_an_app_url() -> None:
+    # A profile never names one; only an SDK's frame, through app_url_path, is placed.
+    frame = ProfileFrame("app:///lib/response.js", 5, "javascript", column=1)
+    assert _resolve(frame, root=APP).skipped == {"outside_root": 1}
 
 
 # -- Go: files named by module path (-trimpath, Sentry Go) ---------------------------
@@ -1157,10 +1164,12 @@ def test_a_go_frame_with_no_start_line_is_skipped_not_guessed() -> None:
         # Under the runtime root: the absolute path, as the runtime saw it.
         ("pkg/app.py", "/app/pkg/app.py", True, "/app/pkg/app.py"),
         ("pkg/app.py", "/app/pkg/app.py", None, "/app/pkg/app.py"),
-        # Deployed elsewhere: the relative name, only for an in-app frame.
-        ("pkg/app.py", "/srv/www/pkg/app.py", True, "pkg/app.py"),
-        ("pkg/app.py", None, True, "pkg/app.py"),
+        # Deployed elsewhere: outside the root, never re-read by its relative name.
+        ("pkg/app.py", "/srv/www/pkg/app.py", True, "/srv/www/pkg/app.py"),
         ("pkg/app.py", "/srv/www/pkg/app.py", None, "/srv/www/pkg/app.py"),
+        # No absolute path: the relative name, only for an in-app frame.
+        ("pkg/app.py", None, True, "pkg/app.py"),
+        ("pkg/app.py", "pkg/app.py", True, "pkg/app.py"),
         ("pkg/app.py", None, None, None),
         # A library, or an installed copy of the repo's own package: never placed.
         ("pkg/app.py", "/app/pkg/app.py", False, None),
@@ -1169,7 +1178,7 @@ def test_a_go_frame_with_no_start_line_is_skipped_not_guessed() -> None:
         ("pkg/app.py", "/app/.venv/lib/python3.12/site-packages/pkg/app.py", True, None),
         ("pkg/app.py", "C:\\app\\venv\\Lib\\site-packages\\pkg\\app.py", True, None),
         # A relative name that climbs out names no file.
-        ("../pkg/app.py", "/srv/www/pkg/app.py", True, "/srv/www/pkg/app.py"),
+        ("../pkg/app.py", None, True, None),
     ],
 )
 def test_a_python_error_frame_takes_the_path_the_runtime_root_reads(

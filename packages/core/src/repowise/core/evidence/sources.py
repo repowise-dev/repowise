@@ -137,14 +137,14 @@ class SourceBatch:
     format: str | None = None
     #: The clock of a profile in *data* that does not record one.
     value_kind: str | None = None
-    #: The directory the code in *data* ran from as the runtime saw it (a
-    #: container's ``/app``), when not the checkout: ``evidence add --runtime-root``.
-    runtime_root: str | None = None
     #: Where the next fetch resumes once this batch is stored; None keeps the cursor as it was.
     next_cursor: str | None = None
     #: One sentence for whoever ran the sync about this run, such as that it is
     #: a baseline; printed after the line that says what was stored. Never a credential.
     note: str | None = None
+    #: The directory the code in *data* ran from as the runtime saw it (a
+    #: container's ``/app``), when not the checkout: ``evidence add --runtime-root``.
+    runtime_root: str | None = None
 
 
 @runtime_checkable
