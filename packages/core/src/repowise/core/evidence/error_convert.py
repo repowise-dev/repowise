@@ -38,7 +38,7 @@ No exception message is read or written.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -258,19 +258,21 @@ def _depths(frames: Sequence[RawFrame]) -> list[int]:
     return depths
 
 
-def _kept(frames: Sequence[RawFrame]) -> list[int]:
+def _kept(frames: Sequence[RawFrame], stops: Collection[int] = ()) -> list[int]:
+    """The frames the cap keeps: library ones last, except a frame a Go rule
+    stops at (*stops*), which must survive the cut for the stop to hold."""
     from .error_groups import MAX_FRAMES
 
-    order = sorted(range(len(frames)), key=lambda i: frames[i].in_app is False)
+    order = sorted(range(len(frames)), key=lambda i: frames[i].in_app is False and i not in stops)
     return sorted(order[:MAX_FRAMES])
 
 
-def _capped_sample(frames: Sequence[RawFrame]) -> _Sample:
+def _capped_sample(frames: Sequence[RawFrame], runtime_root: str) -> _Sample:
     """*frames* capped, with the Go recovery rules read on the whole stack
     first, so a cut never hides the ``panic`` frame they turn on."""
-    preset = dict(_recovery_frames(frames))
+    preset = dict(_recovery_frames(frames, runtime_root))
     depths = _depths(frames)
-    kept = _kept(frames)
+    kept = _kept(frames, [i for i, why in preset.items() if why != _PANIC_HANDLER])
     return _Sample([(depths[i], frames[i]) for i in kept], [preset.get(i) for i in kept], [])
 
 
@@ -467,7 +469,7 @@ async def convert_errors(
     groups, env, skipped = select_series(run, workload, environment)
     keyed, no_group = group_events(groups, runtime_root)
     grouped, truncated = cap_groups(keyed)
-    samples = [_capped_sample(g.sample.frames) for g, _, _ in grouped]
+    samples = [_capped_sample(g.sample.frames, runtime_root) for g, _, _ in grouped]
     commits = [sample_commit(g.sample) for g, _, _ in grouped]
     codes = {c: code_for(c) for c in dict.fromkeys(commits) if c is not None}
     loaded: dict[str, Any] = {}
@@ -579,26 +581,37 @@ def _is_go(raw: RawFrame) -> bool:
     return raw.platform == "go" or frame_language(raw.abs_path or raw.path) == "go"
 
 
-def _recovery_frames(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
+def _recovery_frames(frames: Sequence[RawFrame], runtime_root: str) -> list[tuple[int, str]]:
     """The reported exception's frames above Go's ``panic`` frame, with why they
     are not where it was raised: the recovery that recorded it, or, with two
     panics on the stack, a raising frame that cannot be told."""
     panics = [i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
     if not panics:
-        return _capture_site(frames)
+        return _capture_site(frames, runtime_root)
     reason = _PANIC_HANDLER if len(panics) == 1 else _NESTED_PANIC
     return [(i, reason) for i in range(panics[-1]) if frames[i].chain == 0]
 
 
-def _capture_site(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
+def _capture_site(frames: Sequence[RawFrame], runtime_root: str) -> list[tuple[int, str]]:
     """A Go stack with no panic: its innermost repository frame recorded the
     error, which may have been made deeper, so it names no raising function."""
     for i, raw in enumerate(frames):
         if raw.chain != 0:
             return []
-        if _is_go(raw) and raw.in_app is not False and not _known_library(_bare_frame(raw)):
+        if _is_go(raw) and _maybe_repo(raw, runtime_root):
             return [(i, _CAPTURE_SITE)]
     return []
+
+
+def _maybe_repo(raw: RawFrame, runtime_root: str) -> bool:
+    """Whether *raw* may be this repository's: marked in-app, or unmarked and
+    under the runtime root or at no library location."""
+    from repowise.core.frame_resolver import frame_paths
+
+    if raw.in_app is not None:
+        return raw.in_app
+    pf = _bare_frame(raw)
+    return bool(pf.path and frame_paths([pf], root=runtime_root)) or not _known_library(pf)
 
 
 async def _placed(
@@ -642,8 +655,11 @@ async def _placed(
 
         # The checkout's go.mod files say where each module sits; one changed
         # since the sample's commit may place a module elsewhere, so none is read.
-        if where.checkout is not None and not any(
-            p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed
+        # Only when the checkout is at the sample's commit, with no go.mod edited.
+        if (
+            where.checkout is not None
+            and code.at_head
+            and not any(p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed)
         ):
             run = ProfileRun(tuple(frames), (), "samples")
             frames = list(_anchor_modules(run, where.checkout, runtime_root, "").frames)
@@ -663,8 +679,14 @@ async def _placed(
             ).frames
         )
         # A map read from disk for another commit than the checkout's may be a
-        # later build's: its positions are not the release's, so none is used.
-        frames = mapped if code.at_head or not code.from_disk else frames
+        # later build's: its positions are not the release's, so none is used,
+        # and a frame it would have moved places nowhere (it stops the search).
+        if code.at_head or not code.from_disk:
+            frames = mapped
+        else:
+            frames = [
+                f if m == f else replace(f, path="") for f, m in zip(frames, mapped, strict=True)
+            ]
     return frames
 
 

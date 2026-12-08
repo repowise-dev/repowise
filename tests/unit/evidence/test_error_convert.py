@@ -418,6 +418,18 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     # Two panics: the raising frame cannot be told, so the first repository frame stops.
     stops = _frames(_convert(root, new, _group((recover, panic, recover, panic, frame), new)))
     assert stops[0]["reason"] == "nested_panic" and stops[0]["in_app"] is True
+    # Library frames above the last panic survive the cut, so the stop holds.
+    libs = tuple(replace(recover, in_app=False, line=i + 1) for i in range(3))
+    apps = tuple(replace(recover, line=i + 1) for i in range(30))
+    off = replace(panic, in_app=False)
+    stops = _frames(_convert(root, new, _group((*libs, off, *libs, off, *apps, frame), new)))
+    assert stops[0]["reason"] == "nested_panic"
+    # A repository path that looks like a GOROOT still counts as the capture site.
+    goroot_like = RawFrame(
+        "main.capture", "", str(root / "go/src/app/main.go"), "", 4, None, True, 0, "go"
+    )
+    (site,) = _frames(_convert(root, new, _group((goroot_like,), new)))
+    assert site["reason"] == "capture_site"
     # Even a library frame above the last panic stops: it is not the panic reported.
     lib = replace(recover, in_app=False)
     stops = _frames(_convert(root, new, _group((lib, panic, recover, panic, frame), new)))
