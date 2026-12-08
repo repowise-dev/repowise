@@ -25,6 +25,7 @@ and superseded as one.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -46,6 +47,7 @@ from repowise.core.utc import as_utc
 from .format_v1 import EVIDENCE_FORMAT, EvidenceDocument, EvidenceFormatError, parse_evidence
 from .ingest import PRODUCTION_FLAG_REFUSAL, EvidenceCaps, RunProvenance
 from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, ROUTE_JOINS, evidence_kinds
+from .profile_formats.error_run import ErrorRun
 
 if TYPE_CHECKING:
     from .sources import SourceBatch
@@ -97,6 +99,8 @@ class PreparedEvidence:
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    #: An error file's groups and raw frames, still to join (:mod:`.error_convert`).
+    errors: ErrorRun | None = None
     #: How many profile files the run was merged from.
     profiles: int = 1
     #: The repo-relative directory the file (or every file) was read from
@@ -473,6 +477,7 @@ def prepare_evidence(
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    errors: ErrorRun | None = None
     run_time: datetime | None = None
     try:
         if not data.strip():
@@ -488,9 +493,13 @@ def prepare_evidence(
             reader = profile_formats.get(fmt)
             # A profile's frames, and Go output's packages, are placed on the
             # checkout; the other report formats name their files already.
-            if checkout_root is None and (reader.read is not None or reader.needs_checkout):
+            if checkout_root is None and (
+                reader.read is not None or reader.read_errors is not None or reader.needs_checkout
+            ):
                 raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-            if reader.to_v1 is not None:
+            if reader.read_errors is not None:
+                errors = reader.read_errors(data)
+            elif reader.to_v1 is not None:
                 text = json.dumps(reader.convert_to_v1(data, name, checkout_root), sort_keys=True)
                 doc = parse_evidence(text)
                 run_time = reader.run_time(data) if reader.run_time is not None else None
@@ -510,17 +519,19 @@ def prepare_evidence(
             f"every one of the {len(doc.entries):,} tests in {name} errored, so the run timed no test",
             "read the test run's output for the error that stopped every test, fix it, then run it again",
         )
-    _check_value_kind(fmt, doc, run, value_kind)
+    _check_value_kind(fmt, doc, run if errors is None else errors, value_kind)
     return PreparedEvidence(
         format=fmt,
         checkout_root=checkout_root,
-        commit=_measured_commit(commit, fmt, doc),
+        # An error file's samples carry their own commits (:mod:`.error_convert`).
+        commit=commit if errors is not None else _measured_commit(commit, fmt, doc),
         value_kind=value_kind,
         dirty=dirty if dirty is not None or doc is None else doc.dirty,
         text=text,
         doc=doc,
         run=run,
-        measured_at=_file_time(doc, run, run_time),
+        errors=errors,
+        measured_at=errors.window[1] if errors is not None and errors.window else _file_time(doc, run, run_time),
     )
 
 
@@ -657,7 +668,7 @@ def _with_runtime_root(prepared: PreparedEvidence, runtime_root: str | None) -> 
     root = runtime_root_option(runtime_root)
     if root is None:
         return prepared
-    if prepared.run is None:
+    if prepared.run is None and prepared.errors is None:
         raise _bad_option(
             "--runtime-root",
             f"a {prepared.format} file names its files already; only a profile's frames "
@@ -717,6 +728,10 @@ def _check_value_kind(
                 f"the file's value_kind is {doc.value_kind}; --value-kind only names "
                 "the clock of a converted profile, so pass the same or none.",
             )
+        return
+    if isinstance(run, ErrorRun):
+        if value_kind is not None:
+            raise _bad_option("--value-kind", f"a {fmt} file counts errors; it has no clock, so leave it out.")
         return
     if value_kind is None and run.value_kind is None:
         raise _bad_option(
@@ -901,6 +916,11 @@ async def store_evidence(
             session, repo.id, prepared, root, code
         )
         text = json.dumps({**conversion.document, **_runtime_fields(prepared)}, sort_keys=True)
+        doc = parse_evidence(text)
+    elif prepared.errors is not None:
+        text, environment = await _convert_errors(
+            session, repo.id, prepared, index_commit, workload, environment
+        )
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
@@ -1446,6 +1466,10 @@ def _one_sample(
     if edits is None:
         return SampleCode(refused=RELEASE_UNREADABLE)
     if commit == index_commit:
+        # Nothing is diffed at the indexed commit, so ask git that it holds it
+        # (a shallow clone or a copied index may not): its lines are read from it.
+        if not _is_commit(root, commit):
+            return SampleCode(refused=RELEASE_UNREADABLE)
         return SampleCode(changed=edits, changed_reason="dirty_file")
     changed = _paths_between(root, index_commit, commit) if _is_commit(root, commit) else None
     if changed is None:
@@ -1495,6 +1519,13 @@ def _stack_summary(
             ),
         }
     ]
+
+
+def read_kind(prepared: PreparedEvidence) -> str:
+    """The kind *prepared* holds: its document's, else an error file's or a profile's."""
+    if prepared.doc is not None:
+        return prepared.doc.kind
+    return "error_event" if prepared.errors is not None else "profile"
 
 
 def _is_profile(prepared: PreparedEvidence) -> bool:
@@ -1709,10 +1740,10 @@ async def ingest_evidence(
         max_file_mb=max_file_mb,
         runtime_root=runtime_root,
     )
-    read_kind = prepared.doc.kind if prepared.doc is not None else "profile"
-    if expect_kind is not None and read_kind != expect_kind:
+    kind = read_kind(prepared)
+    if expect_kind is not None and kind != expect_kind:
         raise EvidenceRefusedError(
-            "invalid_evidence", f"{name} holds a {read_kind} run, not a {expect_kind} run"
+            "invalid_evidence", f"{name} holds a {kind} run, not a {expect_kind} run"
         )
     stored = await store_evidence(
         session,
@@ -1999,6 +2030,59 @@ def _folds_case(root: str | Path) -> bool:
     Windows runtime root (a drive or a share) wherever the run is added."""
     path = str(root).replace("\\", "/")
     return sys.platform == "win32" or bool(re.match(r"[A-Za-z]:(?:/|$)", path)) or path.startswith("//")
+
+
+async def _convert_errors(
+    session: Any,
+    repo_id: str,
+    prepared: PreparedEvidence,
+    index_commit: str | None,
+    workload: str,
+    environment: str,
+) -> tuple[str, str]:
+    """*prepared*'s error run joined to the index as v1 ``error_event`` text
+    under its runtime root, each sample checked at its own commit
+    (:func:`_error_commit_code`), and the run's environment (the file's one, else
+    *environment*)."""
+    from .error_convert import convert_errors
+
+    root = prepared.checkout_root
+    if root is None or prepared.errors is None:  # prepare_evidence refuses this first
+        raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
+    try:
+        conversion = await convert_errors(
+            session,
+            repo_id,
+            prepared.errors,
+            runtime_root=prepared.runtime_root or str(root),
+            checkout_root=root,
+            code_for=functools.cache(
+                functools.partial(_error_commit_code, root, index_commit, _index_edits(root, index_commit))
+            ),
+            workload=workload,
+            environment=environment,
+        )
+    except EvidenceFormatError as exc:
+        raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+    document = conversion.document
+    if prepared.runtime_root is not None:
+        # Recorded with the run, as a profile's is.
+        document = {**document, "runtime_root": prepared.runtime_root}
+    return json.dumps(document, sort_keys=True), conversion.environment or environment
+
+
+def _error_commit_code(
+    root: Path, index_commit: str | None, edits: frozenset[str] | None, commit: str
+) -> Any:
+    """How the code an error sample ran at *commit* compares with the indexed
+    code (:func:`_one_sample`, the rule ingest re-applies), with a reader of
+    that commit's lines (a file git does not hold there, a build's map, from disk)."""
+    from .error_convert import CommitCode
+
+    sample = _one_sample(root, commit, index_commit, edits)
+    if sample.refused is not None:
+        return CommitCode(sample)
+    return CommitCode(sample, _commit_reader(root, commit, set()))
 
 
 def _working_tree_files(

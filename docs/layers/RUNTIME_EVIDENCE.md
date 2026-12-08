@@ -323,6 +323,21 @@ repowise evidence status
 # sentry:sentry.io/acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
 ```
 
+The file can be what the tracker gives you, read as it is:
+
+- one Sentry event's JSON (the event page's JSON link, or the API's latest
+  event of an issue), several of them, or the export the `repowise-sentry`
+  plugin writes;
+- OpenTelemetry traces or logs as OTLP/JSON, which the Collector's `file`
+  exporter writes. Exceptions recorded on spans and logged with their
+  `exception.*` attributes are read; each service is its own workload
+  (`otel:<service.name>`).
+
+When the code ran from another directory than the checkout (a container's
+`/app`), pass it as `--runtime-root /app`. Set the SDK's release (or
+OpenTelemetry's `service.version`) to the full commit SHA, so each sample is
+checked at the commit that ran.
+
 Counts and the stack are two claims. `count` and `users` are the group's
 totals over the window. The frames, release and route come from the one sample
 event, and only that sample's frames are joined, at that sample's commit:

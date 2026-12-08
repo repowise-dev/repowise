@@ -47,6 +47,7 @@ from repowise.core.evidence.add import (
     evidence_paths,
     evidence_report_dir,
     prepare_evidence_files,
+    read_kind,
 )
 from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
@@ -350,7 +351,7 @@ def add_run(
     )
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
-    stored_class, why = run_class(prepared.doc.kind if prepared.doc else "profile", workload_class)
+    stored_class, why = run_class(read_kind(prepared), workload_class)
     if why is not None:
         raise click.BadParameter(why, param_hint="--class")
     if stored_class == "production" and named_environment is None:
