@@ -105,7 +105,8 @@ Plan shape (open dict, no migration):
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -116,9 +117,11 @@ from ..complexity.cyclomatic import _is_boolean_operator, is_markup
 from ..complexity.languages import get_language_map
 from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
+from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
 from ..effort import effort_bucket
 from ..gain import removal_gain
+from ..models import Severity
 from ..perf.dialects import PERF_DIALECTS
 from ..scoring import severity_deduction
 from . import render
@@ -171,6 +174,19 @@ _STAGE_MIN_CCN = 2 * STAGE_MAX_CCN + 1
 _NARROWING_LANGUAGES = frozenset({"typescript", "tsx"})
 # Keys a stage carries that the plan's own (stage 1) keys do not.
 _STAGE_ONLY_KEYS = ("ccn", "nloc", "context_params")
+
+
+def _marker_severities(findings: list[Any]) -> dict[str, Any]:
+    severities: dict[str, Any] = {}
+    for f in findings:
+        marker = getattr(f, "biomarker_type", "")
+        sev = getattr(f, "severity", None)
+        if not marker:
+            continue
+        curr = severities.get(marker)
+        if curr is None or (sev is not None and severity_deduction(sev) > severity_deduction(curr)):
+            severities[marker] = sev
+    return severities
 
 
 @register
@@ -230,7 +246,7 @@ class ExtractMethodDetector(RefactoringDetector):
     ) -> None:
         """Add *analysis*'s plan to *out*: the staged split when one is anchored,
         else the best single span; why none was offered goes on *matched*."""
-        markers = {getattr(f, "biomarker_type", "") for f in matched}
+        marker_severities = _marker_severities(matched)
         fn_node = analysis.fn_node
         receiver = dialect.receiver(fn_node, lmap) if dialect and fn_node else None
         # The slicer's per-block walk, read again by a staged plan.
@@ -239,8 +255,10 @@ class ExtractMethodDetector(RefactoringDetector):
         candidates = find_extractions(analysis, lmap, receiver, prefixes, refused)
         candidates = _writable_spans(analysis, candidates, ctx.language, refused)
         _mark_stage_refused(matched, frozenset(refused))
-        best = _choose(analysis, candidates, markers)
-        staged = _staged(analysis, best, lmap, receiver, ctx.language, matched, prefixes)
+        best = _choose(analysis, candidates, marker_severities)
+        staged = _staged(
+            analysis, best, lmap, receiver, ctx.language, matched, prefixes, marker_severities
+        )
         scope = _scope(fn_node, files) if staged is not None or best is not None else None
         if staged is not None:
             split = self._staged_suggestion(ctx, analysis, staged, matched, names, receiver)
@@ -465,6 +483,7 @@ def _staged(
     language: str | None,
     findings: list[Any],
     prefixes: dict[int, Any] | None = None,
+    markers: Mapping[str, Any] | Iterable[str] | None = None,
 ) -> StagePlan | None:
     """The staged split, when the function is too complex for one helper and
     the split lifts at least twice what the best single span does (several
@@ -472,7 +491,8 @@ def _staged(
     clear the floor a single span does. Why a stage was not offered is kept
     on *findings* (:data:`STAGE_REFUSED_DETAIL`), so refusals are counted
     from the index."""
-    markers = {getattr(f, "biomarker_type", "") for f in findings}
+    if markers is None:
+        markers = _marker_severities(findings)
     # Only languages with a staged renderer, each with the outputs one call binds.
     max_returns = render.staged_outputs(language)
     if max_returns is None or analysis.ccn < _STAGE_MIN_CCN:
@@ -810,6 +830,9 @@ NARROWING_LOST = "narrowing_lost"
 #: Why a span was refused: it assigns a name declared outside it that it
 #: neither takes nor returns, so the helper's assignment names nothing.
 OUTER_DECLARATION = "outer_declaration"
+#: Why a span was refused: a Rust helper would take a value and, in another
+#: argument, a live mutable borrow into it, which the borrow checker rejects.
+BORROW_CONFLICT = "borrow_conflict"
 
 
 def _writable_spans(
@@ -823,9 +846,10 @@ def _writable_spans(
     if analysis.fn_node is None:
         return list(spans)
     def_lines = _def_lines(analysis)
+    borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines)
+        reason = _unwritable(analysis, x, language, def_lines, borrows)
         if reason is None:
             kept.append(x)
         else:
@@ -838,13 +862,24 @@ def _unwritable(
     x: Extraction,
     language: str | None,
     def_lines: dict[str, list[int]],
+    borrows: Mapping[str, frozenset[str]],
 ) -> str | None:
     """Why *x*'s helper cannot be written as planned, None when it can."""
     if _assigns_outer_declaration(analysis, x):
         return OUTER_DECLARATION
     if language in _NARROWING_LANGUAGES and _loses_narrowing(analysis, x, language, def_lines):
         return NARROWING_LOST
+    if borrows and _borrow_conflict(x, borrows):
+        return BORROW_CONFLICT
     return None
+
+
+def _borrow_conflict(x: Extraction, borrows: Mapping[str, frozenset[str]]) -> bool:
+    """Whether *x*'s helper would take a mutable borrower and the value it
+    borrows from (``rust.mut_borrow_roots``): the receiver counts as taken
+    when the span uses it."""
+    taken = set(x.params) | ({"self"} if x.uses_receiver else set())
+    return any(borrows.get(p, frozenset()) & taken for p in x.params)
 
 
 def _assigns_outer_declaration(analysis: FunctionAnalysis, x: Extraction) -> bool:
@@ -996,14 +1031,26 @@ def host_is_async(fn_node: Any, lmap: LanguageNodeMap, language: str | None) -> 
     return dialect is not None and dialect.is_async_fn(fn_node)
 
 
+def _finding_severity(raw_sev: Any) -> Severity | None:
+    if isinstance(raw_sev, str):
+        with contextlib.suppress(ValueError):
+            return Severity(raw_sev)
+    return raw_sev if isinstance(raw_sev, Severity) else None
+
+
 def _worth_extracting(
-    analysis: FunctionAnalysis, extraction: Extraction, markers: set[str]
+    analysis: FunctionAnalysis,
+    extraction: Extraction,
+    markers: Mapping[str, Any] | Iterable[str],
 ) -> bool:
     """The minimum-worth floor, applied while choosing among candidates."""
     for marker in markers:
-        rule = _SEVERITY_RULE[marker]
+        rule = _SEVERITY_RULE.get(marker)
+        if rule is None:
+            continue
         helper = rule(extraction.ccn_removed + 1, extraction.slice_nloc)
-        before = rule(analysis.ccn, analysis.nloc)
+        finding_sev = markers.get(marker) if isinstance(markers, Mapping) else None
+        before = _finding_severity(finding_sev) or rule(analysis.ccn, analysis.nloc)
         # The helper inherits the finding undiminished: the smell moved.
         if helper is not None and (
             before is None or severity_deduction(helper) >= severity_deduction(before)
@@ -1013,7 +1060,9 @@ def _worth_extracting(
 
 
 def _choose(
-    analysis: FunctionAnalysis, candidates: list[Extraction], markers: set[str]
+    analysis: FunctionAnalysis,
+    candidates: list[Extraction],
+    markers: Mapping[str, Any] | Iterable[str],
 ) -> Extraction | None:
     """The strongest span worth doing and offerable, best-first.
 

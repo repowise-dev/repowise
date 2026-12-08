@@ -70,6 +70,7 @@ def test_generate_state_write_clears_the_lanes_that_ran(monkeypatch, tmp_path: P
     outcome = SimpleNamespace(
         total_pages=1,
         remaining_template_pages=0,
+        generated_pages=[],
         decision_lanes=DecisionLaneOutcome(found=2, still_pending=("comment",)),
     )
     monkeypatch.setattr(generate_command, "get_head_commit", lambda _p: None)
@@ -187,3 +188,18 @@ async def test_a_lane_run_that_raises_keeps_every_lane_pending(monkeypatch) -> N
     )
     assert outcome.still_pending == LANES
     assert "store locked" in buf.getvalue()
+
+
+@pytest.mark.parametrize("provider", [None, MOCK], ids=["keyless", "priced"])
+def test_a_dry_run_records_the_docs_plan_shown_with_or_without_a_price(
+    monkeypatch, tmp_path: Path, provider
+) -> None:
+    """A keyless plan has no price to wait for, so showing it settles the step too."""
+    from repowise.core.setup_state import docs_priced
+
+    _capture(monkeypatch, generate_command, cli_lanes)
+    (tmp_path / ".repowise").mkdir()
+    gate = generate_command._make_gate(True)
+    plans = [PageTypePlan(page_type="module_page", count=3, level=0)]
+    assert gate(plans, provider, tmp_path, yes=True, dry_run=True) is False
+    assert docs_priced(tmp_path) is True

@@ -11,6 +11,7 @@ import {
   type PointerEvent,
 } from "react";
 import type { ImpactEffortPoint, ImpactEffortResponse } from "@repowise-dev/types/health";
+import { formatNumber } from "../lib/format";
 
 /**
  * Impact against effort for every file the queue's filters keep.
@@ -57,7 +58,12 @@ export function impactEffortQuadrantOf(
   return small ? "minor_cleanups" : "time_sinks";
 }
 
-const TIER_LABEL: Record<string, string> = { now: "Now", next: "Next", later: "Later" };
+const TIER_LABEL: Record<string, string> = {
+  now: "Now",
+  next: "Next",
+  later: "Later",
+  investigate: "Investigate",
+};
 
 export interface ImpactEffortQuadrantProps {
   data: ImpactEffortResponse;
@@ -84,7 +90,7 @@ function niceCeil(v: number): number {
 const Y_TICKS = [0, 1, 2, 5, 10, 20, 50, 100];
 
 function fmt(n: number): string {
-  return n.toLocaleString();
+  return formatNumber(n);
 }
 
 function describe(p: ImpactEffortPoint): string {

@@ -103,7 +103,7 @@ def start_parent_watchdog() -> threading.Thread | None:
 
     Exits the process with ``os._exit(0)`` when a watched ancestor dies.
     ``_exit`` (not ``sys.exit``) is deliberate: the stdio event loop is
-    blocked on a dead pipe and would never unwind; SQLite/LanceDB handles
+    blocked on a dead pipe and would never unwind; SQLite handles
     are released by the OS at process exit.
     """
     if os.environ.get(_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes"):

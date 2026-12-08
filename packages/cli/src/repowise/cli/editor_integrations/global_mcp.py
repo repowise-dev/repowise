@@ -17,13 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import click
-
 from repowise.cli.editor_integrations import claude_config
 
 logger = logging.getLogger(__name__)
 
-NOT_SET = "not set"
 #: Writes the user-level entries for this repo, moving any that serve another.
 REGISTER_LATER_COMMAND = "repowise agents add --target=claude-code --scope=user"
 
@@ -94,8 +91,15 @@ class GlobalMcpTarget:
         for e in self.entries:
             if not e.moves:
                 continue
-            now = (e.target or NOT_SET) if e.present else NOT_SET
-            if e.present and e.target and not Path(e.target).is_dir():
+            if not e.present:
+                # A plan, printed before the write: the outcome is reported after it.
+                lines.append(
+                    f"{e.client} repowise MCP entry will be added, "
+                    f"serving {_serves(e.planned_target)}"
+                )
+                continue
+            now = _serves(e.target)
+            if e.target and not Path(e.target).is_dir():
                 now += " (missing)"
             lines.append(
                 f"{e.client} repowise MCP entry now points at {now}, "
@@ -175,11 +179,10 @@ def _print_command_move(console_obj: Any, target: GlobalMcpTarget) -> None:
 
 
 def _ask_to_write(console_obj: Any) -> bool:
-    """Prompt, default yes. Ctrl-C or EOF declines, like init's other offers."""
-    try:
-        agreed = click.confirm("  Write it?", default=True)
-    except (click.Abort, EOFError):
-        agreed = False
+    """Prompt, default yes. Ctrl-C declines; end of input takes the default."""
+    from repowise.cli.ui.plan_screen.keys import confirm_or_default
+
+    agreed = confirm_or_default("  Write it?", default=True) is True
     if not agreed:
         console_obj.print(
             "  [dim]Global Claude config left as is. Project files still connect "

@@ -15,11 +15,15 @@ import json
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
-from repowise.cli.commands.doctor_cmd import _render, repo_checks
+from repowise.cli.commands.doctor_cmd import _render, doctor_command, repo_checks
 from repowise.cli.commands.doctor_cmd._checks import core, integrations, providers
 from repowise.cli.commands.doctor_cmd._types import _check
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
+from ._index_rows import code_rows
 from ._real_call_guard import guard_real_calls
 
 
@@ -27,6 +31,7 @@ from ._real_call_guard import guard_real_calls
 def _no_real_calls(monkeypatch) -> None:
     # git stays real: the fixtures build actual repositories.
     guard_real_calls(monkeypatch, allow_git=True)
+
 
 KEPT = "file_page:kept.py"
 ALSO = "file_page:also.py"
@@ -51,7 +56,7 @@ async def _build(
     )
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo_path = (tmp_path / "repo").resolve()
@@ -59,7 +64,15 @@ async def _build(
     gitpython.Repo.init(repo_path)
     rw = repo_path / ".repowise"
     rw.mkdir()
-    (rw / "state.json").write_text(json.dumps({"last_sync_commit": "abcdef0123456789"}))
+    (rw / "state.json").write_text(
+        json.dumps(
+            {
+                "last_sync_commit": "abcdef0123456789",
+                "health_analyzer_version": HEALTH_ANALYZER_VERSION,
+                "security_scanner_version": SECURITY_SCANNER_VERSION,
+            }
+        )
+    )
 
     engine = create_engine(f"sqlite+aiosqlite:///{rw / 'wiki.db'}")
     await init_db(engine)
@@ -82,6 +95,7 @@ async def _build(
                 model_name="mock",
                 provider_name="mock",
             )
+        session.add_all(code_rows(repo.id))
         await session.commit()
 
     index = FullTextSearch(engine)
@@ -90,7 +104,7 @@ async def _build(
         await index.index(page_id, "File", "Body.", summary="", target_path="x.py")
     await engine.dispose()
 
-    store = LanceDBVectorStore(str(rw / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(rw / "vectors", embedder=MockEmbedder())
     for page_id in vectors:
         await store.embed_and_upsert(page_id, "Body.", {"title": "File"})
     await store.close()
@@ -105,7 +119,9 @@ def env(monkeypatch) -> dict:
         core, "_autosync_hook_check", lambda _p: _check("<hook>", True, "", check_id="hook")
     )
     monkeypatch.setattr(core, "_attribution_notes_check", lambda _p: None)
-    monkeypatch.setattr(core, "_events_config_check", lambda _p: None)
+    monkeypatch.setattr(
+        core, "settings_rows", lambda _ctx: [_check("<settings>", True, "", check_id="settings")]
+    )
     monkeypatch.setattr(
         providers,
         "_provider_checks",
@@ -132,7 +148,9 @@ def env(monkeypatch) -> dict:
         "_agent_target_checks",
         lambda _p: ([_check("<agent>", not st["refresh"], "", check_id="agent")], st["refresh"]),
     )
-    monkeypatch.setattr(_render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>"))
+    monkeypatch.setattr(
+        _render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>")
+    )
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: None)
     monkeypatch.setattr(
         repo_checks.console, "print", lambda *a, **_k: st["printed"].append(" ".join(map(str, a)))
@@ -149,12 +167,16 @@ HEALTHY_ORDER = [
     "Git repository",
     ".repowise/ directory",
     "<hook>",
+    "<settings>",
     "Database",
     "state.json",
     "Store format",
     "<provider>",
     "Hosted account",
     "Stale pages",
+    "Index data",
+    "Coverage evidence",
+    "Runtime evidence",
     "SQL ↔ Vector Store",
     "SQL ↔ FTS Index",
     "Coordinator drift",
@@ -179,6 +201,9 @@ def test_healthy_store_rows_and_order(env, tmp_path) -> None:
     assert got["Database"] == (True, "1 pages")
     assert got["state.json"] == (True, "last_sync: abcdef01")
     assert got["Stale pages"] == (True, "0 stale")
+    assert got["Index data"] == (True, "current; graph, symbol and health tables populated")
+    assert got["Coverage evidence"] == (True, "none stored; run repowise coverage setup")
+    assert got["Runtime evidence"] == (True, "none stored; run repowise evidence setup")
     assert got["SQL ↔ Vector Store"] == (True, "in sync")
     assert got["SQL ↔ FTS Index"] == (True, "in sync")
     assert got["Coordinator drift"] == (True, "SQL=1, Vector=1, Drift=0.0%")
@@ -217,12 +242,9 @@ def test_optional_rows_slot_in_after_the_hook(env, monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(
         core, "_attribution_notes_check", lambda _p: _check("<notes>", True, "", check_id="notes")
     )
-    monkeypatch.setattr(
-        core, "_events_config_check", lambda _p: _check("<events>", False, "", check_id="events")
-    )
     repo = asyncio.run(_build(tmp_path))
     names = [r[0] for r in _rows(repo)]
-    assert names[2:5] == ["<hook>", "<notes>", "<events>"]
+    assert names[2:5] == ["<hook>", "<notes>", "<settings>"]
 
 
 def test_unindexed_repo_rows(env, monkeypatch, tmp_path) -> None:
@@ -237,6 +259,7 @@ def test_unindexed_repo_rows(env, monkeypatch, tmp_path) -> None:
         "Git repository",
         ".repowise/ directory",
         "<hook>",
+        "<settings>",
         "Database",
         "state.json",
         "<provider>",
@@ -249,7 +272,7 @@ def test_unindexed_repo_rows(env, monkeypatch, tmp_path) -> None:
     got = _by_name(rows)
     assert got[".repowise/ directory"][0] is False
     assert got["Database"] == (False, "wiki.db not found")
-    assert got["state.json"] == (False, "Not found or empty")
+    assert got["state.json"] == (False, "missing")
 
 
 def test_missing_state_drops_store_format_row(env, tmp_path) -> None:
@@ -257,7 +280,40 @@ def test_missing_state_drops_store_format_row(env, tmp_path) -> None:
     (repo / ".repowise" / "state.json").unlink()
     rows = _rows(repo)
     assert "Store format" not in [r[0] for r in rows]
-    assert _by_name(rows)["state.json"] == (False, "Not found or empty")
+    assert _by_name(rows)["state.json"] == (False, "missing")
+
+
+def _state_check(repo_path: Path):
+    _ok, checks = repo_checks._run_repo_checks(repo_path, repair=False, fmt="json")
+    return next(check for check in checks if check.id == "state-json")
+
+
+def test_empty_state_is_a_failure_with_the_init_command(env, tmp_path) -> None:
+    repo = asyncio.run(_build(tmp_path))
+    (repo / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+    row = _state_check(repo)
+    assert (row.id, row.level, row.ok, row.detail, row.fix) == (
+        "state-json",
+        "fail",
+        False,
+        "Not found or empty",
+        "repowise init",
+    )
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "null"])
+def test_corrupt_state_is_reported_as_unreadable_with_the_init_command(
+    env, tmp_path, content
+) -> None:
+    repo = asyncio.run(_build(tmp_path))
+    state_path = repo / ".repowise" / "state.json"
+    state_path.write_text(content, encoding="utf-8")
+    row = _state_check(repo)
+    assert row.id == "state-json"
+    assert row.level == "fail"
+    assert row.ok is False
+    assert row.fix == "repowise init"
+    assert row.detail.startswith(f"unreadable: {state_path}:")
 
 
 def test_drift_rows_and_coordinator(env, tmp_path) -> None:
@@ -293,10 +349,19 @@ def test_stale_pages_row(env, monkeypatch, tmp_path) -> None:
 def test_expired_and_cached_hosted_identity(env, monkeypatch, tmp_path) -> None:
     repo = asyncio.run(_build(tmp_path))
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: {"stale": True})
-    assert _by_name(_rows(repo))["Hosted account"] == (
-        False,
-        "Session expired or revoked; run repowise login",
+    stale = _by_name(_rows(repo))["Hosted account"]
+    assert stale == (True, "Session expired or revoked; run repowise login")
+    assert providers._hosted_account_check().level == "warn"
+    result = CliRunner().invoke(
+        doctor_command,
+        [str(repo), "--no-workspace", "--format", "json"],
     )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    hosted = next(row for row in payload["checks"] if row["id"] == "hosted-account")
+    assert hosted["ok"] is True
+    assert hosted["level"] == "warn"
+    assert hosted["fix"] == "repowise login"
     monkeypatch.setattr(
         "repowise.cli.platform.credentials.load",
         lambda: {"account": {"email": "a@b.test", "tier": "pro"}},
@@ -328,9 +393,7 @@ def mock_embedder(monkeypatch) -> None:
     from repowise.core.providers.embedding.base import MockEmbedder
 
     monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "mock")
-    monkeypatch.setattr(
-        "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()
-    )
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
 
 
 def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
@@ -341,8 +404,8 @@ def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
     # a warn still passes and is counted on the summary line.
     texts = _texts(env)
     assert texts[:2] == ["<table>", "<stamp>"]
-    assert texts[2].startswith("[bold green]All checks passed[/bold green]")
-    assert "1 warning(s)" in texts[2]
+    assert "All checks passed" not in texts[2]
+    assert "1 warning worth a look" in texts[2] and "nothing failed" in texts[2]
     assert len(texts) == 3
 
 
@@ -427,7 +490,7 @@ def test_vector_repair_skips_untitled_page(env, mock_embedder, tmp_path) -> None
 
 
 def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_path) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo = asyncio.run(
@@ -442,11 +505,9 @@ def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_pat
     async def _record(self, page_id, *_a, **_k):
         embedded.append(page_id)
 
-    monkeypatch.setattr(LanceDBVectorStore, "embed_and_upsert", _record)
+    monkeypatch.setattr(NumpyVectorStore, "embed_and_upsert", _record)
     monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai")
-    monkeypatch.setattr(
-        "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()
-    )
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
     _repair(repo)
     assert embedded == [ALSO]
     assert "  [dim]Embedding 1 missing page(s) with openai.[/dim]" in _texts(env)
@@ -470,9 +531,7 @@ def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) ->
             {"id": "claude", "writes": {"repo": {"files": [{"action": "kept", "path": "a.json"}]}}}
         ],
     }
-    monkeypatch.setattr(
-        "repowise.cli.commands.agents_cmd.refresh_wired_agents", lambda _p: payload
-    )
+    monkeypatch.setattr("repowise.cli.commands.agents_cmd.refresh_wired_agents", lambda _p: payload)
     monkeypatch.setattr(
         "repowise.cli.editor_integrations.claude_config.register_with_claude_code",
         lambda _p: "~/.claude.json",
@@ -483,7 +542,7 @@ def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) ->
     start = out.index("\n[bold]Refreshing agent integrations...[/bold]")
     assert out[start + 1] == "  claude [repo]: kept a.json"
     assert out[start + 2].startswith("[yellow]Nothing moved.")
-    assert out[start + 3:] == [
+    assert out[start + 3 :] == [
         "[bold green]Re-registered the Claude Code MCP entry (~/.claude.json).[/bold green]"
     ]
     # The "Nothing to repair" lines are skipped when agents or registration need work.
@@ -522,3 +581,46 @@ def test_coordinator_drift_is_colored_in_table(env, monkeypatch, tmp_path) -> No
     repo_checks._run_repo_checks(repo, repair=False)
     coord = next(r for r in rows if r[0] == "Coordinator drift")
     assert coord[2] == "SQL=2, Vector=1, Drift=[red]50.0%[/red]"
+
+
+def test_coordinator_drift_ignores_other_repos_in_shared_db(env, tmp_path) -> None:
+    """In a shared wiki.db, doctor's Coordinator drift counts only the checked repo (#6749)."""
+    from repowise.cli.commands.doctor_cmd._checks.stores import _coordinator_health, open_store
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.crud import upsert_page, upsert_repository
+
+    repo = asyncio.run(_build(tmp_path))
+
+    async def _add_other_repo() -> None:
+        engine, sf = await open_store(repo)
+        try:
+            async with get_session(sf) as session:
+                other = await upsert_repository(
+                    session,
+                    name="other",
+                    local_path=str(tmp_path / "other"),
+                    url="https://github.com/example/other",
+                )
+                await upsert_page(
+                    session,
+                    page_id="file_page:other.py",
+                    repository_id=other.id,
+                    page_type="file_page",
+                    title="File: other.py",
+                    content="body",
+                    target_path="other.py",
+                    source_hash="h",
+                    model_name="mock",
+                    provider_name="mock",
+                    input_tokens=1,
+                    output_tokens=1,
+                )
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_add_other_repo())
+    result = asyncio.run(_coordinator_health(repo, repo / ".repowise"))
+    assert result["sql_pages"] == 1
+    assert result["vector_count"] == 1
+    assert result["drift"] == 0.0

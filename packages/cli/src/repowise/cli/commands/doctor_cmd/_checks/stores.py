@@ -8,9 +8,12 @@ from typing import NamedTuple
 
 from repowise.cli.helpers import run_async
 from repowise.core.exclusion import build_exclude_spec, is_excluded
+from repowise.core.persistence.database import VECTORS_DIRNAME
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, StoreDrift, open_store
+from .evidence import evidence_rows
+from .index_data import index_data_check
 
 _REPAIR = "repowise doctor --repair"
 
@@ -89,6 +92,27 @@ async def _all_pages_for_reconciliation(session: object, repo_id: str) -> list:
     return list(result.all())
 
 
+async def _other_repository_ids(session: object, repo_id: str) -> set[str]:
+    """Page ids whose row belongs to another repository in the same store.
+
+    Page ids carry no repository (``{page_type}:{target_path}``), so in one
+    store shared by several repositories (``REPOWISE_DB_URL``) a file at the
+    same path in two of them is one row, owned by whichever wrote it, and the
+    full-text index holds every repository's pages. Neither kind of entry is
+    an orphan of this repository, and ``--repair`` deleted both: the other
+    repository's live search entries (#6748). Shared, not orphaned, until
+    page ids are scoped to their repository.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    result = await session.execute(  # type: ignore[attr-defined]
+        select(Page.id).where(Page.repository_id != repo_id)
+    )
+    return set(result.scalars().all())
+
+
 class _SqlSide(NamedTuple):
     """The SQL ids each store is compared against."""
 
@@ -97,6 +121,7 @@ class _SqlSide(NamedTuple):
     indexable_ids: set[str]
     vector_indexable_ids: set[str]
     stub_count: int
+    other_repository_ids: set[str]
 
 
 async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
@@ -148,26 +173,40 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # this is the vector side only, and only MISSING.
     stub_ids = {p.id for p in pages if _is_stub_fallback_row(p)}
     return _SqlSide(
-        sql_ids, vector_sql_ids, indexable_ids, indexable_ids - stub_ids, len(stub_ids)
+        sql_ids,
+        vector_sql_ids,
+        indexable_ids,
+        indexable_ids - stub_ids,
+        len(stub_ids),
+        await _other_repository_ids(session, repo_id),
     )
 
 
-async def _vector_ids(lance_dir: _DoctorPath) -> tuple[set[str], str | None]:
+def _store_present(store_dir: _DoctorPath) -> bool:
+    """A vector store on disk, or a LanceDB one from an earlier version to convert."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+
+    return store_dir.exists() or legacy_store_present(store_dir)
+
+
+async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
     """``(ids, error)``; a store that cannot be opened is named, not read as empty."""
-    if not lance_dir.exists():
+    if not _store_present(store_dir):
         return set(), None
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import store_open_fix_hint
     from repowise.core.providers.embedding.base import MockEmbedder
 
+    vs = NumpyVectorStore(store_dir, embedder=MockEmbedder())
     try:
-        vs = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
-        ids = await vs.list_page_ids()
-        await vs.close()
-        return ids, None
+        # ``open`` raises on an unreadable store; ``list_page_ids`` would
+        # report that as empty, which is the confusion this check exists to end.
+        await vs.open()
+        return await vs.list_page_ids(), None
     except Exception as exc:
-        from repowise.core.persistence.vector_store.lancedb_store import store_open_fix_hint
-
         return set(), f"{type(exc).__name__}: {exc}; to fix: {store_open_fix_hint(exc)}"
+    finally:
+        await vs.close()
 
 
 async def _fts_ids(engine) -> set[str]:
@@ -177,6 +216,13 @@ async def _fts_ids(engine) -> set[str]:
         return await FullTextSearch(engine).list_indexed_ids()
     except Exception:
         return set()
+
+
+def _real_embedder_configured(repo_path: _DoctorPath) -> bool:
+    """True when the repo resolves to a non-mock embedder (vectors expected)."""
+    from repowise.cli.providers import resolve_embedder_for_repo
+
+    return resolve_embedder_for_repo(repo_path) != "mock"
 
 
 async def _reconcile(
@@ -193,22 +239,29 @@ async def _reconcile(
             return StoreDrift(), 0, None
         sql = await _sql_side(session, repo_path, repo.id)
 
-    lance_dir = repowise_dir / "lancedb"
-    vs_ids, vs_error = await _vector_ids(lance_dir)
+    store_dir = repowise_dir / VECTORS_DIRNAME
+    vs_ids, vs_error = await _vector_ids(store_dir)
     fts_ids = await _fts_ids(engine)
     await engine.dispose()
+    store_present = _store_present(store_dir)
+    vectors_expected = store_present or _real_embedder_configured(repo_path)
+    missing_from_vector = sql.vector_indexable_ids - vs_ids if vectors_expected else set()
     return (
         StoreDrift(
-            # An index on disk that holds none of the indexable pages is every
-            # one of them missing. Only no index at all (fast mode, nothing
+            # An index on disk that holds none of the indexable pages, or a
+            # configured embedder with its directory gone, is every one of them
+            # missing. Only no index and a mock embedder (fast mode, nothing
             # embedded yet) has nothing to compare.
-            missing_from_vector=(
-                sql.vector_indexable_ids - vs_ids if lance_dir.exists() else set()
-            ),
-            orphaned_vector=vs_ids - sql.vector_sql_ids,
+            missing_from_vector=missing_from_vector,
+            orphaned_vector=vs_ids - sql.vector_sql_ids - sql.other_repository_ids,
             missing_from_fts=sql.indexable_ids - fts_ids if fts_ids else set(),
-            orphaned_fts=fts_ids - sql.sql_ids if fts_ids else set(),
-            vector_store_empty=lance_dir.exists() and vs_error is None and not vs_ids,
+            orphaned_fts=fts_ids - sql.sql_ids - sql.other_repository_ids,
+            vector_store_empty=(
+                (store_present or bool(missing_from_vector))
+                and vs_error is None
+                and not vs_ids
+            ),
+            shared_vector=vs_ids & sql.other_repository_ids,
         ),
         sql.stub_count,
         vs_error,
@@ -233,8 +286,8 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
                 _check(
                     "Vector store",
                     False,
-                    f"cannot open .repowise/lancedb ({vector_store_error}); semantic "
-                    "search is off until it opens, then run `repowise reindex`",
+                    f"cannot open .repowise/{VECTORS_DIRNAME} ({vector_store_error}); "
+                    "semantic search is off until it opens",
                     check_id="vector-store",
                 )
             )
@@ -244,6 +297,13 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
         # Name the command: `--resume` exists only on `init`.
         if stub_count:
             vec_detail += f" · {stub_count} stub(s) awaiting `repowise init --resume`"
+        # This repository's vectors under a page id another repository's row
+        # holds: left in place, since deleting them lost live entries.
+        if drift.shared_vector:
+            vec_detail += (
+                f" · {len(drift.shared_vector)} page id(s) shared with another "
+                "repository in this store, left in place"
+            )
         # --repair declines to re-embed a whole empty store; reindex does that.
         vec_fix = "repowise reindex" if drift.vector_store_empty else _REPAIR
         rows.append(
@@ -281,7 +341,9 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
     return rows
 
 
-async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, vector_store):
+async def _decision_aware_drift(
+    session, repo_path: _DoctorPath, result: dict, vector_store, *, repo=None
+):
     """Recompute the coordinator's drift with decisions counted on the SQL side.
 
     The vector store also holds decision embeddings ("decision:<id>"), so
@@ -291,11 +353,12 @@ async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, v
     """
     from repowise.core.persistence import get_repository_by_path
 
-    repo = await get_repository_by_path(session, str(repo_path))
+    if repo is None:
+        repo = await get_repository_by_path(session, str(repo_path))
     if repo is None:
         return
     dec_ids = await _decision_vector_ids(session, repo.id)
-    decision_count = len(dec_ids)
+    decision_count = len(dec_ids) if vector_store is not None else 0
     if vector_store is not None:
         with contextlib.suppress(Exception):
             store_ids = await vector_store.list_page_ids()
@@ -309,23 +372,30 @@ async def _decision_aware_drift(session, repo_path: _DoctorPath, result: dict, v
             result["drift"] = abs(adjusted_sql - vector_count) / max(adjusted_sql, 1)
 
 
-async def _coordinator_health(repo_path: _DoctorPath, repowise_dir: _DoctorPath) -> dict:
-    from repowise.core.persistence import get_session
+async def _coordinator_health(
+    repo_path: _DoctorPath, repowise_dir: _DoctorPath, *, empty_vector_store: bool = False
+) -> dict:
+    from repowise.core.persistence import get_repository_by_path, get_session
     from repowise.core.persistence.coordinator import AtomicStorageCoordinator
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     engine, sf = await open_store(repo_path)
     vector_store = None
-    lance_dir = repowise_dir / "lancedb"
-    if lance_dir.exists():
+    store_dir = repowise_dir / VECTORS_DIRNAME
+    if _store_present(store_dir):
         with contextlib.suppress(Exception):
-            vector_store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+            vector_store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
 
     async with get_session(sf) as session:
+        repo = await get_repository_by_path(session, str(repo_path))
         coord = AtomicStorageCoordinator(session, graph_builder=None, vector_store=vector_store)
-        result = await coord.health_check()
-        await _decision_aware_drift(session, repo_path, result, vector_store)
+        result = await coord.health_check(repository_id=repo.id if repo is not None else None)
+        if vector_store is None and empty_vector_store:
+            # A real embedder is configured and indexable pages exist, so a
+            # missing directory holds 0 vectors rather than an unknown count.
+            result["vector_count"] = 0
+        await _decision_aware_drift(session, repo_path, result, vector_store, repo=repo)
 
     if vector_store is not None:
         with contextlib.suppress(Exception):
@@ -347,7 +417,13 @@ def _drift_color(drift: float | None) -> str:
 def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
     """Sets ``ctx.coord_drift_color``/``pct``, which the table highlights."""
     try:
-        result = run_async(_coordinator_health(ctx.repo_path, ctx.repowise_dir))
+        result = run_async(
+            _coordinator_health(
+                ctx.repo_path,
+                ctx.repowise_dir,
+                empty_vector_store=ctx.drift.vector_store_empty,
+            )
+        )
         sql_pages = result.get("sql_pages")
         vector_count = result.get("vector_count")
         drift = result.get("drift")
@@ -358,11 +434,13 @@ def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
             str(vector_count) if vector_count != -1 and vector_count is not None else "unknown"
         )
         detail = f"SQL={sql_pages}, Vector={vec_display}, Drift={drift_pct}"
+        ok = drift is None or drift < 0.05
         row = _check(
             "Coordinator drift",
-            drift is None or drift < 0.05,
+            ok,
             detail,
             check_id="coordinator-drift",
+            fix="repowise reindex" if not ok and ctx.drift.vector_store_empty else None,
         )
         ctx.coord_drift_color = drift_color
         ctx.coord_drift_pct = drift_pct
@@ -378,8 +456,15 @@ def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
 
 
 def store_checks(ctx: CheckContext) -> list[DoctorCheck]:
-    """Checks 8-10, in order. Fills ``ctx.drift`` and the drift highlight."""
+    """Checks 8-10, in order. Fills ``ctx.drift`` and the drift highlight.
+
+    The index-data and evidence rows run under ``--quick`` too: stamp reads,
+    row counts and two keyed reads.
+    """
     checks: list[DoctorCheck] = []
+    if ctx.db_ok and ctx.state_ok:
+        checks.append(index_data_check(ctx))
+        checks.extend(evidence_rows(ctx))
     if ctx.quick:
         return checks
     if ctx.db_ok and ctx.page_count > 0:

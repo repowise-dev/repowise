@@ -31,6 +31,7 @@ __all__ = [
     "extract_external_systems",
     "is_manifest_path",
     "manifest_ecosystem",
+    "manifests_in",
 ]
 
 _PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel)
@@ -69,6 +70,20 @@ def is_manifest_path(path: Path | str) -> bool:
     extractor actually parses. Only the basename matters.
     """
     return _parser_for(Path(path)) is not None
+
+
+def manifests_in(directory: Path, ecosystem: str) -> list[Path]:
+    """The files directly in *directory* that *ecosystem*'s parser reads, sorted.
+
+    The same dispatch extraction uses, for a caller that reads one folder's
+    manifests (a unit's root) rather than the repo's. Empty when the folder
+    cannot be listed.
+    """
+    try:
+        files = sorted(p for p in directory.iterdir() if p.is_file())
+    except OSError:
+        return []
+    return [p for p in files if manifest_ecosystem(p) == ecosystem]
 
 
 def manifest_ecosystem(path: Path | str) -> str | None:

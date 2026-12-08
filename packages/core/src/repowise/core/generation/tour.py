@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.code_origin import path_origin
 from repowise.core.entry_candidacy import non_code_entry_languages, not_an_execution_start
 from repowise.core.generation.layers import ADJACENT_LAYERS, infer_layer
 from repowise.core.ids import is_external
@@ -109,7 +110,8 @@ def score_entry_points(
     binds on rows written before that landed, which is what the unnormalized
     language aliases in the shared set exist for. They are withheld too from
     test files (``tests/testserver/server.py`` is a fixture,
-    not where a reader enters the system), from example/demo dirs (every
+    not where a reader enters the system), from code whose origin is not
+    production (a ``scripts/`` gate, generated code), from example/demo dirs (every
     ``examples/*/main.go`` is an entry by *name*; none is the system), and from
     deep generic-glue leaves (a resolver's nested ``index.py`` dispatches, it
     does not start the program).
@@ -133,6 +135,7 @@ def score_entry_points(
             not not_an_execution_start(path, language)
             and infer_layer(path, language) not in ADJACENT_LAYERS
             and not is_support_path(path)
+            and path_origin(path) == "production"
         )
         if entry_eligible and (
             getattr(fi, "is_manifest_entry", False) or getattr(fi, "is_application_main", False)

@@ -58,6 +58,7 @@ async def test_router_rules(routed_ws):
                 "backend_probe",
                 abs_fe,
                 "src/only_fe.py:1-2",
+                "src/only_fe.py:2:5",
             ]
         )
     )
@@ -76,6 +77,8 @@ async def test_router_rules(routed_ws):
     assert routes["backend_probe"] == Route("backend_probe", "backend_probe", "backend")
     assert (routes[abs_fe].repo, routes[abs_fe].local) == ("frontend", "src/only_fe.py")
     assert routes["src/only_fe.py:1-2"].repo == "frontend"
+    # An editor's line and column, as in ``path:line:col``.
+    assert routes["src/only_fe.py:2:5"].repo == "frontend"
 
 
 async def test_router_never_lets_a_path_escape_its_repo(routed_ws):
@@ -187,8 +190,8 @@ async def test_get_risk_refuses_a_cross_repo_batch(routed_ws):
     from repowise.server.mcp_server import get_risk
 
     result = await get_risk(targets=["src/probe.py", "src/only_fe.py"])
-    assert 'get_risk(targets=[\'src/probe.py\'], repo="backend")' in result["error"]
-    assert 'get_risk(targets=[\'src/only_fe.py\'], repo="frontend")' in result["error"]
+    assert "get_risk(targets=['src/probe.py'], repo=\"backend\")" in result["error"]
+    assert "get_risk(targets=['src/only_fe.py'], repo=\"frontend\")" in result["error"]
     assert result["routes"]["src/only_fe.py"] == {"repo": "frontend"}
 
 
@@ -383,3 +386,218 @@ async def test_a_routed_batch_survives_a_repo_timing_out(routed_ws, monkeypatch)
     assert result["targets"]["src/only_fe.py"]["repo"] == "frontend"
     assert "did not answer" in result["targets"]["src/only_fe.py"]["error"]
     assert result["repos_failed"] == [{"repo": "frontend", "reason": "timed out after 3s"}]
+
+
+# -- principal repo-scope enforcement on routed targets (#6651) -------------
+
+
+async def test_scoped_token_cannot_read_other_repos_through_routed_targets(located_ws):
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server import get_context, get_health, get_risk, get_symbol
+
+    p = Principal("token:ci", "token", frozenset({"backend"}), None)
+    abs_fe = str(located_ws.workspace_root / "web-client" / "src" / "only_fe.py")
+    reset = auth.current_principal.set(p)
+    try:
+        # get_context: prefix, absolute path, unique relative path, bare symbol, unknown prefix hint
+        ctx_res = await get_context(
+            targets=[
+                "src/probe.py",
+                "frontend:src/probe.py",
+                abs_fe,
+                "src/only_fe.py",
+                "only_fe",
+                "unknown:foo.py",
+            ]
+        )
+        cards = ctx_res["targets"]
+        assert cards["src/probe.py"]["docs"]["title"] == "Backend Probe"
+        assert "error" in cards["frontend:src/probe.py"]
+        assert "outside" in cards["frontend:src/probe.py"]["error"]
+        assert "frontend" not in str(cards[abs_fe].get("docs") or "")
+        assert "outside" in cards[abs_fe]["error"]
+        # Unprefixed targets exclusive to other repos do not route there or leak existence.
+        assert cards["src/only_fe.py"].get("repo") != "frontend"
+        assert "Target not found" in cards["src/only_fe.py"]["error"]
+        assert cards["only_fe"].get("repo") != "frontend"
+        assert "frontend" not in (cards["unknown:foo.py"].get("hint") or "")
+        assert "docs" not in (cards["unknown:foo.py"].get("hint") or "")
+
+        # get_symbol: prefix, absolute path, bare symbol name
+        sym_prefix = await get_symbol("frontend:src/probe.py::frontend_probe")
+        assert "outside" in sym_prefix["error"]
+        sym_abs = await get_symbol(f"{abs_fe}::only_fe")
+        assert "outside" in sym_abs["error"]
+        sym_bare = await get_symbol("only_fe")
+        assert sym_bare.get("repo") != "frontend"
+
+        # get_risk: prefix, absolute path, unique relative path, changed_files
+        risk_prefix = await get_risk(targets=["frontend:src/probe.py"])
+        assert "outside" in risk_prefix["error"]
+        risk_abs = await get_risk(targets=[abs_fe])
+        assert "outside" in risk_abs["error"]
+        risk_rel = await get_risk(targets=["src/only_fe.py"])
+        assert risk_rel.get("repo") != "frontend"
+        risk_changed = await get_risk(changed_files=["frontend:src/deleted.py"])
+        assert "outside" in risk_changed["error"]
+
+        # get_health: prefix, absolute path, unique relative path
+        health_prefix = await get_health(targets=["frontend:src/probe.py"])
+        assert "outside" in health_prefix["error"]
+        health_abs = await get_health(targets=[abs_fe])
+        assert "outside" in health_abs["error"]
+        health_rel = await get_health(targets=["src/only_fe.py"])
+        assert health_rel.get("repo") != "frontend"
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_filters_out_of_scope_ambiguity_candidates(located_ws):
+    """When principal can access backend + docs (not frontend), shared paths and symbols
+    must not leak 'frontend' in ambiguity candidates."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server import get_context
+
+    # Add a 4th repo ('mobile') also having src/shared.py and bare symbol `twice`,
+    # while principal can read backend, docs, and mobile (NOT frontend).
+    root = located_ws.workspace_root
+    mobile_root = root / "mobile-app"
+    (mobile_root / "src").mkdir(parents=True)
+    (mobile_root / "src" / "shared.py").write_text("def twice():\n    return 3\n")
+    located_ws._contexts["mobile"] = await _make_repo_context("mobile", str(mobile_root), pages=[])
+    located_ws.ws_config.repos.append(SimpleNamespace(alias="mobile", path="mobile-app"))
+
+    from tests.unit.workspace.test_store import write_repo_index
+
+    await write_repo_index(root / "mobile-app", "mobile", {"src/shared.py": ["twice"]})
+
+    p = Principal("token:partial", "token", frozenset({"backend", "docs", "mobile"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        cards = (await get_context(targets=["src/shared.py", "twice"]))["targets"]
+        assert cards["src/shared.py"]["candidates"] == ["docs", "mobile"]
+        assert "frontend" not in cards["src/shared.py"]["error"]
+        assert cards["twice"]["candidates"] == ["docs", "mobile"]
+        assert "frontend" not in cards["twice"]["error"]
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_cannot_read_other_repo_omission_ref(located_ws):
+    from repowise.core.distill.store import OmissionStore, default_store_path
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server import get_symbol
+
+    store = OmissionStore(default_store_path(located_ws.workspace_root / "web-client"))
+    ref = store.put(
+        "secret frontend payload", source="mcp:get_context", original_tokens=9, kept_tokens=1
+    )
+    store.close()
+
+    p = Principal("token:ci", "token", frozenset({"backend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        res = await get_symbol(f"repowise#{ref}")
+        assert res.get("repo") != "frontend"
+        assert res.get("content") != "secret frontend payload"
+        assert "error" in res
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_allows_bare_symbol_in_sole_non_default_allowed_repo(located_ws):
+    """A principal scoped to a single non-default repo still resolves bare symbols in it."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        (route,) = await route_targets(["only_fe"])
+        assert route.repo == "frontend"
+        assert route.routed
+
+        (denied_route,) = await route_targets(["backend_probe"])
+        assert denied_route.repo is None
+        assert "outside" in (denied_route.refusal or "")
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_cannot_read_default_repo_omission_ref(located_ws):
+    """When the default repo is outside scope, get_symbol must not read its omission store."""
+    from repowise.core.distill.store import OmissionStore, default_store_path
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server import get_symbol
+
+    backend_store = OmissionStore(default_store_path(located_ws.workspace_root / "backend"))
+    ref = backend_store.put(
+        "secret backend payload", source="mcp:get_context", original_tokens=9, kept_tokens=1
+    )
+    backend_store.close()
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        res = await get_symbol(f"repowise#{ref}")
+        assert res.get("content") != "secret backend payload"
+        assert "error" in res
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_settles_deleted_changed_file_to_visible_repo(located_ws):
+    """Deleted changed files settle to the batch's single visible repo instead of being denied."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+    from repowise.server.mcp_server._workspace_routing import settle_missing
+
+    p = Principal("token:fe-only", "token", frozenset({"frontend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        routes = await route_targets(["frontend:src/only_fe.py", "src/deleted.py"])
+        settled = settle_missing(routes, {"src/only_fe.py", "src/deleted.py"})
+        assert [r.repo for r in settled] == ["frontend", "frontend"]
+        assert settled[1].routed is True
+        assert settled[1].denial is None
+
+        ambiguous = await route_targets(["src/deleted.py"])
+        unsettled = settle_missing(ambiguous, {"src/deleted.py"})
+        assert unsettled[0].repo is None
+        assert "outside" in (unsettled[0].refusal or "")
+    finally:
+        auth.current_principal.reset(reset)
+
+
+async def test_scoped_token_cannot_tell_a_denied_repo_from_a_missing_one(located_ws, tmp_path):
+    """An out-of-scope alias or checkout is refused exactly like one that does not exist."""
+    from repowise.server import auth
+    from repowise.server.auth import Principal
+
+    root = located_ws.workspace_root
+    in_denied = str(root / "web-client" / "src" / "only_fe.py")
+    nowhere = str(tmp_path / "elsewhere" / "x.py")
+    p = Principal("token:ci", "token", frozenset({"backend"}), None)
+    reset = auth.current_principal.set(p)
+    try:
+        denied, unknown, denied_abs, unrooted = await route_targets(
+            ["frontend:src/probe.py", "nope:src/probe.py", in_denied, nowhere]
+        )
+        assert (
+            denied.card()
+            == unknown.card()
+            == {"error": "Repository is outside this credential's scope."}
+        )
+        assert denied_abs.card() == unrooted.card() == denied.card()
+        assert unknown.repo is None and unrooted.repo is None
+    finally:
+        auth.current_principal.reset(reset)
+
+    # Unscoped, an unknown prefix and an unrooted path stay ordinary misses.
+    unknown, unrooted = await route_targets(["nope:src/probe.py", nowhere])
+    assert unknown.missed and unknown.denial is None
+    assert unrooted.missed and unrooted.denial is None

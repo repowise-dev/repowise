@@ -134,4 +134,6 @@ export interface DeadCodeSummary {
   analyzed_at?: string | null;
   /** What a language gate held back, by language. Empty or absent when nothing was. */
   gated?: GatedByLanguage;
+  /** Open findings outside production code (docs examples, samples), by origin. */
+  outside_production?: Record<string, number>;
 }

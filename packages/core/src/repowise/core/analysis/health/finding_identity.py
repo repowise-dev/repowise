@@ -82,6 +82,7 @@ _DERIVED_DETAIL_KEYS = frozenset(
         "terminal_share",
         "deprecated",
         "gated_off",
+        "test_code",
         "loop_line",
         "deepest_block",
         "extract_method_refused",

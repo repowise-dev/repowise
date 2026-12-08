@@ -50,7 +50,7 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
-async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
+async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
     One writer for the full index and the incremental update. A partial report
@@ -59,7 +59,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
     holds exactly that, on both paths.
 
     Best-effort: a snapshot that fails to write is logged and never fails the
-    run that produced the rows it describes.
+    run that produced the rows it describes. Returns False only for that failure.
     """
     from sqlalchemy import select
 
@@ -80,7 +80,7 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             .all()
         )
         if not metrics:
-            return
+            return True
         findings = list(
             (
                 await session.execute(
@@ -103,6 +103,8 @@ async def snapshot_health_from_store(session: Any, repo_id: str) -> None:
             await save_health_snapshot(session, repo_id, **fields)
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
+        return False
+    return True
 
 
 async def save_full_health_report(
@@ -113,7 +115,8 @@ async def save_full_health_report(
     analyzed_commit: str | None,
     repo_path: Any = None,
     refresh_governance: bool = False,
-) -> None:
+    compose_queue: bool = True,
+) -> bool:
     """Full-replace a repository's health rows and everything derived from them.
 
     Both callers that re-score every file land here: the analysis phase of an
@@ -131,7 +134,15 @@ async def save_full_health_report(
     replace below deletes, before the refactoring queue is folded, so the queue
     is composed once. For a caller whose decisions are already stored (the
     update's re-score); the index stores its decisions after this writer.
+
+    ``compose_queue=False`` leaves the refactoring queue fold to the caller,
+    which must run it in the same transaction once its own writes are done:
+    the index folds after its decisions and governance rows, so a fold here
+    would be a full pass whose rows that later fold rewrites.
+
+    Returns False when the report scored nothing and no row was written.
     """
+    from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
         PayoffContext,
         finalize_performance_opportunities,
@@ -151,15 +162,14 @@ async def save_full_health_report(
         # honouring an empty report would delete every metric, resolve every
         # open plan a person has triaged, and empty both queues on the strength
         # of a parse failure or an exclude pattern that matched everything.
-        return
+        return False
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)
     # One savepoint over the findings and everything derived from them, so a
     # rebuild that failed halfway cannot leave the queue describing findings
     # that were never stored. It runs on an empty finding set too: the queue
     # has to be reconciled to nothing just the same.
     async with session.begin_nested():
-        if findings:
-            await save_health_findings(session, repo_id, findings)
+        await save_health_findings(session, repo_id, findings)
         # Structured refactoring suggestions (Extract Class, ...). Repo-wide
         # reconciliation: an unchanged plan keeps its id and its triage state,
         # and one nobody detects any more resolves rather than disappearing.
@@ -192,7 +202,15 @@ async def save_full_health_report(
                 fact_rows,
                 roles=getattr(hr, "execution_roles", None),
                 tests=getattr(hr, "function_tests", None),
+                # A full run knows no diff: lineage carries by id and by
+                # unique body; a moved and edited function starts afresh.
+                commit=analyzed_commit,
             )
+        # The measured functions follow the facts just written: ids, lineage
+        # and bodies. Nothing is read past one lookup without stored evidence.
+        await refresh_symbol_hotness(
+            session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
+        )
         # Group the stored performance findings into the materialized causal
         # read model, then reconcile lifecycle and plans.
         await finalize_performance_opportunities(
@@ -207,7 +225,11 @@ async def save_full_health_report(
         # Fold the plans just written into per-file opportunities. Last in the
         # savepoint because it composes over the stored rows, so it has to see
         # the reconciliation above rather than the detector output.
-        await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=analyzed_commit)
+        if compose_queue:
+            await finalize_refactoring_opportunities(
+                session, repo_id, analyzed_commit=analyzed_commit
+            )
+    return True
 
 
 async def _refresh_governance_best_effort(session: Any, repo_id: str) -> None:

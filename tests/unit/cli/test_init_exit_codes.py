@@ -122,6 +122,31 @@ def test_overwrite_guard_names_no_prose(repo):
     assert "--index-only" not in out
 
 
+def test_a_clean_no_prose_run_exits_0(repo):
+    """A keyless run on a small repo finishes with nothing to report."""
+    result = _init(repo, "--no-prose", "--yes", "--embedder", "mock", "--no-editor-setup")
+
+    assert result.exit_code == 0, result.output
+    assert "Finished with gaps" not in result.output
+
+
+def test_a_page_that_fails_to_render_on_a_no_prose_run_exits_degraded(repo, monkeypatch):
+    """A keyless page that cannot render is a real failure, never a skip."""
+    from jinja2 import TemplateNotFound
+
+    from repowise.core.generation.page_generator import PageGenerator
+
+    def _missing(*_a, **_k):
+        raise TemplateNotFound("stub/repo_overview.j2")
+
+    monkeypatch.setattr(PageGenerator, "_stub_repo_overview", _missing)
+
+    result = _init(repo, "--no-prose", "--yes", "--embedder", "mock", "--no-editor-setup")
+
+    assert result.exit_code == EXIT_DEGRADED, result.output
+    assert "Finished with gaps: 1 page failed to generate" in " ".join(result.output.split())
+
+
 def test_help_names_the_exit_codes():
     result = CliRunner().invoke(cli, ["init", "--help"])
     assert "Exit codes: 0 ready, 2 finished with gaps" in " ".join(result.output.split())
@@ -141,6 +166,27 @@ def test_no_gaps_returns_and_any_gap_exits_degraded():
     with pytest.raises(SystemExit) as exc:
         exit_on_gaps(gaps)
     assert exc.value.code == EXIT_DEGRADED
+    assert exc.value.status == "degraded"
+
+
+def test_each_gap_reports_a_fixed_kind():
+    from repowise.cli.commands.init_cmd._exit import COST_UNCONFIRMED_BUILT, gap_kind
+    from repowise.cli.platform import telemetry
+    from repowise.cli.providers import embed_failure_message
+
+    pages_gap = run_gaps(failed_page_ids=["module_page:a"], embed_error=None)[0]
+    assert gap_kind(pages_gap) == "pages_failed"
+    assert gap_kind(embed_failure_message("openai", 3)) == "embed_failed"
+    assert gap_kind(f"api: {COST_UNCONFIRMED_BUILT}") == "cost_unconfirmed"
+    assert gap_kind("api: documentation not written (failed to generate)") == "docs_failed"
+    assert gap_kind("2 warning(s) while indexing (see above)") == "index_warnings"
+    assert gap_kind("1 repo(s) failed to index (api)") == "repos_failed"
+    assert gap_kind("something new") == "other"
+
+    telemetry.drain_command_outcome()
+    with pytest.raises(SystemExit):
+        exit_on_gaps(["2 warning(s) while indexing (see above)", COST_UNCONFIRMED_BUILT])
+    assert telemetry.drain_command_outcome() == {"gap_kinds": "cost_unconfirmed,index_warnings"}
 
 
 def test_a_first_interrupt_stops_at_the_next_step_start_but_lets_a_checkpoint_run():

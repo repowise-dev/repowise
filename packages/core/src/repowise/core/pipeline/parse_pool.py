@@ -43,13 +43,12 @@ __all__ = [
 ]
 
 # Force ``spawn`` for the parse pool instead of the POSIX default ``fork``.
-# A workspace init generates docs for one repo (which imports and connects
-# LanceDB) before ingesting the next, and ``lance`` is not fork-safe — it
-# registers an ``os.register_at_fork`` hook that resets its native async
-# runtime in the child but can still deadlock. Forking the parse workers
-# after LanceDB is live is exactly what hung multi-repo inits at "Parsing
-# files" (issue #678). ``spawn`` starts clean workers that never inherit the
-# runtime; it is already the default on Windows/macOS.
+# A workspace init generates docs for one repo before ingesting the next, and
+# forking after a native runtime with its own threads is live is what hung
+# multi-repo inits at "Parsing files" (issue #678; it was LanceDB's then, and
+# lancedb is still imported once to convert an old vector store). ``spawn``
+# starts clean workers that inherit no such runtime; it is already the default
+# on Windows/macOS.
 MP_SPAWN = multiprocessing.get_context("spawn")
 
 _TIMEOUT_ENV = "REPOWISE_PARSE_TIMEOUT_S"

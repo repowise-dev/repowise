@@ -7,6 +7,7 @@ per-test map. A ``repowise health`` run must not overwrite that data.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,36 +16,24 @@ from typing import Any
 from repowise.cli.helpers import console, run_async
 
 
-def _load_persisted_coverage_map(repo_path: object) -> dict[str, dict]:
+def _load_persisted_coverage_map(repo_path: object, *, borrowed: bool = False) -> dict[str, dict]:
     """Build the analyzer ``coverage_map`` from persisted per-file coverage.
 
     Reads whatever ``repowise coverage add`` (or index-time ingest) stored in
     ``coverage_files`` so ``repowise health`` reflects it without a flag.
-    Best-effort: no repo row / no rows / any DB error yields an empty map.
+    Best-effort: no store / no repo row / no rows / any DB error yields an
+    empty map. A missing store is not created, and a ``borrowed`` one (the
+    main checkout's, read from a linked worktree) is not changed either.
     """
-    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_session,
-    )
-    from repowise.core.persistence.crud import (
-        get_repository_by_path,
-        load_coverage_map,
-    )
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.crud import load_coverage_map
 
     async def _do() -> dict[str, dict]:
-        url = get_db_url_for_repo(repo_path)
-        # Without this the ORM's `no such column` on a store one repowise
-        # older is swallowed below and reads as "no coverage".
-        await reconcile_schema_best_effort(url)
-        engine = create_engine(url)
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
+        async with repo_index_session(Path(str(repo_path)), reconcile=not borrowed) as opened:
+            if opened is None:
                 return {}
-            return await load_coverage_map(session, repo.id)
+            session, repo_id = opened
+            return await load_coverage_map(session, repo_id)
 
     try:
         return run_async(_do())
@@ -134,6 +123,17 @@ def _read_beside_score(repo_path: object, read: Any, empty: Any) -> Any:
         return empty
 
 
+def _load_agent_hidden_count(repo_path: object) -> int:
+    """Open measured hotspots with no next step (``crud.agent_hidden``): counted
+    here, left out of ``get_health``; 0 when the store cannot answer."""
+    from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
+
+    async def _read(session: Any, repo_id: str) -> int:
+        return len(await measured_hotspot_ids(session, repo_id, without_step=True))
+
+    return _read_beside_score(repo_path, _read, 0)
+
+
 def _load_short_history(repo_path: object) -> set[str]:
     """Files whose recorded history is too thin to count; empty when the store cannot answer."""
     from repowise.core.persistence.crud import get_short_history_paths
@@ -146,6 +146,64 @@ def _load_stored_analyzer_version(repo_path: object) -> int | None:
     from repowise.core.persistence.crud import get_latest_snapshot_analyzer_version
 
     return _read_beside_score(repo_path, get_latest_snapshot_analyzer_version, None)
+
+
+def _load_measured_costs(repo_path: object) -> dict[str, Any] | None:
+    """The measured-cost view (``crud.measured_costs``). When runtime evidence
+    is stored but ranks nothing, why, as ``get_health`` says it
+    (``crud.unranked_status``: ``status``, ``command``, ``note``). ``None``
+    without runtime evidence or when the store cannot answer.
+
+    Best effort like the performance headline: the view sits beside the
+    report and never fails it.
+    """
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.crud import measured_costs, unranked_status
+
+    async def _do() -> Any:
+        async with repo_index_session(Path(str(repo_path))) as opened:
+            if opened is None:
+                return None
+            view = await measured_costs(*opened)
+            if view is not None:
+                return view
+            unranked = await unranked_status(*opened)
+            # No evidence at all: the connect line says so, as before.
+            return None if unranked["status"] == "no_runtime_data" else unranked
+
+    try:
+        return run_async(_do())
+    except Exception:
+        return None
+
+
+def _cite_linked_issues(repo_path: object, rows: list[dict[str, Any]]) -> None:
+    """Quote the tracker issues behind each ``prior_defect`` row, in place.
+
+    Best effort like the views beside it: a store that cannot answer leaves
+    the rows as they were.
+    """
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.crud.issue_links import cite_prior_defect_issues
+
+    async def _do() -> None:
+        async with repo_index_session(Path(str(repo_path))) as opened:
+            if opened is not None:
+                await cite_prior_defect_issues(*opened, rows)
+
+    with contextlib.suppress(Exception):
+        run_async(_do())
+
+
+def _load_evidence_freshness(repo_path: object) -> dict[str, Any] | None:
+    """The stored evidence freshness block; ``None`` when the store cannot answer.
+    Best effort, like the measured-cost view beside it."""
+    from repowise.cli.commands._evidence_freshness import stored_freshness
+
+    try:
+        return stored_freshness(Path(str(repo_path)))
+    except Exception:
+        return None
 
 
 def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str]] | None:
@@ -203,30 +261,28 @@ def _load_recommendations(
     metrics: Sequence[Any],
     findings: Sequence[Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Canonical CLI recommendations, enriched from the local store in bulk."""
-    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
+    """Canonical CLI recommendations, enriched from the local store in bulk.
+
+    Without a store they are built from the report alone; a missing store is
+    not created.
+    """
+    from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.refactoring.recommendations import (
         build_recommendations,
         serialize_recommendations,
     )
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.crud.analysis.refactoring_recommendations import (
         hydrate_recommendations,
     )
 
     async def _do() -> list[dict[str, Any]]:
-        url = get_db_url_for_repo(repo_path)
-        await reconcile_schema_best_effort(url)
-        engine = create_engine(url)
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
+        async with repo_index_session(Path(str(repo_path))) as opened:
+            if opened is None:
                 return []
+            session, repo_id = opened
             recommendations = await hydrate_recommendations(
                 session,
-                repo.id,
+                repo_id,
                 suggestions,
                 metric_rows=metrics,
                 findings=findings,

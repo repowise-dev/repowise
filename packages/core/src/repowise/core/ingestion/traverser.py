@@ -38,8 +38,10 @@ from ..entry_candidacy import (
     APPLICATION_MAIN_LANGUAGES,
     boots_application,
     conventional_entry_stems,
+    declares_java_main,
     not_an_execution_start,
 )
+from ..fs_walk import INDEX_BLOCKED_DIRS
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
     PHPUNIT_CONFIG_NAMES,
@@ -55,6 +57,7 @@ from ..pytest_roots import (
     pytest_options,
     pytest_roots,
 )
+from ..support_paths import is_doc_or_config_path
 from ..test_paths import is_test_related_path
 from .cobol.source import is_cobol_dclgen
 from .languages.registry import REGISTRY as _LANG_REGISTRY
@@ -70,6 +73,7 @@ from .models import (
     PackageInfo,
     RepoStructure,
 )
+from .ts_declarations import DECLARATION_SUFFIXES
 
 # ---------------------------------------------------------------------------
 # Traversal statistics
@@ -101,7 +105,9 @@ class SkippedSourceFile(NamedTuple):
 
     path: str
     size_kb: int
-    reason: str  # "over_max_size" | "minified" | "unreadable" | "extracted_over_max_size"
+    # "over_max_size" | "minified" | "unreadable" | "extracted_over_max_size"
+    # | "no_parser_over_max_size"
+    reason: str
 
 
 class _DirIgnore(NamedTuple):
@@ -157,23 +163,24 @@ class TraversalStats:
     skipped_source_files: list[SkippedSourceFile] = field(default_factory=list)
     """Parseable source files dropped on size — the subset worth naming.
 
-    Mirrors :attr:`nested_repo_paths`: capped at
-    :data:`_MAX_SKIPPED_SOURCE_PATHS` so a pathological tree cannot grow this
-    without bound, while ``skipped_oversized`` stays exact.
+    Uncapped, like :attr:`generated_files`: one short record per dropped file,
+    and the skipped-files report has to name every one of them.
     """
-    skipped_source_files_truncated: bool = False
-    """True once the cap above dropped a name, so a reader can say "at least"."""
+    oversized_unparsed_files: list[SkippedSourceFile] = field(default_factory=list)
+    """Files with no parser dropped on size (fixtures, dumps, media).
+
+    Kept off :attr:`skipped_source_files`: those are named on the console and
+    read by dead-code analysis, and a 40 MB fixture belongs in neither. Only
+    the skipped-files report lists these.
+    """
     unknown_language_files: list[SkippedSourceFile] = field(default_factory=list)
     """Reference-bearing files dropped for having no language spec.
 
-    Kept apart from :attr:`skipped_source_files` rather than folded into it,
-    for two reasons that both cut the same way. That list is capped at 50 and
-    these run to hundreds per repo, so sharing it would truncate the size-skip
-    records instantly and destroy the signal they exist for; and it is rendered
-    to the user file by file during ingestion, where naming every unparsed
-    `.rst` would bury the one dropped entry point it was built to surface.
-    So this list is fed to the dead-code analyzer and deliberately not to that
-    report.
+    Kept apart from :attr:`skipped_source_files` rather than folded into it:
+    that list is rendered to the user file by file during ingestion, where
+    naming every unparsed `.rst` would bury the one dropped entry point it was
+    built to surface. So this list is fed to the dead-code analyzer and
+    deliberately not to that report.
     """
     unknown_language_files_truncated: bool = False
     """True once the cap above dropped a name, so a reader can say "at least"."""
@@ -192,12 +199,15 @@ class TraversalStats:
         never read" (#1237). Generated files count too: they are skipped for
         being generated, not for naming nothing, so a header function called
         only from a jnigen ``.c`` is used. Sorted, so a read budget that runs
-        out skips the same generated files every run.
+        out skips the same files every run.
         """
         return [
             *(
                 (s.path, s.reason)
-                for s in (*self.skipped_source_files, *self.unknown_language_files)
+                for s in sorted(
+                    (*self.skipped_source_files, *self.unknown_language_files),
+                    key=lambda s: s.path,
+                )
             ),
             *((path, "generated") for path in sorted(self.generated_files)),
         ]
@@ -210,9 +220,6 @@ REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
-
-#: Cap on the skipped-source records retained in :class:`TraversalStats`.
-_MAX_SKIPPED_SOURCE_PATHS = 50
 
 #: Cap on the unknown-language records retained in :class:`TraversalStats`.
 #: Larger than the one above because this list is machine-read, not printed.
@@ -240,38 +247,13 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
 # Blocklists
 # ---------------------------------------------------------------------------
 
-_BLOCKED_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        # Repowise's own state changes between init and update; indexing it
-        # makes the two graphs diverge.
-        ".repowise",
-        ".hg",
-        ".svn",
-        "node_modules",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".tox",
-        ".next",
-        ".gradle",
-        "vendor",  # Go / PHP
-        "htmlcov",
-        ".eggs",
-        "site-packages",
-        ".cache",
-        ".idea",
-        ".vscode",
-        # Test dirs (tests/, spec/, __tests__/, e2e/) are indexed on purpose
-        # and tagged is_test via is_test_related_path(). These two hold
-        # binary fixtures and scaffolding instead:
-        "fixtures",
-        "conftest",
-    }
-)
+# The default directory policy is owned by fs_walk: never-source dirs plus
+# the dirs the index skips on purpose (vendor, fixtures, conftest). Test dirs
+# (tests/, spec/, __tests__/, e2e/) are indexed on purpose and tagged is_test
+# via is_test_related_path(). Repowise's own state (.repowise) is in the
+# never-source set: it changes between init and update, so indexing it would
+# make the two graphs diverge.
+_BLOCKED_DIRS: frozenset[str] = INDEX_BLOCKED_DIRS
 
 _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -285,7 +267,8 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".o",
         ".a",
         ".wasm",
-        # Unity non-code assets, skipped before binary sniffing.
+        # Engine and content-tool assets, skipped before binary sniffing.
+        # Unity's are YAML text the sniff would keep.
         ".meta",
         ".prefab",
         ".unity",
@@ -293,6 +276,27 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
         ".mat",
         ".anim",
         ".controller",
+        # Unreal packages, cooked containers and bulk data.
+        ".uasset",
+        ".umap",
+        ".upk",
+        ".udk",
+        ".ubulk",
+        ".uexp",
+        ".utoc",
+        ".ucas",
+        ".pak",
+        # Binary art, audio and video sources and middleware banks.
+        ".blend",
+        ".psd",
+        ".tga",
+        ".dds",
+        ".ktx",
+        ".wav",
+        ".bank",
+        ".bnk",
+        ".wem",
+        ".bk2",
     }
 )
 
@@ -326,11 +330,16 @@ _GENERATED_SUFFIXES: tuple[str, ...] = tuple(_LANG_REGISTRY.generated_suffixes()
 # attribution but not a monorepo package, which reads a manifest by its name.
 _MANIFEST_FILES: frozenset[str] = _LANG_REGISTRY.package_manifest_filenames()
 
+
 # Entry-point evidence from the registry: exact filenames, "*"-prefixed
 # filename suffixes, and the union of the flag stems with the ranking stems.
 # ``index`` counts as evidence here though the ranker treats it as glue;
-# ``not_an_execution_start`` drops the deep ones.
-_ENTRY_POINT_STEMS: frozenset[str] = _LANG_REGISTRY.entry_flag_stems() | conventional_entry_stems()
+# ``not_an_execution_start`` drops the deep ones. A language's own flag stems
+# count for that language only (``entry`` for JS and TS bundlers).
+@functools.cache
+def _entry_point_stems(language: str) -> frozenset[str]:
+    return _LANG_REGISTRY.entry_flag_stems(language) | conventional_entry_stems()
+
 
 _ENTRY_POINT_NAMES: frozenset[str] = frozenset(
     p for p in _LANG_REGISTRY.entry_point_names() if not p.startswith("*")
@@ -344,11 +353,15 @@ _ENTRY_POINT_NAME_SUFFIXES: tuple[str, ...] = tuple(
 # size is the only signal.
 _DEFAULT_MAX_FILE_SIZE_BYTES: int = 500 * 1024  # 500 KB
 
-# Ceiling for files a parser can read, so a repo's largest hand-written
-# modules are still indexed (#1237). It is a memory budget, not a preference:
-# tree-sitter peaks at roughly 95 MB of RSS per MB of source, and the parse
-# pool runs up to 8 workers, so 2 MB bounds the pool at about 1.8 GB.
-_SOURCE_MAX_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2 MB
+# Ceiling for files parsed concurrently in the worker pool, bounding the pool's
+# memory budget (tree-sitter peaks at roughly 95 MB of RSS per MB of source,
+# times up to 8 workers, so 2 MB bounds the pool at about 1.8 GB).
+_SOURCE_POOL_MAX_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2 MB
+
+# Hard ceiling for files a parser can read serially on their own, so a repo's largest
+# hand-written modules (Swift views, Kotlin screens, Java activities) are still
+# indexed (#1237, #5280). Above this ceiling, skip as over_max_size.
+_SOURCE_MAX_FILE_SIZE_BYTES: int = 8 * 1024 * 1024  # 8 MB
 
 # Mean line length that marks a minified bundle: hand-written source runs
 # 25-60 bytes per line, minified JavaScript 1,200+.
@@ -390,12 +403,25 @@ _EMITTED_LANGUAGES: frozenset[str] = _SKIP_GENERATED_CHECK | {
 
 #: Filename endings a compiler emits in otherwise hand-written languages.
 _EMITTED_SUFFIXES: tuple[str, ...] = (
-    ".d.ts",
-    ".d.mts",
-    ".d.cts",
+    *DECLARATION_SUFFIXES,
     ".qmltypes",
     *_GENERATED_SUFFIXES,
 )
+
+
+def _cargo_is_published(manifest_path: Path) -> bool:
+    """Whether a Cargo.toml declares the crate published (not publish = false or [])."""
+    import tomllib
+
+    from repowise.core.analysis.published_packages import cargo_manifest_publishes
+
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8", errors="ignore"))
+        if "package" not in data:
+            return True
+        return cargo_manifest_publishes(data)
+    except Exception:
+        return False
 
 
 class FileTraverser:
@@ -488,6 +514,12 @@ class FileTraverser:
         # Repo-relative dir -> whether it holds a package manifest; asked only
         # about test-helper-named dirs (see :meth:`_is_package_root_dir`).
         self._package_root_cache: dict[str, bool] = {}
+        # Repo-relative POSIX dir -> whether it or an ancestor is pruned. Filled
+        # by :meth:`_walk` and :meth:`dir_chain_skipped`, so the manifest and
+        # package scans after the walk decide each directory once, not once per
+        # level of every path below it.
+        self._dir_skipped: dict[str, bool] = {}
+        self._root_cut = len(str(self.repo_root).rstrip(os.sep)) + 1
         log.info(
             "FileTraverser initialised",
             repo_root=str(self.repo_root),
@@ -594,6 +626,9 @@ class FileTraverser:
                 entry_points.append(f.path)
                 if f.is_application_main:
                     application_mains.append(f.path)
+        launchers = self._android_launchers(files)
+        application_mains = list(set(application_mains) | launchers)
+        entry_points = list(set(entry_points) | launchers)
 
         # Display-only estimate (~40 bytes/line), so no file is opened to count.
         total_loc = sum(f.size_bytes // 40 for f in files)
@@ -613,12 +648,24 @@ class FileTraverser:
             application_mains=sorted(application_mains),
         )
 
+    def _android_launchers(self, files: list[FileInfo]) -> set[str]:
+        """Launcher activity sources: an Android app has no main function, its
+        manifest names the activity the launcher starts and the app begins there."""
+        if not any(f.language in ("java", "kotlin") for f in files):
+            return set()
+        from .framework_edges.android_manifest import launcher_application_mains
+
+        return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
+
     # ------------------------------------------------------------------
     # Internal: walking
     # ------------------------------------------------------------------
 
     def _walk(self) -> Iterator[Path]:
         """Yield all absolute file paths, skipping blocked directories."""
+        # The walk decides every directory it reaches; a verdict asked for
+        # before it (``_ignored_tracked_dirs`` still empty) must not outlive it.
+        self._dir_skipped.clear()
         for dirpath, dirnames, filenames in os.walk(self.repo_root):
             dirpath_obj = Path(dirpath)
             rel_dir = dirpath_obj.relative_to(self.repo_root)
@@ -627,9 +674,14 @@ class FileTraverser:
             dir_ignore = self._get_dir_ignore(dirpath_obj)
 
             # Prune ignored directories in-place (affects os.walk recursion)
-            dirnames[:] = sorted(
-                d for d in dirnames if not self._should_skip_dir(d, rel_dir / d, dir_ignore)
-            )
+            kept = []
+            for d in dirnames:
+                child = rel_dir / d
+                skipped = self._should_skip_dir(d, child, dir_ignore)
+                self._dir_skipped[child.as_posix()] = skipped
+                if not skipped:
+                    kept.append(d)
+            dirnames[:] = sorted(kept)
 
             for filename in sorted(filenames):
                 self.stats.total_paths_walked += 1
@@ -801,12 +853,18 @@ class FileTraverser:
             return False
         with self._count_lock:
             self.stats.skipped_oversized += 1
-            if reason.is_source and not self._record_skipped_source(
-                self.stats.skipped_source_files,
-                _MAX_SKIPPED_SOURCE_PATHS,
-                SkippedSourceFile(rel_str, size_bytes // 1024, reason.reason),
-            ):
-                self.stats.skipped_source_files_truncated = True
+            records = (
+                self.stats.skipped_source_files
+                if reason.is_source
+                else self.stats.oversized_unparsed_files
+            )
+            records.append(
+                SkippedSourceFile(
+                    rel_str,
+                    size_bytes // 1024,
+                    reason.reason if reason.is_source else "no_parser_over_max_size",
+                )
+            )
         log.debug(
             "Skipping oversized file",
             path=rel_str,
@@ -911,7 +969,9 @@ class FileTraverser:
             return None
 
         size_bytes = stat.st_size
-        rel_str = abs_path.relative_to(self.repo_root).as_posix()
+        # Every caller passes a path ``_walk`` joined onto the root, so slicing
+        # the root off is ``relative_to`` without a Path per file.
+        rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
 
         if self._skip_oversized(abs_path, rel_str, size_bytes):
             return None
@@ -940,9 +1000,12 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
+        boots, java_main = _jvm_starts(abs_path, language)
         # A test-scoped ``@SpringBootApplication`` boots a test context, not the system.
-        app_main = not is_test and _boots_application(abs_path, language)
-        entry = _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main
+        app_main = not is_test and boots
+        entry = (
+            _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main or java_main
+        )
         return FileInfo(
             path=rel_str,
             abs_path=str(abs_path),
@@ -985,7 +1048,14 @@ class FileTraverser:
         cached = self._package_root_cache.get(rel_dir)
         if cached is None:
             base = self.repo_root / rel_dir
-            cached = any((base / name).is_file() for name in _MANIFEST_FILES)
+            # Manifests other than Cargo.toml always count as package roots.
+            # An unpublished Cargo.toml does not, but another manifest in the
+            # same directory still ships.
+            has_other = any(
+                (base / name).is_file() for name in _MANIFEST_FILES if name != "Cargo.toml"
+            )
+            has_cargo = (base / "Cargo.toml").is_file()
+            cached = has_other or (has_cargo and _cargo_is_published(base / "Cargo.toml"))
             self._package_root_cache[rel_dir] = cached
         return cached
 
@@ -1074,13 +1144,27 @@ class FileTraverser:
         nested ignore spec, so monorepo package detection has exactly the same
         boundary semantics as file traversal.
         """
-        cur = Path()
-        for part in rel_dir.parts:
-            parent_abs = self.repo_root / cur
-            cur = cur / part
-            if self._should_skip_dir(part, cur, self._get_dir_ignore(parent_abs)):
-                return True
-        return False
+        if not rel_dir.parts:
+            return False
+        key = rel_dir.as_posix()
+        skipped = self._dir_skipped.get(key)
+        if skipped is None:
+            parent = rel_dir.parent
+            skipped = self.dir_chain_skipped(parent) or self._should_skip_dir(
+                rel_dir.name, rel_dir, self._get_dir_ignore(self.repo_root / parent)
+            )
+            self._dir_skipped[key] = skipped
+        return skipped
+
+    def kept_files(self, rel_dir: str, names: list[str]) -> list[str]:
+        """*names* in the POSIX *rel_dir*, less the untracked ones when it is a
+        gitignored directory :meth:`dir_chain_skipped` kept only for the files
+        git tracks in it. Ask after :meth:`dir_chain_skipped` decided *rel_dir*.
+        """
+        prefix = f"{rel_dir}/"
+        if not rel_dir or not self._in_ignored_tracked_dir(f"{prefix}_"):
+            return names
+        return [name for name in names if self._is_tracked(prefix + name)]
 
 
 # ---------------------------------------------------------------------------
@@ -1238,6 +1322,31 @@ def _cpp_inc_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     return "cpp" if _CPP_INC_SIGNAL_RE.search(_inc_declarations(head)) else None
 
 
+# An XML declaration, a doctype or a ``<TS`` root element opening the file.
+# No TypeScript file starts with one: a ``/// <reference>`` directive opens
+# with a comment, and a generic never opens a file.
+_QT_LINGUIST_HEAD_RE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:<\?xml|<!DOCTYPE|<TS[\s>])")
+
+# Enough for the declaration, the doctype and the root element.
+_TS_SNIFF_BYTES = 512
+
+
+def _typescript_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``typescript``, or ``None`` for a ``.ts`` file that is a Qt Linguist translation.
+
+    Qt keeps its translations in ``.ts`` files: XML with a ``<TS>`` root.
+    Parsed as TypeScript, each one is a source file nothing imports, and so
+    reads as unreachable code. It stays unindexed like any other XML file.
+    Only the first few hundred bytes of a ``.ts`` file are read.
+    """
+    if abs_path.suffix.lower() != ".ts":
+        return "typescript"
+    head = _head(abs_path, source, _TS_SNIFF_BYTES)
+    if head is not None and _QT_LINGUIST_HEAD_RE.match(head):
+        return None
+    return "typescript"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1255,6 +1364,21 @@ def _dclgen_language(abs_path: Path, source: bytes | None = None) -> LanguageTag
     return "cobol" if head is not None and is_cobol_dclgen(head) else None
 
 
+# tcltest's suite files are ``*.test``, an extension other test tools share
+# (LLVM lit), so a file is Tcl only when it loads tcltest.
+_TCLTEST_REQUIRE = re.compile(
+    rb'\bpackage[ \t]+require[ \t]+(?:-exact[ \t]+)?(?:tcltest|"tcltest"|\{tcltest\})(?=[\s;]|$)'
+)
+
+
+def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``tcl`` for a ``.test`` file written for tcltest, else ``None``."""
+    if abs_path.suffix.lower() != ".test":
+        return None
+    head = _head(abs_path, source, 8192)
+    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
+
+
 def _content_language(
     abs_path: Path, language: LanguageTag | None, source: bytes | None = None
 ) -> LanguageTag | None:
@@ -1267,7 +1391,9 @@ def _content_language(
         if abs_path.suffix.lower() == ".inc":
             return _cpp_inc_language(abs_path, source)
         return _objc_header_language(abs_path, source) or language
-    return language or _dclgen_language(abs_path, source)
+    if language == "typescript":
+        return _typescript_language(abs_path, source)
+    return language or _dclgen_language(abs_path, source) or _tcltest_language(abs_path, source)
 
 
 def _detect_language(abs_path: Path, source: bytes | None = None) -> LanguageTag:
@@ -1277,7 +1403,14 @@ def _detect_language(abs_path: Path, source: bytes | None = None) -> LanguageTag
 
 
 def _detect_by_shebang(abs_path: Path, source: bytes | None = None) -> LanguageTag:
-    """Classify an interpreter line from the bytes supplied by the caller."""
+    """Classify an interpreter line from the bytes supplied by the caller.
+
+    A file with a document or config suffix is never sniffed: a ``.txt`` or
+    ``.cfg`` file that starts with ``#!`` is data that holds a script (a
+    template backup, a fixture), never a script itself.
+    """
+    if is_doc_or_config_path(abs_path.name):
+        return "unknown"
     head = _head(abs_path, source, 800)
     if head is None:
         return "unknown"
@@ -1427,9 +1560,8 @@ def _is_api_contract(abs_path: Path, language: LanguageTag) -> bool:
         return False
 
 
-def _stem_is_entry_point(abs_path: Path) -> bool:
-    stem = abs_path.stem.lower()
-    return stem in _ENTRY_POINT_STEMS
+def _stem_is_entry_point(abs_path: Path, language: str) -> bool:
+    return abs_path.stem.lower() in _entry_point_stems(language)
 
 
 def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
@@ -1445,7 +1577,7 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
     named_entry = (
         filename in _ENTRY_POINT_NAMES
         or filename.endswith(_ENTRY_POINT_NAME_SUFFIXES)
-        or _stem_is_entry_point(abs_path)
+        or _stem_is_entry_point(abs_path, language)
     )
     return named_entry and not not_an_execution_start(rel_str, language)
 
@@ -1455,12 +1587,16 @@ def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
 _APPLICATION_MAIN_SNIFF_BYTES = 16384
 
 
-def _boots_application(abs_path: Path, language: str) -> bool:
-    """Whether the file starts a framework application (:func:`boots_application`)."""
+def _jvm_starts(abs_path: Path, language: str) -> tuple[bool, bool]:
+    """Whether the file starts a framework application (:func:`boots_application`),
+    and whether it declares a Java ``main`` (:func:`declares_java_main`)."""
     if language not in APPLICATION_MAIN_LANGUAGES:
-        return False
+        return False, False
     head = _head(abs_path, None, _APPLICATION_MAIN_SNIFF_BYTES)
-    return head is not None and boots_application(language, head.decode("utf-8", errors="ignore"))
+    if head is None:
+        return False, False
+    text = head.decode("utf-8", errors="ignore")
+    return boots_application(language, text), declares_java_main(language, text)
 
 
 class ConsoleScriptTables(NamedTuple):
@@ -1986,6 +2122,32 @@ def is_repowise_output(
     return only_repowise_differs(rel_str, committed() if committed else "", text)
 
 
+def _last_part(posix: str) -> str:
+    """``Path(posix).parts[-1]``, or ``""`` when there are no parts, from the string.
+
+    A last segment that is neither empty nor ``.`` is what pathlib would name.
+    A trailing slash or dot, a bare root, and the shapes Windows reads as a
+    drive or a share (a colon, a leading ``//``) are left to pathlib.
+    """
+    name = posix.rpartition("/")[2]
+    if name and name != "." and ":" not in posix and not posix.startswith("//"):
+        return name
+    parts = Path(posix).parts
+    return parts[-1] if parts else ""
+
+
+def _name_suffix(name: str) -> str:
+    """``Path(name).suffix`` for one path segment, from the string.
+
+    A name that starts or ends with a dot is left to pathlib, whose answer
+    for both changed in Python 3.14.
+    """
+    if name.startswith(".") or name.endswith("."):
+        return Path(name).suffix
+    dot = name.rfind(".")
+    return name[dot:] if dot > 0 else ""
+
+
 def is_candidate_source_path(
     rel_path: str,
     repo_root: Path | None = None,
@@ -2010,8 +2172,8 @@ def is_candidate_source_path(
     have a supported shebang would require reading them.
     """
     posix = rel_path.replace("\\", "/")
-    parts = Path(posix).parts
-    if not parts:
+    name = _last_part(posix)
+    if not name:
         return False
     if in_blocked_dir(
         posix,
@@ -2022,11 +2184,10 @@ def is_candidate_source_path(
     ):
         return False
 
-    name = parts[-1]
     if name in SPECIAL_FILENAMES or _language_from_name_suffix(name) or is_legacy_flow_path(posix):
         return True
 
-    suffix = Path(name).suffix.lower()
+    suffix = _name_suffix(name).lower()
     if suffix in _BLOCKED_EXTENSIONS:
         return False
     if _BLOCKED_FILENAME_SPEC.match_file(name):

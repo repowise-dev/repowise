@@ -119,9 +119,43 @@ class ParseCache:
         self._fingerprint = parser_fingerprint()
         self._entries: dict[tuple[str, str], bytes] = {}
         self._fresh: dict[tuple[str, str], bytes] = {}
+        # Parses made without their grammar: never served as hits (the grammar
+        # may load next run), but kept so the next run knows the file and
+        # can tell an unchanged one from an edit.
+        self._unparsed: dict[tuple[str, str], bytes] = {}
+        self._fresh_unparsed: dict[tuple[str, str], bytes] = {}
         self._by_path: dict[str, list[tuple[str, str]]] | None = None
+        self._loaded_paths: set[str] = set()
+        # Files whose parse also reads the repo's macro facts, and their digest.
+        self._facts_paths: frozenset[str] = frozenset()
+        self._facts_digest = ""
         self.hits = 0
         self.misses = 0
+
+    def key_on_macro_facts(self, paths: frozenset[str], digest: str) -> None:
+        """Key *paths* on the macro facts *digest* too: their parse picks a ``#define`` arm."""
+        self._facts_paths, self._facts_digest = paths, digest
+
+    def keyed_on_facts_before(self, path: str, content_hash: str) -> bool:
+        """Whether the last run parsed these bytes of *path* under some macro facts.
+
+        A file that left :meth:`key_on_macro_facts` (the database is gone) re-parses
+        on its plain key; this says its ``#define`` arm may have moved.
+        """
+        prefix = f"{content_hash}|macro:"
+        return any(key[1].startswith(prefix) for key in self._paths_index().get(path, ()))
+
+    def _paths_index(self) -> dict[str, list[tuple[str, str]]]:
+        if self._by_path is None:
+            self._by_path = {}
+            for key in (*self._entries, *self._unparsed):
+                self._by_path.setdefault(key[0], []).append(key)
+        return self._by_path
+
+    def _key(self, path: str, content_hash: str) -> tuple[str, str]:
+        if path in self._facts_paths:
+            return (path, f"{content_hash}|macro:{self._facts_digest}")
+        return (path, content_hash)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -136,6 +170,8 @@ class ParseCache:
             ):
                 return
             self._entries = payload.get("files", {})
+            self._unparsed = payload.get("unparsed", {})
+            self._loaded_paths = {path for path, _hash in (*self._entries, *self._unparsed)}
         except FileNotFoundError:
             return
         except Exception as exc:  # corrupt / unreadable / unsigned -> full parse
@@ -148,6 +184,7 @@ class ParseCache:
                 "version": _CACHE_VERSION,
                 "fingerprint": self._fingerprint,
                 "files": self._fresh,
+                "unparsed": self._fresh_unparsed,
             }
             dump_sealed_pickle(self._path, payload, domain=_CACHE_FILENAME)
         except Exception as exc:
@@ -164,7 +201,7 @@ class ParseCache:
         caller's source fingerprint, including extractor identity/version
         when the file is plugin-extracted.
         """
-        key = (file_info.path, content_hash)
+        key = self._key(file_info.path, content_hash)
         blob = self._entries.get(key)
         if blob is None:
             self.misses += 1
@@ -185,8 +222,8 @@ class ParseCache:
         return parsed
 
     def known_paths(self) -> set[str]:
-        """Paths of every entry loaded from disk plus this run's puts."""
-        return {path for path, _hash in self._entries}
+        """Paths of every entry loaded from disk: what the last run parsed."""
+        return set(self._loaded_paths)
 
     def previous_entry(self, path: str, *, exclude_hash: str) -> ParsedFile | None:
         """The one earlier parse of *path* whose content hash is not *exclude_hash*.
@@ -196,30 +233,38 @@ class ParseCache:
         ``None`` when there is no such entry or it is ambiguous (several old
         versions), so a caller never compares against the wrong one.
         """
-        if self._by_path is None:
-            self._by_path = {}
-            for key in self._entries:
-                self._by_path.setdefault(key[0], []).append(key)
-        keys = [key for key in self._by_path.get(path, ()) if key[1] != exclude_hash]
+        current = self._key(path, exclude_hash)
+        keys = [key for key in self._paths_index().get(path, ()) if key != current]
         if len(keys) != 1:
             return None
         try:
             # An entry of the cache file load_sealed_pickle verified on load.
-            parsed: Any = pickle.loads(self._entries[keys[0]])  # repowise-security-ignore: pickle_loads
+            blob = self._entries[keys[0]] if keys[0] in self._entries else self._unparsed[keys[0]]
+            parsed: Any = pickle.loads(blob)  # repowise-security-ignore: pickle_loads
         except Exception as exc:
             log.debug("parse_cache_entry_corrupt", path=path, error=str(exc))
             return None
         return parsed
 
+    def was_unparsed(self, path: str, content_hash: str) -> bool:
+        """Whether the last run also parsed these exact bytes without their grammar.
+
+        Such a file re-parses every run in case its grammar has loaded; when it
+        has not, the fresh parse is the one the last run made.
+        """
+        return self._key(path, content_hash) in self._unparsed
+
     def put(self, parsed: ParsedFile, content_hash: str) -> None:
         """Snapshot *parsed* (call before any graph build mutates it)."""
-        if parsed.grammar_missing:
-            return  # re-parse next run, when the grammar may have loaded
         try:
             blob = pickle.dumps(parsed, protocol=pickle.HIGHEST_PROTOCOL)
         except Exception as exc:
             log.debug("parse_cache_put_failed", path=parsed.file_info.path, error=str(exc))
             return
-        key = (parsed.file_info.path, content_hash)
+        key = self._key(parsed.file_info.path, content_hash)
+        if parsed.grammar_missing:
+            # Not a hit next run, when the grammar may have loaded.
+            self._fresh_unparsed[key] = blob
+            return
         self._entries[key] = blob
         self._fresh[key] = blob

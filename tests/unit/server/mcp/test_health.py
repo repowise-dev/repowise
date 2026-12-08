@@ -223,9 +223,9 @@ def test_gap_analysis_needs_no_file_when_the_average_is_at_target():
     gap = _gap_analysis(
         [SimpleNamespace(score=7.0, nloc=10), SimpleNamespace(score=9.0, nloc=100)]
     )
-    assert gap["weighted_gap_points"] == 0
-    assert gap["files_to_reach_target"] == 0
-    assert gap["files_for_half_gap"] == 0
+    assert gap["target_met"] is True
+    assert "files_to_reach_target" not in gap
+    assert "weighted_gap_points" not in gap
     assert gap["files_below_target"] == 1
     assert gap["weighted_gross_gap_points"] == 10
 
@@ -327,7 +327,7 @@ async def test_entity_recovery_retains_health_semantics_and_freshness(
     assert "health_semantics" not in finding_detail["_meta"]
     asked = await get_health(finding_id=finding["id"], include=["semantics"])
     assert asked["_meta"]["health_semantics"]
-    assert finding_detail["_meta"]["health_analysis"]["recomputed_this_call"] is False
+    assert finding_detail["_meta"]["health_analysis"]["status"] == "provenance_unknown"
 
     await _seed_plans(
         session,
@@ -351,7 +351,7 @@ async def test_entity_recovery_retains_health_semantics_and_freshness(
     plan_detail = await get_health(plan_id=plan["id"])
     assert plan_detail["plan"]["id"] == plan["id"]
     assert plan_detail["plan"]["file_path"] == plan["file_path"]
-    assert plan_detail["_meta"]["health_analysis"]["recomputed_this_call"] is False
+    assert plan_detail["_meta"]["health_analysis"]["status"] == "provenance_unknown"
 
 
 @pytest.mark.asyncio
@@ -638,7 +638,9 @@ async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data)
 
     full = await get_health(fix_id=lead["id"])
     assert full["mode"] == "fix_item" and full["found"] is True
-    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["steps"]
+    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["summary"]
+    # No stored plan covers authenticate, so it names the function and shows no step.
+    assert not full["item"]["action"]["steps"]
     missing = await get_health(fix_id="fix1_00000000000000000000")
     assert missing["found"] is False and missing["item"] is None
     assert "fix1_" in missing["next_action"] and "act_" in missing["next_action"]
@@ -785,7 +787,7 @@ async def test_high_leverage_rows_sum_to_100_with_negative_net_gap(session, setu
     # Gross deficits: (8-6)*400=800, (8-7)*200=200, (8-7.5)*100=50 → 1050.
     assert gap["weighted_gross_gap_points"] == 1050
     # Net gap is negative: 8*1900 - (6*400+7*200+7.5*100+9*1200) = 15200 - 15350.
-    assert gap["weighted_gap_points"] == 0
+    assert gap["target_met"] is True
     # Rows are distinct (ranking survives) and bounded, summing to 100%.
     shares = {r["file_path"]: r["share_of_repo_gap_pct"] for r in rows}
     assert shares == pytest.approx(
@@ -1839,6 +1841,9 @@ async def test_fix_first_named_page_honours_limit_and_cursor(setup_mcp, health_d
     assert second["items"] == block["items"][1:2]
     # The lead is the queue's, whatever page is shown.
     assert second["lead"] == block["lead"] == dashboard["lead"]
+    # Both say why ``gain`` need not fall down the list.
+    assert block["order"] == dashboard["order"]
+    assert block["order"].startswith("value band")
 
 
 @pytest.mark.asyncio
@@ -2002,7 +2007,10 @@ def test_unknown_only_hint_skips_an_include_already_passed():
         performance_confidence=None, performance_actionability=None, performance_sort=None,
         scope="all", counts="everything",
     )
-    assert _unknown_only_hint(req, ["performance_opportunities"]) == _UNKNOWN_ONLY_HINT
+    assert (
+        _unknown_only_hint(req, ["performance_opportunities"], {"mode": "dashboard"})
+        == _UNKNOWN_ONLY_HINT
+    )
 
 
 @pytest.mark.asyncio
@@ -2363,6 +2371,26 @@ async def test_a_row_the_projection_cannot_read_is_not_reported_as_unindexed(
 
 
 @pytest.mark.asyncio
+async def test_a_target_the_scope_leaves_out_says_so(setup_mcp, session, populated_db):
+    """An indexed test file named under ``scope="production"`` is out of scope;
+    ``not_indexed`` would send the caller to an update that changes nothing."""
+    from repowise.core.persistence.crud import save_health_metrics
+    from repowise.server.mcp_server import get_health
+
+    await save_health_metrics(
+        session,
+        populated_db,
+        [{"file_path": "tests/test_auth.py", "score": 5.0, "nloc": 100, "is_test": True}],
+    )
+    result = await get_health(targets=["tests/test_auth.py"], scope="production")
+    reasons = {row["target"]: row["reason"] for row in result.get("unresolved", [])}
+    assert reasons.get("tests/test_auth.py") == "out_of_scope"
+
+    everything = await get_health(targets=["tests/test_auth.py"])
+    assert "unresolved" not in everything
+
+
+@pytest.mark.asyncio
 async def test_counts_and_scope_compose(setup_mcp, session, populated_db):
     """Both controls narrow the one population, rather than fighting over it."""
     from repowise.core.persistence.crud import save_health_metrics
@@ -2678,22 +2706,12 @@ async def test_meta_omits_the_commit_when_no_row_records_one(setup_mcp, health_d
     meta = (await get_health())["_meta"]
     assert "health_analyzed_commit" not in meta
     assert isinstance(meta["health_analyzed_at"], str)
-    assert meta["health_analysis"]["source"] == "stored_health_analysis"
-    assert meta["health_analysis"]["recomputed_this_call"] is False
-    assert meta["health_analysis"]["live_verification"] == {
-        "basis": "unavailable",
-        "source_bytes_verified": False,
-    }
     analysis = meta["health_analysis"]
     # Usable metrics with no recorded commit: a provenance gap, not a failed
     # capability, which is what ``degraded`` means everywhere else on the wire.
     assert analysis["status"] == "provenance_unknown"
     assert analysis["reason"] == "analysis_commit_not_recorded"
-    assert analysis["refresh"] == {
-        "command": "repowise update",
-        "precondition": "commit health-relevant working-tree changes first",
-        "required_before_comparison": True,
-    }
+    assert analysis["refresh"] == "repowise update"
 
 
 @pytest.mark.asyncio
@@ -3186,3 +3204,186 @@ async def test_meta_names_the_analyzer_the_stored_scores_came_from(
     dashboard = await get_health(only=["kpis"])
     for result in (scoped, dashboard):
         assert result["_meta"]["health_analysis"]["analyzer_version"] == HEALTH_ANALYZER_VERSION
+
+
+@pytest.fixture
+async def many_findings_data(session, health_data: str) -> str:
+    """Seven more findings on one file, past the targeted default cap."""
+    from repowise.core.persistence.crud import save_health_findings
+
+    await save_health_findings(
+        session,
+        health_data,
+        [
+            {
+                "file_path": "src/auth/service.py",
+                "biomarker_type": "complex_method",
+                "severity": "medium",
+                "function_name": f"helper_{i}",
+                "line_start": 100 + 10 * i,
+                "line_end": 105 + 10 * i,
+                "details": {"ccn": 9},
+                "health_impact": 0.5 - i / 100,
+                "reason": f"helper_{i} has 9 independent paths",
+            }
+            for i in range(7)
+        ],
+    )
+    await session.flush()
+    return health_data
+
+
+@pytest.mark.asyncio
+async def test_targeted_findings_list_the_top_few_unless_a_limit_is_passed(
+    setup_mcp, many_findings_data
+):
+    """A file call lists the highest-impact five, states the total, and names
+    the call for the rest; ``limit`` lists more."""
+    from repowise.server.mcp_server import get_health
+    from repowise.server.mcp_server.tool_health.request import TARGETED_FINDINGS_CAP
+
+    bare = await get_health(targets=["src/auth/service.py"])
+    total = bare["findings_total"]
+    assert total > TARGETED_FINDINGS_CAP
+    assert len(bare["findings"]) == TARGETED_FINDINGS_CAP
+    impacts = [f["health_impact"] for f in bare["findings"]]
+    assert impacts[0] == max(impacts)
+    assert bare["findings_reduced_reason"] == "collection_cap"
+    rest = bare["recovery"]["findings"]
+    assert rest["remaining"] == total - TARGETED_FINDINGS_CAP
+    assert "repo=None" not in rest["call"] and "cursor=5" in rest["call"]
+
+    asked = await get_health(targets=["src/auth/service.py"], limit=20)
+    assert len(asked["findings"]) == total
+
+
+@pytest.mark.asyncio
+async def test_no_internal_leaks_in_default_health_responses(setup_mcp, many_findings_data):
+    """No unset argument written as ``None`` in a suggested call, no unclamped
+    score series, and no constant provenance block in ``_meta``."""
+    import json
+
+    from repowise.server.mcp_server import get_health
+
+    for result in (
+        await get_health(),
+        await get_health(targets=["src/auth/service.py"]),
+        await get_health(targets=["module:auth"]),
+    ):
+        text = json.dumps(result)
+        assert "=None" not in text
+        assert "unclamped" not in text
+        analysis = result["_meta"]["health_analysis"]
+        assert set(analysis) <= {"status", "reason", "refresh", "analyzer_version"}
+
+
+def test_trends_carry_the_reported_score_only(monkeypatch):
+    """A floored file's trend is the score it reports, never a below-floor series."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_health import targeted
+
+    point = SimpleNamespace
+    trend = SimpleNamespace(
+        file_path="a.py",
+        points=[point(score=1.0, unclamped_score=-0.2), point(score=1.0, unclamped_score=0.4)],
+        current=1.0,
+        delta=0.0,
+        declining=False,
+        unclamped_delta=0.6,
+    )
+    monkeypatch.setattr(targeted, "file_trend", lambda snapshots, path: trend)
+    data = SimpleNamespace(metric_rows=[SimpleNamespace(file_path="a.py")], snapshots=[])
+    (row,) = targeted._file_trends(data)
+    assert row == {
+        "file_path": "a.py",
+        "series": [1.0, 1.0],
+        "current": 1.0,
+        "delta": 0.0,
+        "declining": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_targeted_only_hint_names_the_keys_this_call_has(setup_mcp, health_data):
+    """#4089: a targeted call's hint names its own keys, not dashboard ones."""
+    from repowise.server.mcp_server import get_health
+
+    result = await get_health(targets=["src/auth/service.py"], only=["files"])
+    assert result["unknown_only_keys"] == ["files"]
+    hint = result["unknown_only_keys_hint"]
+    assert "metrics, findings" in hint and "trends" in hint
+    assert "fix_first" not in hint
+
+    kept = await get_health(targets=["src/auth/service.py"], only=["metrics"])
+    assert len(kept["metrics"]) == 1 and "unknown_only_keys" not in kept
+
+
+@pytest.mark.asyncio
+async def test_dashboard_counts_import_cycles_and_the_static_only_ones(
+    setup_mcp, health_data, session
+):
+    """Stored cycles are counted, a cycle of ``import x`` edges as static only."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GraphEdge, GraphNodeMembership
+    from repowise.server.mcp_server import get_health
+
+    assert "import_cycles" not in await get_health()
+
+    a, b = "src/auth/service.py", "src/db/models.py"
+    session.add(
+        GraphEdge(
+            id="ge_back", repository_id=health_data, source_node_id=b, target_node_id=a,
+            module_form=True,
+        )
+    )
+    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=True))
+    session.add_all(
+        GraphNodeMembership(
+            repository_id=health_data, node_id=n, node_type="file", scc_id=1, scc_size=2
+        )
+        for n in (a, b)
+    )
+    await session.flush()
+
+    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 1}
+    only = await get_health(only=["import_cycles"])
+    assert only["import_cycles"] == {"total": 1, "static_only": 1}
+    assert "unknown_only_keys" not in only
+
+    # One edge that runs a ``from`` import at load: still a cycle, no longer static only.
+    await session.execute(update(GraphEdge).where(GraphEdge.id == "ge1").values(module_form=False))
+    await session.flush()
+    assert (await get_health())["import_cycles"] == {"total": 1, "static_only": 0}
+
+
+@pytest.mark.asyncio
+async def test_meta_says_duplication_is_off_only_while_it_is(setup_mcp, health_data, tmp_path):
+    """Off, both modes say why no DRY finding shows; on (the default), nothing is added."""
+    import json
+
+    from repowise.server.mcp_server import get_health
+
+    default = await get_health(only=["kpis"])
+    assert "duplication" not in default["_meta"]["health_analysis"]
+
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("health:\n  duplication:\n    enabled: false\n", encoding="utf-8")
+    scoped = await get_health(targets=["src/auth/service.py"], only=["metrics"])
+    dashboard = await get_health(only=["kpis"])
+    for result in (scoped, dashboard):
+        assert result["_meta"]["health_analysis"]["duplication"] == (
+            "off: health.duplication.enabled is false"
+        )
+
+    config.write_text("health:\n  duplication:\n    enabled: true\n", encoding="utf-8")
+    back_on = await get_health(only=["kpis"])
+    assert "duplication" not in back_on["_meta"]["health_analysis"]
+    drop = ("timing_ms",)
+    sized = [
+        len(json.dumps({k: v for k, v in r["_meta"].items() if k not in drop}, default=str))
+        for r in (default, back_on)
+    ]
+    assert sized[0] == sized[1]

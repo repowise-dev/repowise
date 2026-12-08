@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.cli.agent_targets.types import InstallLifecycle
+from repowise.core.settings.model import flag
 
 # When set (truthy), `repowise init` skips registering MCP servers / hooks in
 # the user's *global* editor config (~/.claude/settings.json, Claude Desktop).
@@ -81,6 +82,92 @@ class EditorSetupOutcome:
     #: editor setup was turned off for this run — via --no-editor-setup or the
     #: REPOWISE_SKIP_EDITOR_SETUP env var (CI/benchmark) — so nothing was wired up.
     editor_setup_disabled: bool = False
+    #: ``{"id", "name", **surface}`` for each wired agent: the MCP tools its
+    #: local server lists (see :mod:`repowise.cli.agent_targets.tool_surface`).
+    tool_surfaces: tuple[dict[str, Any], ...] = ()
+    #: ``{"id", "name"}`` for each agent that loads its MCP config only at
+    #: startup and had it written or moved this run: restart these.
+    restart_hosts: tuple[dict[str, str], ...] = ()
+    #: ``{"id", "name"}`` for each agent installed here that repowise is not wired into.
+    unconnected: tuple[dict[str, str], ...] = ()
+    #: ids of the agents detected on this machine, or None when not probed. Config
+    #: is written for Claude Code and VS Code either way; only these are named
+    #: as connected.
+    present: frozenset[str] | None = None
+
+
+def wired_tool_surfaces(repo_path: Path, rows: list[dict] | None = None) -> tuple[dict[str, Any], ...]:
+    """The tool surface of each agent ``init`` can wire that is wired to repowise now."""
+    from repowise.cli.agent_targets.registry import describe_agents
+    from repowise.cli.agent_targets.tool_surface import agent_tool_surface
+
+    installable, _ = _installable_rows(describe_agents(repo_path) if rows is None else rows)
+    out = []
+    for row in installable:
+        if not row["registrations"]:
+            continue
+        surface = agent_tool_surface(repo_path, row["id"])
+        if surface is not None:
+            out.append({"id": row["id"], "name": row["display_name"], **surface})
+    return tuple(out)
+
+
+def connect_command(agent_ids: Iterable[str]) -> str:
+    """The one command that wires repowise into these agents without a prompt."""
+    return f"repowise agents add --target={','.join(agent_ids)} --yes"
+
+
+#: Claude Code's restart is decided by its own rule (a first index or a moved
+#: global entry): its user config also changes for reasons of its own.
+_OWN_RESTART_RULE = frozenset({"claude-code"})
+
+
+def snapshot_agent_configs(repo_path: Path) -> dict[str, dict[str, bytes | None]]:
+    """The bytes of each init-writable agent's config files, to diff after setup.
+
+    Instruction files (``.md``) are left out: a regenerated stamp is not a
+    reason to restart. A missing file reads as ``None``.
+    """
+    from repowise.cli.agent_targets.registry import describe_agents
+
+    installable, _ = _installable_rows(describe_agents(repo_path))
+    snapshot: dict[str, dict[str, bytes | None]] = {}
+    for row in installable:
+        if row["id"] in _OWN_RESTART_RULE:
+            continue
+        files: dict[str, bytes | None] = {}
+        for paths in row["config_files"].values():
+            for raw in paths:
+                path = Path(raw)
+                if path.suffix == ".md" or path.is_dir():
+                    continue
+                files[raw] = path.read_bytes() if path.is_file() else None
+        snapshot[row["id"]] = files
+    return snapshot
+
+
+def _restart_hosts(
+    rows: list[dict],
+    before: dict[str, dict[str, bytes | None]] | None,
+    *,
+    claude_restart: bool,
+) -> tuple[dict[str, str], ...]:
+    """Wired agents whose MCP or hook config this run wrote or changed."""
+    hosts = []
+    for row in rows:
+        if not row["registrations"]:
+            continue
+        if row["id"] in _OWN_RESTART_RULE:
+            changed = claude_restart
+        else:
+            files = (before or {}).get(row["id"])
+            changed = files is not None and any(
+                (Path(raw).read_bytes() if Path(raw).is_file() else None) != old
+                for raw, old in files.items()
+            )
+        if changed:
+            hosts.append({"id": row["id"], "name": row["display_name"]})
+    return tuple(hosts)
 
 
 def detect_editor_setup_outcome(
@@ -89,10 +176,16 @@ def detect_editor_setup_outcome(
     interactive: bool,
     first_index: bool,
     no_editor_setup: bool = False,
+    configs_before: dict[str, dict[str, bytes | None]] | None = None,
+    claude_repointed: bool = False,
 ) -> EditorSetupOutcome:
     """Read the ground-truth editor-setup state for the completion panel.
 
     Called after registration and the hook offers, so what it reads is final.
+    *configs_before* is :func:`snapshot_agent_configs` from before setup ran;
+    without it (the workspace path takes none) only Claude Code can be named
+    for a restart. Another process editing an agent's config during the run
+    also names that agent, which errs toward one restart too many.
     Every probe is defensive: a failure degrades to "not set up" rather than
     crashing ``init``. All but one are local file reads; the autosync probe
     spawns ``git rev-parse`` once, because ``core.hooksPath`` and worktrees make
@@ -124,6 +217,26 @@ def detect_editor_setup_outcome(
     except Exception:
         pass
 
+    tool_surfaces: tuple[dict[str, Any], ...] = ()
+    restart_hosts: tuple[dict[str, str], ...] = ()
+    unconnected: tuple[dict[str, str], ...] = ()
+    present: frozenset[str] | None = None
+    if not disabled:
+        with contextlib.suppress(Exception):
+            from repowise.cli.agent_targets.registry import describe_agents
+
+            rows = describe_agents(repo_path)
+            present = frozenset(row["id"] for row in rows if row["present"])
+            tool_surfaces = wired_tool_surfaces(repo_path, rows)
+            restart_hosts = _restart_hosts(
+                rows, configs_before, claude_restart=first_index or claude_repointed
+            )
+            unconnected = tuple(
+                {"id": row["id"], "name": row["display_name"]}
+                for row in rows
+                if row["present"] and not row["registrations"]
+            )
+
     return EditorSetupOutcome(
         claude_code_connected=not disabled,
         autosync_hook_installed=autosync,
@@ -131,6 +244,10 @@ def detect_editor_setup_outcome(
         interactive=interactive,
         first_index=first_index,
         editor_setup_disabled=disabled,
+        tool_surfaces=tool_surfaces,
+        restart_hosts=restart_hosts,
+        unconnected=unconnected,
+        present=present,
     )
 
 
@@ -224,7 +341,7 @@ def _resolve_configured_project_file_optouts(
     configured_disabled = {
         target.project_file_id
         for target in all_targets()
-        if editor_files.get(target.project_file_id) is False
+        if not flag(editor_files.get(target.project_file_id), True)
     }
     disabled_project_files = (
         options.disabled_project_files | frozenset(configured_disabled)
@@ -260,13 +377,51 @@ def _ticked(rows: list[dict], options: EditorSetupOptions) -> set[str]:
     return ticked
 
 
+def _planned_ids(rows: list[dict], options: EditorSetupOptions) -> set[str]:
+    """The agents init will write config for, or that are already wired.
+
+    Not detection: Claude Code and VS Code are written whether or not they
+    are found here, so they count unless the checklist turned them off. An
+    opt-in integration (Codex) writes nothing on a plain run, so it counts
+    only with its flag or checklist override.
+    """
+    opt_in = {
+        integration.integration_id
+        for integration in _resolve_integrations(None)
+        if getattr(integration, "opt_in", False)
+    }
+    planned = set()
+    for row in rows:
+        override = options.integration_overrides.get(row["id"])
+        if row["id"] in opt_in:
+            if override is True or (override is None and row["registrations"]):
+                planned.add(row["id"])
+        elif override is not False:
+            planned.add(row["id"])
+    return planned
+
+
 def planned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[str, ...]:
     """Display names of the agents init connects with *options*, without asking."""
     from repowise.cli.agent_targets.registry import describe_agents
 
     rows, _ = _installable_rows(describe_agents(repo_path))
-    ticked = _ticked(rows, options)
-    return tuple(row["display_name"] for row in rows if row["id"] in ticked)
+    planned = _planned_ids(rows, options)
+    return tuple(row["display_name"] for row in rows if row["id"] in planned)
+
+
+def unplanned_agents(repo_path: Path, options: EditorSetupOptions) -> tuple[dict[str, str], ...]:
+    """``{"id", "name"}`` for each agent detected here that init leaves unconnected."""
+    from repowise.cli.agent_targets.registry import describe_agents
+
+    all_rows = describe_agents(repo_path)
+    rows, _ = _installable_rows(all_rows)
+    planned = _planned_ids(rows, options)
+    return tuple(
+        {"id": row["id"], "name": row["display_name"]}
+        for row in all_rows
+        if row["id"] not in planned and row["present"] and not row["registrations"]
+    )
 
 
 def planned_project_files(repo_path: Path, options: EditorSetupOptions) -> tuple[str, ...]:
@@ -440,7 +595,7 @@ _EDITOR_SETUP_KEY = "editor_setup"
 def _editor_setup_declined(repo_path: Path) -> bool:
     from repowise.cli.helpers import load_config
 
-    return load_config(repo_path).get(_EDITOR_SETUP_KEY) is False
+    return not flag(load_config(repo_path).get(_EDITOR_SETUP_KEY), True)
 
 
 def _remember_editor_setup(repo_path: Path, *, enabled: bool) -> None:
@@ -495,12 +650,13 @@ def refresh_editor_project_files(
     *,
     options: EditorSetupOptions | None = None,
     integrations: tuple[InstallLifecycle, ...] | None = None,
+    heal_hooks: bool = True,
 ) -> None:
     """Refresh editor-managed project files without rewriting common MCP config.
 
     Also re-pins an installed git post-commit hook that no live install owns
-    (``hooks.heal``). A repo initialised with ``--no-editor-setup`` gets
-    nothing written.
+    (``hooks.heal``), unless *heal_hooks* is off. A repo initialised with
+    ``--no-editor-setup`` gets nothing written.
     """
     if _editor_setup_declined(repo_path):
         return
@@ -508,6 +664,8 @@ def refresh_editor_project_files(
     resolved_options = _resolve_configured_project_file_optouts(repo_path, resolved_options)
     for integration in _resolve_integrations(integrations):
         integration.refresh_project_files(console_obj, repo_path, resolved_options)
+    if not heal_hooks:
+        return
     from repowise.cli.hooks import heal
 
     with contextlib.suppress(Exception):
@@ -548,6 +706,7 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     """
     from repowise.cli.editor_integrations.claude_config import CLAUDE_SETTINGS_LABEL
     from repowise.cli.mcp_config import resolve_repowise_command
+    from repowise.cli.update_check import path_fix
 
     pinned = resolve_repowise_command("repowise-augment")
     if pinned == "repowise-augment":
@@ -556,7 +715,9 @@ def unresolved_hooks_fix(missing: list[tuple[str, str]]) -> tuple[str | None, st
     in_settings = any(where == CLAUDE_SETTINGS_LABEL for _, where in missing)
     elsewhere = any(where != CLAUDE_SETTINGS_LABEL for _, where in missing)
     command = "repowise agents refresh" if in_settings else None
-    advice = f"Add {Path(pinned).parent.as_posix()} to PATH." if elsewhere else None
+    # A uv tool or pipx install's own folder is private: path_fix names the
+    # tool's command for it.
+    advice = f"To fix, {path_fix('repowise-augment')}." if elsewhere else None
     return command, advice
 
 

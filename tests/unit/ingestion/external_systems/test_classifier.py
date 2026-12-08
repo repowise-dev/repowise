@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from repowise.core.ingestion.external_systems.classifier import classify, display_name_for
+import pytest
+
+from repowise.core.ingestion.external_systems.classifier import (
+    classify,
+    display_name_for,
+    error_reporter,
+)
 
 
 def test_framework_names():
@@ -34,3 +40,56 @@ def test_classifier_is_case_insensitive():
 def test_display_name_strips_scope_and_normalises():
     assert display_name_for("@aws-sdk/client-s3") == "Client S3"
     assert display_name_for("tree-sitter-python") == "Tree Sitter Python"
+
+
+@pytest.mark.parametrize(
+    ("name", "ecosystem", "source"),
+    [
+        ("sentry-sdk", "pypi", "sentry"),
+        ("Sentry_SDK", "pypi", "sentry"),
+        ("@sentry/react", "npm", "sentry"),
+        ("github.com/getsentry/sentry-go", "go", "sentry"),
+        ("io.sentry:sentry-spring-boot-starter-jakarta", "maven", "sentry"),
+        ("Sentry.AspNetCore", "nuget", "sentry"),
+        ("sentry", "cargo", "sentry"),
+        ("sentry", "cmake", "sentry"),
+        ("sentry_native", "cmake", None),
+        ("SentryX", "cmake", None),
+        ("opentelemetry-sdk", "pypi", "opentelemetry"),
+        ("opentelemetry-instrumentation-flask", "pypi", "opentelemetry"),
+        ("@opentelemetry/sdk-node", "npm", "opentelemetry"),
+        ("go.opentelemetry.io/otel/sdk", "go", "opentelemetry"),
+        ("io.opentelemetry:opentelemetry-exporter-otlp", "maven", "opentelemetry"),
+        ("OpenTelemetry.Exporter.OpenTelemetryProtocol", "nuget", "opentelemetry"),
+        # API-only packages a library declares, and build tooling: nothing reported.
+        ("opentelemetry-api", "pypi", None),
+        ("@opentelemetry/api", "npm", None),
+        ("go.opentelemetry.io/otel", "go", None),
+        ("io.opentelemetry:opentelemetry-api", "maven", None),
+        ("OpenTelemetry.Api", "nuget", None),
+        ("@sentry/cli", "npm", None),
+        ("@sentry/webpack-plugin", "npm", None),
+        ("sentry-types", "cargo", None),
+        ("@sentry/babel-plugin-component-annotate", "npm", None),
+        ("opentelemetry-test-utils", "pypi", None),
+        ("io.opentelemetry:opentelemetry-bom", "maven", None),
+        ("io.opentelemetry:opentelemetry-sdk-testing", "maven", None),
+        (
+            "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations",
+            "maven",
+            None,
+        ),
+        ("io.sentry:sentry-bom", "maven", None),
+        ("OpenTelemetry.Exporter.InMemory", "nuget", None),
+        ("Sentry.Testing", "nuget", None),
+        ("io.opentelemetry:opentelemetry-api-incubator", "maven", None),
+        ("opentelemetry-exporter-prometheus", "pypi", None),
+        ("go.opentelemetry.io/otel/sdk/metric", "go", None),
+        ("OpenTelemetry.Exporter.Prometheus.AspNetCore", "nuget", None),
+        # The name in another ecosystem is another package (PyPI's ``sentry`` is the server).
+        ("sentry", "pypi", None),
+        ("SentryX", "nuget", None),
+    ],
+)
+def test_error_reporters_are_named_per_ecosystem(name, ecosystem, source):
+    assert error_reporter(name, ecosystem) == source

@@ -1,6 +1,7 @@
 """LanguageSpec for typescript (extracted from the registry data table)."""
 
 from ..spec import LanguageSpec
+from ._lockfiles import NODE_LOCK_FILES
 
 #: Predeclared / lib.dom / lib.es type names that never resolve to a user-
 #: defined symbol in the workspace. Filtering them before the resolver
@@ -52,6 +53,44 @@ BUILTIN_TYPES: frozenset[str] = frozenset(
     }
 )
 
+#: Methods the ECMAScript built-in prototypes declare (Array, String, Object,
+#: Map, Set, Promise, Function, Number, RegExp). A call the receiver tiers
+#: could not type (``rows.map(f)``, ``res.then(g)``) is a call on one of these
+#: far more often than on the one repo method that shares the name, so the
+#: bare-name tiers do not answer them (``LanguageSpec.builtin_methods``).
+#: Exported because every JS-family spec (javascript, svelte, vue, astro)
+#: reads the same set.
+BUILTIN_METHODS: frozenset[str] = frozenset(
+    {
+        # Array.prototype
+        "at", "concat", "copyWithin", "entries", "every", "fill", "filter",
+        "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap",
+        "forEach", "includes", "indexOf", "join", "keys", "lastIndexOf", "map",
+        "pop", "push", "reduce", "reduceRight", "reverse", "shift", "slice",
+        "some", "sort", "splice", "toReversed", "toSorted", "toSpliced",
+        "unshift", "values", "with",
+        # String.prototype
+        "charAt", "charCodeAt", "codePointAt", "endsWith", "isWellFormed",
+        "localeCompare", "match", "matchAll", "normalize", "padEnd", "padStart",
+        "repeat", "replace", "replaceAll", "search", "split", "startsWith",
+        "substr", "substring", "toLocaleLowerCase", "toLocaleUpperCase",
+        "toLowerCase", "toUpperCase", "toWellFormed", "trim", "trimEnd",
+        "trimLeft", "trimRight", "trimStart",
+        # Object.prototype
+        "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+        "toLocaleString", "toString", "valueOf",
+        # Map.prototype and Set.prototype
+        "add", "clear", "delete", "get", "has", "set", "difference",
+        "intersection", "isDisjointFrom", "isSubsetOf", "isSupersetOf",
+        "symmetricDifference", "union",
+        # Promise.prototype
+        "then", "catch", "finally",
+        # Function.prototype, Number.prototype, RegExp.prototype
+        "apply", "bind", "call", "toExponential", "toFixed", "toPrecision",
+        "exec", "test",
+    }
+)
+
 SPEC = LanguageSpec(
     tag="typescript",
     display_name="TypeScript",
@@ -71,8 +110,11 @@ SPEC = LanguageSpec(
         {"class_declaration", "abstract_class_declaration", "interface_declaration"}
     ),
     entry_point_patterns=("index.ts", "main.ts", "app.ts", "server.ts"),
+    # A bundler's ``entry.ts``: flagged (dead-code exempt) but ranked neutral,
+    # since it is as often a module defining ``class Entry`` as a front door.
+    entry_flag_stems=("entry",),
     manifest_files=("package.json",),
-    lock_files=("package-lock.json", "yarn.lock", "pnpm-lock.yaml"),
+    lock_files=NODE_LOCK_FILES,
     generated_suffixes=("_pb.ts",),
     shebang_tokens=(),
     blocked_dirs=("node_modules", ".next", "dist", "build"),
@@ -130,5 +172,6 @@ SPEC = LanguageSpec(
     ),
     builtin_parents=frozenset({"Error", "Object"}),
     builtin_types=BUILTIN_TYPES,
+    builtin_methods=BUILTIN_METHODS,
     color_hex="#3178C6",
 )

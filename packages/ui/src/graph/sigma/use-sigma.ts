@@ -856,7 +856,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
     if (!graph || graph.order === 0) return;
     const cm = options.colorMode;
     const coreColor = resolveToken("--color-bg-inset", "#141415");
-    const unclusteredColor = resolveToken("--color-text-tertiary", "#7c7c82");
+    const unclusteredColor = resolveToken("--color-text-tertiary", "#87878d");
     graph.updateEachNodeAttributes(
       (_node, attrs) => {
         let color: string;

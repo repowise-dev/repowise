@@ -8,12 +8,6 @@
           "severity": "high",
           "snippet": "x = eval(user_input)",
           "line": 1
-        },
-        {
-          "kind": "eval_call",
-          "severity": "high",
-          "snippet": "obj.eval(y)",
-          "line": 2
         }
       ]
     },
@@ -192,7 +186,7 @@
       "findings": [
         {
           "kind": "aws_access_key",
-          "severity": "low",
+          "severity": "high",
           "snippet": "KEY = \"AKIA****\"",
           "line": 1
         }

@@ -25,32 +25,45 @@ from repowise.cli.commands.doctor_cmd._types import _check
 PINNED_IDS = {
     "agent-*",
     "agent-hook-scripts",
+    "agent-hooks-firing",
     "agent-integrations",
     "attribution-notes",
     "claude-code-mcp-entry",
     "claude-desktop-mcp-entry",
     "coordinator-drift",
+    "coverage-evidence",
     "database",
     "distill-config",
     "distill-rewrite-hook",
-    "events-config",
+    "embedder-package",
+    "provider-extra",
+    "evidence-freshness",
     "fts-index-sync",
     "git-repository",
     "grammar-*",
     "hosted-account",
+    "index-data",
+    "index-freshness",
+    "legacy-vector-store",
     "llm-provider",
     "mcp-responds",
     "omission-store",
+    "oversize-sources",
     "post-commit-hook",
     "provider-config",
     "providers",
     "repowise-dir",
+    "runtime-evidence",
+    "setting-*",
+    "settings",
     "stale-pages",
     "state-json",
     "store-consistency",
     "store-format",
+    "update-lock",
     "vector-store",
     "vector-store-sync",
+    "wiki-db-free-space",
 }
 
 _KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -215,12 +228,15 @@ def test_json_rows_carry_id_level_and_fix(tmp_path: Path, no_mcp_launch) -> None
         doctor_command, [str(_git_repo(tmp_path)), "--no-workspace", "--format", "json"]
     )
     payload = json.loads(result.output[result.output.index("{") :])
-    assert set(payload) == {"ok", "checks"}
+    assert set(payload) == {"ok", "checks", "suggestions"}
     for c in payload["checks"]:
         assert set(c) == {"id", "name", "ok", "level", "detail", "fix"}
     by_id = {c["id"]: c for c in payload["checks"]}
     assert by_id["repowise-dir"]["level"] == "fail"
     assert by_id["repowise-dir"]["fix"] == "repowise init"
+    assert by_id["state-json"]["level"] == "fail"
+    assert by_id["state-json"]["detail"] == "missing"
+    assert by_id["state-json"]["fix"] == "repowise init"
     assert by_id["post-commit-hook"]["level"] == "warn"
     assert by_id["git-repository"] == {
         "id": "git-repository",
@@ -230,3 +246,18 @@ def test_json_rows_carry_id_level_and_fix(tmp_path: Path, no_mcp_launch) -> None
         "detail": str(tmp_path),
         "fix": None,
     }
+
+
+def test_json_corrupt_state_row_is_actionable(tmp_path: Path, no_mcp_launch) -> None:
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    state_path = repowise_dir / "state.json"
+    state_path.write_text("{not json", encoding="utf-8")
+    result = CliRunner().invoke(
+        doctor_command, [str(_git_repo(tmp_path)), "--no-workspace", "--format", "json"]
+    )
+    payload = json.loads(result.output[result.output.index("{") :])
+    row = next(check for check in payload["checks"] if check["id"] == "state-json")
+    assert row["level"] == "fail"
+    assert row["fix"] == "repowise init"
+    assert row["detail"].startswith(f"unreadable: {state_path}:")

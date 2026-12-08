@@ -15,6 +15,7 @@ Callers:
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -150,6 +151,12 @@ class PipelineResult:
     it is already on disk — and writes only analysis + generation. False for
     every non-resume caller, which persist the full result as before."""
 
+    analysis_persisted_incrementally: bool = False
+    """True when this run's ANALYSIS checkpoint wrote the analysis rows. The
+    final persist then skips writing them again. False when the checkpoint
+    failed or did not run (a resumed run that reused the persisted analysis
+    included), so the final persist writes them as before."""
+
     authoritative_page_types: set[str] = field(default_factory=set)
     """Structural page types this run fully decided — i.e. its emitted set is
     "exactly these, possibly none". The stale-page sweep retires prior rows of
@@ -159,6 +166,11 @@ class PipelineResult:
     curated run with a real KG; left empty on degraded/community fallback and
     on incremental no-KG paths, which preserves degradation honesty (a fallback
     run never wipes curated pages it could not reproduce)."""
+
+    issue_links: tuple[Any, ...] = ()
+    """``FetchedIssueLinks`` passed to ``run_pipeline`` and counted in its git
+    walk; ``persist_pipeline_result`` stores them. Empty for every caller that
+    passed none."""
 
     preserved_page_ids: set[str] = field(default_factory=set)
     """Page ids a ``--resume`` run skipped because a prior run already wrote
@@ -208,6 +220,7 @@ async def run_pipeline(
     resume_controller: ResumeController | None = None,
     coverage_report_paths: list[Path] | None = None,
     derive_environment_facts: bool = False,
+    issue_links: Sequence[Any] = (),
 ) -> PipelineResult:
     """Run the repowise indexing/analysis/generation pipeline.
 
@@ -216,7 +229,7 @@ async def run_pipeline(
     repo_path:
         Path to an already-cloned repository on disk.
     commit_depth:
-        Maximum commits to analyse per file (1-10000). Default 5000.
+        Newest commits to analyse (at least 1). Default 5000.
     follow_renames:
         Use ``git log --follow`` to track files across renames.
     skip_tests:
@@ -234,7 +247,7 @@ async def run_pipeline(
         A configured embedder instance for vector embeddings. Falls back to
         ``MockEmbedder`` when None.
     vector_store:
-        A pre-constructed vector store (e.g. ``LanceDBVectorStore``). Falls
+        A pre-constructed vector store (e.g. ``NumpyVectorStore``). Falls
         back to ``InMemoryVectorStore`` when None and *generate_docs* is True.
     concurrency:
         Maximum concurrent LLM calls during generation.
@@ -254,6 +267,17 @@ async def run_pipeline(
         a hosted or CI indexer would otherwise measure its own container and
         store the answer as a fact about the user's repository. The facts read
         off the walk itself are unconditional and unaffected by this flag.
+
+    issue_links:
+        ``FetchedIssueLinks`` from :func:`repowise.core.issues.sync.fetch_issue_links`,
+        for a host indexing a checkout that has no index yet. Their bug and
+        incident links count as fixes in the git walk, and persisting the
+        result stores them. Empty by default: the walk reads the links the
+        store already holds. One entry per source, since storing a complete
+        fetch drops that source's other links on the commits it covers.
+        Ceiling: a ``resume_controller`` run writes its git rows at the index
+        checkpoint and never stores these links, so pass them only to a run
+        without one, as a host indexing a fresh checkout does.
 
     Returns
     -------
@@ -276,7 +300,7 @@ async def run_pipeline(
         git_tier=mode.git_tier,
         progress=progress,
         checkpointer=checkpointer,
-        commit_depth=max(1, min(commit_depth, 10000)),
+        commit_depth=max(1, commit_depth),
         follow_renames=follow_renames,
         skip_tests=skip_tests,
         skip_infra=skip_infra,
@@ -296,6 +320,7 @@ async def run_pipeline(
         on_page_ready=on_page_ready,
         resume_controller=resume_controller,
         coverage_report_paths=coverage_report_paths,
+        issue_links=tuple(issue_links),
     )
 
     # The stage modules import this module, so they load here, at the call:
@@ -354,7 +379,11 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         index_persisted_incrementally=(
             resume_controller.index_persisted if resume_controller is not None else False
         ),
+        analysis_persisted_incrementally=(
+            resume_controller.analysis_persisted if resume_controller is not None else False
+        ),
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,
+        issue_links=run.issue_links,
     )
 
