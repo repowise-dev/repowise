@@ -236,7 +236,7 @@ def group_events(
     is, events with no provider group merged by fingerprint when an in-app frame
     makes it specific, any other event its own (``event:<id>``; with no event id
     it is left out and counted, the second value)."""
-    from .error_groups import fingerprint
+    from .error_groups import fingerprint, fingerprint_key
 
     merged: dict[str, tuple[ErrorGroup, str]] = {}
     out: list[tuple[ErrorGroup, str, str]] = []
@@ -254,7 +254,7 @@ def group_events(
         else:
             kept = merged.get(fp)
             merged[fp] = (group if kept is None else _merged(kept[0], group), fp)
-    out.extend((g, fp, f"fp:{fp}") for g, fp in merged.values())
+    out.extend((g, fp, fingerprint_key(fp)) for g, fp in merged.values())
     return out, dropped
 
 
