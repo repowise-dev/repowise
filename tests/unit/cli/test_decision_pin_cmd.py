@@ -106,7 +106,8 @@ def test_force_is_a_persons_and_replaces_a_pinned_decision(repo: Path) -> None:
     agent_force = _run(
         repo, "deprecate", "aaaa", "--superseded-by", "bbbb", "--agent", "claude_code", "--force"
     )
-    assert agent_force.exit_code != 0
+    # The next step is a person's: exit 3, so the agent hands it over.
+    assert agent_force.exit_code == 3
     assert "--force is for a person" in agent_force.output
 
     unforced = _run(repo, "deprecate", "aaaa", "--superseded-by", "bbbb")

@@ -398,11 +398,14 @@ def test_expand_with_query_filters_lines(repo_cwd: Path) -> None:
 def test_expand_unknown_ref_fails_cleanly(repo_cwd: Path) -> None:
     result = CliRunner().invoke(expand_command, ["0" * 12])
     assert result.exit_code == 1
+    assert "Next: run the original command again." in result.output
 
 
 def test_expand_invalid_ref_fails_cleanly(repo_cwd: Path) -> None:
     result = CliRunner().invoke(expand_command, ["zzz"])
     assert result.exit_code == 2
+    assert "is not an omission ref" in result.output
+    assert "[repowise#<ref>: ...]" in result.output
 
 
 def test_distill_source_flag_tags_the_ledger(repo_cwd: Path) -> None:

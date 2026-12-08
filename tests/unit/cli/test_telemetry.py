@@ -410,6 +410,58 @@ class TestOutcomeClassification:
         # converted and unconverted sites landing in different buckets.
         assert props["error_type"] == "ClickException"
 
+    def test_a_failed_exit_reports_its_reason(self, monkeypatch: pytest.MonkeyPatch):
+        """A command that printed its own message and exits 1 still says why."""
+        from repowise.cli.errors import failed_exit
+
+        def body() -> None:
+            raise failed_exit("decision_not_found")
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "error"
+        assert props["error_type"] == "Exit"
+        assert props["failure_reason"] == "decision_not_found"
+
+    def test_a_system_exit_with_a_reason_reports_it(self, monkeypatch: pytest.MonkeyPatch):
+        def body() -> None:
+            exc = SystemExit(1)
+            exc.reason = "not_found"
+            raise exc
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "error"
+        assert props["failure_reason"] == "not_found"
+
+    def test_a_usage_error_with_a_reason_reports_it(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            bad = click.BadParameter("not a ref", param_hint="REF")
+            bad.reason = "invalid_args"
+            raise bad
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        props = rec[0]["properties"]
+        assert props["status"] == "usage_error"
+        assert props["failure_reason"] == "invalid_args"
+
+    def test_a_clean_exit_reports_no_reason(self, monkeypatch: pytest.MonkeyPatch):
+        """Only a failure carries a reason: exit 0 is success whatever it holds."""
+        from repowise.cli.errors import failed_exit
+
+        def body() -> None:
+            raise failed_exit("not_found", code=0)
+
+        rec = self._run(monkeypatch, body)
+        assert rec
+        assert rec[0]["properties"]["status"] == "ok"
+        assert "failure_reason" not in rec[0]["properties"]
+
     def test_a_plain_failure_reports_no_reason(self, monkeypatch: pytest.MonkeyPatch):
         """Absence stays honest: an uninstrumented raise must not invent a code."""
         import click
