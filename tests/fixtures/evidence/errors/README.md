@@ -4,7 +4,7 @@ Real events from real apps on Modal, reported by the real Sentry SDKs to a Sentr
 by OpenTelemetry SDKs/agents to an `otelcol-contrib` collector `file` exporter. Faults are planted in one commit per
 app (inert unless the workload names them) so the raising function is known exactly. Sentry events are run
 through Relay's store normaliser (`sentry-relay` 0.10.4), the shape the event page's JSON link serves.
-`*_latest_*.json` and `sample` objects in `sentry_issues_*.json` are the `GET .../issues/{id}/events/latest/`
+`*_latest_*.json` and `sample` objects in `issues_export_*.json` are the `GET .../issues/{id}/events/latest/`
 shape, transcribed from Sentry's `IssueEventSerializer` at getsentry/sentry 5c8bc55019 (group ids and
 fingerprints there are assigned by this corpus, not by a Sentry server).
 
@@ -13,7 +13,8 @@ cookies, env, query strings and request bodies are removed; hosts read `localhos
 user agents, process command lines and host names are removed. Everything else is as captured.
 
 `ground_truth.json` has one row per file and fault. `raised_in` is the planted (or, for `B` faults, the demo's
-own) raising function, repo-relative at the fault commit; `route` is the framework's route template.
+own) raising function, repo-relative at the fault commit (null when the stack has no in-app frame); `route` is
+the framework's route template. `n5_bundle/` holds the minified bundle and its map for the mapped twin.
 
 | File | App | Fault commit | Fault | Case | Expected raised_in | Route |
 |---|---|---|---|---|---|---|
@@ -44,7 +45,7 @@ own) raising function, repo-relative at the fault commit; `route` is the framewo
 | sentry/issues_export_fastapi.json | BeterXie/ai_price_radar (FastAPI) | 0c55d53b28 | R1F002 | positive | apps/api/app/routers/public.py::_offer_filters | GET /api/v1/products |
 | sentry/issues_export_fastapi.json | BeterXie/ai_price_radar (FastAPI) | 0c55d53b28 | R1F003 | positive | apps/api/app/routers/public.py::_snapshot_or_404 | GET /api/v1/products |
 | sentry/issues_export_fastapi.json | BeterXie/ai_price_radar (FastAPI) | 0c55d53b28 | R1F005 | positive | apps/api/app/routers/public.py::meta | GET /api/v1/meta |
-| sentry/issues_export_express.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSB02 | positive | express/server.js::fetchProducts | GET /products |
+| sentry/issues_export_express.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSB02 | positive | -::- | GET /products |
 | sentry/issues_export_express.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSF001 | positive | express/server.js::sentryEventContext | GET /success |
 | sentry/issues_export_express.json | sentry-demos/empower express/ | 2aa383ee48 | SEXPRESSF007 | positive | express/db.js::getProducts | GET /products |
 | otlp/traces_python_flask.json | fedora-infra/anitya (Flask) | 941548f964 | R6F001 | positive | anitya/admin.py::is_admin | GET / |

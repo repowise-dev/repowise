@@ -30,4 +30,13 @@ def test_every_fixture_has_ground_truth() -> None:
     labelled = {row["file"] for row in rows}
     fixtures = {p.relative_to(ROOT).as_posix() for p in DATA} - {"ground_truth.json"}
     assert labelled == fixtures
-    assert all(row["commit"] and row["fault"] and row["case"] for row in rows)
+    assert all(row["commit"] and row["fault"] and row["case"] and "raised_in" in row for row in rows)
+    keys = [(row["file"], row["fault"]) for row in rows]
+    assert len(keys) == len(set(keys))
+
+
+def test_mapped_bundle_is_present() -> None:
+    bundle = ROOT / "negative" / "n5_bundle"
+    source_map = json.loads((bundle / "server.min.js.map").read_text(encoding="utf-8"))
+    assert source_map["mappings"] and source_map["sources"]
+    assert (bundle / "server.min.js").read_text(encoding="utf-8").strip()

@@ -422,7 +422,7 @@
   "file": "sentry/issues_export_fastapi.json",
   "handled": false,
   "method": "GET",
-  "note": " issue 4101",
+  "note": "issue 4101",
   "raised_in": {
    "def_line": 41,
    "file": "apps/api/app/database.py",
@@ -440,7 +440,7 @@
   "file": "sentry/issues_export_fastapi.json",
   "handled": false,
   "method": "GET",
-  "note": " issue 4102",
+  "note": "issue 4102",
   "raised_in": {
    "def_line": 161,
    "file": "apps/api/app/routers/public.py",
@@ -458,7 +458,7 @@
   "file": "sentry/issues_export_fastapi.json",
   "handled": false,
   "method": "GET",
-  "note": " issue 4103",
+  "note": "issue 4103",
   "raised_in": {
    "def_line": 149,
    "file": "apps/api/app/routers/public.py",
@@ -476,7 +476,7 @@
   "file": "sentry/issues_export_fastapi.json",
   "handled": false,
   "method": "GET",
-  "note": " issue 4105",
+  "note": "issue 4105",
   "raised_in": {
    "def_line": 764,
    "file": "apps/api/app/routers/public.py",
@@ -489,17 +489,13 @@
   "app": "s-express",
   "case": "positive",
   "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
-  "expect": "join",
+  "expect": "raised_in null (no in-app frame)",
   "fault": "SEXPRESSB02",
   "file": "sentry/issues_export_express.json",
   "handled": true,
   "method": "GET",
-  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5052",
-  "raised_in": {
-   "def_line": 86,
-   "file": "express/server.js",
-   "function": "fetchProducts"
-  },
+  "note": "fires on several requests (count 12); no in-app frame, raised_in null issue 5052",
+  "raised_in": null,
   "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
   "route": "/products"
  },
@@ -512,7 +508,7 @@
   "file": "sentry/issues_export_express.json",
   "handled": false,
   "method": "GET",
-  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5001",
+  "note": "issue 5001",
   "raised_in": {
    "def_line": 48,
    "file": "express/server.js",
@@ -530,7 +526,7 @@
   "file": "sentry/issues_export_express.json",
   "handled": true,
   "method": "GET",
-  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5007",
+  "note": "issue 5007",
   "raised_in": {
    "def_line": 10,
    "file": "express/db.js",
