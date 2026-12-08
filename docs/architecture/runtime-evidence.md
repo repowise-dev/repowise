@@ -790,10 +790,19 @@ sample's frames are joined, and only at that sample's commit
   that joins through the chain joins through git too. A commit off the chain
   or past its end (1,000 commits, 100,000 file names) reads
   `release_unreadable`, as does every sample of an error file stored with
-  neither a checkout nor a chain; no source is read, so frames that need it
-  (JavaScript, a Python decorator line) do not join. A profile's commit is
-  checked through the chain the same way, and frames in a changed file are
-  skipped whole (`changed_since_profile`).
+  neither a checkout nor a chain. A profile's commit is checked through the
+  chain the same way, and frames in a changed file are skipped whole
+  (`changed_since_profile`).
+- **Source for such a host.** With no checkout, frames that need source
+  (JavaScript, a Python decorator line, a collapsed C++ stack placed by name)
+  join only when the host also passes `read_lines=` to the same functions: a
+  callable from a repo-relative `/`-separated path to the indexed code's
+  lines, None for no such file. Each path is put under the repository root
+  before the callable sees it; an absolute path, a drive, a NUL or a `..`
+  that climbs out reads as no file and is never asked for. Nor is a file
+  that differs between the indexed commit and the code that ran, and a
+  profile with uncommitted edits, or one whose commit was not compared, asks
+  for nothing. Left out, a checkout's files are read as before.
 - **Frames** join by the exact lookup every location kind uses, by `path`,
   `function` and `start_line`, and a `start_line` that names another function
   than the one the name joins reads `line_mismatch`. A library frame (`in_app`
