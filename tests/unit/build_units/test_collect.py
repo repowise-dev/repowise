@@ -281,18 +281,18 @@ def _cmake_target(monkeypatch, root: str = "") -> None:
 
 def test_build_file_unit_keeps_the_same_root_fallback(tmp_path, monkeypatch):
     # #6141: a CMakeLists.txt is no package manifest, so the root Gemfile
-    # keeps its fallback unit and the Ruby files stay out of the C++ target.
+    # keeps its gem unit and the Ruby files stay out of the C++ target.
     _cmake_target(monkeypatch)
     index = _collect(tmp_path, {
         "CMakeLists.txt": "", "c.cpp": "", "util.h": "", "Gemfile": "", "lib/x.rb": "",
     })
-    assert set(index.units) == {"cmake:core", "manifest:."}
+    assert set(index.units) == {"cmake:core", "ruby:."}
     assert _owners(index, "c.cpp") == ["cmake:core"]
-    assert _owners(index, "lib/x.rb") == ["manifest:."]
-    assert _owners(index, "CMakeLists.txt") == ["cmake:core", "manifest:."]
-    # The fallback is a package root, so like any two units at one root it
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
+    assert _owners(index, "CMakeLists.txt") == ["cmake:core", "ruby:."]
+    # The gem is a package root, so like any two units at one root it
     # shares the unlisted C/C++ files with the target (a gem's C extension).
-    assert _owners(index, "util.h") == ["cmake:core", "manifest:."]
+    assert _owners(index, "util.h") == ["cmake:core", "ruby:."]
 
 
 def test_build_file_unit_does_not_co_own_a_same_root_package(tmp_path, monkeypatch):
@@ -1202,16 +1202,16 @@ def test_cmake_target_call_before_its_declaration_keeps_the_target(tmp_path):
     assert _owners(index, "a.cpp") == ["cmake:foo"]
 
 
-def test_cmake_root_target_keeps_the_root_fallback_unit(tmp_path):
+def test_cmake_root_target_keeps_the_root_gem_unit(tmp_path):
     index = _collect(tmp_path, {
         "CMakeLists.txt": "add_library(core c.cpp)\n",
         "c.cpp": "",
         "Gemfile": "",
         "lib/x.rb": "",
     })
-    assert set(index.units) == {"cmake:core", "manifest:."}
+    assert set(index.units) == {"cmake:core", "ruby:."}
     assert _owners(index, "c.cpp") == ["cmake:core"]
-    assert _owners(index, "lib/x.rb") == ["manifest:."]
+    assert _owners(index, "lib/x.rb") == ["ruby:."]
 
 
 @pytest.mark.xfail(
