@@ -8,6 +8,7 @@ into this; ``repowise evidence add`` reads it. One JSON object per run::
       "kind": "profile",                  # one of evidence.kinds (below)
       "commit_sha": "<40 or 64 hex>",     # optional: the commit measured
       "dirty": false,                     # optional: uncommitted changes at measurement
+      "runtime_root": "/app",             # optional, recorded only: where a converted profile's code ran
       "tool": {"name": "pyinstrument", "version": "4.6.2"},   # optional
       "value_kind": "wall",               # profile: cpu | wall
       "unit": "samples",                  # profile: the unit of every value

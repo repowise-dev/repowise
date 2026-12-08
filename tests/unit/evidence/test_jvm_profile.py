@@ -697,3 +697,14 @@ def test_a_java_method_named_like_a_nested_kotlin_lambda_is_not_folded() -> None
     source = b"package com.acme;\n\nclass Runner {\n    void run$lambda$2$0(String s) {\n        s.length();\n    }\n}\n"
     frames = [ProfileFrame("", 5, "java", "com.acme.Runner.run$lambda$2$0(String)")]
     assert _join(rel, source, "java", frames) == {0: "Runner::run$lambda$2$0"}
+
+
+def test_jvm_frames_join_by_class_name_under_any_runtime_root() -> None:
+    # A JVM frame names its class, not a file: where the code ran changes nothing.
+    _, at_checkout = _joined(_run())
+    _, at_app = _joined(_run(), root="/app")
+    assert at_checkout.resolved
+    assert [(r.index, r.symbol.symbol_id) for r in at_app.resolved] == [
+        (r.index, r.symbol.symbol_id) for r in at_checkout.resolved
+    ]
+    assert at_app.reasons == at_checkout.reasons

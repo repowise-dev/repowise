@@ -1596,3 +1596,25 @@ def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_o
     assert "compiler-made bridge and accessor methods charged to their callers" in out
     assert "generated files" not in out
     assert "files" not in out.split("skipped", 1)[1]
+
+
+def test_runtime_root_reads_a_containers_profile_against_the_checkout(indexed) -> None:
+    root, head = indexed
+    profile = root / "prof.speedscope.json"
+    profile.write_text(json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "pyinstrument@5.1.3",
+        "shared": {"frames": [{"name": "build", "file": "/app/src/app.py", "line": 1}]},
+        "profiles": [{"type": "sampled", "unit": "seconds", "samples": [[0]] * 40,
+                      "weights": [0.1] * 40}],
+    }))
+    args = (str(profile), "--workload", "app", "--class", "entry_point", "--commit", head,
+            "--format", "json")
+
+    added = _add(*args, "--runtime-root", "/app")
+    assert added.exit_code == 0, added.output
+    assert (_json(added)["matched"], _json(added)["runtime_root"]) == (1, "/app")
+
+    relative = _add(*args, "--runtime-root", "app")
+    assert relative.exit_code == 2
+    assert "--runtime-root" in relative.stderr and "absolute" in relative.stderr

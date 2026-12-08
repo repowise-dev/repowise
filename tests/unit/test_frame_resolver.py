@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from repowise.core.frame_resolver import (
     FrameLanguage,
     ProfileFrame,
     WorkingTreeFile,
+    anchor_module_frames,
     anchor_relative_frames,
     checkout_reader,
+    python_runtime_path,
     relative_frame_paths,
     resolve_frames,
 )
@@ -1046,3 +1050,139 @@ def test_cpp_member_the_compiler_wrote_for_a_template_folds_into_the_class_by_it
 def test_cpp_other_frames_at_a_class_line_stay_no_span(name: str, line: int) -> None:
     resolution = _resolve(_cpp(line, name, "lib/vfvalue.h"), symbols_by_file=CPP_VALUE_SYMBOLS)
     assert resolution.skipped == {"no_span": 1}
+
+
+# -- Runtime root: where the code ran, read against the checkout -------------------
+
+APP = "/app"
+
+
+def test_a_runtime_root_places_frames_the_container_wrote() -> None:
+    frame = ProfileFrame(f"{APP}/pkg/app.py", 5, "python", function="App.__init__")
+    assert _one(_resolve(frame, root=APP)) is PY_INIT
+    # The same frame read under the checkout's own path is another checkout's.
+    assert _resolve(frame).skipped == {"outside_root": 1}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app/pkg/app.py",  # outside the runtime root, though the suffix matches
+        "/app2/pkg/app.py",  # a sibling sharing the root's prefix
+        f"{ROOT}/pkg/app.py",  # the checkout's path, not where the code ran
+        "/app/.venv/lib/python3.12/site-packages/pkg/app.py",  # an installed copy under the root
+        "/app/../pkg/app.py",
+    ],
+)
+def test_a_path_outside_the_runtime_root_never_joins(path: str) -> None:
+    frame = ProfileFrame(path, 5, "python", function="App.__init__")
+    assert _resolve(frame, root=APP).skipped == {"outside_root": 1}
+
+
+def test_a_posix_runtime_root_compares_with_case() -> None:
+    frame = ProfileFrame("/APP/pkg/app.py", 5, "python", function="App.__init__")
+    assert _resolve(frame, root=APP).skipped == {"outside_root": 1}
+
+
+def test_an_app_url_is_read_relative_to_the_runtime_root() -> None:
+    # Sentry's JavaScript SDKs write app:///<path under the app's root>.
+    frame = ProfileFrame("app:///lib/response.js", 5, "javascript", column=1)
+    assert _one(_resolve(frame, root=APP)) is JS_SEND
+    for path in ("app:///../lib/response.js", "app:///", "app:///node_modules/qs/lib/parse.js"):
+        res = _resolve(replace(frame, path=path), root=APP)
+        assert res.resolved == (), path
+
+
+# -- Go: files named by module path (-trimpath, Sentry Go) ---------------------------
+
+MODULES = {"github.com/acme/api": "", "github.com/acme/api/tools": "tools"}
+
+
+def _go_at(path: str, start: int | None = 100) -> ProfileFrame:
+    return ProfileFrame(path, 104, "go", function="api.(*Command).Flags", start_line=start)
+
+
+def test_a_go_file_named_by_the_repos_module_path_is_put_under_the_root() -> None:
+    (frame,) = anchor_module_frames([_go_at("github.com/acme/api/command.go")], root=APP,
+                                    modules=MODULES)
+    assert frame.path == "/app/command.go"
+    assert _one(_resolve(frame, root=APP)) is GO_FLAGS
+
+
+def test_the_longest_module_path_owns_a_nested_modules_files() -> None:
+    frames = anchor_module_frames(
+        [_go_at("github.com/acme/api/tools/gen/main.go"), _go_at("github.com/acme/api/toolsx/a.go")],
+        root=APP, modules=MODULES,
+    )
+    assert [f.path for f in frames] == ["/app/tools/gen/main.go", "/app/toolsx/a.go"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "runtime/proc.go",  # the standard library
+        "github.com/gin-gonic/gin/context.go",  # a dependency
+        "github.com/acme/api@v1.2.0/command.go",  # this module at a released version
+        "github.com/acme/api/tools@v0.1.0/gen/main.go",  # a nested module at a version
+        "github.com/acme/api/v2@v2.0.0/command.go",  # the module's next major version
+        "github.com/acme/apix/command.go",  # a module sharing the prefix
+        "example.com/github.com/acme/api/command.go",  # the module path as a suffix
+        "github.com/acme/api/../secrets/x.go",
+        "/build/github.com/acme/api/command.go",  # absolute: the runtime root decides
+    ],
+)
+def test_any_other_go_path_is_left_as_it_is(path: str) -> None:
+    frame = _go_at(path)
+    assert anchor_module_frames([frame], root=APP, modules=MODULES) == [frame]
+
+
+def test_only_go_frames_are_anchored_by_module_path() -> None:
+    frame = ProfileFrame("github.com/acme/api/command.py", 5, "python", function="f")
+    assert anchor_module_frames([frame], root=APP, modules=MODULES) == [frame]
+
+
+def test_a_go_frame_with_no_start_line_is_skipped_not_guessed() -> None:
+    # Sentry's Go SDK records no start line: the second signal is missing.
+    (frame,) = anchor_module_frames([_go_at("github.com/acme/api/command.go", start=None)],
+                                    root=APP, modules=MODULES)
+    assert _resolve(frame, root=APP).skipped == {"no_second_signal": 1}
+
+
+# -- Python frames an error tracker reported ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filename", "abs_path", "in_app", "expected"),
+    [
+        # Under the runtime root: the absolute path, as the runtime saw it.
+        ("pkg/app.py", "/app/pkg/app.py", True, "/app/pkg/app.py"),
+        ("pkg/app.py", "/app/pkg/app.py", None, "/app/pkg/app.py"),
+        # Deployed elsewhere: the relative name, only for an in-app frame.
+        ("pkg/app.py", "/srv/www/pkg/app.py", True, "pkg/app.py"),
+        ("pkg/app.py", None, True, "pkg/app.py"),
+        ("pkg/app.py", "/srv/www/pkg/app.py", None, "/srv/www/pkg/app.py"),
+        ("pkg/app.py", None, None, None),
+        # A library, or an installed copy of the repo's own package: never placed.
+        ("pkg/app.py", "/app/pkg/app.py", False, None),
+        ("pkg/app.py", "/usr/local/lib/python3.12/site-packages/pkg/app.py", True, None),
+        ("pkg/app.py", "/usr/lib/python3/dist-packages/pkg/app.py", True, None),
+        ("pkg/app.py", "/app/.venv/lib/python3.12/site-packages/pkg/app.py", True, None),
+        ("pkg/app.py", "C:\\app\\venv\\Lib\\site-packages\\pkg\\app.py", True, None),
+        # A relative name that climbs out names no file.
+        ("../pkg/app.py", "/srv/www/pkg/app.py", True, "/srv/www/pkg/app.py"),
+    ],
+)
+def test_a_python_error_frame_takes_the_path_the_runtime_root_reads(
+    filename, abs_path, in_app, expected
+) -> None:
+    assert python_runtime_path(filename, abs_path, in_app=in_app, root=APP) == expected
+
+
+def test_an_in_app_relative_name_is_anchored_only_when_the_index_holds_it() -> None:
+    frames = [ProfileFrame(p, 5, "python", function="App.__init__")
+              for p in ("pkg/app.py", "app.py")]
+    anchored = anchor_relative_frames(frames, root=APP, indexed=SYMBOLS)
+    assert [f.path for f in anchored] == ["/app/pkg/app.py", "app.py"]
+    res = _resolve(*anchored, root=APP)
+    assert [r.symbol for r in res.resolved] == [PY_INIT]
+    assert res.skipped == {"outside_root": 1}

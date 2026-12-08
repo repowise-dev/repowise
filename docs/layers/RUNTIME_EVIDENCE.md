@@ -123,6 +123,15 @@ When a run starts worker processes, profile each one and pass every file to one
 repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
 ```
 
+A profile recorded where the code ran from another directory (a container's
+`/app`, a deploy's `/srv/api`) joins with that directory as `--runtime-root`.
+Frames are read under it and placed on the checkout's files. A frame outside
+it never joins.
+
+```bash
+repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
+```
+
 ## Reading the results
 
 ### A measured row
