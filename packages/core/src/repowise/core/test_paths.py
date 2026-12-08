@@ -1072,10 +1072,13 @@ _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
 _JS_TEST_TAILS = (
     ".test.ts",
     ".test.tsx",
+    ".test.jsx",
     ".test.js",
     ".test.mts",
     ".test.cts",
     ".spec.ts",
+    ".spec.tsx",
+    ".spec.jsx",
     ".spec.js",
     ".spec.mts",
     ".spec.cts",

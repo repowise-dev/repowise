@@ -20,6 +20,7 @@ from repowise.core.test_paths import (
     is_test_support_path,
     is_unambiguous_test_path,
     names_test_for,
+    paired_test_names,
 )
 
 # (path, language or None, expected classification)
@@ -52,6 +53,10 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # and `.spec.` infixes rather than by a suffix list
     ("src/foo.test.mts", None, "test"),
     ("src/foo.spec.cts", None, "test"),
+    # JS-family tails the name-based pairing shares (#7123)
+    ("src/components/Button.spec.tsx", None, "test"),
+    ("src/components/Button.spec.jsx", None, "test"),
+    ("src/components/Button.test.jsx", None, "test"),
     ("src/foo.mts", None, ""),
     # inside a JS-family `src` tree a `tests/` folder is a product feature unless
     # the file name or another test dir says otherwise; outside `src` it is a
@@ -658,6 +663,21 @@ def test_phpunit_config_overrules_a_test_shaped_php_name(path: str, expected: st
 )
 def test_a_test_named_for_a_file_may_carry_a_qualifier(test_path, source, siblings, named):
     assert names_test_for(test_path, source, siblings) is named
+
+
+def test_js_spec_tsx_and_jsx_tails_pair_by_name() -> None:
+    """`.spec.tsx`, `.spec.jsx` and `.test.jsx` pair with their source file (#7123).
+
+    `*.spec.tsx` users got "run the full suite" where `*.test.tsx` users got the
+    right test, because the name-based pairing never listed their tail.
+    """
+    names = paired_test_names("src/Button.tsx")
+    assert "Button.spec.tsx" in names
+    assert "Button.spec.jsx" in names
+    assert "Button.test.jsx" in names
+    assert names_test_for("src/Button.spec.tsx", "src/Button.tsx", ())
+    assert names_test_for("src/Button.spec.jsx", "src/Button.tsx", ())
+    assert names_test_for("src/Button.test.jsx", "src/Button.tsx", ())
 
 
 _DOTNET_PROJECTS = read_dotnet_test_projects(
