@@ -661,8 +661,14 @@ _GNU_TITLES = (
 
 @lru_cache(maxsize=64)
 def _root_license_title(root: str) -> str:
-    for name in sorted(_entry_names(root)[0]):
-        if not _LICENSE_FILE_RE.match(name) or _license_named_for(name):
+    # Names as spelled on disk: ``_entry_names`` lower-cases them, and a
+    # case-sensitive filesystem has ``LICENSE``, not ``license``.
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return ""
+    for name in names:
+        if not _LICENSE_FILE_RE.match(name.lower()) or _license_named_for(name.lower()):
             continue
         try:
             with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as fh:
