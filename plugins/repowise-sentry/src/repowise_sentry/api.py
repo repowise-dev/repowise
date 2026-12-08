@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -24,6 +25,10 @@ SCOPES = "org:read, project:read and event:read"
 PAGE = 100
 
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next";\s*results="(true|false)"')
+
+
+class _NoAnswer(SourceUnavailable):
+    """The network failed or the answer was not JSON: a sample call keeps its issue."""
 
 
 class SentryApi:
@@ -107,36 +112,63 @@ class SentryApi:
         items = [i for i in page if isinstance(i, Mapping) and str(i.get("id") or "")]
         return items, response.headers
 
-    def latest_event(self, org: str, issue_id: str, environment: str) -> Any:
-        """The issue's latest event in *environment*, or None when Sentry cannot give it."""
-        response = self._get(
-            "latest",
-            f"organizations/{org}/issues/{issue_id}/events/latest/",
-            {"environment": environment},
-        )
-        if response.status_code in (401, 403, 429):
-            self._checked(response)
-        if not response.is_success:
-            return None  # the issue is kept with no sample (C2: sample null)
-        body = _json(response)
+    def latest_event(self, org: str, issue_id: str, environment: str, start: str, end: str) -> Any:
+        """The issue's latest event in *environment* within the window, or None when Sentry cannot give it.
+
+        Bounded by the window, so a retry of the same window picks the same
+        event. A refused token, a spent budget and a passed deadline still stop
+        the fetch; any other failure keeps the issue with no sample.
+        """
+        try:
+            response = self._get(
+                "latest",
+                f"organizations/{org}/issues/{issue_id}/events/latest/",
+                {
+                    "environment": environment,
+                    "start": start,
+                    "end": end,
+                    "collapse": "adjacentEvents",
+                },
+            )
+            if response.status_code in (401, 403, 429):
+                self._checked(response)
+            if not response.is_success:
+                return None
+            body = _json(response)
+        except _NoAnswer:
+            return None
         return body if isinstance(body, Mapping) else None
 
     def _get(self, endpoint: str, url: str, params: Mapping[str, Any] | None) -> httpx.Response:
+        self._check_deadline()
+        spent = self._spent.get(endpoint)
+        if spent is not None:
+            if spent > datetime.now(UTC):
+                raise _rate_limited(spent)
+            del self._spent[endpoint]
+        try:
+            response = self._http.get(url, params=params, timeout=self._timeout())
+        except httpx.HTTPError as exc:
+            raise _NoAnswer(
+                f"Sentry did not answer ({type(exc).__name__}); sync again later."
+            ) from None
+        # An answer that came after the host stopped waiting is not used.
+        self._check_deadline()
+        if response.headers.get("X-Sentry-Rate-Limit-Remaining", "").strip() == "0":
+            self._spent[endpoint] = _reset_at(response.headers) or datetime.now(UTC)
+        return response
+
+    def _check_deadline(self) -> None:
         if self._deadline is not None and time.monotonic() >= self._deadline:
             raise SourceUnavailable(
                 "the sync ran out of time; the next sync reads this window again."
             )
-        if endpoint in self._spent:
-            raise _rate_limited(self._spent[endpoint])
-        try:
-            response = self._http.get(url, params=params)
-        except httpx.HTTPError as exc:
-            raise SourceUnavailable(
-                f"Sentry did not answer ({type(exc).__name__}); sync again later."
-            ) from None
-        if response.headers.get("X-Sentry-Rate-Limit-Remaining", "").strip() == "0":
-            self._spent[endpoint] = _reset_at(response.headers) or datetime.now(UTC)
-        return response
+
+    def _timeout(self) -> float:
+        """30 seconds, or less when the host's deadline is nearer."""
+        if self._deadline is None:
+            return 30.0
+        return max(0.1, min(30.0, self._deadline - time.monotonic()))
 
     def _checked(self, response: httpx.Response) -> httpx.Response:
         """*response* when it succeeded, else the seam's failure for its status."""
@@ -145,7 +177,8 @@ class SentryApi:
             return response
         if status == 401:
             raise SourceRefused(
-                f"Sentry rejected {self._token_name} (401): it is missing, expired or revoked."
+                f"Sentry rejected {self._token_name} (401): it is missing, expired or revoked. "
+                f"Create one with {SCOPES}."
             )
         if status == 403:
             raise SourceRefused(
@@ -157,24 +190,17 @@ class SentryApi:
             raise _rate_limited(_retry_at(response.headers))
         if status >= 500:
             raise SourceUnavailable(f"Sentry answered {status}; sync again later.")
-        raise SourceRefused(f"Sentry refused the request ({status}): {_detail(response)}")
+        # Fixed text: an answer's own words could echo what was sent.
+        raise SourceRefused(
+            f"Sentry refused the request ({status}); check the plugins.sentry settings."
+        )
 
 
 def _json(response: httpx.Response) -> Any:
     try:
         return response.json()
     except ValueError:
-        raise SourceUnavailable("Sentry's answer was not JSON; sync again later.") from None
-
-
-def _detail(response: httpx.Response) -> str:
-    """Sentry's own ``detail`` text, cut short; it never holds the request's token."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    detail = body.get("detail") if isinstance(body, Mapping) else None
-    return str(detail)[:200] if detail else "no detail given"
+        raise _NoAnswer("Sentry's answer was not JSON; sync again later.") from None
 
 
 def _next_link(headers: Mapping[str, str]) -> str | None:
@@ -195,15 +221,16 @@ def _next_page(headers: Mapping[str, str], base: httpx.URL) -> str | None:
 
 
 def _past_cap(headers: Mapping[str, str], kept: int, seen_past: int, more: bool) -> int:
-    """Issues left out once the cap is reached: Sentry's ``X-Hits`` total when it gives one.
+    """Issues left out once the cap is reached.
 
-    Without it, the ones read past the cap, plus one when another page has
-    results (at least one more; Sentry did not say how many).
+    The ones read past the cap, and when another page has results, Sentry's
+    ``X-Hits`` total (an estimate it may give) or at least one more. With no
+    next page, only what was read counts.
     """
+    if not more:
+        return seen_past
     hits = _int(headers.get("X-Hits"))
-    if hits is not None:
-        return max(seen_past, hits - kept)
-    return seen_past + (1 if more else 0)
+    return max(seen_past + 1, hits - kept) if hits is not None else seen_past + 1
 
 
 def _int(value: Any) -> int | None:
@@ -219,10 +246,15 @@ def _reset_at(headers: Mapping[str, str]) -> datetime | None:
 
 
 def _retry_at(headers: Mapping[str, str]) -> datetime | None:
-    wait = _int(headers.get("Retry-After"))
+    """When ``Retry-After`` (seconds or an HTTP date) or Sentry's reset says to try again."""
+    raw = headers.get("Retry-After", "").strip()
+    wait = _int(raw)
     if wait is not None:
         return datetime.fromtimestamp(time.time() + wait, UTC)
-    return _reset_at(headers)
+    try:
+        return parsedate_to_datetime(raw).astimezone(UTC)
+    except (TypeError, ValueError):
+        return _reset_at(headers)
 
 
 def _rate_limited(at: datetime | None) -> SourceUnavailable:

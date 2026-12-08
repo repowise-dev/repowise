@@ -100,7 +100,7 @@ repositories share is configured in each of them.
 - **Each project and environment** becomes one run for the window, also
   when it had no errors, so "no errors over 12-05..12-06" is a stored fact.
 - **Per issue:** its event count and affected users in the window, and its
-  latest event in that environment as the sample whose stack is placed.
+  latest event in that environment and window as the sample whose stack is placed.
 
 Sentry's rate limits are respected. A spent budget, a `429` or a sync that
 runs out of time stops with the cursor where it was, so the next sync reads

@@ -224,7 +224,7 @@ def test_a_spent_budget_stops_before_the_next_call_to_that_endpoint(sentry: Fake
     _api_with_two_issues(sentry)
     sentry.headers["/events/latest/"] = {
         "X-Sentry-Rate-Limit-Remaining": "0",
-        "X-Sentry-Rate-Limit-Reset": "1796000000",
+        "X-Sentry-Rate-Limit-Reset": str(int(time.time()) + 3600),
     }
     with pytest.raises(SourceUnavailable, match="sync again after"):
         _fetch(sentry, _request())

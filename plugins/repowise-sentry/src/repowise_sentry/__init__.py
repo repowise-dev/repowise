@@ -162,11 +162,14 @@ def _project_export(
         "end": iso(end),
         "query": "is:unresolved",
         "sort": "freq",
-        "collapse": ["stats", "lifetime", "unhandled"],
+        # No histogram; the window's counts stay (collapsing "stats" drops them).
+        "groupStatsPeriod": "",
+        "collapse": ["lifetime", "unhandled"],
     }
     issues, left_out = api.issues(org, params, cap)
     rows = [
-        issue_row(issue, api.latest_event(org, str(issue["id"]), environment)) for issue in issues
+        issue_row(issue, api.latest_event(org, str(issue["id"]), environment, iso(start), iso(end)))
+        for issue in issues
     ]
     return export_bytes(
         instance=instance,
@@ -228,7 +231,8 @@ def _check_slugs(org: str, projects: list[str]) -> None:
 
 def _names(value: Any) -> list[str]:
     items = [value] if isinstance(value, str) else list(value or ())
-    return [s for s in (str(v).strip() for v in items) if s]
+    # In order, once each: a name listed twice is still one run per window.
+    return list(dict.fromkeys(s for s in (str(v).strip() for v in items) if s))
 
 
 def _runtime_root(value: Any) -> dict[str, Any]:
