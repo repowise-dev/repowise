@@ -353,8 +353,9 @@ When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
 run is stored, `repowise evidence setup` prints how to connect it (under
 `errors` in `--format json`), and `repowise next` lists it as the
 "Connect production errors from Sentry" setup step. The offer leaves once an
-error run is stored. A dev dependency, or a manifest under tests, examples or
-tooling, does not count. Read from `pyproject.toml` and `requirements*.txt`,
+error run is stored. A manifest counts only when its folder holds production
+code, so a test fixture's or an example's does not, and neither does a dev
+dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
 `package.json`, `go.mod`, Maven and Gradle builds, `.csproj` and `Cargo.toml`.
 OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
 `go.opentelemetry.io/otel`) do not count, since a library declares them and

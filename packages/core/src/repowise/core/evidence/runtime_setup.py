@@ -268,6 +268,7 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
         and not _dev_requirements(row.declared_in)
     }
     folders = {posixpath.dirname(m) for _, m in found}
+    # One indexed lookup per folder that declares a tracker: a repository has a handful.
     production = {f for f in folders if await _holds_production_code(session, repository_id, f)}
     return tuple(sorted(f for f in found if posixpath.dirname(f[1]) in production))
 
