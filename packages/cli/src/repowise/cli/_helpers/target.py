@@ -151,15 +151,7 @@ class CommandTarget:
                 f"a repo inside workspace [cyan]{escape(self.ws_root.name)}[/cyan]"
             )
         else:
-            # Run from a folder inside an indexed repository (an agent's shell
-            # often sits in one): read the repository's index, not none.
-            indexed = find_repowise_repo_root(repo, within_checkout=True)
-            if indexed is not None and indexed != repo:
-                console_obj.print(
-                    f"[dim]\\[single-repo][/dim] {command} reads the index at "
-                    f"[cyan]{escape(str(indexed))}[/cyan]"
-                )
-                repo = indexed
+            repo = _enclosing_index(repo, console_obj, command)
         return repo
 
     # ------------------------------------------------------------------
@@ -202,6 +194,24 @@ class CommandTarget:
                 f"(workspace also detected at [cyan]{self.ws_root}[/cyan]; "
                 f"pass --workspace to run across all repos)"
             )
+
+
+def _enclosing_index(repo: Path, console_obj: Console, command: str) -> Path:
+    """*repo*, or the indexed checkout root above it, said in one line.
+
+    Run from a folder inside an indexed repository (an agent's shell often sits
+    in one), a read takes the repository's index rather than finding none.
+    """
+    from rich.markup import escape
+
+    indexed = find_repowise_repo_root(repo, within_checkout=True)
+    if indexed is None or indexed == repo:
+        return repo
+    console_obj.print(
+        f"[dim]\\[single-repo][/dim] {command} reads the index at "
+        f"[cyan]{escape(str(indexed))}[/cyan]"
+    )
+    return indexed
 
 
 class WorkspaceNotFound(click.ClickException):
