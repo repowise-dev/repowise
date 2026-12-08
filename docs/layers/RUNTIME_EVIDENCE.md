@@ -405,9 +405,9 @@ Where the groups show up (each reads every error workload's newest run):
 
 With no error run stored, every one of these is unchanged.
 
-<img src="../../.github/assets/evidence/production-errors-answer.webp" alt="get_answer asked what failed in production on GET /api/v1/snapshot leads with the stored groups: a JSONDecodeError raised in _CurrentSnapshotCache.get, with its route, handler, release and the repository functions on its stack" width="100%" />
+<img src="../../.github/assets/evidence/production-errors-answer.webp" alt="An excerpt of a get_answer reply to what failed in production on GET /api/v1/snapshot: it leads with the stored groups, the first a JSONDecodeError raised in _CurrentSnapshotCache.get with its route, handler, release and the repository functions on its stack" width="100%" />
 
-<img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list on the Performance tab: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, route, the function it was raised in, its tests and its handler" width="100%" />
+<img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, its events, route and the function it was raised in, with its test count and handler where known" width="100%" />
 
 ### Other services
 
