@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
@@ -107,10 +107,25 @@ def resolve_indexed_target(
     from repowise.cli.helpers import REPOWISE_DIR
 
     if not (repo_path / REPOWISE_DIR).is_dir():
-        raise click.ClickException(
-            f"{repo_path} is not indexed. Run 'repowise init' there first."
+        from repowise.cli.errors import reasoned_error
+
+        raise reasoned_error(
+            f"{repo_path} has no repowise index, here or in a folder above it. Run "
+            "`repowise init` at the repository root, or pass --path <indexed repo>.",
+            reason="no_index",
         )
     return repo_path, target.ws_root
+
+
+def _exit_tool_error() -> NoReturn:
+    """Exit 1 for a tool answer that is an error, recording that as the reason.
+
+    The answer was emitted, so the run is a failed lookup rather than a crash.
+    """
+    from repowise.cli.platform import telemetry
+
+    telemetry.add_command_outcome(failure_reason="tool_error")
+    raise click.exceptions.Exit(1)
 
 
 def emit_full(payload: dict) -> None:
@@ -123,7 +138,7 @@ def emit_full(payload: dict) -> None:
     """
     emit_json(payload)
     if payload.get("error"):
-        raise click.exceptions.Exit(1)
+        _exit_tool_error()
 
 
 def run(
@@ -231,7 +246,7 @@ def emit_error(payload: dict, fmt: str, *, extra: dict | None = None) -> None:
         for key in ("remedy", "guidance"):
             if companions.get(key):
                 notices.print(f"[dim]{escape(as_cli_prose(str(companions[key])))}[/dim]")
-    raise click.exceptions.Exit(1)
+    _exit_tool_error()
 
 
 def owner_share(value: object) -> str:
