@@ -257,6 +257,16 @@ _IMPORTED_CODE_LANGUAGES: frozenset[str] = (
 _COVERAGE_LANGUAGES_SHOWN = 4
 
 
+def _private_clause(judged: list[str], listed: bool, opt_in: str | None) -> str:
+    """What the coverage line says of the private symbols the kind skip leaves."""
+    never = ", ".join(lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES)
+    if listed:
+        return f"other private {never} symbols" if never else ""
+    if not opt_in:
+        return "other private symbols are withheld"
+    return f"other private symbols unless {opt_in}" + (f" (never {never})" if never else "")
+
+
 def coverage_line(
     languages: Iterable[str], *, private_listed: bool, private_opt_in: str | None
 ) -> str | None:
@@ -279,19 +289,7 @@ def coverage_line(
         if langs:
             groups.append(word if len(langs) == len(judged) else f"{word} ({', '.join(langs)})")
     members = ", ".join(groups[:-1]) + " and " + groups[-1] if len(groups) > 1 else groups[0]
-    no_internal = [lang for lang in judged if lang in _UNJUDGED_INTERNAL_LANGUAGES]
-    if not private_listed:
-        private = (
-            f"other private symbols unless {private_opt_in}"
-            if private_opt_in
-            else "other private symbols are withheld"
-        )
-        if no_internal and private_opt_in:
-            private += f" (never {', '.join(no_internal)})"
-    elif no_internal:
-        private = f"other private {', '.join(no_internal)} symbols"
-    else:
-        private = ""
+    private = _private_clause(judged, private_listed, private_opt_in)
     return (
         f"Judged for {named}: unreachable files, unused exports, zombie packages. "
         f"Not judged: {members}" + (f"; {private}." if private else ".")

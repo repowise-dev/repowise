@@ -133,6 +133,20 @@ async def _production_languages(repo_path: Path) -> list[str]:
             return []
 
 
+def _coverage(repo_path: Path, config: dict) -> str | None:
+    """The coverage line for this run. The CLI lists every finding, so its list
+    always reads as exhaustive; the line names the three default passes, so a
+    run with one of them off prints none."""
+    switches = ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
+    if not all(config[switch] for switch in switches):
+        return None
+    return coverage_line(
+        run_async(_production_languages(repo_path)),
+        private_listed=bool(config["detect_unused_internals"]),
+        private_opt_in="--include-internals",
+    )
+
+
 def _production_only(repo_path: Path, report: DeadCodeReport, notices: Any) -> DeadCodeReport:
     """The report over production code, as ``get_dead_code`` and the reports count it."""
     kept, outside = split_production(
@@ -395,18 +409,7 @@ def dead_code_command(
             notices.print(f"[dim]{note}[/dim]")
         findings = safe
 
-    # The CLI lists every finding, so the list always reads as exhaustive. The
-    # line names the three default passes, so a run with one off prints none.
-    coverage = None
-    if all(
-        config[switch]
-        for switch in ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
-    ):
-        coverage = coverage_line(
-            run_async(_production_languages(repo_path)),
-            private_listed=bool(config["detect_unused_internals"]),
-            private_opt_in="--include-internals",
-        )
+    coverage = _coverage(repo_path, config)
     if coverage and fmt == "json":
         notices.print(f"[dim]{coverage}[/dim]")
 
