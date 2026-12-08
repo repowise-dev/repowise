@@ -347,6 +347,23 @@ joined. Cut frames are counted as `frames_truncated` and cut groups as
 truncated. A file whose every group was refused (a message where the type
 belongs, a malformed stack) is not stored, so it never reads as a quiet window.
 
+Where the groups show up (each reads every error workload's newest run):
+
+- `get_answer`: a question about production failures ("what fails in
+  production", "why does `GET /api/users/42` return 500", "what does
+  `parse_invoice` throw") leads with up to 3 groups in `errors`, with the tests
+  that cover the function each was raised in. A route, path, function or type
+  the question names must match a group, or nothing is added.
+- `get_context`: an `errors` line on a function or file a group was raised
+  in, or whose route it handles; `include=["errors"]` lists the groups.
+- `get_health(include=["errors"])`: the groups, most users first;
+  `include=["errors", "suspects"]` adds the changes to read for each one.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST.
+- The agent instruction files gain one line pointing at
+  `get_context(include=["errors"])` once an error run is stored.
+
+With no error run stored, every one of these is unchanged.
+
 ### Other services
 
 A service that already holds measurements (a database's statement statistics,

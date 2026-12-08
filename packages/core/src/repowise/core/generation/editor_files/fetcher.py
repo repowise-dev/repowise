@@ -149,6 +149,7 @@ class EditorFileDataFetcher:
             decisions_in_force=decisions_in_force,
             record_decisions=mode == "full",
             measured_evidence=await self._has_measured_evidence(),
+            error_evidence=await self._has_error_runs(),
             build_commands=detect_build_commands(self._repo_path) if "commands" in s else {},
             avg_confidence=await self._get_avg_confidence(),
             code_health=(
@@ -189,6 +190,18 @@ class EditorFileDataFetcher:
         except Exception:  # an index from before the evidence tables
             return False
         return note is not None
+
+    async def _has_error_runs(self) -> bool:
+        """Whether a production error run is stored (``crud.error_groups``).
+        Only the pointer is written, never a group: they change every window."""
+        if not self._sections & {"how_to_work", "how_to_work_full"}:
+            return False  # no moment line renders it
+        try:
+            async with self._session.begin_nested():
+                found = await crud.error_groups(self._session, self._repo_id, limit=0)
+        except Exception:  # an index from before the error store
+            return False
+        return found is not None
 
     def _get_index_scope(self) -> dict:
         return load_index_scope(self._repo_path) or resolve_index_scope({})
