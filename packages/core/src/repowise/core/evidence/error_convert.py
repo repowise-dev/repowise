@@ -26,7 +26,10 @@ here, once:
   the placements a profile gets (relative Python files, JVM classes, .NET
   types, Go module paths, source maps), under the runtime root. A frame the
   provider marks not in-app is a library's and is never joined. Never a path
-  suffix.
+  suffix. A native (C, C++) frame outside the root is a library's only in an
+  operating-system or C/C++ runtime module or a system or toolchain header;
+  one Sentry found by scanning the stack, and every frame outward of it, is
+  never joined.
 - **Route.** OpenTelemetry's ``http.route`` with its method, as read. A Sentry
   transaction only when it is a path template whose dynamic segments are all
   parameters, or exactly a stored route with no parameter; anything else
@@ -37,6 +40,7 @@ No exception message is read or written.
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -75,6 +79,36 @@ _NESTED_PANIC = "nested_panic"
 _CAPTURE_SITE = "capture_site"
 _GO_PANIC_FUNCTIONS = frozenset({"panic", "gopanic", "runtime.gopanic"})
 _LIBRARY = "library"
+#: Native: a frame found by scanning the stack for return addresses (Sentry
+#: ``trust: scan``) may be a stale one, and so may every frame unwound from it.
+_STACK_SCAN = "unplaced"
+#: Symbolicator's trusts for a frame found by scanning (plain, or guided by CFI).
+_SCANNED = frozenset({"scan", "cfiscan"})
+#: The operating system's and the C/C++ runtimes' modules, by stem
+#: (``/usr/lib/x86_64-linux-gnu/libc.so.6`` -> ``c``, ``KERNELBASE.dll`` -> ``kernelbase``).
+_NATIVE_RUNTIME_MODULES = frozenset(
+    {
+        "c", "m", "dl", "pthread", "rt", "stdc++", "gcc_s", "c++", "c++abi", "unwind",
+        "atomic", "dyld", "objc", "ntdll", "kernel32", "kernelbase", "ucrtbase",
+        "ucrtbased", "msvcrt",
+    }
+)  # fmt: skip
+_NATIVE_RUNTIME_MODULE_RE = re.compile(
+    r"ld-(?:linux|musl)\S*|libsystem_\w+\.dylib|(?:vcruntime|msvcp)\d+(?:_\w+)?\.dll",
+    re.IGNORECASE,
+)
+#: Where an operating system keeps its own libraries (a runtime's name elsewhere,
+#: ``/opt/app/libm.so``, may be the repository's own module).
+_NATIVE_SYSTEM_DIRS_RE = re.compile(
+    r"^(?:/lib(?:32|64)?/|/usr/lib(?:32|64)?/|/System/|/apex/|/system/|[a-z]:/windows/)",
+    re.IGNORECASE,
+)
+#: System and toolchain header trees: standard library code the compiler inlined.
+_NATIVE_HEADERS_RE = re.compile(
+    r"^/usr/(?:local/)?include/|^/usr/lib/(?:gcc|llvm[^/]*)/|^/Library/Developer/"
+    r"|^/Applications/Xcode[^/]*\.app/|/include/c\+\+/|/VC/Tools/MSVC/|/Windows Kits/",
+    re.IGNORECASE,
+)
 #: Skip reasons for code nobody here maintains: never joined, looked past.
 _UNMAINTAINED = frozenset({"vendored", "generated", "compiler_made"})
 _HTTP_METHODS = frozenset(
@@ -160,26 +194,39 @@ def fingerprint_frames(sample: ErrorSample, runtime_root: str) -> list[dict[str,
     a deploy-stable path (the path under the runtime root, else Sentry's
     relative ``filename`` or ``module``), the function, the chain, and whether
     the frame is the application's (the provider's flag; unsaid, any frame not
-    at a runtime or installed-package location, :func:`_known_library`)."""
+    at a runtime or installed-package location, :func:`_library_location`). A
+    native frame naming no file, module or function (an unsymbolicated
+    address) tells groups apart by nothing, so it is never the application's
+    here: two crashes with only such frames stay two events, not one group.
+    Nor is a frame from a stack scan outward, which may be a stale address."""
     from repowise.core.frame_resolver import frame_paths
 
+    scanned = {i for i, _ in _scanned_frames(sample.frames)}
     out: list[dict[str, Any]] = []
-    for raw in sample.frames:
+    for i, raw in enumerate(sample.frames):
         pf = _bare_frame(raw)
         under = frame_paths([pf], root=runtime_root) if pf.path else set()
-        in_app = raw.in_app if raw.in_app is not None else not _known_library(pf)
         # Under the runtime root, the path there, so deploys agree; else Sentry's
         # ``filename``, relative to the import root already.
         path = next(iter(under)) if under else raw.path
         out.append(
             {
-                "in_app": in_app,
+                "in_app": i not in scanned and _fingerprint_in_app(raw, pf),
                 "path": path or raw.module,
                 "function": raw.function,
                 "chain": raw.chain,
             }
         )
     return out
+
+
+def _fingerprint_in_app(raw: RawFrame, pf: ProfileFrame) -> bool:
+    from .profile_formats.error_run import NATIVE_PLATFORMS
+
+    named = bool(raw.path or raw.abs_path or raw.module or raw.function)
+    return (named or raw.platform not in NATIVE_PLATFORMS) and (
+        raw.in_app if raw.in_app is not None else not _library_location(raw, pf)
+    )
 
 
 def group_events(
@@ -261,8 +308,9 @@ def _depths(frames: Sequence[RawFrame]) -> list[int]:
 def _kept(
     frames: Sequence[RawFrame], stops: Collection[int] = (), handlers: Collection[int] = ()
 ) -> list[int]:
-    """The frames the cap keeps: library ones last, except a frame a Go rule
-    stops at (*stops*), which must survive the cut for the stop to hold."""
+    """The frames the cap keeps: library ones last, except a frame a rule stops
+    at (*stops*: a Go rule, a scanned native frame), which must survive the cut
+    for the stop to hold."""
     from .error_groups import MAX_FRAMES
 
     order = sorted(range(len(frames)), key=lambda i: _cap_rank(frames[i], i, stops, handlers))
@@ -280,6 +328,7 @@ def _capped_sample(frames: Sequence[RawFrame], runtime_root: str) -> _Sample:
     """*frames* capped, with the Go recovery rules read on the whole stack
     first, so a cut never hides the ``panic`` frame they turn on."""
     preset = dict(_recovery_frames(frames, runtime_root))
+    preset.update(_scanned_frames(frames))
     depths = _depths(frames)
     handlers = {i for i, why in preset.items() if why == _PANIC_HANDLER}
     kept = _kept(frames, preset.keys() - handlers, handlers)
@@ -364,6 +413,35 @@ def _known_library(pf: ProfileFrame) -> bool:
     return is_library_location(path, pf.function)
 
 
+def _library_location(raw: RawFrame, pf: ProfileFrame) -> bool:
+    """:func:`_known_library`, or a native frame in an operating-system or C/C++
+    runtime module (``libc.so.6``, ``libstdc++.so.6``, ``ntdll.dll``) or a system
+    or toolchain header (``/usr/include/c++/13/bits/stl_vector.h``). Any other
+    module may be the repository's own, built without line tables."""
+    from .profile_formats.error_run import NATIVE_PLATFORMS
+
+    if _known_library(pf):
+        return True
+    if raw.platform not in NATIVE_PLATFORMS:
+        return False
+    package = raw.package.replace("\\", "/")
+    name = package.rsplit("/", 1)[-1]
+    system = name == package or bool(_NATIVE_SYSTEM_DIRS_RE.match(package))
+    stem = re.sub(r"\.(?:dll|dylib|so(?:\.\d+)*)$", "", name.lower())
+    # A versioned name: ``libc-2.31.so``, ``libc++.1.dylib``, ``libobjc.A.dylib``.
+    stem = re.sub(r"(?:-\d[\w.]*|\.(?:\d+|a))$", "", stem)
+    stem = stem[3:] if stem.startswith("lib") else stem
+    file = (raw.abs_path or raw.path).replace("\\", "/")
+    return bool(
+        (
+            name
+            and system
+            and (stem in _NATIVE_RUNTIME_MODULES or _NATIVE_RUNTIME_MODULE_RE.fullmatch(name))
+        )
+        or (file and _NATIVE_HEADERS_RE.search(file))
+    )
+
+
 # --- frames to v1 -------------------------------------------------------------
 
 
@@ -374,7 +452,7 @@ def _outside(raw: RawFrame, pf: ProfileFrame, reason: str) -> dict[str, Any]:
     (a container path with no runtime root given, an unindexed class) stops."""
     if reason in _UNMAINTAINED:
         return {"in_app": False, "reason": reason}
-    if reason == "outside_root" and raw.in_app is None and _known_library(pf):
+    if reason == "outside_root" and raw.in_app is None and _library_location(raw, pf):
         return {"in_app": False, "reason": _LIBRARY}
     return {"in_app": True, "reason": reason}
 
@@ -577,6 +655,20 @@ def _to_resolve(s: _Sample, runtime_root: str) -> list[tuple[_Sample, int, Profi
             continue
         todo.append((s, i, placed, s.frames[i][1]))
     return todo
+
+
+def _scanned_frames(frames: Sequence[RawFrame]) -> list[tuple[int, str]]:
+    """Per chain, the first frame found by scanning the stack and every frame
+    outward of it: none is joined, and the search for the raising frame stops
+    there."""
+    out: list[tuple[int, str]] = []
+    scanned: set[int] = set()
+    for i, raw in enumerate(frames):
+        if raw.trust in _SCANNED:
+            scanned.add(raw.chain)
+        if raw.chain in scanned:
+            out.append((i, _STACK_SCAN))
+    return out
 
 
 def _runtime_panic_file(path: str) -> bool:

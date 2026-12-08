@@ -61,6 +61,7 @@ import { usePerformanceFilters } from "./performance/use-filters";
 import { usePerformanceQueue } from "./performance/use-queue";
 import { useRuntimeEvidenceView } from "./performance/runtime";
 import type { LowSignalPromptBuilder } from "./performance/run-overview";
+import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
 
@@ -96,6 +97,7 @@ export function PerformanceView({
   connectEvidencePrompt,
   connectEvidenceHint,
   lowSignalPrompt,
+  errorsCopy,
 }: {
   adapter: PerformanceViewAdapter;
   /** The tab's URL parameters (or a pre-flat `perf` blob), so a shared link opens the same view. */
@@ -134,6 +136,8 @@ export function PerformanceView({
    * profiling step wherever it runs.
    */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words, for a host that translates them. Omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
 }) {
   const { filters, current, apply } = usePerformanceFilters(initialFilters, onFiltersChange);
 
@@ -252,6 +256,7 @@ export function PerformanceView({
           onPrompt={openPrompt}
           connectPrompt={connectEvidencePrompt}
           lowSignalPrompt={lowSignalPrompt}
+          errorsCopy={errorsCopy}
         />
         <UnavailableQueue summary={summary} />
         {promptModal}
@@ -339,6 +344,7 @@ export function PerformanceView({
         onPrompt={openPrompt}
         connectPrompt={connectEvidencePrompt}
         lowSignalPrompt={lowSignalPrompt}
+        errorsCopy={errorsCopy}
       />
 
       <section aria-label="Performance causes" className="space-y-4">

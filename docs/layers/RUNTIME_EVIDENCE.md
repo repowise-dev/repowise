@@ -338,6 +338,26 @@ When the code ran from another directory than the checkout (a container's
 OpenTelemetry's `service.version`) to the full commit SHA, so each sample is
 checked at the commit that ran.
 
+C and C++ crashes reported by sentry-native are read the same way, with three
+settings:
+
+- Upload the build's debug files before it ships
+  (`sentry-cli debug-files upload ./build`), so Sentry gives each frame its
+  file, line and function. A crash Sentry could not symbolicate places nothing.
+- Set the release to the commit SHA: `SENTRY_RELEASE=$(git rev-parse HEAD)`
+  in the environment, or `sentry_options_set_release(options, "<sha>")`.
+- Pass the source root the build compiled from as `--runtime-root` (the path
+  the debug info names, such as `/src/game`).
+
+The crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in the C and C++
+runtimes and in system headers (libc, libstdc++, `ntdll.dll`, `/usr/include`)
+are passed over, so a crash inside `strlen` or `std::vector::at` names the
+repository function that called it. A lambda reads as the function it is
+written in, an inlined template as itself. Two kinds of frame place nothing:
+a frame with no file in any other module, and every frame Sentry recovered by
+scanning the stack. Sentry marks native frames in-app only through the
+project's stack trace rules. With no rules, each frame's file decides.
+
 Counts and the stack are two claims. `count` and `users` are the group's
 totals over the window. The frames, release and route come from the one sample
 event, and only that sample's frames are joined, at that sample's commit:
@@ -373,7 +393,13 @@ Where the groups show up (each reads every error workload's newest run):
   in, or whose route it handles; `include=["errors"]` lists the groups.
 - `get_health(include=["errors"])`: the groups, most users first;
   `include=["errors", "suspects"]` adds the changes to read for each one.
-- `GET /api/repos/{id}/evidence/errors`: the same groups over REST.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
+  with the tests of the function it was raised in (`tests`, `tests_basis`, as
+  a measured row names them).
+- Dashboard: Code Health, Performance tab, a Production errors list under the
+  production route windows: each group's type, its window's events and users,
+  the sample's route and release, the function it was raised in (or why none
+  is named) and its tests, with a prompt that hands the group to an agent.
 - The agent instruction files gain one line pointing at
   `get_context(include=["errors"])` once an error run is stored.
 
@@ -509,7 +535,7 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
 | MCP | `get_answer` leads speed questions with up to 3 measured rows. `get_health(include=["performance"])` lists them under `performance_measured`. `get_context` adds a `measured` line to a function. `get_change_risk` adds the `measured` block |
-| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings |
+| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
 | REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
 | Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |

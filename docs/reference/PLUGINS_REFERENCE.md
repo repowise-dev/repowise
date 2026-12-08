@@ -386,6 +386,7 @@ def register():
 | `cursor` | What the last stored batch returned as `next_cursor`; `None` on the first fetch |
 | `settings` | Plain settings such as a database or service name. Never secrets |
 | `credentials` | The host's credentials object, passed through untouched and left out of `repr` |
+| `deadline` | A `time.monotonic()` value after which the host stops waiting, or `None` for no limit. A source that sends many requests checks it and raises `SourceUnavailable` once it passes, so the cursor stays |
 
 | `SourceBatch` field | Meaning |
 |---------------------|---------|
@@ -429,7 +430,10 @@ The rules a source follows, which the contract tests in
 - **Failure.** Raise `SourceUnavailable` when the far side is down, times out
   or rate limits: the fetch stops, keeps what it stored and returns the
   cursor to retry from. Raise `SourceRefused` when it refuses the credentials
-  or settings: the host shows its message to the user. Anything else fails
+  or settings: the host shows its message to the user. Pass `reauth=True`
+  when the credential itself was rejected (expired, revoked, a wrong
+  password), so the outcome's `reauth` tells the host to ask for a new one
+  rather than a setting. Anything else fails
   that fetch, as does a batch repowise refuses (a missing commit, a class
   the kind does not take). A batch is stored whole or not at all, and the
   batches stored before a failure stay: the host commits them together with

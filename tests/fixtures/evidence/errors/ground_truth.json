@@ -1002,5 +1002,419 @@
   },
   "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
   "route": "/checkout"
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF1",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "null dereference (SIGSEGV)",
+  "raised_in": {
+   "def_line": 21,
+   "file": "src/faults.cpp",
+   "function": "crash_null"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF2",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "assert fails: abort through libc (SIGABRT)",
+  "raised_in": {
+   "def_line": 25,
+   "file": "src/faults.cpp",
+   "function": "check_invariant"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF3",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "std::vector::at throws through libstdc++ and inlined system headers, uncaught (SIGABRT)",
+  "raised_in": {
+   "def_line": 29,
+   "file": "src/faults.cpp",
+   "function": "lookup_index"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF4",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "exception thrown in vendored third_party/minijson, uncaught: the vendored frame is passed over",
+  "raised_in": {
+   "def_line": 7,
+   "file": "src/config.cpp",
+   "function": "load_config"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF5",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "null dereference in a lambda called by std::for_each: the lambda folds into its function",
+  "raised_in": {
+   "def_line": 23,
+   "file": "src/items.cpp",
+   "function": "total_weight"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF6",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "C callback crashes inside libc qsort",
+  "raised_in": {
+   "def_line": 16,
+   "file": "src/legacy.c",
+   "function": "cmp_records"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF7",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "strlen(NULL) crashes inside libc: raised_in is the C caller",
+  "raised_in": {
+   "def_line": 31,
+   "file": "src/legacy.c",
+   "function": "parse_record"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF8",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "integer division by zero in an inlined template (SIGFPE)",
+  "raised_in": {
+   "def_line": 4,
+   "file": "src/mathutil.h",
+   "function": "checked_ratio"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF9",
+  "file": "sentry/events_native.jsonl",
+  "handled": false,
+  "method": null,
+  "note": "null dereference in a method",
+  "raised_in": {
+   "def_line": 33,
+   "file": "src/items.cpp",
+   "function": "Inventory::restock"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "N_unsymbolicated",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "silent (no debug files uploaded: no file, no function)",
+  "fault": "NATIVEF3",
+  "file": "sentry/event_native_unsymbolicated.json",
+  "handled": false,
+  "method": null,
+  "note": "std::vector::at throws through libstdc++ and inlined system headers, uncaught (SIGABRT)",
+  "raised_in": {
+   "def_line": 29,
+   "file": "src/faults.cpp",
+   "function": "lookup_index"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "N_stripped_binary",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "silent (stripped build, debug files never uploaded)",
+  "fault": "NATIVEF1",
+  "file": "sentry/event_native_stripped.json",
+  "handled": false,
+  "method": null,
+  "note": "null dereference (SIGSEGV)",
+  "raised_in": {
+   "def_line": 21,
+   "file": "src/faults.cpp",
+   "function": "crash_null"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF1",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "null dereference (SIGSEGV)",
+  "raised_in": {
+   "def_line": 21,
+   "file": "src/faults.cpp",
+   "function": "crash_null"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF2",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "assert fails: abort through libc (SIGABRT)",
+  "raised_in": {
+   "def_line": 25,
+   "file": "src/faults.cpp",
+   "function": "check_invariant"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF3",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "std::vector::at throws through libstdc++ and inlined system headers, uncaught (SIGABRT)",
+  "raised_in": {
+   "def_line": 29,
+   "file": "src/faults.cpp",
+   "function": "lookup_index"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF4",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "exception thrown in vendored third_party/minijson, uncaught: the vendored frame is passed over",
+  "raised_in": {
+   "def_line": 7,
+   "file": "src/config.cpp",
+   "function": "load_config"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF5",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "null dereference in a lambda called by std::for_each: the lambda folds into its function",
+  "raised_in": {
+   "def_line": 23,
+   "file": "src/items.cpp",
+   "function": "total_weight"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF6",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "C callback crashes inside libc qsort",
+  "raised_in": {
+   "def_line": 16,
+   "file": "src/legacy.c",
+   "function": "cmp_records"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF7",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "strlen(NULL) crashes inside libc: raised_in is the C caller",
+  "raised_in": {
+   "def_line": 31,
+   "file": "src/legacy.c",
+   "function": "parse_record"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF8",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "integer division by zero in an inlined template (SIGFPE)",
+  "raised_in": {
+   "def_line": 4,
+   "file": "src/mathutil.h",
+   "function": "checked_ratio"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "positive",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "join",
+  "fault": "NATIVEF9",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "null dereference in a method",
+  "raised_in": {
+   "def_line": 33,
+   "file": "src/items.cpp",
+   "function": "Inventory::restock"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "N_stripped_binary",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "silent (latest sample is the stripped build)",
+  "fault": "NATIVEF9-STRIPPED",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "null dereference in a method",
+  "raised_in": {
+   "def_line": 33,
+   "file": "src/items.cpp",
+   "function": "Inventory::restock"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "N_stripped_binary",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "silent (latest sample is the stripped build)",
+  "fault": "NATIVEF4-STRIPPED",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "exception thrown in vendored third_party/minijson, uncaught: the vendored frame is passed over",
+  "raised_in": {
+   "def_line": 7,
+   "file": "src/config.cpp",
+   "function": "load_config"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
+ },
+ {
+  "app": "native",
+  "case": "N_stripped_binary",
+  "commit": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "expect": "silent (latest sample is the stripped build)",
+  "fault": "NATIVEF8-STRIPPED",
+  "file": "sentry/issues_export_native.json",
+  "handled": false,
+  "method": null,
+  "note": "integer division by zero in an inlined template (SIGFPE)",
+  "raised_in": {
+   "def_line": 4,
+   "file": "src/mathutil.h",
+   "function": "checked_ratio"
+  },
+  "release_sent": "f7a053b5d89e66cf9c629c851183b55e746ab20c",
+  "route": null
  }
 ]

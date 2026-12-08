@@ -780,6 +780,20 @@ sample's frames are joined, and only at that sample's commit
   frame for their release. What each sample's check found is part of the run
   key, so the same file added again after a commit is fetched, or a file is
   edited or restored, joins afresh.
+- **A host with the index and no clone** (hosted Repowise) passes the indexed
+  commit's first-parent chain instead (`evidence/commit_chain.py`:
+  `read_commit_chain(root, head)` where the clone is, `CommitChain` as
+  `history=` to `ingest_evidence`, `ingest_batch` or `store_evidence`). The
+  files between two commits on it are the union of the files each commit
+  between them changed against its first parent: never fewer than
+  `git diff --name-only` names, sometimes more (a change undone), so a frame
+  that joins through the chain joins through git too. A commit off the chain
+  or past its end (1,000 commits, 100,000 file names) reads
+  `release_unreadable`, as does every sample of an error file stored with
+  neither a checkout nor a chain; no source is read, so frames that need it
+  (JavaScript, a Python decorator line) do not join. A profile's commit is
+  checked through the chain the same way, and frames in a changed file are
+  skipped whole (`changed_since_profile`).
 - **Frames** join by the exact lookup every location kind uses, by `path`,
   `function` and `start_line`, and a `start_line` that names another function
   than the one the name joins reads `line_mismatch`. A library frame (`in_app`
