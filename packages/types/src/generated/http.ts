@@ -2218,6 +2218,62 @@ export interface EpisodeSummary {
   still_true?: string | null;
 }
 
+/**
+ * One error group: ``evidence.error_payload.error_group``.
+ *
+ * ``count`` and ``users`` are the group's totals over its run's window;
+ * ``sample_commit``, the route and the frames are one sample event's. No
+ * message, user, request or URL is stored.
+ */
+export interface ErrorGroup {
+  run_id: string;
+  group_key: string;
+  type: string;
+  handled: boolean | null;
+  level: string | null;
+  status: string | null;
+  count: number;
+  users: number | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  seen_scope: "window" | "lifetime" | "events" | null;
+  sample_event: string | null;
+  sample_commit: string | null;
+  method: string | null;
+  route: string | null;
+  handler: string | null;
+  raised_in: string | null;
+  raised_line: number | null;
+  raised_reason: string | null;
+  on_stack: string[];
+}
+
+/** One error workload's newest run: ``evidence.error_payload.error_run``. */
+export interface ErrorRun {
+  run_id: string;
+  workload: string;
+  environment: string;
+  window: ErrorWindow;
+  measured_at: string | null;
+  groups: number;
+  placed: number;
+  unplaced: Record<string, number>;
+}
+
+/** The window an error run's counts cover. */
+export interface ErrorWindow {
+  start: string | null;
+  end: string | null;
+}
+
+/** Each error workload's newest run and its groups, most users first. */
+export interface ErrorsResponse {
+  status: "stored" | "no_error_runs";
+  runs: ErrorRun[];
+  groups: ErrorGroup[];
+  total: number;
+}
+
 export interface EventListResponse {
   events: CloudEvent[];
   snapshot_runs?: number;
