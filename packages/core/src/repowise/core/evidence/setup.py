@@ -7,7 +7,9 @@ report lands, and the exact ``repowise`` line that ingests it, then the
 runtime targets worth profiling (:mod:`.runtime_setup`) and the JUnit XML
 report its tests can write for test timings. A report already on
 disk comes first. ``next_call`` is the sequence of steps an agent runs next,
-each with the directory it runs in. Nothing is written.
+each with the directory it runs in (and, for a step that needs it, the
+environment). Its test step writes the test timings with the coverage, so one
+run gives both. Nothing is written.
 """
 
 from __future__ import annotations
@@ -26,11 +28,13 @@ from .runtime_setup import (
     ARGS_PLACEHOLDER,
     CLASS_ORDER,
     EVIDENCE_STATUS_COMMAND,
+    PERF_PROFILE,
     RuntimeInputs,
     evidence_ingest_line,
     is_offered,
     offered_targets,
     runtime_targets,
+    stores_run,
     timed_target,
 )
 
@@ -117,6 +121,8 @@ def _coverage_unit(stack: Stack, found: list[str], current: bool) -> dict[str, A
         ingest = coverage_ingest_line(_written_reports(stack))
     else:
         ingest = None
+    has_map = shown["command"] and stack.push_reports
+    per_test_map = _joined(stack.root, stack.push_reports.split()[0]) if has_map else None
     return {
         "root": shown["root"],
         "stack": shown["stack"],
@@ -124,18 +130,23 @@ def _coverage_unit(stack: Stack, found: list[str], current: bool) -> dict[str, A
         "package_manager": shown["package_manager"],
         "coverage": {
             "command": shown["command"],
+            # What the command needs in its environment, name to value (None: nothing).
+            "env": stack.environ() or None,
             "prerequisites": shown["prerequisites"],
             "reports": shown["reports"],
             "found": found,
             "found_current": bool(found) and current,
             "ingest": ingest,
+            # The file the command also writes that builds the per-test map
+            # (coverage.py's ``.coverage`` with test contexts); ingest it with the report.
+            "per_test_map": per_test_map,
             "reason": shown["reason"],
             "notes": shown["notes"],
         },
     }
 
 
-def _step(repo_root: Path, rel_dir: str, command: str) -> dict[str, str]:
+def _step(repo_root: Path, rel_dir: str, command: str) -> dict[str, Any]:
     return {"cwd": str(repo_root / rel_dir) if rel_dir else str(repo_root), "run": command}
 
 
@@ -153,49 +164,204 @@ def _found_call(repo_root: Path, units: Sequence[dict[str, Any]]) -> dict[str, A
     }
 
 
-def _coverage_call(repo_root: Path, units: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
-    """Run the first unit with a coverage command and ingest what it wrote."""
-    for unit in units:
-        cov = unit["coverage"]
-        if cov["command"]:
-            where = unit["root"] or "the repository root"
-            return {
-                "purpose": f"Run the {unit['stack']} tests in {where} with coverage, then ingest the report.",
-                "steps": [
-                    *(_step(repo_root, unit["root"], p) for p in cov["prerequisites"]),
-                    _step(repo_root, unit["root"], cov["command"]),
-                    _step(repo_root, "", cov["ingest"]),
-                    _step(repo_root, "", COVERAGE_STATUS_COMMAND),
-                ],
-            }
-    return None
+def _timed(unit: dict[str, Any]) -> dict[str, Any] | None:
+    """The unit's test timings when its test step writes and ingests them, else None."""
+    timings = unit.get("test_timings") or {}
+    return timings if timings.get("command") and timings.get("ingest") else None
 
 
-def _runtime_call(
-    repo_root: Path, units: Sequence[dict[str, Any]], done: Collection[str]
+def _wants_tests(unit: dict[str, Any], covered: bool, done: Collection[str]) -> bool:
+    """Whether the unit's tests still have something to measure: coverage, or its timings."""
+    timings = _timed(unit)
+    if not unit["coverage"]["command"]:
+        return False
+    return not covered or (timings is not None and timings["workload"] not in done)
+
+
+def _test_run(repo_root: Path, unit: dict[str, Any]) -> dict[str, Any]:
+    """The unit's test step: its coverage command, with the timings flag when it takes one,
+    and the environment both need."""
+    cov, timings = unit["coverage"], _timed(unit)
+    run = _step(repo_root, unit["root"], timings["command"] if timings else cov["command"])
+    env = {**(cov["env"] or {}), **((timings or {}).get("env") or {})}
+    if env:
+        run["env"] = env
+    return run
+
+
+def _coverage_call(
+    repo_root: Path, units: Sequence[dict[str, Any]], *, covered: bool, done: Collection[str]
 ) -> dict[str, Any] | None:
-    """Profile the best target not in *done* (entry point, then benchmark, then tests) and ingest it.
+    """Run the first unit with a coverage command that still has something to measure, and ingest
+    what it wrote: the coverage report and, where the runner writes one, its test timings.
+
+    *covered*: coverage at this commit is stored, so only a unit whose test timings
+    are not (*done* lacks their workload) runs again.
+    """
+    unit = next((u for u in units if _wants_tests(u, covered, done)), None)
+    if unit is None:
+        return None
+    cov, timings = unit["coverage"], _timed(unit)
+    where = unit["root"] or "the repository root"
+    return {
+        "purpose": f"Run the {unit['stack']} tests in {where} with coverage"
+        + (" and test timings, then ingest both." if timings else ", then ingest the report."),
+        "steps": [
+            *(_step(repo_root, unit["root"], p) for p in cov["prerequisites"]),
+            _test_run(repo_root, unit),
+            _step(repo_root, "", cov["ingest"]),
+            *([_step(repo_root, "", _just_ran(timings["ingest"]))] if timings else []),
+            _step(repo_root, "", COVERAGE_STATUS_COMMAND),
+        ],
+    }
+
+
+def _just_ran(ingest: str) -> str:
+    """*ingest* as the step right after the run that wrote its file: the run
+    finished now, which the stored run keeps as its time (``--measured-at``)."""
+    return f"{ingest} --measured-at now"
+
+
+def _best_target(units: Sequence[dict[str, Any]], done: Collection[str]) -> dict[str, Any] | None:
+    """The best target not in *done* (entry point, then benchmark, then tests) setup can run.
 
     A target with a ``reason`` (an entry point waiting for its arguments) is the agent's to finish, never a step.
     """
     targets = [
-        t for u in units for t in u.get("runtime", ())
+        t
+        for u in units
+        for t in u.get("runtime", ())
         if t["ingest"] and t["reason"] is None and t["workload"] not in done
     ]
-    if not targets:
-        return None
-    best = min(targets, key=lambda t: CLASS_ORDER.index(t["class"]))
-    cwd = {"cwd": best["cwd"]}
+    return min(targets, key=lambda t: CLASS_ORDER.index(t["class"])) if targets else None
+
+
+def _profile_call(repo_root: Path, target: dict[str, Any], *, lead: str = "") -> dict[str, Any]:
+    """Profile *target* and ingest it; *lead* opens the purpose when set."""
+    cwd = {"cwd": target["cwd"]}
+    purpose = lead or f"Profile {target['workload']} ({target['class']}), then ingest the profile."
+    note = f" {target['note']}" if target.get("note") else ""
     return {
-        "purpose": f"Profile {best['workload']} ({best['class']}), then ingest the profile."
-        + (f" {best['note']}" if best.get("note") else ""),
+        "purpose": purpose + note,
         "steps": [
-            *({**cwd, "run": p} for p in best["prerequisites"]),
-            {**cwd, "run": best["command"]},
-            _step(repo_root, "", best["ingest"]),
+            *({**cwd, "run": p} for p in target["prerequisites"]),
+            {**cwd, "run": target["command"]},
+            # A ``perf profile`` command stores its run itself: no ingest line.
+            *([_step(repo_root, "", _just_ran(target["ingest"]))] if target["ingest"] else []),
             _step(repo_root, "", EVIDENCE_STATUS_COMMAND),
         ],
     }
+
+
+def _entry_measured(target: dict[str, Any], done: Collection[str]) -> bool:
+    """Whether a run of the entry point *target* is stored under filled arguments
+    (``app`` or ``app build``); one stored under the unfilled name (``app <args>``) does not count.
+    *done* holds only runs of the program (:func:`_measured_at` with *entry*), so a
+    benchmark named ``app bench`` is not one."""
+    workload = target["workload"]
+    return any(
+        (d == workload or d.startswith(workload + " ")) and ARGS_PLACEHOLDER not in d for d in done
+    )
+
+
+def _waiting_entry_points(
+    planned: Sequence[dict[str, Any]], done: Collection[str]
+) -> list[dict[str, Any]]:
+    """Entry points waiting for their arguments, or servers waiting for requests, not measured here."""
+    return [
+        t
+        for u in planned
+        for t in u.get("runtime", ())
+        if t["class"] == "entry_point"
+        and t["command"]
+        and is_offered(t)
+        and t["reason"]
+        and not _entry_measured(t, done)
+    ]
+
+
+#: Opens the purpose of a profile of tests or benchmarks when no entry point is found,
+#: so nobody expects ``get_answer`` to lead with it.
+_NO_LEAD_NOTE = (
+    "Profile {workload} ({cls}), then ingest the profile. Repowise found no entry point "
+    "to profile here, and only a run of the program leads a speed answer, so answers will "
+    "not lead with this run. A representative run of the program, added with "
+    "`--class entry_point`, would."
+)
+
+
+#: Ends the lead call's purpose when nothing else is left to run, so an agent that
+#: cannot run the program here stops instead of repeating it.
+_ONLY_LEAD_LEFT = "Nothing else is left to run here: if the program cannot run here, stop."
+
+
+def _lead_target(planned: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The entry point a call leads with while no run that may lead a speed answer is stored.
+
+    No stored workload counts as its run: with none of a leading class stored, a
+    workload that shares its name (``app bench``, a benchmark) did not measure it.
+    """
+    waiting = _waiting_entry_points(planned, ())
+    return waiting[0] if waiting else None
+
+
+#: Reads the workload and the stored command back off an ingest line
+#: (:func:`~.runtime_setup.evidence_ingest_line` writes both in double quotes).
+_INGEST_WORKLOAD = re.compile(r'--workload "([^"]*)"')
+_INGEST_COMMAND = re.compile(r'--command "([^"]*)"')
+#: Prerequisite steps ``perf profile`` does itself: removing an older profile.
+CLEAN_STEP = "git clean "
+
+
+def _one_command_call(target: dict[str, Any], lead: str) -> dict[str, Any] | None:
+    """An entry point waiting for its arguments as one ``repowise perf profile`` step
+    (profile, ingest under the same workload and command), after the unit's own
+    install steps; None when its ingest line stores no command (a nested unit, a
+    command a shell reads differently) or the unit runs under ``uv``, whose recipe
+    brings pyinstrument with ``--with`` instead of an install step."""
+    workload = _INGEST_WORKLOAD.search(target["ingest"] or "")
+    command = _INGEST_COMMAND.search(target["ingest"] or "")
+    if not workload or not command or command.group(1).startswith("uv run"):
+        return None
+    cwd = {"cwd": target["cwd"]}
+    return {
+        "purpose": f"{lead} Replace both {ARGS_PLACEHOLDER} with the arguments of a representative "
+        f"run: in --workload a short name for them (the subcommand), after -- the full "
+        "arguments. One command profiles the run and stores it.",
+        "steps": [
+            *({**cwd, "run": p} for p in target["prerequisites"] if not p.startswith(CLEAN_STEP)),
+            {
+                **cwd,
+                "run": f"{PERF_PROFILE} --no-baseline --class {target['class']} "
+                f'--workload "{workload.group(1)}" -- {command.group(1)}',
+            },
+        ],
+    }
+
+
+def _lead_call(
+    root: Path, planned: Sequence[dict[str, Any]], fallback: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """With no run stored that may lead a speed answer, the first entry point waiting for its
+    arguments, ahead of the tests; *fallback* is what to run instead when the program cannot
+    run here. None when no entry point waits.
+
+    Its steps hold ``<args>``, which a shell refuses as printed, so the agent fills them in.
+    """
+    target = _lead_target(planned)
+    if target is None:
+        return None
+    lead = (
+        f"Profile a real run of {target['workload']} first: a speed answer leads only "
+        "with a run of the program, never with its tests."
+    )
+    call = _one_command_call(target, lead) or _profile_call(
+        root, target, lead=f"{lead} {target['reason']}"
+    )
+    if fallback:
+        return {**call, "fallback": fallback}
+    # Everything else is measured: an agent that cannot run the program here is done.
+    return {**call, "purpose": call["purpose"] + " " + _ONLY_LEAD_LEFT}
 
 
 def evidence_setup(
@@ -241,15 +407,27 @@ def evidence_setup(
     }
     planned = [_coverage_unit(s, found[id(s)], _measures(root, found[id(s)], head)) for s in stacks]
     if not coverage_only:
-        _add_runtime(root, stacks, planned, runtime, head)
+        _add_runtime(root, stacks, planned, runtime, head, units)
         for stack, unit in zip(stacks, planned, strict=True):
             unit["test_timings"] = _test_timings(stack, head)
     covered = head is not None and coverage_commit == head
     done = _measured_at(runtime, head)
-    next_call = _with_optional(
-        _next_call(root, planned, indexed=indexed, covered=covered, done=done),
-        _optional_entry_points(planned, done),
+    # A unit whose timings report on disk was written at this commit already ran its tests
+    # here: its ingest failed or was refused, and running the suite again changes nothing.
+    ran = {
+        unit["test_timings"]["workload"]
+        for stack, unit in zip(stacks, planned, strict=True)
+        if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
+    }
+    leads = runtime is None or runtime.leads
+    first = _next_call(
+        root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
     )
+    # The entry point a call leads with is its steps, so ``optional`` names only the others.
+    lead = None if leads else _lead_target(planned)
+    led = lead if lead is not None and _leads_with(first, lead) else None
+    entry_done = _measured_at(runtime, head, entry=True)
+    next_call = _with_optional(first, _optional_entry_points(planned, entry_done, led))
     if next_call is not None:
         reason = None
     elif indexed and covered and not coverage_only and not _offers_runtime(planned):
@@ -281,23 +459,44 @@ def evidence_setup(
 
 
 def _test_timings(stack: Stack, head: str | None) -> dict[str, Any] | None:
-    """How the unit's test run writes JUnit XML, and the line that ingests it; None when unknown.
+    """How the unit's test run writes JUnit XML (or ``go test -json``), and the line that
+    ingests it; None when unknown.
 
     ``flag`` is what to add to the unit's own test command (None: the runner
     writes the report by default); ``env`` is what that command needs in its
-    environment for the report (None: nothing). Test timings are never a step of
-    ``next_call``: they rank tests, they never decide anything.
+    environment for the report, name to value (None: nothing). ``command`` is
+    the unit's coverage command with the flag added, the one ``next_call`` runs,
+    so one run gives coverage and test timings (None when the flag cannot be
+    added to it). ``workload`` is the name the timings are stored under.
     """
     if not stack.junit_report:
         return None
     report = _joined(stack.root, stack.junit_report)
-    workload = f"{stack.root}: {stack.runner} tests" if stack.root else f"{stack.runner} tests"
+    # ``go test`` names Go's runner; the workload reads ``go tests``.
+    runner = (stack.suite.split() or [stack.runner or stack.language])[0].removesuffix(" test")
+    workload = f"{stack.root}: {runner} tests" if stack.root else f"{runner} tests"
+    command = stack.to_dict()["command"]
     return {
         "flag": stack.junit_flag or None,
-        "env": stack.junit_vars() or None,
+        "env": stack.junit_environ() or None,
         "report": report,
-        "ingest": evidence_ingest_line(report, workload, "unit_test", head) if head else None,
+        "command": stack.with_junit(command) if command else None,
+        "workload": workload,
+        "ingest": evidence_ingest_line(_report_arg(report), workload, "unit_test", head)
+        if head
+        else None,
     }
+
+
+def _timings_ran(repo_root: Path, stack: Stack, head: str | None) -> bool:
+    """Whether the unit's test timings report is on disk and was written at *head*."""
+    from ..analysis.health.coverage import discover_artifacts
+
+    report = _joined(stack.root, stack.junit_report)
+    pattern = report if report.endswith((".xml", ".json")) else f"{report}/*.xml"
+    found = discover_artifacts(repo_root, globs=[pattern])
+    rel = [p.resolve().relative_to(repo_root.resolve()).as_posix() for p in found]
+    return bool(rel) and _measures(repo_root, rel, head)
 
 
 def _offers_runtime(planned: Sequence[dict[str, Any]]) -> bool:
@@ -316,7 +515,7 @@ def runtime_offer(
     the runtime targets its plan prints an ingest line for. Blocking reads."""
     root = Path(repo_root)
     stacks = detect_repo_stacks(root, units)
-    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks))
+    return offered_targets(stacks, root, runtime, head, _go_mains(root, stacks), units)
 
 
 async def load_runtime_offer(
@@ -354,37 +553,47 @@ def _with_optional(
     if optional is None:
         return next_call
     if next_call is None:
-        next_call = {"purpose": "Only entry points waiting for their arguments are left.", "steps": []}
+        next_call = {
+            "purpose": "Only entry points waiting for their arguments are left.",
+            "steps": [],
+        }
     return {**next_call, "optional": optional}
 
 
+def _leads_with(call: dict[str, Any] | None, target: dict[str, Any]) -> bool:
+    """Whether *call* runs *target*: its steps hold ``<args>`` (:func:`_lead_call`), or
+    run the target's own command (a server's)."""
+    steps = (call or {}).get("steps", ())
+    return _holds_args(call) or any(s["run"] == target["command"] for s in steps)
+
+
+def _holds_args(call: dict[str, Any] | None) -> bool:
+    """Whether *call*'s steps hold ``<args>``: it leads with an entry point (:func:`_lead_call`)."""
+    return any(ARGS_PLACEHOLDER in s["run"] for s in (call or {}).get("steps", ()))
+
+
 def _optional_entry_points(
-    planned: Sequence[dict[str, Any]], done: Collection[str]
+    planned: Sequence[dict[str, Any]], done: Collection[str], led: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """Entry points waiting for their arguments, or servers waiting for requests,
     not measured here, by workload.
 
-    Never a step, so named here. An entry point counts as measured once any
-    run of it is stored at this commit (``app`` or ``app build``), but not one
-    stored under the unfilled name (``app <args>``). Only names,
+    Never a step, so named here. An entry point counts as measured once a
+    profile of the program (an ``entry_point`` or ``load_test`` run, *done*) is
+    stored at this commit as ``app`` or ``app build``, but not a benchmark
+    named ``app bench`` nor a run stored under the unfilled name (``app <args>``). Only names,
     so the default answer stays small; each target's command and ingest line
     are in ``units[].runtime``.
     """
-    workloads = [
-        t["workload"] for u in planned for t in u.get("runtime", ())
-        if t["class"] == "entry_point" and t["command"] and t["ingest"] and t["reason"]
-        and not any(
-            (d == t["workload"] or d.startswith(t["workload"] + " ")) and ARGS_PLACEHOLDER not in d
-            for d in done
-        )
-    ]
-    if not workloads:
+    waiting = [t for t in _waiting_entry_points(planned, done) if t is not led]
+    if not waiting:
         return None
+    stores = ", where it has one" if any(map(stores_run, waiting)) else ""
     return {
         "purpose": f"Fill {ARGS_PLACEHOLDER} of these entry points (units[].runtime) with a "
         "representative run, or send a server representative requests while it runs, then run "
-        "each command and its ingest line.",
-        "workloads": workloads,
+        f"each command and its ingest line{stores}.",
+        "workloads": [t["workload"] for t in waiting],
     }
 
 
@@ -394,39 +603,87 @@ def _add_runtime(
     planned: Sequence[dict[str, Any]],
     runtime: RuntimeInputs | None,
     head: str | None,
+    units: BuildUnitIndex | None,
 ) -> None:
     """Give each planned unit its runtime targets; none without runtime inputs (no index)."""
     mains = _go_mains(root, stacks) if runtime is not None else []
     roots = {s.root for s in stacks}
     for stack, unit in zip(stacks, planned, strict=True):
         unit["runtime"] = (
-            runtime_targets(stack, root, runtime, head, mains, roots) if runtime is not None else []
+            runtime_targets(stack, root, runtime, head, mains, roots, units)
+            if runtime is not None
+            else []
         )
 
 
-def _measured_at(runtime: RuntimeInputs | None, head: str | None) -> set[str]:
-    """Workloads with a stored run at *head*."""
+def _measured_at(
+    runtime: RuntimeInputs | None, head: str | None, *, entry: bool = False
+) -> set[str]:
+    """Workloads with a stored run at *head*; with *entry*, only profiles of the program."""
     if runtime is None or head is None:
         return set()
-    return {workload for workload, commit in runtime.measured if commit == head}
+    runs = runtime.entry_measured if entry else runtime.measured
+    return {workload for workload, commit in runs if commit == head}
 
 
 def _next_call(
-    root: Path, planned: Sequence[dict[str, Any]], *, indexed: bool, covered: bool, done: set[str]
+    root: Path,
+    planned: Sequence[dict[str, Any]],
+    *,
+    indexed: bool,
+    covered: bool,
+    done: set[str],
+    ran: Collection[str] = (),
+    leads: bool = True,
 ) -> dict[str, Any] | None:
     """Index first; then a report on disk, the best profile, the tests with coverage.
 
     *covered*: coverage at this commit is stored. *done*: workloads measured here.
+    *ran*: test-timing workloads whose report on disk was written at this commit.
+    *leads*: a run that may lead a speed answer is stored; without one, an entry
+    point waiting for its arguments comes before the tests (:func:`_lead_call`),
+    and a profile of tests or benchmarks says it will not lead.
     """
     if not indexed:
         return {
             "purpose": "Index the repository (evidence joins to the index), then ask again.",
             "steps": [_step(root, "", INIT_COMMAND), _step(root, "", SETUP_COMMAND)],
         }
-    return (
-        (None if covered else _found_call(root, planned))
-        or _runtime_call(root, planned, done)
-        or (None if covered else _coverage_call(root, planned))
+    found = None if covered else _found_call(root, planned)
+    if found is not None:
+        return found
+    best = _best_target(planned, done)
+    runnable = (_profile_call(root, best) if best else None) or _coverage_call(
+        root, planned, covered=covered, done={*done, *ran}
+    )
+    if leads or (best is not None and best["class"] == "entry_point"):
+        return runnable
+    return _without_lead(root, planned, best, runnable)
+
+
+def _without_lead(
+    root: Path,
+    planned: Sequence[dict[str, Any]],
+    best: dict[str, Any] | None,
+    runnable: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """``next_call`` while no run that may lead a speed answer is stored: an entry point
+    waiting for its arguments first (*runnable* as its fallback), else *runnable*, its
+    purpose saying it will not lead when no entry point is offered at all."""
+    lead = _lead_call(root, planned, runnable)
+    if lead is not None:
+        return lead
+    if best is None or _offers_entry_point(planned):
+        return runnable
+    return _profile_call(
+        root, best, lead=_NO_LEAD_NOTE.format(workload=best["workload"], cls=best["class"])
+    )
+
+
+def _offers_entry_point(planned: Sequence[dict[str, Any]]) -> bool:
+    """Whether any unit lists an entry point with an ingest line, measured here or not."""
+    return any(
+        t["class"] == "entry_point" and is_offered(t) for u in planned for t in u.get("runtime", ())
     )
 
 
@@ -436,34 +693,43 @@ def timed_targets(
     *,
     units: BuildUnitIndex | None,
     runtime: RuntimeInputs,
+    stacks: Sequence[Stack] | None = None,
+    go_mains: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """For each repo-relative path in *paths*, the workload ``perf measure``
     times for a change there (:func:`~.runtime_setup.timed_target`); a path
-    with none is left out. One stack detection for all of them. Blocking reads.
+    with none is left out. One stack detection for all of them, or *stacks*
+    when the caller already detected them for this tree. Pass *go_mains*
+    when the caller already cached :func:`detect_go_mains` for the session.
+    Blocking reads.
     """
     root = Path(repo_root)
-    stacks = detect_repo_stacks(root, units)
-    mains = _go_mains(root, stacks)
+    if stacks is None:
+        stacks = detect_repo_stacks(root, units)
+    mains = list(go_mains) if go_mains is not None else detect_go_mains(root, stacks)
     out: dict[str, dict[str, Any]] = {}
     # Files of one language in one directory share a unit, so its targets are read once.
     seen: dict[tuple[str, str], dict[str, Any] | None] = {}
     for path in paths:
         key = (posixpath.splitext(path)[1], posixpath.dirname(path))
         if key not in seen:
-            seen[key] = timed_target(stacks, root, runtime, path, mains)
+            seen[key] = timed_target(stacks, root, runtime, path, mains, units)
         target = seen[key]
         if target:
             out[path] = target
     return out
 
 
-def _go_mains(root: Path, stacks: Sequence[Stack]) -> list[str]:
+def detect_go_mains(root: Path, stacks: Sequence[Stack]) -> list[str]:
     """Go ``package main`` directories, read only when a unit is Go."""
     if not any(s.language == "go" for s in stacks):
         return []
     from ..analysis.published_packages import BuildFacts, go_main_packages
 
     return go_main_packages(BuildFacts(root))
+
+
+_go_mains = detect_go_mains
 
 
 __all__ = [

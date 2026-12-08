@@ -1,6 +1,6 @@
 ---
 description: Set up Repowise for this codebase (install, options, indexing).
-allowed-tools: Bash(repowise --version), Bash(repowise init:*), Bash(repowise status:*), Bash(repowise update:*), Bash(repowise generate:*), Bash(repowise doctor:*), Bash(repowise decision:*), Bash(git rev-parse --git-common-dir), Bash(uv tool install repowise), Bash(pipx install repowise), Bash(pip install repowise), Bash(python -m pip install repowise), Read, AskUserQuestion
+allowed-tools: Bash(repowise --version), Bash(repowise init:*), Bash(repowise status:*), Bash(repowise update:*), Bash(repowise generate:*), Bash(repowise doctor:*), Bash(repowise decision:*), Bash(git rev-parse --git-common-dir), Bash(uv tool install repowise), Bash(pipx install repowise), Bash(pip install repowise), Bash(python -m pip install repowise), Bash(python3 -m pip install repowise), Read, AskUserQuestion
 ---
 
 # Repowise Init
@@ -27,7 +27,9 @@ If the command fails or is not found, ask the user:
 
 If they want you to install it, use the first installer that works:
 `uv tool install repowise`, then `pipx install repowise`, then
-`python -m pip install repowise`. Each one includes every LLM provider SDK.
+`python3 -m pip install repowise` (`python -m pip install repowise` on
+Windows). Each one includes every LLM provider SDK except LiteLLM, which is
+the `repowise[litellm]` extra.
 
 After install, verify with `repowise --version`. If the shell still says
 `command not found`, the user runs `uv tool update-shell` or `pipx ensurepath`
@@ -94,7 +96,7 @@ repowise init [PATH]
 Core flags:
   --provider NAME        LLM provider: anthropic, openai, gemini, openrouter,
                          deepseek, kimi, ollama, litellm, edenai, claude_cli,
-                         codex_cli, opencode
+                         codex_cli, copilot_cli, opencode
   --model NAME           Model identifier override
   --prose / --no-prose   Documentation written by a model (--prose, needs a
                          provider) or built from code (--no-prose: no model
@@ -105,8 +107,8 @@ Core flags:
 
 Embeddings:
   --embedder NAME        Embedder for semantic search: gemini, openai,
-                         openrouter, ollama, edenai, mock (default: detected
-                         from keys)
+                         openrouter, ollama, fastembed, edenai, mock (default:
+                         detected from keys)
 
 Cost control:
   --concurrency N        Max parallel LLM calls (default: 10)
@@ -153,8 +155,9 @@ Recovery:
 
 Every path reaches this step. It is about the repo, not the provider.
 
-By default `init` writes project files into this repo (`.mcp.json`,
-`.claude/CLAUDE.md`, `AGENTS.md`, `.vscode/mcp.json`) and adds the global
+By default `init` writes project files into this repo (`.claude/CLAUDE.md`,
+`.vscode/mcp.json`, Copilot instructions under `.github/`, and `.mcp.json` when no
+user-level entry or plugin already serves it) and adds the global
 repowise MCP entry (in `~/.claude.json` and Claude Desktop's config)
 when there is none. The Claude Code entry serves whichever repo Claude Code is
 started in. Claude Desktop has no project scope, so its one entry names the

@@ -2,17 +2,17 @@
  * The one-line verdict a change review leads with: a word, and the fact that
  * earned it. Pure, so the screen and the review prompt say the same thing.
  *
- * It never claims a change is safe; it says what to do first. "Needs tests"
- * when a changed file has no test, "Look first" when a changed file changes
- * often or has poor health, many files depend on the change, or files that
- * usually move with it were left out; otherwise "Small change" or
- * "Contained", with the size of it.
+ * It never claims a change is safe. "Needs tests" when a changed file has no
+ * test, "Look first" when a changed file changes often or has poor health,
+ * many files depend on the change, or files that usually move with it were
+ * left out; otherwise "Small change" or "Contained", with the size of it. It
+ * names no next step: the numbered blocks under it are the next steps.
  *
  * The Markdown review for agents says the same verdict from the server
  * (`repowise/server/review_markdown.py`); change the two together.
  */
 
-import { isWeak, type Reach } from "./blast-map-model";
+import { isWeak, type FileMarks, type Reach } from "./blast-map-model";
 import { formatNumber } from "../lib/format";
 
 export type ReviewTone = "calm" | "look";
@@ -20,9 +20,8 @@ export type ReviewTone = "calm" | "look";
 export interface ReviewStatus {
   tone: ReviewTone;
   word: string;
+  /** The fact that earned the word, so the state never rests on the dot's colour. */
   reason: string;
-  /** What to do first, in plain words, so the state never rests on the dot's colour. */
-  next: string;
 }
 
 /** Above this many dependent files a change reads as broad, whatever its band. */
@@ -50,11 +49,20 @@ export interface ReviewFacts {
   band: "localized" | "moderate" | "broad";
   /** The test selection could not narrow the suite: the whole of it is to run. */
   runAll?: boolean;
+  /** The tests are still being selected, so no count is claimed yet. */
+  testsPending?: boolean;
 }
 
 function lookReason(f: ReviewFacts): string | null {
-  const risky = f.reach.changed.filter((m) => m.isHotspot || isWeak(m)).length;
-  if (risky > 0) return `${count(risky, "changed file")} ${risky === 1 ? "changes" : "change"} often or ${risky === 1 ? "has" : "have"} poor health.`;
+  const marked = (m: FileMarks) => m.isHotspot || isWeak(m);
+  const risky = f.reach.changed.filter(marked).length;
+  if (risky > 0) {
+    // Look at first lists the marked files one import away too, so the reason counts them.
+    const near = f.reach.files.filter((m) => m.depth === 1 && marked(m)).length;
+    const head = `${count(risky, "changed file")} ${risky === 1 ? "changes" : "change"} often or ${risky === 1 ? "has" : "have"} poor health`;
+    if (near === 0) return `${head}.`;
+    return `${head}, and ${count(near, "file")} one import away ${near === 1 ? "does" : "do"} too.`;
+  }
   if (f.band === "broad" || f.reach.filesTotal > WIDE_REACH)
     return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file depends" : "files depend"} on it.`;
   if (f.missingPartners > 0)
@@ -69,13 +77,13 @@ export function reviewStatus(f: ReviewFacts): ReviewStatus {
       tone: "look",
       word: "Needs tests",
       reason: `${count(untested, "changed file")} with no test found.`,
-      next: "Add or point to a test for it before merging, then read the files under Look at first.",
     };
   const look = lookReason(f);
-  if (look)
-    return { tone: "look", word: "Look first", reason: look, next: "Read the files under Look at first, then run the tests." };
+  if (look) return { tone: "look", word: "Look first", reason: look };
   const small = f.total <= SMALL_FILES && f.reach.filesTotal <= SMALL_REACH;
-  const tests = f.runAll
+  const tests = f.testsPending
+    ? "its tests still being selected"
+    : f.runAll
     ? "the whole test suite to run"
     : f.testsTotal > 0
       ? `${count(f.testsTotal, "test")} to run`
@@ -84,10 +92,5 @@ export function reviewStatus(f: ReviewFacts): ReviewStatus {
     tone: "calm",
     word: small ? "Small change" : "Contained",
     reason: `${count(f.total, "file")} changed, ${tests}.`,
-    next: f.runAll
-      ? "Run the whole suite and merge when it passes."
-      : f.testsTotal > 0
-        ? "Run the tests below and merge when they pass."
-        : "Nothing here asks for a closer look.",
   };
 }

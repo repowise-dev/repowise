@@ -3,25 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from fastapi import Query
 
 from repowise.core.analysis.history import DELTA_FILTERS
 from repowise.core.persistence import crud
+from repowise.core.utc import as_utc
 
 _DELTA_PATTERN = f"^({'|'.join(DELTA_FILTERS)})$"
 
-
-def utc(moment: datetime | None) -> datetime | None:
-    """*moment* in UTC, assumed UTC when it names no zone. Converted rather than
-    kept as given: SQLite stores wall-clock UTC and drops a bound value's zone."""
-    if moment is None:
-        return None
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=UTC)
-    return moment.astimezone(UTC)
+# The hosted commit-history router imports this name; the owner is core.utc.as_utc.
+utc = as_utc
 
 
 @dataclass(frozen=True)
@@ -35,7 +29,7 @@ class HistoryParams:
 
     def commit_filter(self, **feed: Any) -> crud.CommitFilter:
         """The commit filter, plus the caller's own fields (the feed's
-        *authorship* / *kind* / *high_cut*, the current analyzer *stamp*)."""
+        *authorship* / *kind* / *high_shas*, the current analyzer *stamp*)."""
         return crud.CommitFilter(
             **feed,
             author=self.author,
@@ -62,4 +56,4 @@ def history_params(
     ),
     touches_hotspot: bool = Query(False, description="Only work that touched a hotspot file"),
 ) -> HistoryParams:
-    return HistoryParams(author, area, utc(since), utc(until), delta, touches_hotspot)
+    return HistoryParams(author, area, as_utc(since), as_utc(until), delta, touches_hotspot)

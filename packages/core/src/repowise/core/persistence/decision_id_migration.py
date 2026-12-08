@@ -48,7 +48,7 @@ from .crud.decision_identity import (
     keeper_order,
 )
 from .crud.decision_lane_fold import RewordingIndex
-from .crud.decisions import derive_decision_id
+from .crud.decisions import derive_decision_id, note_deleted_decisions
 from .models import (
     MERGED_REASON,
     REKEYED_REASON,
@@ -277,11 +277,11 @@ async def _reworded_folds(
     for rec in keeper_order(settled, accepted):
         commits, text = duplicate_commits(rec), duplicate_text(rec)
         if can_fold_away(rec, accepted) and rec.id not in reviewed:
-            target = index.match(rec.source, commits, text)
+            target = index.match(rec.source, commits, text, rec.title)
             if target is not None:
                 folds[rec.id] = target
                 continue
-        index.add(rec.id, rec.source, commits, text)
+        index.add(rec.id, rec.source, commits, text, rec.title)
     return folds
 
 
@@ -706,6 +706,9 @@ async def apply_id_migration(
             await _write_alias(session, repository_id, row, MERGED_REASON, tables)
         await session.flush()
     _detach_moved(session)
+    # The store passed below re-keys and drops these vectors now; noting them
+    # also covers a caller that holds no store.
+    note_deleted_decisions(session, [row.old_id for row in (*rewrites, *folds)])
 
     rekeyed = 0
     dropped = 0

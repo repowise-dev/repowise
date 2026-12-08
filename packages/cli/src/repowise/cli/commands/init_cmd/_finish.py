@@ -9,7 +9,11 @@ from typing import Any
 
 import structlog
 
-from repowise.cli.commands._index_outcome import record_index_outcome, refresh_read_snapshots
+from repowise.cli.commands._index_outcome import (
+    record_index_outcome,
+    refresh_read_snapshots,
+    refresh_repo_contracts,
+)
 from repowise.cli.editor_setup import (
     is_editor_setup_disabled,
     register_editor_clients,
@@ -203,7 +207,11 @@ def _search_scope(run: InitRun) -> dict[str, Any]:
     if not result.generated_pages:
         # Fast mode has no pages for reindex to embed.
         return {"full_text": "unavailable", "semantic": "unavailable", "next_command": None}
-    semantic = semantic_search_status(run.scope_embedder, getattr(result, "embed_failed_pages", 0))
+    semantic = semantic_search_status(
+        run.scope_embedder,
+        getattr(result, "embed_failed_pages", 0),
+        getattr(result, "vector_store", None),
+    )
     return {
         "full_text": "available",
         "semantic": semantic,
@@ -362,6 +370,12 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    else:
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -426,6 +440,8 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
+    # Opt-in; off, it reads one setting and writes nothing.
+    refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True

@@ -147,6 +147,11 @@ class FunctionComplexity:
     # True when the body returns at once behind, or sits wholly inside, a
     # module constant that is ``False`` in this file. ``complexity/gating.py``.
     gated_off: bool = False
+    # True when the function is Rust test-only code in any file: it carries
+    # ``#[test]`` (or a kin) or sits in a ``#[cfg(test)]`` item
+    # (``FileComplexity.rust_test_line_ranges``). A production file's inline
+    # tests are test code, though the file's origin is production.
+    test_code: bool = False
     # 1-indexed (start, end) lines of the first block that reaches
     # ``max_nesting``, when the function nests at all: the concrete place to
     # start flattening it. ``cyclomatic._walk_function_body``.
@@ -163,6 +168,9 @@ class FunctionComplexity:
     # walk digests. None where the file yields no token rows.
     body_digest: str | None = None
     body_tokens: int | None = None
+    # ``(callee, line)`` of each value built as an eager ``setdefault`` default
+    # (``perf.eager_defaults``), stored per function symbol; Python only.
+    eager_defaults: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.complex_conditions is None:
@@ -287,9 +295,10 @@ class ErrorHandlingHit:
 
     kind: str
     line: int  # 1-indexed
-    # Rust only: the idiomatic invariant assertion this hit is (``lock_poison``,
-    # ``thread_join``, ``invariant_expect``, ``unreachable``), see
-    # ``complexity.rust_unwrap``. ``None`` for a plain occurrence.
+    # The idiom this hit is: a Rust invariant assertion (``lock_poison``,
+    # ``thread_join``, ``invariant_expect``, ``unreachable``, see
+    # ``complexity.rust_unwrap``) or a deliberate Python ``except Exception``
+    # (``fallback``, ``explained``). ``None`` for a plain occurrence.
     idiom: str | None = None
 
 

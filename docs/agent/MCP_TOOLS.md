@@ -177,6 +177,8 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
 
+A question about speed (what is slow, what to make faster, where the time goes) on a repository with stored runtime evidence leads with the top 3 measured functions in `measured`, from the same rows `get_health(include=["performance"])` lists, with or without a provider. With nothing to lead with, the same question gets a small `measured` block instead: `status` says why (`no_runtime_data`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`, or `no_program_run` when only test or benchmark runs are stored) and `command` what changes it, such as `repowise evidence setup --format json`. With `not_ranked`, `note` says why the newest run ranks nothing when that is known: most time outside repo code, with the split, or too few samples for any function to rank. The answer text does not change. Any other question gets the usual reply.
+
 A why-question also reads the decisions in force that answer it (ranked as `get_why` ranks a question) and the ones over the top hits, so a recorded reason is cited whichever files retrieval surfaced. Background records reach the answer labelled as not binding. With `decisions.mode: off`, no decision is read.
 
 ```
@@ -273,6 +275,7 @@ What history says about touching a file: hotspot, bug-fix record, owners, co-cha
 | `targets` | list[string] | `changed_files` | File paths to assess |
 | `changed_files` | list[string] | none | Files in a change; switches on PR mode |
 | `include` | list[string] | none | `graph`, `owners`, `tests`, `blast` ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#get_risk)). Accepted, not advertised: `churn`, `scales`, `changes` (the same block as `get_context` `changes`), `hotspots` (the repository's hotspots outside the targets) |
+| `since` | string | none | `YYYY-MM-DD`, or `<N>d` counted back from the indexed commit. `co_change_partners` then count the commits since that date (a walk of the checkout), and each card carries `co_change_window`. Without it, partners span the indexed history, weighted toward recent commits |
 | `repo` | string | default repo | `"all"` not supported |
 
 **Returns** per-file `hotspot_score`, `health_score`, `dependents_count`, `co_change_partners`, `primary_owner`, `security_signals`; in PR mode `directive` with `may_break`, `tests_to_run`, `tests_to_update`, `reach` ([fields](../reference/MCP_RESPONSE_FIELDS.md#pr-mode-directive)). Dependent counts are a floor; `reach` is an uncalibrated band, not a probability.
@@ -280,6 +283,7 @@ What history says about touching a file: hotspot, bug-fix record, owners, co-cha
 ```
 get_risk(targets=["src/auth/middleware.ts"])
 get_risk(changed_files=["src/api/routes.ts", "src/middleware/cors.ts"])
+get_risk(targets=["src/auth/middleware.ts"], since="90d")
 ```
 
 ---
@@ -290,7 +294,7 @@ Reviews a commit, a range, or uncommitted work by comparing the two revisions di
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `revspec` | string | uncommitted work | A commit, `base..head`, or `base...head` (from the merge-base). Pass `HEAD` when the tree is clean |
+| `revspec` | string | uncommitted work | A commit, `base..head`, or `base...head` (from the merge-base). A `base..head` whose base has moved past the fork is read as `base...head`, and `scored_repo.range_note` says so. Pass `HEAD` when the tree is clean |
 | `extensions` | list[string] | all | File suffixes to count, e.g. `[".py", ".ts"]` |
 | `exclude_patterns` | list[string] | none | Gitignore-style paths to omit, plus a root `.riskignore` |
 | `include_paths` | list[string] or string | all | Gitignore-style paths to keep, as a list or comma-separated string |
@@ -417,7 +421,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 | `min_confidence` | float or string | `0.4` | Floor; or `"high"` (0.7), `"medium"` (0.4), `"low"` (0.0) |
 | `tier` | string | all | `high` (0.7+), `medium` (0.4 to 0.7), `low` |
 | `safe_only` | bool | `false` | Deletion-ready only: drops runtime-load risk such as dynamic imports and framework-registered functions |
-| `limit` | int | `20` | Per tier, clamped to 25 |
+| `limit` | int | `10` | Per tier, clamped to 25 |
 | `directory` | string | none | Path-prefix filter |
 | `owner` | string | none | Primary-owner filter |
 | `group_by` | string | none | `directory` or `owner` rollup |
@@ -426,7 +430,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 | `no_unreachable` | bool | `false` | Skip unreachable-file findings |
 | `no_unused_exports` | bool | `false` | Skip unused-export findings |
 | `include_unverified` | bool | `false` | Also show provisional types and gated-language findings |
-| `finding_id` | string | none | Open one finding |
+| `finding_id` | string | none | Open one finding, whatever its triage status, with every field |
 | `repo` | string | default repo | Or `"all"` to aggregate across repos |
 
 **Returns** `tiers`, `summary`, and `by_directory` or `by_owner` with `group_by` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_dead_code)).

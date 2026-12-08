@@ -32,6 +32,7 @@ from repowise.core.persistence.database import (
     resolve_db_url,
 )
 from repowise.core.persistence.models import DecisionAcceptance, DecisionRecord, Repository
+from repowise.core.repo_config import has_repo_index
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
     _get_repo,
@@ -147,7 +148,11 @@ def decisions_line(repo_path: str | None) -> str | None:
 
     if not repo_path or get_configured_db_url() is not None:
         return None
-    if layer_mode(repo_path) == "off" or not get_repo_db_path(repo_path).exists():
+    if (
+        not has_repo_index(repo_path)
+        or layer_mode(repo_path) == "off"
+        or not get_repo_db_path(repo_path).exists()
+    ):
         return None
     if _loop_running():
         return None  # built from async code: no blocking read on its loop

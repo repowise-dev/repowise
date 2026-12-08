@@ -164,14 +164,31 @@ def test_a_build_file_change_runs_everything_and_says_why(repo) -> None:
     assert "Dockerfile changed: build or test configuration can change any test." in _err(result)
 
 
-def test_a_new_untested_file_runs_everything(repo) -> None:
+def test_a_new_file_runs_the_tests_reaching_the_code_beside_it(repo) -> None:
     _write(repo, {"src/c.py": "C = 1\n"})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "new")
     result = _run(repo, "main...feat", "--format", "json")
     data = json.loads(result.stdout)
+    assert data["run_all"] is False and data["args"] == ["tests/test_a.py"]
+    assert data["selected"]["basis"]["src/c.py"] == "new-file"
+    assert any(
+        r.startswith("src/c.py changed: it is new in this change, beside 2 existing code file(s)")
+        for r in data["reasons"]
+    )
+
+
+def test_a_new_file_nothing_names_or_sits_beside_runs_everything(repo) -> None:
+    _write(repo, {"lone/c.py": "C = 1\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "new")
+    result = _run(repo, "main...feat", "--format", "json")
+    data = json.loads(result.stdout)
     assert data["run_all"] is True and data["args"] == [":all"]
-    assert data["reasons"][0].startswith("src/c.py: no coverage")
+    assert data["reasons"][0] == (
+        "lone/c.py changed: it is new in this change, no changed file names it and no "
+        "existing code sits beside it."
+    )
 
 
 def test_no_index_runs_everything(repo) -> None:
@@ -193,13 +210,15 @@ def _move_main(repo, files: dict[str, str]) -> None:
 
 
 def test_an_index_behind_the_base_adds_the_tests_reaching_the_gap(repo) -> None:
-    # src/c.py was added since, so no test in the index reaches it.
+    # src/c.py was added since, so no test in the index reaches it; src/b.py's
+    # new import leads nowhere near the change.
     _move_main(repo, {"src/b.py": "import os\n\nB = 2\n", "src/c.py": "C = 1\n"})
     result = _run(repo, "main...feat", "--format", "args")
     assert result.stdout == "tests/test_a.py\n"
-    assert "The index predates 1 changed file(s) outside this change; the tests reaching" in (
-        _err(result)
-    )
+    assert (
+        "The index predates 1 changed file(s) outside this change; none of their new "
+        "imports or strings leads to it."
+    ) in _err(result)
 
 
 def test_a_lockfile_changed_after_the_index_runs_everything(repo) -> None:
@@ -416,7 +435,10 @@ async def _add_to_index(root: Path, test: str, source: str) -> None:
     ("b_after", "expected"),
     [
         ("B = 2\n", "tests/test_a.py\n"),
-        ("import os\n\nB = 2\n", "tests/test_a.py tests/test_b.py\n"),
+        # A new import leading nowhere near the change adds nothing.
+        ("import os\n\nB = 2\n", "tests/test_a.py\n"),
+        # One onto the change: test_b.py now reaches it through src/b.py.
+        ("from src import a\n\nB = 2\n", "tests/test_a.py tests/test_b.py\n"),
     ],
 )
 def test_only_files_whose_imports_moved_since_the_index_add_their_tests(

@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import math
 import random
-import time
 from typing import Any
 
 import pytest
 
-from repowise.core.stats import bootstrap_median_ratio, percentile, wilson_interval
+from repowise.core.stats import (
+    bootstrap_median_ratio,
+    bootstrap_paired_median_ratio,
+    percentile,
+    wilson_interval,
+)
+from tests.unit._timing import assert_linear_growth
 
 # -- percentile parity ---------------------------------------------------------
 # Verbatim copies of the private percentile helpers that callers used before
@@ -189,11 +194,34 @@ def test_bootstrap_rejects_bad_input() -> None:
         bootstrap_median_ratio([1.0], [1.0], confidence=0.0)
 
 
-def test_bootstrap_is_fast_at_fifty_per_side() -> None:
+def test_bootstrap_grows_linearly_with_the_samples() -> None:
     rng = random.Random(4)
-    head = [rng.uniform(1.0, 2.0) for _ in range(50)]
-    base = [rng.uniform(1.0, 2.0) for _ in range(50)]
-    start = time.perf_counter()
-    bootstrap_median_ratio(head, base, resamples=2000)
-    # Generous ceiling for slow CI machines; about 0.1 s on a laptop.
-    assert time.perf_counter() - start < 2.0
+
+    def sides(n: int) -> tuple[list[float], list[float]]:
+        return [rng.uniform(1.0, 2.0) for _ in range(n)], [rng.uniform(1.0, 2.0) for _ in range(n)]
+
+    assert_linear_growth(
+        lambda pair: bootstrap_median_ratio(*pair, resamples=2000), sides(50), sides(200)
+    )
+
+
+def test_paired_bootstrap_takes_the_median_of_per_pair_ratios() -> None:
+    # Each pair runs on a different machine state; the ratio within a pair is 0.9.
+    base = [1.0, 2.0, 4.0, 8.0, 16.0]
+    head = [v * 0.9 for v in base]
+    got = bootstrap_paired_median_ratio(head, base)
+    assert got.estimate == pytest.approx(0.9)
+    assert got.low == pytest.approx(0.9) and got.high == pytest.approx(0.9)
+    assert got.method.startswith("bootstrap_paired_median_ratio")
+    assert bootstrap_paired_median_ratio(head, base, seed=3) == bootstrap_paired_median_ratio(
+        head, base, seed=3
+    )
+
+
+def test_paired_bootstrap_rejects_unpaired_or_bad_input() -> None:
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([1.0, 2.0], [1.0])
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([], [])
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([1.0], [0.0])

@@ -24,6 +24,8 @@ names it as a :class:`Scope`:
   it: the code naming the file, or for a file in a fixture tree the code
   naming the tree (:mod:`~.fixture_readers`). It keeps its full run when no
   reader is found or code outside the test trees names it.
+- A code file the change adds (:func:`new_file_scope`) runs the tests of the
+  changed files naming it and of the existing code beside it.
 
 A scope also runs the tests reaching each file that names the changed one, so
 a test reading ``package.json`` as data is kept. An ecosystem scope already
@@ -46,6 +48,7 @@ from pathlib import PurePosixPath
 
 import pathspec
 
+from ..code_origin import is_migration_path
 from ..ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from ..support_paths import DOC_EXTENSIONS, TEMPLATE_EXTENSIONS
 from ..test_paths import is_test_related_path
@@ -72,6 +75,8 @@ MAX_NAMERS = 200
 
 #: The basis of a fixture data file that runs the test code reading it.
 FIXTURE_READERS = "fixture-readers"
+#: The basis of a code file the change adds (:func:`new_file_scope`).
+NEW_FILE = "new-file"
 
 _JVM = (".java", ".kt", ".kts", ".scala", ".groovy")
 
@@ -132,8 +137,10 @@ _OWNED = frozenset(
 )
 # Prose that needs no tests when nothing names it and no package holds it, as
 # under ``docs/``. Not ``.txt``: outside docs it is mostly data read by
-# convention or a glob (a Spring ``banner.txt``, a dependency baseline).
-_PROSE = (DOC_EXTENSIONS - {".txt", ".mdx"}) | {".markdown"}
+# convention or a glob (a Spring ``banner.txt``, a dependency baseline). MDX
+# counts: the components it imports are code with their own tests, and a page
+# no code names is read only by the site build.
+_PROSE = (DOC_EXTENSIONS - {".txt"}) | {".markdown"}
 # Assets only a naming file stands for: a test may glob a query or data file.
 # Data only below the root: a root-level ``*.yaml`` or ``*.json`` configures a tool.
 _NAMED_ONLY = frozenset({".scm", ".graphql", ".gql", ".sql"})
@@ -421,9 +428,14 @@ def _named_scope(path: str, tree: _Tree, namers: tuple[str, ...]) -> Scope | Non
     if too_many := _too_many(namers):
         return Scope(f"it is named by {_some(namers)}", "named-by", run_all=too_many)
     owner = tree.owner(path)
-    if not namers and owner is None and _suffix(path) in _PROSE and not tree.beside_code(path):
-        # Ceiling: a test globbing prose away from code is not seen, as under docs/.
-        return Scope("prose no code names and no package holds", NO_TESTS_NEEDED)
+    if not namers and owner is None and not tree.beside_code(path):
+        # Ceiling: a test globbing prose or migrations away from code is not
+        # seen, as under docs/. A migration beside code (a runner embedding its
+        # directory) keeps its rule.
+        if _suffix(path) in _PROSE:
+            return Scope("prose no code names and no package holds", NO_TESTS_NEEDED)
+        if is_migration_path(path):
+            return Scope("a migration no code names and no package holds", NO_TESTS_NEEDED)
     if namers and (owner is None or any(_is_under(n, owner) for n in namers)):
         return Scope(f"it is named by {_some(namers)}", "named-by", namers=namers)
     if owner is None or not (namers or _suffix(path) in _OWNED):
@@ -432,6 +444,36 @@ def _named_scope(path: str, tree: _Tree, namers: tuple[str, ...]) -> Scope | Non
     if namers:
         why += f" and is named by {_some(namers)}"
     return Scope(why, "owner-package", owner, (), tree.code_under(owner, ()), namers)
+
+
+def new_file_scope(
+    path: str, namers: tuple[str, ...], beside: tuple[str, ...], siblings: int
+) -> Scope:
+    """The tests a code file new in the change runs: no index has seen it.
+
+    New code runs only when something loads it: a file naming it (an import,
+    a registry entry) or a loader of its directory (migrations, plugins,
+    framework routes). So the tests reaching *path* itself, the changed files
+    naming it (*namers*) and the *siblings* existing code files beside it
+    (*beside*: the routes standing for them) stand for it. With no namer and
+    no sibling it runs everything. Ceiling: code loading it from another
+    directory by a name it builds is not seen.
+    """
+    where = str(PurePosixPath(path).parent)
+    found = []
+    if namers:
+        found.append(f"named by {_some(namers)}")
+    if siblings:
+        place = "the repository root" if where == "." else f"{where}/"
+        found.append(f"beside {siblings} existing code file(s) in {place}")
+    why = "it is new in this change"
+    if not found:
+        return Scope(
+            why,
+            NEW_FILE,
+            run_all=f"{why}, no changed file names it and no existing code sits beside it",
+        )
+    return Scope(f"{why}, {' and '.join(found)}", NEW_FILE, reach=(path, *namers, *beside))
 
 
 def _some(paths: tuple[str, ...]) -> str:

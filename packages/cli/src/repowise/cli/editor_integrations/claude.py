@@ -99,6 +99,13 @@ class ClaudeCodeSetup:
             return
         if not _claude_md_enabled(repo_path):
             return
+        from repowise.core.generation.editor_files import ClaudeMdGenerator
+
+        # A refresh keeps the section setup wrote current; it never creates
+        # one. Setup decides which agent files a repo has, so a repo whose
+        # init skipped Claude Code gets no .claude/CLAUDE.md from an update.
+        if not ClaudeMdGenerator().has_managed_section(repo_path / ".claude"):
+            return
         run_async(_write_claude_md_async(repo_path))
 
 

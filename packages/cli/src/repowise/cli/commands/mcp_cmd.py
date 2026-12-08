@@ -10,6 +10,7 @@ import click
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, find_repowise_repo_root, resolve_repo_path, warn
 from repowise.cli.ui import load_dotenv
+from repowise.core.repo_config import has_repo_index
 
 
 def _borrowed_index(start: Path, found: Path) -> tuple[Path, Path] | None:
@@ -206,8 +207,7 @@ def mcp_command(
         # path passed as `repo`, and a default caller there needs the
         # registry to know which member the worktree belongs to.
         _checkout.serve_worktree(worktree, repo_path)
-    repowise_dir = repo_path / ".repowise"
-    if workspace is None and not repowise_dir.exists():
+    if workspace is None and not has_repo_index(repo_path):
         warn(
             f"No .repowise directory found at {repo_path}.\nRun 'repowise init' first to generate documentation."
         )

@@ -10,6 +10,7 @@ the workflow-command strings come from :mod:`repowise.core.ci.github`.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -91,9 +92,39 @@ def ci_revspec(root: str, revspec: str | None) -> str:
     from repowise.core.ci.base import BaseNotFoundError, default_revspec
 
     try:
-        return revspec or default_revspec(root)
+        return named_revspec(root, revspec) if revspec else default_revspec(root)
     except BaseNotFoundError as exc:
         raise CannotEvaluateError("base_not_found", str(exc)) from exc
+
+
+def named_revspec(root: str, revspec: str) -> str:
+    """*revspec* as the change it names; every command's REVSPEC goes through here.
+
+    A Perforce changelist reads as its commit (``changelist.resolve_revspec``),
+    and ``base..head`` whose base has moved past the fork reads as ``base...head``
+    (``git_refs.branch_change_range``), with a note on stderr.
+    """
+    from repowise.core import git_refs
+    from repowise.core.changelist import RevisionError, resolve_revspec
+
+    try:
+        resolved = resolve_revspec(root, revspec)
+    except RevisionError as exc:
+        raise CannotEvaluateError("change_unreadable", str(exc)) from exc
+    resolved, note = git_refs.branch_change_range(root, resolved)
+    if note:
+        _note_once(note)
+    return resolved
+
+
+@functools.cache
+def _note_once(note: str) -> None:
+    """Print *note* to stderr once: a command may resolve the same REVSPEC twice."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import err_console
+
+    err_console.print(f"[dim]{escape(note)}[/dim]")
 
 
 def change_lines(
@@ -113,6 +144,9 @@ def change_lines(
 def change_set(root: str, revspec: str | None, *, staged: bool = False) -> Any:
     """Every path *revspec* touches, else the staged changes (a ``ChangeSet``)."""
     from repowise.core.analysis.changed_lines import change_set as read_change_set
+
+    if revspec and not staged:
+        revspec = named_revspec(root, revspec)
 
     with _reading_change(revspec or "the staged changes", shallow_hint=not staged):
         return read_change_set(root, revspec, staged=staged)

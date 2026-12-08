@@ -37,6 +37,7 @@ def deterministic_embedder_name(cfg: dict, repo_path: Path | str | None = None) 
     leaves full-text search working.
     """
     from repowise.cli.providers import resolve_embedder
+    from repowise.cli.providers.embedders import is_free_embedder
     from repowise.core.providers.llm.resolve import repo_getenv
 
     env_lookup = repo_getenv(repo_path)
@@ -47,7 +48,7 @@ def deterministic_embedder_name(cfg: dict, repo_path: Path | str | None = None) 
     # Nothing was chosen, so whatever resolve_embedder returns was inferred
     # from a key. Only the ones that cannot bill survive that.
     resolved = resolve_embedder(None, repo_path=repo_path)
-    return resolved if resolved in ("mock", "ollama") else "mock"
+    return resolved if is_free_embedder(resolved) else "mock"
 
 
 def load_prior_page_ids(
@@ -300,10 +301,10 @@ def _render_pages(
 
         # Only build a store when there is a real embedder to build it with.
         # The mock is the index-only default, and writing its 8-wide vectors
-        # into a store some earlier run filled at 1536 makes LanceDB drop the
-        # table, taking every page and decision embedding with it. Skipping
-        # leaves that store untouched; full-text search is unaffected either
-        # way. It also keeps the lancedb import off the post-commit hook's
+        # into a store some earlier run filled at 1536 would rebuild the store
+        # at the new width, taking every page and decision embedding with it.
+        # Skipping leaves that store untouched; full-text search is unaffected
+        # either way. It also keeps the store's load off the post-commit hook's
         # path, which is the one place in this command that avoids it.
         resolved_vector_store = vector_store
         try:
@@ -683,7 +684,7 @@ async def _load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
         await engine.dispose()
 
 
-# Repo-wide pages the cascade marks stale on any decay. Both are model-written.
+# Repo-wide pages the cascade marks stale on any decay. Both are model types.
 _REPO_WIDE_MODEL_TYPES = ("repo_overview", "onboarding")
 
 
@@ -692,30 +693,30 @@ def split_cascade_overflow(rows: list[Any], skipped_paths: list[str]) -> tuple[i
 
     ``rows`` are ``(page_type, target_path, metadata_json)``. Mirrors the
     ``none`` cascade the persist step applies: each file's page, the module,
-    flow and SCC pages that cover it, and the repo-wide pages.
+    flow and SCC pages that cover it, and the repo-wide pages. A model-free
+    page counts as structural (``is_model_written``).
     """
     import json
 
-    from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
+    from repowise.core.generation.models import is_model_written
 
     skipped = set(skipped_paths)
     model = structural = 0
     for page_type, target_path, meta_json in rows:
-        if page_type in _REPO_WIDE_MODEL_TYPES:
-            model += 1
-        elif page_type == "file_page":
+        if page_type == "file_page":
             structural += target_path in skipped
-        else:
+            continue
+        if page_type not in _REPO_WIDE_MODEL_TYPES:
             try:
                 meta = json.loads(meta_json or "{}")
             except (TypeError, ValueError):
                 continue
-            members = meta.get("file_paths") or meta.get("files") or []
-            if skipped.intersection(members):
-                if page_type in MODEL_WRITTEN_PAGE_TYPES:
-                    model += 1
-                else:
-                    structural += 1
+            if not skipped.intersection(meta.get("file_paths") or meta.get("files") or []):
+                continue
+        if is_model_written(page_type, meta_json):
+            model += 1
+        else:
+            structural += 1
     return model, structural
 
 
@@ -736,11 +737,16 @@ async def _load_cascade_overflow_split(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
             rows = await session.execute(
                 sa_select(Page.page_type, Page.target_path, Page.metadata_json).where(
+                    Page.repository_id == repo.id,
                     Page.page_type.in_(
                         [
                             "file_page",

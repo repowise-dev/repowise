@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from repowise.core.platform.telemetry import network_disabled
+from repowise.core.platform.telemetry import update_check_disabled
 
 from .changelog import (
     ChangelogEntry,
@@ -102,6 +103,61 @@ def is_newer_version(latest: str, current: str) -> bool:
     return lat > cur
 
 
+# --- upgrade command ------------------------------------------------------
+
+
+def suggest_update_command(executable: str | None, python: str) -> tuple[str, str]:
+    """Suggest an upgrade command and human-readable install hint.
+
+    Heuristic, based on the resolved executable path. Returns
+    ``(command, hint)``. When the install method is unknown, falls back to a
+    safe ``<python> -m pip install -U repowise``.
+    """
+    path = (executable or "").replace("\\", "/").lower()
+
+    if "pipx" in path:
+        return ("pipx upgrade repowise", "pipx")
+    # uv tool installs live under a uv data dir, e.g.
+    # ~/.local/share/uv/tools/... or a uv-managed bin shim.
+    if "/uv/" in path or "uv/tools" in path or "/uv/tools/" in path:
+        return ("uv tool upgrade repowise", "uv tool")
+    return (f"{python} -m pip install -U repowise", "pip")
+
+
+def editable_checkout() -> Path | None:
+    """Return the repo root when repowise is running from a source checkout.
+
+    Detected by the package not living under ``site-packages``/``dist-packages``
+    while a parent directory carries both ``pyproject.toml`` and ``.git``.
+    """
+    pkg = Path(__file__).resolve()
+    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
+        return None
+    for parent in pkg.parents:
+        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
+            return parent
+    return None
+
+
+def upgrade_command_for(
+    executable: str | None, python: str, checkout: Path | None
+) -> tuple[str, str]:
+    """``(command, hint)`` for an install: a source checkout, else by *executable*."""
+    if checkout is not None:
+        return (f"cd {checkout} && git pull && {python} -m pip install -e .", "editable")
+    return suggest_update_command(executable, python)
+
+
+def running_upgrade_command() -> str:
+    """The upgrade command for the interpreter running now.
+
+    For the server and the MCP server, which share the CLI's interpreter but
+    not its ``PATH`` lookup: a uv tool or pipx venv shows in ``sys.executable``.
+    """
+    python = sys.executable or "python"
+    return upgrade_command_for(python, python, editable_checkout())[0]
+
+
 # --- PyPI freshness -------------------------------------------------------
 
 
@@ -111,7 +167,7 @@ def fetch_latest_version(timeout: float = 2.0) -> tuple[str | None, str | None]:
     Returns ``(latest, error)``. ``latest`` is ``None`` on any failure (network,
     JSON, or a version we cannot compare), with ``error`` describing why.
     """
-    if network_disabled():
+    if update_check_disabled():
         return None, "network checks are off"
     try:
         import httpx
@@ -200,7 +256,7 @@ def fetch_release_highlights(version: str, timeout: float = 2.0) -> list[str] | 
     ``None`` on any network or parse failure, so the caller keeps its plain
     wording. Nothing is sent but the GET.
     """
-    if network_disabled():
+    if update_check_disabled():
         return None
     import httpx
 
@@ -239,7 +295,7 @@ def latest_highlights_cached(
             return titles
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no cache yet, or a malformed one: fetch
-    if network_disabled():
+    if update_check_disabled():
         return []  # not cached, so the titles show once the switch is off
     titles = fetch_release_highlights(version, timeout=timeout)
     with contextlib.suppress(OSError):  # a read-only home only costs a refetch
@@ -268,7 +324,7 @@ def fetch_newer_changelog(
     # ("0.59.1.dev3+g1a2b") would otherwise open the lower bound and repeat
     # the whole changelog above the bundled one.
     current = parse_release(current_version)
-    if network_disabled() or current is None or parse_release(latest_version) is None:
+    if update_check_disabled() or current is None or parse_release(latest_version) is None:
         return None
     import httpx
 
@@ -309,7 +365,7 @@ def newer_changelog_cached(
             return entries
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no cache yet, or a malformed one: fetch
-    if network_disabled():
+    if update_check_disabled():
         return []  # not cached, so the notes show once the switch is off
     entries = fetch_newer_changelog(current_version, latest_version, timeout=timeout) or []
     with contextlib.suppress(OSError):  # a read-only home only costs a refetch

@@ -131,6 +131,33 @@ _REPO_METADATA_DIR = ".github"
 _SOURCE_TREE = "src"
 _FEATURE_NAMED_TESTS_DIR = "tests"
 
+# A file-system router turns each folder under its root into a URL segment, so
+# a ``test/`` folder there is the page or endpoint served at ``/test``
+# (``app/api/email/[id]/test/route.ts``), not a suite. Below a root, a
+# ``test``/``tests`` folder makes no test tree for a file the router serves; a
+# ``.test.``/``.spec.`` name and ``__tests__/`` still do, and a ``test/`` above
+# the root (a fixture app inside a suite) still counts. Each row is a root and
+# what a served file looks like beneath it:
+#   Next.js App Router ``app/``: the convention basenames (route, page, ...)
+#   Remix ``app/routes/``: any script file
+#   SvelteKit ``src/routes/``: the ``+`` files (``+page.svelte``, ``+server.ts``)
+#   Next.js, Nuxt and Astro ``pages/``: any script, component or Markdown page
+#   Nuxt/Nitro ``server/api/`` and ``server/routes/``: any script file
+# Which framework a repo runs is read from package.json in
+# ``ingestion/framework_facts/``; this classifier is path-only and memoized,
+# so it keys on the root plus a served-file shape instead. Ceiling: a repo with
+# no router that keeps plainly named suites or helpers under ``pages/test/``,
+# ``server/routes/tests/`` (an Express backend) or ``app/test/route.ts`` reads
+# as production; passing framework facts in as context would settle that case.
+_ROUTER_URL_TEST_SEGMENTS: frozenset[str] = frozenset({"test", "tests"})
+_NEXT_APP_ROUTE_STEMS: frozenset[str] = frozenset(
+    {
+        "page", "layout", "route", "template", "default", "error", "loading",
+        "not-found", "global-error", "forbidden", "unauthorized",
+    }
+)  # fmt: skip
+_PAGE_EXTS: frozenset[str] = frozenset({".vue", ".svelte", ".astro", ".md", ".mdx"})
+
 # The separators a directory segment splits into words on.
 _SEGMENT_WORD_SEPARATORS = re.compile(r"[-_.]+")
 
@@ -192,6 +219,10 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # filename rules became source rules.
 # jscodeshift keeps codemod input and expected output in ``__testfixtures__``
 # beside the transform, so those files are test support wherever they sit too.
+# ``.semgrep/`` is the directory Semgrep reads a repository's own rules from
+# when no config is named. The rules are YAML; a source file beside one is the
+# target ``semgrep --test`` checks it against (``# ruleid:`` comments mark the
+# lines it must match), written to hold the very pattern the rule forbids.
 #
 # Support rather than test, deliberately: golden data is what a test reads, not
 # a test. So the union counts it (#1103's reporter asked for exactly that) while
@@ -199,7 +230,7 @@ _SUPPORT_STEMS_IN_TEST_TREE: frozenset[str] = frozenset(
 # Matched on the segment's words run together too, so ``test-data/`` and
 # ``test_data/`` are the same golden data rather than a test tree.
 _SUPPORT_DIR_TOKENS_ANYWHERE: frozenset[str] = frozenset(
-    {"__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata"}
+    {"__fixtures__", "__mocks__", "__snapshots__", "__testfixtures__", "testdata", ".semgrep"}
 )
 
 # Helper directories named for tests, matched on the segment's words run
@@ -363,17 +394,19 @@ def _is_package_root(
     return package_root is not None and package_root("/".join(dir_parts))
 
 
-def _is_test_name(filename: str) -> bool:
+def _is_test_name(filename: str, language: str | None = None) -> bool:
     """Whether the filename alone marks a test (test_x.py, x_test.go, x.spec.ts)."""
     if not filename:
         return False
     rules = _conventions()
     lowered = filename.lower()
     ext = PurePosixPath(lowered).suffix
-    if ext not in rules.source_exts:
-        return False
+    if ext == ".test":
+        return language == "tcl"
     if ext in rules.test_exts:
         return True
+    if ext not in rules.source_exts:
+        return False
     if ext in rules.exact_stem_exts and PurePosixPath(filename).stem in _TEST_EXACT_STEMS:
         return True
     stem = PurePosixPath(lowered).stem
@@ -420,36 +453,77 @@ def _is_support_compound(filename: str) -> bool:
 
 
 def _is_test_dir(
-    segments: list[str], original: list[str], filename: str, language: str | None
+    segments: list[str],
+    original: list[str],
+    filename: str,
+    language: str | None,
+    package_root: PackageRootProbe | None = None,
 ) -> bool:
     """Whether any directory segment marks this path as sitting in a test tree."""
-    return _has_test_segment(segments, original, filename, language) or _has_test_layout(
-        segments, original, _conventions().dir_suffixes
-    )
+    return _has_test_segment(
+        segments, original, filename, language, package_root
+    ) or _has_test_layout(segments, original, _conventions().dir_suffixes)
 
 
 def _tree_segments(
     segments: list[str], original: list[str], filename: str
 ) -> tuple[list[str], list[str]]:
-    """*segments* with the ``src/**/tests/`` folders a JS-family file ignores blanked.
+    """*segments* with the folders that make no test tree for this file blanked.
 
-    Blanked rather than dropped, so the layout rules keep their positions.
+    Those are the ``src/**/tests/`` folders a JS-family file ignores and the
+    ``test/`` URL segments under a file-system router root. Blanked rather
+    than dropped, so the layout rules keep their positions.
     """
-    if (
-        PurePosixPath(filename.lower()).suffix not in _conventions().js_family_exts
-        or _SOURCE_TREE not in segments
-    ):
+    ext = PurePosixPath(filename.lower()).suffix
+    js_family = ext in _conventions().js_family_exts
+    src = segments.index(_SOURCE_TREE) if js_family and _SOURCE_TREE in segments else None
+    router = _router_root_end(segments, filename, ext, js_family)
+    if src is None and router is None:
         return segments, original
-    src = segments.index(_SOURCE_TREE)
-    keep = [i < src or seg != _FEATURE_NAMED_TESTS_DIR for i, seg in enumerate(segments)]
+    keep = [
+        not (src is not None and i > src and seg == _FEATURE_NAMED_TESTS_DIR)
+        and not (router is not None and i >= router and seg in _ROUTER_URL_TEST_SEGMENTS)
+        for i, seg in enumerate(segments)
+    ]
     return (
         [seg if k else "" for seg, k in zip(segments, keep, strict=True)],
         [seg if k else "" for seg, k in zip(original, keep, strict=True)],
     )
 
 
+def _router_root_end(segments: list[str], filename: str, ext: str, js_family: bool) -> int | None:
+    """Where the URL segments start under the outermost router root that serves this file.
+
+    Outermost, because a folder under a root is itself a URL segment even when
+    it is named like a root: ``pages/test/app/page.tsx`` serves ``/test/app``.
+    """
+    for i in range(len(segments)):
+        seg, above = segments[i], segments[i - 1] if i else ""
+        if seg == "routes" and above == "src":
+            served = filename.startswith("+")
+        elif (seg == "routes" and above == "app") or (
+            seg in ("api", "routes") and above == "server"
+        ):
+            served = js_family
+        elif seg == "pages":
+            served = js_family or ext in _PAGE_EXTS
+        elif seg == "app":
+            served = (js_family or ext == ".mdx") and PurePosixPath(
+                filename.lower()
+            ).stem in _NEXT_APP_ROUTE_STEMS
+        else:
+            continue
+        if served:
+            return i + 1
+    return None
+
+
 def _has_test_segment(
-    segments: list[str], original: list[str], filename: str, language: str | None
+    segments: list[str],
+    original: list[str],
+    filename: str,
+    language: str | None,
+    package_root: PackageRootProbe | None = None,
 ) -> bool:
     """Whether one directory's own name says it holds tests."""
     rules = _conventions()
@@ -465,18 +539,63 @@ def _has_test_segment(
     # (``spec/support/helper.rb`` is RSpec whatever the filename says, and
     # path-only callers have no language to go on).
     corroborated = (
-        _is_test_name(filename)
+        _is_test_name(filename, language)
         or _is_support_name(filename)
         or any(seg in _SUPPORT_DIR_TOKENS for seg in segments)
     )
+    is_rust = filename.lower().endswith(".rs")
     return any(
-        _is_test_segment(seg, orig, lang_tokens, corroborated)
-        for seg, orig in zip(segments, original, strict=True)
+        _is_test_segment(
+            seg,
+            orig,
+            lang_tokens,
+            corroborated,
+            package_root=package_root,
+            dir_parts=original[: i + 1],
+            filename=filename if i == len(segments) - 1 else "",
+            rust_crate_src=is_rust and segments[i + 1 : i + 2] == ["src"],
+        )
+        for i, (seg, orig) in enumerate(zip(segments, original, strict=True))
     )
 
 
-def _is_test_segment(seg: str, orig: str, lang_tokens: frozenset[str], corroborated: bool) -> bool:
+def _is_tests_prefix_dir(seg: str) -> bool:
+    """Whether a compound directory segment begins with 'tests', e.g. tests-build, tests-integration.
+
+    Rust workspaces name test-harness crates ``tests-*`` with ``publish = false``.
+    Ceiling: a published crate whose name begins with ``tests`` (e.g. a testing framework library)
+    stays production via the package_root probe.
+    """
+    words = _words(seg)
+    return bool(words) and len(words) >= 2 and words[0] == "tests"
+
+
+def _is_tests_harness_dir(
+    seg: str,
+    orig: str,
+    dir_parts: list[str] | None,
+    filename: str,
+    rust_crate_src: bool,
+    package_root: PackageRootProbe | None,
+) -> bool:
+    if not (rust_crate_src and _is_tests_prefix_dir(seg)):
+        return False
+    return not _is_package_root(dir_parts or [orig], filename, package_root)
+
+
+def _is_test_segment(
+    seg: str,
+    orig: str,
+    lang_tokens: frozenset[str],
+    corroborated: bool,
+    package_root: PackageRootProbe | None = None,
+    dir_parts: list[str] | None = None,
+    filename: str = "",
+    rust_crate_src: bool = False,
+) -> bool:
     if _is_named_test_dir(seg):
+        return True
+    if _is_tests_harness_dir(seg, orig, dir_parts, filename, rust_crate_src, package_root):
         return True
     words = _words(seg)
     head = words[-1] if words else ""
@@ -591,7 +710,7 @@ def _classify_with_context(
     if _is_support_name(filename):
         return "support"
 
-    named_test = _is_test_name(filename)
+    named_test = _is_test_name(filename, language)
 
     # A scaffolding directory that needs no test tree around it settles the
     # question before the tree rules run, ``.github/`` included. A test-shaped
@@ -618,7 +737,10 @@ def _classify_with_context(
     if (
         needs_test_dir
         and not _is_test_dir(
-            *_tree_segments(segments, original_segments, filename), filename, language
+            *_tree_segments(segments, original_segments, filename),
+            filename,
+            language,
+            package_root,
         )
         and not _dotnet_project_collects(path, filename, dotnet_projects)
     ):
@@ -750,7 +872,7 @@ def in_test_tree(path: str, language: str | None = None) -> bool:
     if not segments or _REPO_METADATA_DIR in segments:
         return False
     return any(_is_support_anywhere_dir(seg) for seg in segments) or _is_test_dir(
-        *_tree_segments(segments, original[:-1], original[-1]), "", language
+        *_tree_segments(segments, original[:-1], original[-1]), original[-1], language
     )
 
 
@@ -961,13 +1083,18 @@ _JS_TEST_TAILS = (
 
 
 def _paired_affixes(p: PurePath) -> list[tuple[str, str]]:
-    """``(before the stem, after the stem)`` of every conventional test name for *p*."""
+    """``(before the stem, after the stem)`` of every conventional test name for *p*.
+
+    The ``.test.ts`` family is for JS-family files only: ``constants.test.ts``
+    does not test ``constants.py``.
+    """
     test_suffix = ".exs" if p.suffix == ".ex" else p.suffix
+    js_tails = _JS_TEST_TAILS if p.suffix.lower() in _conventions().js_family_exts else ()
     return [
         ("test_", test_suffix),
         ("", f"_test{test_suffix}"),
         ("", f"_spec{test_suffix}"),
-        *(("", tail) for tail in _JS_TEST_TAILS),
+        *(("", tail) for tail in js_tails),
         *(("", f"{suffix}{p.suffix}") for suffix in _CLASS_TEST_SUFFIXES.get(p.suffix, ())),
     ]
 
@@ -984,6 +1111,28 @@ def paired_test_names(rel_path: str) -> frozenset[str]:
     return frozenset(names)
 
 
+# What may start the qualifier after a stem: ``_golden``, ``.retry``, ``-cli``.
+# A capital may too, before a PascalCase tail (``LoaderRetryTest.java``).
+_QUALIFIER_SEPARATORS = "._-"
+
+
+def qualified_test_leads(rel_path: str) -> frozenset[str]:
+    """What a test name for *rel_path* starts with before any qualifier:
+    ``loader`` and ``test_loader`` for ``loader.py``."""
+    p = PurePath(rel_path)
+    return frozenset(f"{head}{p.stem}" for head, _ in _paired_affixes(p))
+
+
+def qualifier_cuts(test_name: str) -> frozenset[str]:
+    """The starts of *test_name* a qualifier may follow. The lead
+    (:func:`qualified_test_leads`) of every file *test_name* qualifies is one."""
+    return frozenset(
+        test_name[:i]
+        for i in range(1, len(test_name))
+        if test_name[i] in _QUALIFIER_SEPARATORS or test_name[i].isupper()
+    )
+
+
 def _qualified_name(test_name: str, rel_path: str) -> bool:
     """*test_name* is a paired name for *rel_path* with a qualifier after the stem."""
     p = PurePath(rel_path)
@@ -994,8 +1143,7 @@ def _qualified_name(test_name: str, rel_path: str) -> bool:
         if not (test_name.startswith(lead) and test_name.endswith(tail)):
             continue
         middle = test_name[len(lead) : len(test_name) - len(tail)]
-        # ``_golden``, ``.retry``, ``-cli``; or a PascalCase word before ``Test``.
-        if middle[0] in "._-" or (middle[0].isupper() and tail[:1].isupper()):
+        if middle[0] in _QUALIFIER_SEPARATORS or (middle[0].isupper() and tail[:1].isupper()):
             return True
     return False
 

@@ -12,7 +12,7 @@ import type { FirstLookLivingItem, FirstLookMark, FirstLookRouteKey } from "@rep
 import { FirstLookReport, type FirstLookPromptTarget } from "@repowise-dev/ui/report/first-look";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
+import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { ApiClientError } from "@/lib/api/client";
 import {
@@ -62,24 +62,37 @@ export function FirstLookView({ repoId }: { repoId: string }) {
     },
     [mutate, repoId, t],
   );
+  const writtenAt = data?.report.prose_source.written_at ?? null;
   const onRewrite = useCallback(async () => {
     setRewriting(true);
     try {
       await mutate(await rewriteFirstLook(repoId, { flavor: FLAVOR }), { revalidate: false });
     } catch (err) {
-      toast.error(toFriendlyMessage(err, t("rewriteFailed")));
+      // The API stores the rewrite as soon as the model answers, so a dropped
+      // connection can hide one that landed (and was paid for). Reload first.
+      const now = await mutate().catch(() => undefined);
+      const landed = now?.report.prose_source.written_at;
+      if (landed && landed !== writtenAt) return;
+      // A 4xx carries the server's words (e.g. no model configured); a 5xx or
+      // a proxy failure only has a status line, which helps nobody.
+      const serverWords = err instanceof ApiClientError && err.status < 500 && err.detail;
+      toast.error(serverWords || t("rewriteFailed"));
     } finally {
       setRewriting(false);
     }
-  }, [mutate, repoId, t]);
+  }, [mutate, repoId, t, writtenAt]);
 
   if (isLoading) {
     return (
-      <div className="mx-auto max-w-[900px] space-y-3 px-4 pt-9">
+      <SkeletonRegion
+        className="mx-auto max-w-[900px] space-y-3 px-4 pt-9"
+        label={t("loading")}
+        showLabel
+      >
         <Skeleton className="h-9 w-1/2" />
         <Skeleton className="h-4 w-1/3" />
         <Skeleton className="h-20 w-full" />
-      </div>
+      </SkeletonRegion>
     );
   }
   if (error instanceof ApiClientError && error.status === 404) {

@@ -12,11 +12,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ...code_origin import path_origin
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from .base import DynamicEdge, DynamicHintExtractor
 
 # Ecosystem dirs on top of the shared prune set in _walk.PRUNED_DIRS.
-_SKIP_DIRS = {"build", "out", "cmake-build-debug", "cmake-build-release", "third_party", "_deps"}
+_SKIP_DIRS = {"build", "out", "cmake-build-debug", "cmake-build-release", "_deps"}
 
 # Include fragments are scanned too: a generated binding table pasted into a
 # .inl is exactly where function-pointer and designated-initialiser wiring
@@ -179,7 +180,9 @@ class CppDynamicHints(DynamicHintExtractor):
                     rel_path = src.resolve().relative_to(repo_root_resolved)
                 except ValueError:
                     continue
-                if any(part in _SKIP_DIRS for part in rel_path.parts):
+                if any(part in _SKIP_DIRS for part in rel_path.parts) or (
+                    path_origin(rel_path.as_posix()) == "vendored"
+                ):
                     continue
                 try:
                     text = src.read_text(encoding="utf-8", errors="ignore")

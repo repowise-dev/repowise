@@ -22,6 +22,7 @@ from repowise.core.git_hooks import hooks_dir as _hooks_dir
 from repowise.core.git_hooks import (
     husky_user_hook_dir as _husky_user_hook_dir,  # noqa: F401 (tests import it here)
 )
+from repowise.core.git_hooks import shadowed_sync_hook_reason as _shadowed_sync_hook_reason
 
 _HOOK_MARKER_END = "# repowise-hook-end"
 
@@ -61,9 +62,12 @@ _LEGACY_HOOK_FINGERPRINTS = (
 #      The log is appended; ``update_cmd`` truncates it on its next run
 #      via ``rotate_update_log_if_needed`` so it can't grow without bound.
 #
-# The outer ``{ ... } &`` brace group ensures the queued marker is written
-# synchronously (so the augment hook sees it on the *next* tool call after
-# the commit) before the heavy update spawns into the background.
+# The outer ``( ... )`` runs synchronously, so the queued marker is written
+# (and the augment hook sees it on the *next* tool call after the commit)
+# before the heavy update spawns into the background. It is a subshell, not a
+# brace group, because the block shares a file with the user's own hook: its
+# early ``exit 0`` must end the block, not the script, or the user's lines
+# after it never run in a repo without ``.repowise/state.json``.
 #
 # Two gates keep a default-on hook boring. It fires only when
 # ``.repowise/state.json`` exists, which is the precondition ``repowise
@@ -81,7 +85,7 @@ _HOOK_SCRIPT = """\
 # repowise-hook-start
 # Auto-syncs repowise wiki after each commit (background, non-blocking).
 # Installed by: repowise hook install
-{
+(
   ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
   [ -f "$ROOT/.repowise/state.json" ] || exit 0
   HEAD=$(git rev-parse HEAD 2>/dev/null) || HEAD=""
@@ -152,7 +156,7 @@ _HOOK_SCRIPT = """\
       trap 'rmdir "$GUARD" 2>/dev/null' EXIT
     done
   ) &
-} >/dev/null 2>&1
+) >/dev/null 2>&1
 # repowise-hook-end
 """
 
@@ -582,17 +586,26 @@ def security_status(repo_path: Path) -> str:
     return _block_status(repo_path, "pre-commit", _SECURITY_MARKER)
 
 
+_SHADOWED_INSTALL_COMMANDS = {
+    "post-commit": "repowise hook install",
+    "pre-commit": "repowise hook install --security",
+}
+
+
+def _not_installed_status(repo_path: Path, hook_name: str, start: str) -> str:
+    install_cmd = _SHADOWED_INSTALL_COMMANDS.get(hook_name, "repowise hook install")
+    shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start, install_command=install_cmd)
+    return f"not installed ({shadowed})" if shadowed else "not installed"
+
+
 def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
     root = _git_root(repo_path)
-    if root is None:
-        return "not a git repository"
-
-    hooks_dir = _hooks_dir(repo_path)
+    hooks_dir = _hooks_dir(repo_path) if root is not None else None
     if hooks_dir is None:
         return "not a git repository"
     hook_path = hooks_dir / hook_name
     if not hook_path.exists():
-        return "not installed"
+        return _not_installed_status(repo_path, hook_name, start)
 
     try:
         content = hook_path.read_text(encoding="utf-8")
@@ -602,4 +615,5 @@ def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
         pending = husky_pending_reason(hook_path.parent)
         state = "installed" if _is_executable(hook_path) else "installed but not executable"
         return f"{state} ({pending})" if pending else state
-    return "not installed"
+
+    return _not_installed_status(repo_path, hook_name, start)

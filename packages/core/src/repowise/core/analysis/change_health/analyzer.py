@@ -118,6 +118,9 @@ class RevisionAnalysis:
     #: Where clones came from: "index" (partners outside *sources* counted),
     #: "analyzed_files" (only among *sources*), None when duplication was off.
     clone_source: str | None = None
+    #: With ``clone_source`` "index": how much of the repo the index's clone
+    #: state holds (``complete`` false when its window budget cut it short).
+    clone_coverage: dict[str, Any] | None = None
 
     def findings_for(self, paths: set[str]) -> list[HealthFindingData]:
         return [f for f in self.findings if f.file_path in paths]
@@ -183,6 +186,7 @@ class RevisionHealthAnalyzer:
         result.symbols = {pf.file_info.path: pf.symbols for pf in parsed}
         result.metrics = {m.file_path: m for m in report.metrics}
         result.clone_source = analyzer.clone_source
+        result.clone_coverage = analyzer.clone_coverage
         return result
 
     # -- internals ----------------------------------------------------------
@@ -231,12 +235,14 @@ class RevisionHealthAnalyzer:
 
 
 def _parse_one(info: FileInfo, raw: bytes, cache: ParseCache | None) -> ParsedFile:
+    # No macro facts: these bytes may be another revision's, and the parse is
+    # cached under the plain key the index reads when it has no facts either.
     if cache is None:
-        return parse_file(info, raw)
+        return parse_file(info, raw, None)
     content_hash = compute_content_hash(raw)
     parsed = cache.get(info, content_hash)
     if parsed is None:
-        parsed = parse_file(info, raw)
+        parsed = parse_file(info, raw, None)
         # Before the graph build, which mutates the parse in place.
         cache.put(parsed, content_hash)
     return parsed

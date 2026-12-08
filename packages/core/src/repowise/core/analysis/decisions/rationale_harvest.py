@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from repowise.core.analysis.decisions.rationale_comments import (
 )
 from repowise.core.code_origin import code_origin
 from repowise.core.exclusion import build_exclude_spec, is_excluded
+from repowise.core.git_refs import remote_name
 
 _log = logging.getLogger(__name__)
 
@@ -117,13 +119,38 @@ def _code_paths(root: Path, blobs: list[tuple[str, str]]) -> list[tuple[str, str
     ]
 
 
+#: Origins whose comments explain someone else's code or a tool's output, not a
+#: choice made in this repository: no row is served from them in either mode.
+_NOT_ITS_OWN = frozenset({"vendored", "generated"})
+
+
+@lru_cache(maxsize=32)
+def _project(root: Path) -> str:
+    """The repository's name, as the health pass reads it for ``code_origin``."""
+    return remote_name(str(root)) or root.name
+
+
+def _origin(root: Path, path: str, text: str) -> str:
+    # Read as the index stores it: *repo_root* lets a library copied under an
+    # ``external/`` or ``contrib/`` shelf with its own license file read as
+    # vendored, and *project* keeps the repository's own release banner from
+    # reading as a copied library's. Ceiling: an entry is keyed by the file's
+    # blob, and the name is read once per process, so a license file added or
+    # removed beside an unchanged file, or a renamed origin remote, keeps the
+    # old verdict until the file or this code changes.
+    return code_origin(path, text, project=_project(root), repo_root=root)
+
+
 def _harvest_file(root: Path, path: str, blob: str) -> Entry | None:
     """The stored entry for one file under the resolved *root*, serving both modes."""
     text = _read_under(root, path)
     if text is None:
         return None
+    origin = _origin(root, path, text)
+    if origin in _NOT_ITS_OWN:
+        return blob, False, []
     ext = path.rsplit(".", 1)[-1].lower()
-    production = code_origin(path, text) == "production"
+    production = origin == "production"
     harvested = harvest_file_rationale(
         text, ext, max_per_file=_MAX_FILE_LINES, require_marker=False
     )
@@ -142,9 +169,12 @@ def _live_rows(root: Path, path: str, plain: bool) -> list[dict]:
     if text is None:
         return []
     ext = path.rsplit(".", 1)[-1].lower()
+    origin = _origin(root, path, text)
+    if origin in _NOT_ITS_OWN:
+        return []
     if not plain:
         harvested = harvest_file_rationale(text, ext)
-    elif code_origin(path, text) == "production":
+    elif origin == "production":
         harvested = harvest_file_rationale(
             text, ext, max_per_file=_MAX_FILE_LINES, require_marker=False
         )
@@ -241,7 +271,8 @@ def harvest_repo_rationale(repo_root: Path, plain: bool = False) -> list[dict]:
     Marker mode keeps a file's strongest three comments that carry a causal
     marker, docstrings skipped: the bar a comment must clear to be served for a
     question naming no file. *plain* keeps every production comment, marked or
-    not, for a store with no ruling. Stored entries serve unchanged blobs.
+    not, for a store with no ruling. A vendored or generated file serves
+    neither mode. Stored entries serve unchanged blobs.
     """
     repo_root = repo_root.resolve()
     blobs = _tracked_blobs(repo_root)

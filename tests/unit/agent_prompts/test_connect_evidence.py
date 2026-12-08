@@ -54,5 +54,8 @@ def test_the_prompt_runs_setup_and_follows_next_call_without_stack_commands(flav
     assert prompt.startswith(ROLE[flavor] + "\n\n")
     assert "`repowise evidence setup --format json`" in prompt
     assert "`next_call`" in prompt
+    # A real run leads with `<args>` in its steps; the tests wait under `fallback`.
+    assert "A step or runtime target with `<args>` in it" in prompt
+    assert "`next_call.fallback`" in prompt
     for stack_command in ("pytest", "go test", "npm", "pyinstrument", "--cov"):
         assert stack_command not in prompt

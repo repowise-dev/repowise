@@ -210,11 +210,11 @@ async def test_change_risk_names_a_missing_git(monkeypatch) -> None:
 
 
 def test_per_commit_refusals_are_invalid_args() -> None:
-    from repowise.server.mcp_server.tool_change_risk.per_commit import _refusal
+    from repowise.server.mcp_server.tool_change_risk.per_commit import per_commit_refusal
 
     for revspec, finding in (("HEAD", None), ("main..HEAD", "f1")):
         with interaction.begin("get_change_risk") as live:
-            assert _refusal(revspec, finding)["error"]
+            assert per_commit_refusal(revspec, finding)["error"]
         assert live.error_reason == "invalid_args"
 
 
