@@ -486,19 +486,19 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
 # is as often an API or schema version, so only there does the release decide.
 # A file named for the repository is its own, added into the copy
 # (``libs/reveal.js/6.0.1/plugin/vscode-reveal-languages.js``); that needs
-# *project*, so a path-only caller reads it as part of the copy. Ceiling: a
-# first-party folder under ``lib/`` named for a three-part release
-# (``lib/migrations/1.2.3/``) reads as vendored too.
+# *project*, so a path-only caller reads it as part of the copy (a name under
+# four characters is too short to tell). The release sits right below the shelf
+# or right below the library's folder. Ceiling: a first-party folder there named
+# for a three-part release (``lib/api/1.2.0/``) reads as vendored too.
 _LIBRARY_SHELVES = frozenset({"lib", "libs"})
-_SEMVER_DIR_RE = re.compile(r"^(?:[a-z][\w.]*?[-_])?v?\d+\.\d+\.\d+$")
+_SEMVER_DIR_RE = re.compile(r"^(?:[a-z][\w.-]*?[-_])?v?\d+\.\d+\.\d+$")
 
 
 def _in_versioned_library(name: str, dirs: list[str], project: str | None = None) -> bool:
     if project and len(_squash(project)) >= _MIN_SELF_NAME and _squash(project) in _squash(name):
         return False
     return any(
-        d in _LIBRARY_SHELVES
-        and any(_SEMVER_DIR_RE.match(s) for s in dirs[i + 1 :])
+        d in _LIBRARY_SHELVES and any(_SEMVER_DIR_RE.match(s) for s in dirs[i + 1 : i + 3])
         for i, d in enumerate(dirs)
     )
 
@@ -569,15 +569,17 @@ def _in_licensed_library(
 
 
 # A plural ``vendors/`` is as often first-party code about vendors
-# (``providers/vendors/openai.ts``) as a shelf of copies, so it counts only
-# where the folder right below it is a project of its own, carrying a license
-# file or a package manifest (``vendors/System.Device.Location/*.csproj``). A
-# first-party ``vendors/api/`` module has neither. Needs the checkout, like the
-# license rule above.
+# (``providers/vendors/openai.ts``, a monorepo's ``packages/vendors/stripe/``
+# adapter package) as a shelf of copies, so it counts only at the root, and
+# only where the folder right below it is a project of its own, carrying a
+# license file or a package manifest (``vendors/System.Device.Location/*.csproj``).
+# A first-party ``vendors/api/`` module has neither. Needs the checkout, like
+# the license rule above.
 _VENDORS_DIR = "vendors"
 _PROJECT_MANIFEST_RE = re.compile(
-    r"^(?:package\.json|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|composer\.json"
-    r"|pom\.xml|build\.gradle(?:\.kts)?|cmakelists\.txt|meson\.build|package\.swift"
+    r"^(?:package\.json|deno\.json|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|setup\.cfg"
+    r"|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|cmakelists\.txt|meson\.build"
+    r"|package\.swift|pubspec\.yaml|mix\.exs|build\.zig"
     r"|.+\.(?:csproj|fsproj|vbproj|vcxproj|gemspec|podspec|nuspec|cabal))$"
 )
 
@@ -585,15 +587,11 @@ _PROJECT_MANIFEST_RE = re.compile(
 def _in_vendored_project(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    if repo_root is None or _VENDORS_DIR not in dirs[:-1]:
+    if repo_root is None or dirs[:1] != [_VENDORS_DIR] or len(dirs) < 2:
         return False
-    # The folder names as spelled on disk, aligned with *dirs*.
-    parts = PurePosixPath(normalized).parts
-    root = os.fspath(repo_root)
-    return any(
-        d == _VENDORS_DIR and _is_project_dir(os.path.join(root, *parts[: i + 2]))
-        for i, d in enumerate(dirs[:-1])
-    )
+    # The folder names as spelled on disk.
+    shelf, library = PurePosixPath(normalized).parts[:2]
+    return _is_project_dir(os.path.join(os.fspath(repo_root), shelf, library))
 
 
 @lru_cache(maxsize=4096)
@@ -637,7 +635,61 @@ def _named_license_beside(
     folder = os.path.join(root, *PurePosixPath(normalized).parts[:-1])
     if any(_PROJECT_MANIFEST_RE.match(n) for n in _entry_names(folder)[0]):
         return False
-    return bool((ids & _named_licenses(folder)) - _named_licenses(root))
+    title = _root_license_title(root)
+    return any(
+        _bare_license_id(i) not in title
+        for i in (ids & _named_licenses(folder)) - _named_licenses(root)
+    )
+
+
+# The root license's title line names the repository's own license when its
+# file is a bare ``LICENSE`` ("MIT License", "BSD 3-Clause License", "Apache
+# License Version 2.0", "GNU General Public License Version 3"), so a named copy
+# of that license deeper down (``src/native/LICENSE-MIT``) is the repository's
+# too. Ceiling: a root license opening with its copyright line names nothing,
+# and a deeper named copy of it under a tagged file reads as vendored.
+_LICENSE_TITLE_WORDS = re.compile(r"\b(?:licen[cs]e|version|the)\b")
+_GNU_TITLES = (
+    ("gnu lesser general public", "lgpl"),
+    ("gnu library general public", "lgpl"),
+    ("gnu affero general public", "agpl"),
+    ("gnu general public", "gpl"),
+    ("mozilla public", "mpl"),
+    ("eclipse public", "epl"),
+)
+
+
+@lru_cache(maxsize=64)
+def _root_license_title(root: str) -> str:
+    for name in sorted(_entry_names(root)[0]):
+        if not _LICENSE_FILE_RE.match(name) or _license_named_for(name):
+            continue
+        try:
+            with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as fh:
+                lines = fh.read(2048).splitlines()
+        except OSError:
+            continue
+        title = next((line.strip().lower() for line in lines if line.strip()), "")
+        for phrase, short in _GNU_TITLES:
+            title = title.replace(phrase, short)
+        return _squash(_LICENSE_TITLE_WORDS.sub(" ", title))
+    return ""
+
+
+def _bare_license_id(squashed: str) -> str:
+    """An SPDX id less its ``.0`` minor and ``-only`` / ``-or-later`` suffix,
+    squashed (``gpl30only`` reads ``gpl3``)."""
+    for suffix in ("only", "orlater"):
+        squashed = squashed.removesuffix(suffix)
+    while squashed.endswith("0") and len(squashed) > 1 and squashed[-2].isdigit():
+        squashed = squashed[:-1]
+    return squashed
+
+
+def _license_named_for(name: str) -> str | None:
+    """The license a license file *name* is named for, None for a bare one."""
+    m = _NAMED_LICENSE_RE.match(name)
+    return m.group(1) if m and m.group(1) not in _LICENSE_FILE_EXTENSIONS else None
 
 
 @lru_cache(maxsize=4096)
@@ -645,11 +697,9 @@ def _named_licenses(folder: str) -> frozenset[str]:
     """The licenses *folder*'s license files are named for, squashed."""
     code = _code_suffixes()
     return frozenset(
-        _squash(m.group(1))
+        _squash(named)
         for n in _entry_names(folder)[0]
-        if not n.endswith(code)
-        and (m := _NAMED_LICENSE_RE.match(n))
-        and m.group(1) not in _LICENSE_FILE_EXTENSIONS
+        if not n.endswith(code) and (named := _license_named_for(n))
     )
 
 

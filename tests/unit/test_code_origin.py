@@ -243,6 +243,8 @@ _OWN_HEADER = (
         ("api/1.2.0/handlers.go", "production"),
         ("libs/core/src/version.rs", "production"),
         ("lib/foo-2.0/x.js", "production"),
+        ("lib/jquery-ui-1.13.2/widget.js", "vendored"),
+        ("lib/app/module/1.2.3/x.js", "production"),
         # the Dart SDK headers a Flutter FFI plugin vendors under dart-sdk/
         ("pedometer/src/dart-sdk/include/dart_tools_api.h", "vendored"),
         ("src/dart-sdk/include/internal/dart_api_dl_impl.h", "vendored"),
@@ -744,6 +746,26 @@ def test_spdx_tag_matching_a_named_license_beside_it_is_vendored(tmp_path) -> No
     assert code_origin(path, _SPDX_LIBRARY) == "production"
 
 
+@pytest.mark.parametrize(
+    ("title", "tag", "named", "origin"),
+    [
+        ("MIT License", "MIT", "LICENSE-MIT", "production"),
+        ("GNU GENERAL PUBLIC LICENSE Version 3", "GPL-3.0-only", "COPYING.GPL-3.0", "production"),
+        ("Apache License Version 2.0", "Apache-2.0", "LICENSE-APACHE-2.0", "production"),
+        ("BSD 3-Clause License", "MIT", "LICENSE-MIT", "vendored"),
+        ("Copyright (c) 2024 Acme", "MIT", "LICENSE-MIT", "vendored"),
+    ],
+)
+def test_named_copy_of_the_root_license_is_the_repositorys(
+    tmp_path, title: str, tag: str, named: str, origin: str
+) -> None:
+    (tmp_path / "LICENSE").write_text(title + "\n\nPermission is hereby granted.\n")
+    (tmp_path / "src/native").mkdir(parents=True)
+    (tmp_path / "src/native" / named).write_text("")
+    head = "/* SPDX-License-Identifier: " + tag + " */\n"
+    assert code_origin("src/native/a.c", head, repo_root=tmp_path) == origin
+
+
 def test_own_package_with_named_licenses_stays_production(tmp_path) -> None:
     head = "// SPDX-License-Identifier: MIT OR Apache-2.0\n"
     crate = tmp_path / "crates/foo"
@@ -784,12 +806,11 @@ def test_spdx_tag_without_a_named_license_beside_it_stays_production(
     [
         ("vendors/System.Device.Location/GeoCoordinate.cs", "System.Device.Location.csproj"),
         ("vendors/Acme.Shared/Models/Order.cs", "Acme.Shared.csproj"),
-        ("web/vendors/chartist/src/core.js", "package.json"),
-        ("third/vendors/zlib/inflate.c", "LICENSE"),
+        ("Vendors/zlib/inflate.c", "LICENSE"),
     ],
 )
 def test_project_under_a_vendors_shelf_is_vendored(tmp_path, path: str, marker: str) -> None:
-    lib = tmp_path / "/".join(path.split("/")[: path.split("/").index("vendors") + 2])
+    lib = tmp_path / "/".join(path.split("/")[:2])
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / path).write_text("x")
     (lib / marker).write_text("")
@@ -809,6 +830,8 @@ def test_project_under_a_vendors_shelf_is_vendored(tmp_path, path: str, marker: 
         ("vendors/models.py", "vendors/package.json"),
         # The repository's own manifest sits above the shelf, not in a project below it.
         ("app/vendors/billing/invoice.ts", "app/package.json"),
+        # Below the root, vendors/ holds a monorepo's own adapter packages.
+        ("packages/vendors/stripe/index.ts", "packages/vendors/stripe/package.json"),
     ],
 )
 def test_vendors_without_a_project_below_stays_production(
