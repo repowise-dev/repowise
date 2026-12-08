@@ -466,11 +466,14 @@ def _headline(
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
-    line += "."
-    if unfinished:
-        where = f" for {', '.join(unfinished)}" if isinstance(unfinished, list) else ""
-        line += " " + UNFINISHED.format(where=where)
-    return line
+    return line + "." + _unfinished_note(unfinished)
+
+
+def _unfinished_note(unfinished: bool | list[str]) -> str:
+    if not unfinished:
+        return ""
+    where = f" for {', '.join(unfinished)}" if isinstance(unfinished, list) else ""
+    return " " + UNFINISHED.format(where=where)
 
 
 #: A language whose call edges are at least this share guesses is listed in
