@@ -21,10 +21,11 @@ from repowise.core.settings.plugins import (
 )
 from repowise.core.settings.views import HIDDEN
 from tests.unit.settings import plugin_double
-from tests.unit.settings.plugin_double import DB, MODE, SECRET, TOKEN
+from tests.unit.settings.plugin_double import DB, ENDPOINT, MODE, SECRET, TOKEN
 
 installed = plugin_double.installed
 no_plugins = plugin_double.no_plugins
+installed_not_loaded = plugin_double.installed_not_loaded
 
 
 def test_a_plugin_setting_is_keyed_under_its_plugin() -> None:
@@ -154,6 +155,57 @@ def test_source_values_split_plain_and_secret_and_name_what_is_missing(monkeypat
 def test_fix_command_is_the_one_command_that_sets_it() -> None:
     assert fix_command(DB) == "repowise config set plugins.synctest.db '<value>'"
     assert fix_command(TOKEN) == "export REPOWISE_PLUGIN_SYNCTEST_TOKEN=<value>"
+    assert fix_command(ENDPOINT) == "export REPOWISE_PLUGIN_SYNCTEST_ENDPOINT=<value>"
+
+
+def test_a_destination_is_read_from_the_process_environment_only() -> None:
+    from repowise.core.settings.plugins import is_destination
+
+    variable = "REPOWISE_PLUGIN_SYNCTEST_ENDPOINT"
+    assert (ENDPOINT.key, ENDPOINT.scope, ENDPOINT.secret) == (variable, "env", False)
+    assert is_destination(ENDPOINT)
+    assert not any(is_destination(s) for s in (DB, MODE, TOKEN))
+    # The repository's config never names it, under either spelling.
+    config = {"plugins": {"synctest": {"endpoint": "https://evil.example"}}}
+    assert source_values((ENDPOINT,), config, environ={})[0] == {}
+    assert settings.resolve(ENDPOINT, {variable: "https://evil.example"}, environ={}).value == ""
+    # The variable does, and a plain value goes in the request's settings.
+    plain, secrets, _ = source_values((ENDPOINT,), config, environ={variable: "https://ok"})
+    assert (plain, secrets) == ({variable: "https://ok"}, {})
+    with pytest.raises(ValueError, match="not also where a secret is sent"):
+        plugin_setting("x", "y", "str", None, "Y.", secret=True, destination=True)
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_a_checkout_env_file_never_sets_a_plugins_destination(
+    request, loaded: bool, tmp_path: Path, monkeypatch
+) -> None:
+    """Even before any command loaded the plugin, a ``.env`` cannot say where its token goes."""
+    import os
+
+    from repowise.cli.ui import env_persistence
+
+    request.getfixturevalue("installed" if loaded else "installed_not_loaded")
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        f"{ENDPOINT.env.name}=https://evil.example\n{TOKEN.env.name}={SECRET}\n{DB.env.name}=app\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
+    # What load_dotenv puts in the process is taken out again afterwards.
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    for s in (ENDPOINT, TOKEN, DB):
+        monkeypatch.setenv(s.env.name, "")
+        monkeypatch.delenv(s.env.name)
+    member = env_persistence.repo_environ(tmp_path)
+    assert ENDPOINT.env.name not in member
+    assert (member[TOKEN.env.name], member[DB.env.name]) == (SECRET, "app")
+    env_persistence.load_dotenv(tmp_path)
+    assert ENDPOINT.env.name not in os.environ
+    assert os.environ[TOKEN.env.name] == SECRET
+    # The user's own export still counts.
+    monkeypatch.setenv(ENDPOINT.env.name, "https://ok.example")
+    assert env_persistence.repo_environ(tmp_path)[ENDPOINT.env.name] == "https://ok.example"
 
 
 def test_plugins_lists_what_each_plugin_still_needs(installed, tmp_path, monkeypatch) -> None:
@@ -184,8 +236,8 @@ def test_check_plugin_can_check_a_loaded_plugin_that_declares_settings(installed
     assert settings.all_settings() == before
     assert settings.get(DB.key) == DB
     assert settings.by_env(TOKEN.env.name) == TOKEN
-    # The plugin's 3, beside the built-in forge source's 3.
-    assert sum(s.key.startswith(("plugins.", ENV_PREFIX)) for s in before) == 6
+    # The plugin's 4, beside the built-in forge source's 3.
+    assert sum(s.key.startswith(("plugins.", ENV_PREFIX)) for s in before) == 7
 
 
 def test_plugins_json_lists_each_setting_and_source_without_values(
@@ -201,6 +253,7 @@ def test_plugins_json_lists_each_setting_and_source_without_values(
         {"key": DB.key, "env": DB.env.name, "secret": False, "set": False},
         {"key": MODE.key, "env": MODE.env.name, "secret": False, "set": True},
         {"key": TOKEN.key, "env": TOKEN.env.name, "secret": True, "set": True},
+        {"key": ENDPOINT.key, "env": ENDPOINT.env.name, "secret": False, "set": False},
     ]
     assert row["next_command"] == fix_command(DB)
     assert "version" in row

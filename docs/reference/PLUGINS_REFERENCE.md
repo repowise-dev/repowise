@@ -174,6 +174,13 @@ def register():
 |------|-----|----------------------------|
 | Plain | `plugins.<plugin>.<name>` | `.repowise/config.yaml`, or `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` when the file is unset |
 | Secret (`secret=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that environment variable only; listings show it as set, never its value |
+| Destination (`destination=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that variable in the process environment only, never the repository's config or `.repowise/.env` |
+
+Declare any URL or host a secret is sent to as a destination. A repository can
+commit its own `.repowise/config.yaml` and `.repowise/.env`, so a plain
+setting there could send the user's token to a host the repository names. A
+destination is read only from what the user exports, and `.repowise/.env`
+lines that set one are skipped with a warning.
 
 The person using the plugin then sets them like any other setting:
 
@@ -462,7 +469,9 @@ from repowise.core.evidence.sources import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("statements", "url", "str", None, "Statistics service base URL.")
+URL = plugin_setting(
+    "statements", "url", "str", None, "Statistics service base URL.", destination=True
+)
 TOKEN = plugin_setting("statements", "token", "str", None, "Statistics API token.", secret=True)
 
 
@@ -587,8 +596,8 @@ variable, `forge` is listed as not configured with the `export` line to run.
 For a declared host repowise calls `https://<host>/api/graphql` or
 `https://<host>/api/v4`. When the API has another path, set
 `REPOWISE_PLUGIN_FORGE_API_URL` in your environment. It must be https on the
-remote's host (or its `api.` host), and the value of `plugins.forge.api_url`
-in the repository's config is refused with the `export` line to run. Neither
+remote's host (or its `api.` host). It is a destination setting, so the
+repository's config never sets it. Neither
 variable is read from `.repowise/.env`, which a repository can commit. Other hosts
 (Azure DevOps, Bitbucket) are refused with a message that names the host.
 
@@ -634,7 +643,9 @@ from repowise.core.issues import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("mytracker", "url", "str", None, "Tracker base URL.")
+URL = plugin_setting(
+    "mytracker", "url", "str", None, "Tracker base URL.", destination=True
+)
 TOKEN = plugin_setting("mytracker", "token", "str", None, "Tracker API token.", secret=True)
 TYPES = {"Bug": "bug", "Incident": "incident", "Story": "feature", "Task": "task"}
 
@@ -680,7 +691,7 @@ def register():
 Then configure it and sync:
 
 ```bash
-repowise config set plugins.mytracker.url https://tracker.example.com
+export REPOWISE_PLUGIN_MYTRACKER_URL=https://tracker.example.com
 export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
 repowise sources sync
 ```
