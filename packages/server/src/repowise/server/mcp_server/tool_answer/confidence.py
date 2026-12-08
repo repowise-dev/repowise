@@ -1525,6 +1525,13 @@ _GRADE_GATES = (
 )
 
 
+def _start_reason(confidence: str, vouched: str | None, dominant: bool) -> str:
+    """What set a grade no gate lowered: the start it kept, for telemetry."""
+    if confidence == "high":
+        return "dominant" if vouched else "earned"
+    return "under_floor" if dominant else "not_dominant"
+
+
 def _high_routes(
     dominance: str | None, top_score: float, earned: tuple[str, str | None] | None
 ) -> tuple[str | None, str | None, str | None]:
@@ -1639,7 +1646,5 @@ def _grade_answer(
         named_body_cut=s.named_body_cut,
         lead_off_top=s.lead_off_top,
         admitted_gap=s.admitted_gap,
-        grade_reason=s.reason
-        or ("earned" if earn_high and s.confidence == "high" and not vouched else None)
-        or ("dominant" if s.confidence == "high" else "under_floor" if dominant else "not_dominant"),
+        grade_reason=s.reason or _start_reason(s.confidence, vouched, dominant),
     )
