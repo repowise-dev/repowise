@@ -26,23 +26,17 @@ _PKG = _CLI_SRC / "repowise" / "cli"
 #: Raw failures per file, relative to ``repowise/cli``. Lower a count when you
 #: migrate a site; never raise one. A file not listed may have none.
 _RAW_FAILURES: dict[str, int] = {
-    "_helpers/target.py": 2,
     "_instrumented_group.py": 1,
-    "commands/_tool_adapters.py": 1,
     "commands/attribution_cmd.py": 1,
     "commands/bot_cmd.py": 3,
     "commands/changes_cmd.py": 2,
     "commands/check_cmd.py": 1,
     "commands/claude_md_cmd.py": 4,
     "commands/components_cmd.py": 1,
-    "commands/coverage_check_cmd.py": 1,
-    "commands/coverage_cmd.py": 3,
     "commands/delete_cmd.py": 4,
     "commands/distill_cmd.py": 2,
-    "commands/doc_drift_cmd.py": 2,
     "commands/events_cmd.py": 1,
     "commands/export_cmd.py": 1,
-    "commands/generate_cmd/command.py": 2,
     "commands/grammars_cmd.py": 1,
     "commands/health_cmd/codegen.py": 5,
     "commands/health_cmd/live_score.py": 1,
@@ -61,9 +55,6 @@ _RAW_FAILURES: dict[str, int] = {
     "commands/report_estate_cmd.py": 1,
     "commands/report_first_look_cmd.py": 2,
     "commands/restyle_cmd.py": 2,
-    "commands/risk_cmd/command.py": 1,
-    "commands/search_cmd.py": 2,
-    "commands/security_cmd.py": 2,
     "commands/sources_cmd.py": 1,
     "commands/suspects_cmd.py": 1,
     "commands/uninstall_cmd.py": 4,
@@ -116,6 +107,9 @@ def _reason_literals(tree: ast.Module) -> list[tuple[int, str]]:
                 add(node, _literal(node.args[0]))
             elif name == "cannot_evaluate" and len(node.args) > 1:
                 add(node, _literal(node.args[1]))
+            elif name == "add_command_outcome":
+                # Recorded straight onto the run's event, so held to the same set.
+                add(node, _literal(kwargs.get("failure_reason")))
         elif isinstance(node, ast.Assign):
             # ``exc.reason = "..."`` on an exception built by hand. Other
             # objects carry a prose ``reason`` (a push result's), so only a
@@ -217,13 +211,15 @@ def test_raw_failures_only_go_down() -> None:
     )
 
 
-def test_shared_mcp_reasons_keep_their_slugs() -> None:
-    """The same condition reads the same on both surfaces."""
+def test_every_mcp_reason_is_a_failure_reason() -> None:
+    """The same condition reads the same on both surfaces.
+
+    The commands that run an MCP tool in process end with the reason the tool
+    noted, so every MCP reason has to be a CLI one as well.
+    """
     from repowise.server.mcp_server._savings.interaction import ERROR_REASONS
 
-    shared = {"no_index", "no_provider", "git_unavailable", "invalid_args", "index_behind"}
-    assert shared <= ERROR_REASONS
-    assert shared <= FAILURE_REASONS.keys()
+    assert FAILURE_REASONS.keys() >= ERROR_REASONS, ERROR_REASONS - FAILURE_REASONS.keys()
 
 
 def test_the_telemetry_reference_lists_every_code() -> None:

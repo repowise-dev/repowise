@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -321,11 +322,16 @@ def _context() -> Any | None:
     ``get_context()`` swallows the missing-contextvar ``LookupError`` and hands
     back a context whose ``session`` property then raises, so both have to be
     guarded here rather than at the call site.
-    """
-    try:
-        from repowise.server.mcp_server._server import mcp
 
-        return mcp.get_context()
+    With the server module never imported there is no request to be inside,
+    and importing it costs a CLI command that opens an invocation (see
+    ``repowise.cli.tool_bridge``) about two seconds for that answer.
+    """
+    server = sys.modules.get("repowise.server.mcp_server._server")
+    if server is None:
+        return None
+    try:
+        return server.mcp.get_context()
     except Exception:
         return None
 

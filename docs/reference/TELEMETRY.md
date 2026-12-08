@@ -58,7 +58,7 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings, a failed gate in `risk`, `doc-drift --check`, `security check` or `coverage check`) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message; one of the codes listed below |
@@ -67,9 +67,11 @@ agent such as `opencode` (`unknown` when nothing matches).
 `failure_reason` is set only when a failure ends the run, and only to a code
 from the catalog in `packages/cli/src/repowise/cli/errors.py`
 (`FAILURE_REASONS`). A code means the same thing in every command, and the codes
-shared with the MCP `error_reason` (`no_index`, `no_provider`,
-`git_unavailable`, `invalid_args`, `index_behind`, `not_found`) mean the same
-condition on both. Some codes are built at run time from a fixed part: a
+shared with the MCP `error_reason` (every MCP code is also a CLI code) mean the
+same condition on both. The commands that run an MCP tool in process (`ask`,
+`context`, `symbol`, `why`, `search`, `risk` on files) report the reason the tool
+gave, the same one the MCP call would report, and `tool_error` when it gave none.
+Some codes are built at run time from a fixed part: a
 refused or missing option reports `invalid_<option>` or `missing_<option>`, named
 by the option as the command declares it (`invalid_runs`, `missing_workload`),
 never by what was typed, and an unknown option reports no reason; a decision
@@ -85,6 +87,11 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `invalid_args` | The arguments given cannot be used together or are malformed. |
 | `index_behind` | The index is older than the code it is asked about. |
 | `not_found` | The thing named (a ref, an id) does not exist here. |
+| `internal` | The tool failed unexpectedly while answering. |
+| `no_repository` | The path the tool serves is not inside a git repository. |
+| `timeout` | A bounded git read ran out of time. |
+| `server_stale` | The installed package changed while running or is half-installed. |
+| `tool_error` | The tool answered with an error and noted no reason for it. |
 | `stale_index` | The index is too far behind the checkout to answer. |
 | `store_unreadable` | The index store exists but could not be read. |
 | `index_unreadable` | The index could not be read for this question. |
@@ -124,6 +131,9 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
 | `update_running` | An update is running on this repo, so init waits for it. |
+| `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
+| `structural_page` | --page names a page built from code, which generate does not write. |
+| `all_pages_failed` | Every page generate planned failed, so none was written. |
 | `bad_host` | --host names an address this machine cannot bind. |
 | `bind_failed` | The API server could not bind its host and port. |
 | `port_in_use` | The port was taken before the API server could bind it. |
@@ -140,6 +150,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `no_system_graph` | The workspace has no cross-repo graph yet. |
 | `unknown_alias` | No repo in the workspace has the alias named. |
 | `alias_exists` | A repo in the workspace already has that alias. |
+| `no_default_repo` | The workspace names no default repo and no --repo was given. |
 | `decision_not_found` | No decision has the id named. |
 | `ambiguous_id` | The id prefix matches more than one decision. |
 | `already_accepted` | The decision is already in force. |
@@ -172,6 +183,11 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `diff_failed` | git could not produce the diff. |
 | `git_failed` | A git command failed. |
 | `internal_error` | The evaluation failed unexpectedly. |
+| `index_predates_doc_drift` | The index was written before drift findings were stored. |
+| `no_report` | No coverage report was found or named. |
+| `report_misaligned` | Every mapped coverage file was dropped as not matching the code. |
+| `strict_unmapped` | --strict: some report files did not map to the repo tree. |
+| `no_per_test_map` | There is no per-test coverage map to export. |
 | `unknown_seam` | No plugin seam has the name given. |
 | `bad_name` | The plugin name is not a valid package name. |
 | `dir_not_empty` | The target folder is not empty. |

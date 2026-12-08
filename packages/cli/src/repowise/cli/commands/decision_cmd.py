@@ -521,6 +521,7 @@ def _refuse_partial_flags(fmt: str, *given) -> None:
                 "guidance": guidance,
             },
             fmt,
+            reason="invalid_args",
         )
 
 
