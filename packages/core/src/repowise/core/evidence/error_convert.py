@@ -617,7 +617,7 @@ def _recovery_frames(frames: Sequence[RawFrame], runtime_root: str) -> list[tupl
         if raw.chain == 0 and _is_go(raw) and raw.function in _GO_PANIC_FUNCTIONS
     ]
     if len(named) > 1:
-        return [(i, _NESTED_PANIC) for i in range(named[-1]) if frames[i].chain == 0]
+        return [(i, _NESTED_PANIC) for i in range(named[-1] + 1) if frames[i].chain == 0]
     panics = [i for i in named if _is_go_panic(frames[i], runtime_root)]
     if not panics:
         return _capture_site(frames, runtime_root)
