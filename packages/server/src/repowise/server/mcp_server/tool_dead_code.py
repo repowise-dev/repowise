@@ -181,7 +181,7 @@ async def get_dead_code(
 
     For a cleanup sweep, not a targeted fix. Production code only; the
     summary counts the rest by origin. Unbound call sites are not counted;
-    summary.call_resolution_basis names languages with 10%+ guessed edges.
+    summary.call_resolution_basis names only languages with 10%+ guessed edges.
 
     Args:
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
@@ -423,6 +423,7 @@ def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
 #: graphs of 40 local indexes: Python, Go, TypeScript and PHP sit at 0 to 0.09,
 #: while the graphs where name matches carry real weight (C++ 0.11 to 0.49,
 #: Java 0.24, some JavaScript 0.20 to 0.81, C# 0.60) all start at 0.1.
+#: Compared on the share as reported, to two decimals.
 MATERIAL_GUESSED_SHARE = 0.1
 
 
@@ -431,8 +432,8 @@ def _attach_resolution_basis(summary: dict[str, Any], bases: list[dict[str, Any]
 
     A finding rests on resolved edges only, and unbound call sites are never
     counted; the tool description says so once instead of every reply. A
-    language with no resolved edge, or with a material guessed share, is
-    still listed, so an agent is warned exactly where a finding is weak.
+    language with a material guessed share is still listed, so an agent is
+    warned where a finding is weak.
     """
     material = [
         {

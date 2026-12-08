@@ -808,7 +808,7 @@ Counts of different windows are listed side by side, never summed, and a route's
 | `summary.outside_production` | Open findings outside production code (docs examples, samples, tests, tooling), counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types; ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language; `include_unverified=true` shows them |
-| `summary.call_resolution_basis` | Resolved call edges and guessed share for each language whose share is 0.1 or more, or that has no resolved call edge; absent when no language qualifies. Unbound call sites are never counted (stated in the tool description) |
+| `summary.call_resolution_basis` | Resolved call edges and guessed share for each language whose share is 0.1 or more; absent when no language qualifies. Unbound call sites are never counted (stated in the tool description) |
 | `by_directory`, `by_owner` | Rollups with `group_by` |
 | `limit_note` | A `limit` over 25 was clamped |
 | `error` | `directory` names no indexed file |
