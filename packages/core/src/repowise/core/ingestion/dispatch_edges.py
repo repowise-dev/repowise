@@ -127,20 +127,22 @@ def _is_parent_edge(graph, child: str, parent: str, data: dict) -> bool:
     )
 
 
-def _go_package_methods(graph) -> dict[tuple[str, str], dict[str, list[str]]]:
-    """``{(package dir, receiver type): {method name: [symbol ids]}}`` for Go.
+def _go_package_methods(graph) -> dict[tuple[str, str, bool], dict[str, list[str]]]:
+    """``{(package dir, receiver type, in tests): {method name: [symbol ids]}}`` for Go.
 
     A Go method may sit in any file of its type's package, and ``has_method``
     only joins the ones in the type's own file. A name holds several ids when
-    build-constrained files each declare it; each is a target.
+    build-constrained files each declare it; each is a target. Test files are
+    kept apart: ``package p_test`` shares p's directory, and the satisfaction
+    pass certified the type against the methods of its own side only.
     """
-    out: dict[tuple[str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    out: dict[tuple[str, str, bool], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     for node_id, node in graph.nodes(data=True):
         if node.get("language") != "go" or node.get("kind") != "method":
             continue
         owner, name, path = node.get("parent_name"), node.get("name"), node.get("file_path")
         if owner and name and path:
-            out[(posixpath.dirname(path), owner)][name].append(node_id)
+            out[(posixpath.dirname(path), owner, path.endswith("_test.go"))][name].append(node_id)
     return out
 
 
@@ -191,7 +193,7 @@ def resolve_override_dispatch(
             parents[child].add(parent)
 
     methods: dict[str, dict[str, list[str]]] = {}
-    go_methods: dict[tuple[str, str], dict[str, list[str]]] | None = None
+    go_methods: dict[tuple[str, str, bool], dict[str, list[str]]] | None = None
 
     def methods_of(type_id: str) -> dict[str, list[str]]:
         nonlocal go_methods
@@ -201,7 +203,8 @@ def resolve_override_dispatch(
             if node.get("language") == "go" and node.get("kind") != "interface":
                 if go_methods is None:
                     go_methods = _go_package_methods(graph)
-                key = (posixpath.dirname(node.get("file_path") or ""), node.get("name"))
+                path = node.get("file_path") or ""
+                key = (posixpath.dirname(path), node.get("name"), path.endswith("_test.go"))
                 got = go_methods.get(key) or {}
             else:
                 got = _methods_by_name(graph, type_id)

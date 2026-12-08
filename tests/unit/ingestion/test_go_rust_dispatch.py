@@ -264,3 +264,98 @@ def test_two_rust_traits_sharing_a_method_name_each_keep_their_own(tmp_path: Pat
     assert _dispatch(_build(tmp_path, sources)) == {
         ("src/lib.rs::Sensor::name", "src/lib.rs::Fan::name"),
     }
+
+
+def _template_sources(impl_import: str) -> dict[str, str]:
+    return {
+        "go.mod": _GO_MOD,
+        "api/api.go": (
+            'package api\n\nimport "html/template"\n\n'
+            "type Renderer interface {\n\tUse(t *template.Template)\n\tName() string\n}\n"
+        ),
+        "impl/impl.go": (
+            f'package impl\n\nimport (\n\t"example.com/app/api"\n\t"{impl_import}"\n)\n\n'
+            "var _ api.Renderer\n\n"
+            "type r struct{}\n\n"
+            "func (r) Use(t *template.Template) {}\n"
+            'func (r) Name() string { return "" }\n'
+        ),
+    }
+
+
+def test_go_types_of_two_packages_sharing_a_name_stay_apart(tmp_path: Path) -> None:
+    # ``*template.Template`` from html/template is not text/template's.
+    same = _build(tmp_path / "same", _template_sources("html/template"))
+    assert ("api/api.go::Renderer::Use", "impl/impl.go::r::Use") in _dispatch(same)
+    other = _build(tmp_path / "other", _template_sources("text/template"))
+    assert _dispatch(other) == set()
+
+
+def test_go_build_variants_that_disagree_certify_neither(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": "package p\n\ntype I interface {\n\tM(n int)\n\tN()\n}\n\ntype X struct{}\n\nfunc (X) N() {}\n",
+        "p/x_linux.go": "package p\n\nfunc (X) M(n int) {}\n",
+        "p/x_windows.go": "package p\n\nfunc (X) M(s string) {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_a_go_external_test_package_type_is_not_the_package_type(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": "package p\n\ntype I interface {\n\tA()\n\tB()\n}\n\ntype X struct{}\n\nfunc (X) A() {}\n",
+        "p/p_test.go": "package p_test\n\ntype X struct{}\n\nfunc (X) B() {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_a_go_interface_declared_in_a_function_does_not_replace_the_package_one(
+    tmp_path: Path,
+) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": (
+            "package p\n\n"
+            "type I interface {\n\tM(n int)\n\tExtra()\n}\n\n"
+            "type X struct{}\n\nfunc (X) M(n int) {}\n\n"
+            "func f() {\n\ttype I interface {\n\t\tM(n int)\n\t}\n}\n"
+        ),
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_a_go_interface_embedding_a_deep_chain_needs_every_method(tmp_path: Path) -> None:
+    chain = "".join(
+        f"type I{n} interface {{\n\tI{n + 1}\n\tM{n}()\n}}\n\n" for n in range(9)
+    ) + "type I9 interface {\n\tDeep()\n}\n\n"
+    methods = "".join(f"func (X) M{n}() {{}}\n" for n in range(9))
+    sources = {"go.mod": _GO_MOD, "p/p.go": "package p\n\n" + chain + "type X struct{}\n\n" + methods}
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_a_go_interface_embedding_an_instantiated_generic_is_not_known(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/p.go": (
+            "package p\n\n"
+            "type T string\n\n"
+            "type Base[V any] interface {\n\tM(v V)\n}\n\n"
+            "type I interface {\n\tBase[int]\n\tN()\n}\n\n"
+            "type X struct{}\n\nfunc (X) M(v T) {}\nfunc (X) N() {}\n"
+        ),
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+
+
+def test_go_interface_variants_that_disagree_are_not_known(tmp_path: Path) -> None:
+    sources = {
+        "go.mod": _GO_MOD,
+        "p/i_linux.go": "package p\n\ntype I interface {\n\tM()\n\tN()\n}\n",
+        "p/i_windows.go": "package p\n\ntype I interface {\n\tM()\n}\n",
+        "p/x.go": "package p\n\ntype X struct{}\n\nfunc (X) M() {}\n",
+    }
+    assert _dispatch(_build(tmp_path, sources)) == set()
+    sources["p/i_windows.go"] = "package p\n\ntype I interface {\n\tM()\n\tN()\n}\n"
+    sources["p/x.go"] += "func (X) N() {}\n"
+    assert len(_dispatch(_build(tmp_path / "agree", sources))) == 2

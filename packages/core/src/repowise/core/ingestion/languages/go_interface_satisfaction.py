@@ -113,28 +113,75 @@ def _receiver_type_name(method_node: Node, src: bytes) -> str | None:
 
 Shape = tuple[tuple[str, ...], tuple[str, ...]]
 
+# Predeclared Go types: written bare, they name no package's type.
+_BUILTIN_TYPES = frozenset(
+    {
+        "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+        "int", "int8", "int16", "int32", "int64", "rune", "string", "uint",
+        "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
+    }
+)
 
-def _type_text(node: Node, src: bytes) -> str:
-    """A parameter type as both sides of a match can spell it.
 
-    The package qualifier goes (an interface in ``listhistory`` writes ``*Ref``
-    where an implementation elsewhere writes ``*listhistory.Ref``), and so do
-    space and the names inside a ``func(..)`` type; ``any`` is ``interface{}``.
+class _Spelling:
+    """What one file's type names denote: its own package and its imports.
+
+    ``*Config`` written in package ``api`` and ``*api.Config`` written where
+    ``api`` is imported both read ``*<api dir>.Config``; ``*template.Template``
+    reads as whichever ``template`` the file imports, so ``html/template`` and
+    ``text/template`` stay apart.
+    """
+
+    __slots__ = ("own", "qualifiers", "src")
+
+    def __init__(self, src: bytes, own: str, qualifiers: dict[str, str]) -> None:
+        self.src = src
+        self.own = own
+        self.qualifiers = qualifiers
+
+
+def _qualifiers(parsed: Any, go_files: dict[str, Any]) -> dict[str, str]:
+    """``{name a file's code uses for an import: the package it denotes}``."""
+    out: dict[str, str] = {}
+    for imp in getattr(parsed, "imports", ()) or ():
+        resolved = imp.resolved_file
+        target = posixpath.dirname(resolved) if resolved in go_files else imp.module_path
+        for binding in imp.bindings or ():
+            if binding.local_name:
+                out[binding.local_name] = target
+    return out
+
+
+def _type_text(node: Node, sp: _Spelling) -> str:
+    """A parameter type as every file that names the same type spells it.
+
+    Each named type carries the package that declares it (see
+    :class:`_Spelling`); space and the names inside a ``func(..)`` type go;
+    ``any`` is ``interface{}``.
     """
     if node.type == "qualified_type":
+        pkg = node.child_by_field_name("package")
         name = node.child_by_field_name("name")
-        return _type_text(name, src) if name is not None else ""
+        if pkg is None or name is None:
+            return "?"
+        qualifier = sp.src[pkg.start_byte : pkg.end_byte].decode("utf-8", "ignore")
+        bare = sp.src[name.start_byte : name.end_byte].decode("utf-8", "ignore")
+        return f"{sp.qualifiers.get(qualifier, '?' + qualifier)}.{bare}"
     if node.type == "function_type":
-        params = _param_types(node.child_by_field_name("parameters"), src)
-        results = _param_types(node.child_by_field_name("result"), src)
+        params = _param_types(node.child_by_field_name("parameters"), sp)
+        results = _param_types(node.child_by_field_name("result"), sp)
         return f"func({','.join(params)})({','.join(results)})"
     if not node.children:
-        text = src[node.start_byte : node.end_byte].decode("utf-8", "ignore")
-        return "interface{}" if text == "any" else text
-    return "".join(_type_text(child, src) for child in node.children)
+        text = sp.src[node.start_byte : node.end_byte].decode("utf-8", "ignore")
+        if text == "any":
+            return "interface{}"
+        if node.type == "type_identifier" and text not in _BUILTIN_TYPES:
+            return f"{sp.own}.{text}"
+        return text
+    return " ".join(_type_text(child, sp) for child in node.children)
 
 
-def _param_types(node: Node | None, src: bytes) -> tuple[str, ...]:
+def _param_types(node: Node | None, sp: _Spelling) -> tuple[str, ...]:
     """Each value's type, in order: ``(a, b int, c ...string)`` is int, int, ...string.
 
     A bare result type is one value and an absent result none.
@@ -142,13 +189,13 @@ def _param_types(node: Node | None, src: bytes) -> tuple[str, ...]:
     if node is None:
         return ()
     if node.type != "parameter_list":
-        return (_type_text(node, src),)
+        return (_type_text(node, sp),)
     types: list[str] = []
     for decl in node.children:
         if decl.type not in ("parameter_declaration", "variadic_parameter_declaration"):
             continue
         type_node = decl.child_by_field_name("type")
-        text = _type_text(type_node, src) if type_node is not None else "?"
+        text = _type_text(type_node, sp) if type_node is not None else "?"
         if decl.type == "variadic_parameter_declaration":
             text = "..." + text
         names = sum(1 for c in decl.children if c.type == "identifier")
@@ -156,11 +203,11 @@ def _param_types(node: Node | None, src: bytes) -> tuple[str, ...]:
     return tuple(types)
 
 
-def _shape(node: Node, src: bytes) -> Shape:
+def _shape(node: Node, sp: _Spelling) -> Shape:
     """Parameter and result types of a method declaration or method_elem."""
     return (
-        _param_types(node.child_by_field_name("parameters"), src),
-        _param_types(node.child_by_field_name("result"), src),
+        _param_types(node.child_by_field_name("parameters"), sp),
+        _param_types(node.child_by_field_name("result"), sp),
     )
 
 
@@ -193,7 +240,7 @@ class _InterfaceFacts:
         self.open = False
 
 
-def _interface_facts(iface_node: Node, src: bytes) -> _InterfaceFacts:
+def _interface_facts(iface_node: Node, src: bytes, sp: _Spelling | None = None) -> _InterfaceFacts:
     facts = _InterfaceFacts()
     for elem in iface_node.children:
         if elem.type == "method_elem":
@@ -206,7 +253,8 @@ def _interface_facts(iface_node: Node, src: bytes) -> _InterfaceFacts:
             if name_node is not None:
                 name = src[name_node.start_byte : name_node.end_byte].decode("utf-8", "ignore")
                 facts.methods.add(name)
-                facts.shapes[name] = _shape(elem, src)
+                if sp is not None:
+                    facts.shapes[name] = _shape(elem, sp)
         elif elem.type == "type_elem":
             text = src[elem.start_byte : elem.end_byte].decode("utf-8", "ignore").strip()
             # Embedded interface: ``io.Reader`` / ``Reader``. Skip type-set
@@ -215,6 +263,9 @@ def _interface_facts(iface_node: Node, src: bytes) -> _InterfaceFacts:
             if "|" in text or "~" in text:
                 facts.open = True
                 continue
+            if "[" in text:
+                # ``Base[int]``: its methods' types depend on the argument.
+                facts.open = True
             if type_qualifier(text):
                 facts.qualified_embeds = True
             bare = bare_type_name(text)
@@ -239,10 +290,17 @@ class _FileFacts:
         self.type_kind: dict[str, str] = {}
 
 
-def _extract_file_facts(root: Node, src: bytes) -> _FileFacts:
+def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> _FileFacts:
+    """The file's package-level types and its methods.
+
+    A type declared inside a function body is that function's own and is left
+    out: it would otherwise merge with a package-level type of the same name.
+    """
     facts = _FileFacts()
 
     def walk(node: Node) -> None:
+        if node.type == "block":
+            return
         if node.type == "type_spec":
             name_node = node.child_by_field_name("name")
             type_node = node.child_by_field_name("type")
@@ -251,7 +309,10 @@ def _extract_file_facts(root: Node, src: bytes) -> _FileFacts:
                     "utf-8", "ignore"
                 )
                 if type_node.type == "interface_type":
-                    facts.interfaces[name] = _interface_facts(type_node, src)
+                    iface = _interface_facts(type_node, src, sp)
+                    if node.child_by_field_name("type_parameters") is not None:
+                        iface.open = True  # ``I[T]``: method types depend on T
+                    facts.interfaces[name] = iface
                     facts.type_kind[name] = "interface"
                 else:
                     facts.type_kind[name] = "concrete"
@@ -263,9 +324,9 @@ def _extract_file_facts(root: Node, src: bytes) -> _FileFacts:
                     "utf-8", "ignore"
                 )
                 facts.concrete_methods.setdefault(recv, set()).add(mname)
-                if not _generic_receiver(node):
+                if sp is not None and not _generic_receiver(node):
                     facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(
-                        _shape(node, src)
+                        _shape(node, sp)
                     )
         for child in node.children:
             walk(child)
@@ -327,6 +388,33 @@ def go_embedded_interfaces(type_source: str) -> list[tuple[str | None, str]]:
     return found
 
 
+def _spelled_out(
+    key: tuple[str, str],
+    interface_methods: dict[tuple[str, str], set[str]],
+    interface_embeds: dict[tuple[str, str], list[str]],
+    interface_shapes: dict[tuple[str, str], dict[str, Shape]],
+    unknown_methods: set[tuple[str, str]],
+) -> dict[str, Shape] | None:
+    """Every method's shape of interface *key*, embeds included, or None.
+
+    None unless every interface it embeds, to any depth, is of its package,
+    is declared by the repo, and is itself known.
+    """
+    shapes: dict[str, Shape] = {}
+    seen: set[tuple[str, str]] = set()
+    stack = [key]
+    while stack:
+        found = stack.pop()
+        if found in seen:
+            continue
+        seen.add(found)
+        if found in unknown_methods or found not in interface_methods:
+            return None
+        shapes.update(interface_shapes.get(found, {}))
+        stack.extend((key[0], bare) for bare in interface_embeds.get(found, ()))
+    return shapes
+
+
 def _package_imports(graph: nx.DiGraph, go_files: dict[str, Any]) -> set[tuple[str, str]]:
     """``(importer dir, imported dir)`` for every Go package that imports another."""
     imports: set[tuple[str, str]] = set()
@@ -343,17 +431,32 @@ def _package_imports(graph: nx.DiGraph, go_files: dict[str, Any]) -> set[tuple[s
     return imports
 
 
-def _reaches(ipkg: str, cpkg: str, iface: str, iface_file: str, imports: set) -> bool:
-    """Whether a value of a type in *cpkg* can reach interface *iface* of *ipkg*.
+def _reaches(
+    ikey: tuple[str, str],
+    ckey: tuple[str, str],
+    iface_file: str,
+    shapes: dict[str, Shape],
+    imports: set[tuple[str, str]],
+) -> bool:
+    """Whether a value of type *ckey* can reach interface *ikey*: ``(package dir, name)``.
 
     Code that sees both is nearly always one package importing the other. An
     unexported interface is named only inside its package, so that package
     must import the type's; one declared in a ``_test.go`` file is seen only
-    by its own package's tests.
+    by its own package's tests. An unexported method name is its package's
+    own, so no type of another package declares it. One method (``Close()
+    error``, ``String() string``) is met by chance by types that never reach
+    the interface: across packages it takes two to show the type was written
+    to it.
     """
+    (ipkg, iface), cpkg = ikey, ckey[0]
     if cpkg == ipkg:
         return True
-    if iface_file.endswith("_test.go"):
+    if (
+        iface_file.endswith("_test.go")
+        or len(shapes) < 2
+        or not all(name[:1].isupper() for name in shapes)
+    ):
         return False
     if not iface[:1].isupper():
         return (ipkg, cpkg) in imports
@@ -384,8 +487,13 @@ def resolve_go_interface_satisfaction(
     interface_methods: dict[tuple[str, str], set[str]] = {}
     interface_embeds: dict[tuple[str, str], list[str]] = {}
     # For the strict relation override dispatch reads (``GO_METHOD_SET_HINT``).
-    concrete_shapes: dict[tuple[str, str], dict[str, set[Shape]]] = {}
+    # Concrete shapes are keyed by (dir, type, whether the files are tests):
+    # ``package p_test`` shares p's directory, and a method a test file
+    # declares is not counted for a type the package declares, nor the
+    # reverse, the same split ``dispatch_edges`` makes.
+    concrete_shapes: dict[tuple[str, str, bool], dict[str, set[Shape]]] = {}
     interface_shapes: dict[tuple[str, str], dict[str, Shape]] = {}
+    interface_seen: dict[tuple[str, str], tuple] = {}
     unknown_methods: set[tuple[str, str]] = set()
 
     for path, parsed in go_files.items():
@@ -398,8 +506,9 @@ def resolve_go_interface_satisfaction(
         root = _parse_go(data)
         if root is None:
             continue
-        facts = _extract_file_facts(root, data)
         pkg = posixpath.dirname(path)
+        facts = _extract_file_facts(root, data, _Spelling(data, pkg, _qualifiers(parsed, go_files)))
+        is_test = path.endswith("_test.go")
 
         for tname, kind in facts.type_kind.items():
             type_def_file[(pkg, tname)] = path
@@ -408,12 +517,17 @@ def resolve_go_interface_satisfaction(
                 interface_methods.setdefault((pkg, tname), set()).update(iface.methods)
                 interface_embeds.setdefault((pkg, tname), []).extend(iface.embedded)
                 interface_shapes.setdefault((pkg, tname), {}).update(iface.shapes)
+                # Declared in two files (build variants, or ``p`` and
+                # ``p_test``) that disagree: which set a caller sees is not known.
+                spelled = (sorted(iface.shapes.items()), sorted(iface.embedded))
+                if interface_seen.setdefault((pkg, tname), spelled) != spelled:
+                    unknown_methods.add((pkg, tname))
                 if iface.open or iface.qualified_embeds:
                     unknown_methods.add((pkg, tname))
         for recv, mnames in facts.concrete_methods.items():
             concrete_methods.setdefault((pkg, recv), set()).update(mnames)
         for recv, shapes in facts.concrete_shapes.items():
-            held = concrete_shapes.setdefault((pkg, recv), {})
+            held = concrete_shapes.setdefault((pkg, recv, is_test), {})
             for mname, found in shapes.items():
                 held.setdefault(mname, set()).update(found)
 
@@ -456,19 +570,10 @@ def resolve_go_interface_satisfaction(
     known_shapes: dict[tuple[str, str], dict[str, Shape]] = {}
     for key in interface_methods:
         methods: set[str] = set()
-        shapes: dict[str, Shape] | None = {}
-        for reached in heritage_ancestors(
-            key, _embedded, max_expand_depth=_MAX_EMBED_DEPTH
-        ):
+        reached_keys = list(heritage_ancestors(key, _embedded, max_expand_depth=_MAX_EMBED_DEPTH))
+        for reached in reached_keys:
             methods |= interface_methods.get(reached, set())
-            if shapes is not None:
-                if reached in unknown_methods or reached[0] != key[0] or any(
-                    (reached[0], bare) not in interface_methods
-                    for bare in interface_embeds.get(reached, ())
-                ):
-                    shapes = None
-                else:
-                    shapes.update(interface_shapes.get(reached, {}))
+        shapes = _spelled_out(key, interface_methods, interface_embeds, interface_shapes, unknown_methods)
         if methods:
             expanded_iface[key] = frozenset(methods)
             if shapes:
@@ -509,26 +614,13 @@ def resolve_go_interface_satisfaction(
                 continue
             attrs: dict[str, Any] = {}
             shapes = known_shapes.get(ikey)
+            declared = concrete_shapes.get((*ckey, concrete_file.endswith("_test.go")), {})
             if (
                 shapes is not None
-                and (
-                    ckey[0] == ikey[0]
-                    or (
-                        _reaches(ikey[0], ckey[0], ikey[1], iface_file, imports)
-                        # An unexported method name is the package's own: no
-                        # type of another package can declare it.
-                        and all(m[:1].isupper() for m in shapes)
-                        # One method (``Close() error``, ``String() string``)
-                        # is met by chance by types that never reach the
-                        # interface; across packages it takes two to show
-                        # the type was written to it.
-                        and len(shapes) >= 2
-                    )
-                )
-                and all(
-                    shape in concrete_shapes.get(ckey, {}).get(name, ())
-                    for name, shape in shapes.items()
-                )
+                and _reaches(ikey, ckey, iface_file, shapes, imports)
+                # Every declaration of each method: dispatch links them all,
+                # so build variants that disagree certify none of them.
+                and all(declared.get(name) == {shape} for name, shape in shapes.items())
             ):
                 attrs["hint_source"] = GO_METHOD_SET_HINT
             graph.add_edge(
