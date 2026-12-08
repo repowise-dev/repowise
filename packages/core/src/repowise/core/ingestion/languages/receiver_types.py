@@ -186,10 +186,9 @@ _GO_VAR_DECL = re.compile(rf"(?<![\w.])var\s+(?P<name>{_GO_NAME})\s+\*?(?P<type>
 # ``_GO_SHORT_DECL`` types a value: ``[]T``, ``map[K]T`` and ``chan T`` hold a
 # ``T`` but are not one. Exported fields are capitalised, so the name is too.
 #
-# The type is unqualified: ``fd *sftp.File`` is never the ``File`` the file
-# itself declares, and a chain hop can only look a type up in its own file.
-# Ceiling: a field typed from another repo package stays untyped until a hop
-# can follow a Go import to a package.
+# A qualified type (``e eng.Engine``) is kept whole: ``fd *sftp.File`` is never
+# the ``File`` the file itself declares, so a chain hop follows the qualifier's
+# import to its package (``_go_imported_type``) and no bare-name lookup reads it.
 _GO_FIELD_NAME = r"[A-Za-z_]\w*"
 _GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \t]*(?:$|[;}])"
 
@@ -207,7 +206,8 @@ _GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \
 # guards it.
 _GO_FIELD = re.compile(
     rf"(?m)(?:^[ \t]*|[,{{;][ \t]*)(?P<member>(?P<name>{_GO_FIELD_NAME}))"
-    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?(?P<type>{_GO_FIELD_NAME}){_GO_FIELD_END})"
+    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?"
+    rf"(?P<type>{_GO_FIELD_NAME}(?:\.{_GO_FIELD_NAME})?){_GO_FIELD_END})"
 )
 
 # An embedded ``Base`` or ``*Base`` is a field named ``Base``, the name
@@ -384,14 +384,31 @@ _CPP_CONSTRUCTED = re.compile(
 # Rust annotates after the name: parameters, `let x: Foo`, closure parameters.
 # A path is kept only when it starts inside the crate (`crate::`, `self::`,
 # `super::`): `std::process::Child` bares to a `Child` the repo may also
-# declare. A borrow (`&Foo`, `&'a mut Foo`) and a `Box<Foo>` still reach
-# `Foo` by auto-deref, so both are read through; `dyn`/`impl` heads are
-# lowercase and match nothing. A bare `Foo` path is still refused downstream
-# when a `use` binds it outside the repo.
+# declare. A borrow (`&Foo`, `&'a mut Foo`), a `Box<Foo>`, an `Arc<Foo>` and an
+# `Rc<Foo>` still reach `Foo` by auto-deref, so all are read through, and so is
+# a trait object or bound (`&dyn T`, `Box<dyn T + Send>`, `impl T`): a method
+# call on one names the trait's method. A bare `Foo` path
+# is still refused downstream when a `use` binds it outside the repo. A trait
+# object or bound is read only by a bare name the file declares or `use`s and
+# that is no standard trait (``_rust_file_names_trait``). Every wrapper is
+# marked ``shared``: ``RUST_SHARED_MEMBERS`` are the wrapper's own methods.
 _RUST_TYPE = r"(?:(?:crate|self|super)::(?:\w+::)*)?[A-Z]\w*"
+_RUST_STD_TRAITS = frozenset(
+    {
+        "Any", "AsMut", "AsRef", "Borrow", "BorrowMut", "BufRead", "Clone", "Debug", "Default",
+        "Deref", "DerefMut", "Display", "DoubleEndedIterator", "Drop", "Error",
+        "ExactSizeIterator", "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator",
+        "Future", "Hash", "Hasher", "Into", "IntoIterator", "Iterator", "Ord", "PartialEq",
+        "PartialOrd", "Read", "Seek", "Send", "Sync", "ToOwned", "ToString", "TryFrom",
+        "TryInto", "Unpin", "Write"
+    }
+)  # fmt: skip
+_RUST_BOUNDS = r"(?:\s*\+\s*(?:'\w+|[A-Za-z_][\w:]*))*"
 _RUST_ANNOTATED = re.compile(
-    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?(?P<box>Box<)?"
-    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?)(?(box)>)\s*(?=(?P<closer>[=,;)|]))"
+    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?"
+    rf"(?P<box>(?P<shared>Box|Arc|Rc)<)?\s*(?:(?P<object>dyn|impl)\s+)?"
+    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?){_RUST_BOUNDS}(?(box)\s*>)"
+    rf"\s*(?=(?P<closer>[=,;)|]))"
 )
 
 # `let x = Foo::new(..)` and the other constructor-named associated functions,
@@ -1377,6 +1394,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     # One file writes the same type name hundreds of times, and normalising it
     # walks the string character by character. Resolve each spelling once.
     resolved: dict[str, tuple[str | None, bool]] = {}
+    named_traits: dict[str, bool] = {}
     found: list[Declaration] = []
     inside = _inside_parentheses(cleaned) if language in _PARAMETERS_AT_CLASS_SCOPE else None
     inside_type = _inside_ts_type(cleaned) if language == "typescript" else None
@@ -1392,9 +1410,21 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
-            if raw not in resolved:
-                resolved[raw] = _declared_type_name(raw, language)
-            type_name, unwrapped = resolved[raw]
+            if match.re is _RUST_ANNOTATED and match.group("object"):
+                trait = strip_type_arguments(raw).strip()
+                if trait not in named_traits:
+                    named_traits[trait] = _rust_file_names_trait(cleaned, trait)
+                if not named_traits[trait]:
+                    continue
+            if pattern is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type")):
+                continue  # ``eng.Inner[Actual]``: a hop through its parameters is not read
+            if pattern is _GO_FIELD and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
+                type_name, unwrapped = raw, False
+            else:
+                if raw not in resolved:
+                    resolved[raw] = _declared_type_name(raw, language)
+                type_name, unwrapped = resolved[raw]
             if type_name is None:
                 continue
             groups = match.groupdict()
@@ -1414,7 +1444,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 match.group("name").lower() if language == "pascal" else match.group("name"),
                 type_name,
                 closer,
-                unwrapped,
+                unwrapped or bool(groups.get("shared")),
                 bool(groups.get("member")),
             )
             if pattern is _CPP_DECLARATION:
@@ -1424,6 +1454,25 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
 
     found.sort()
     return tuple(found)
+
+
+def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
+    """Does the Rust file declare *trait* or ``use`` it by name?
+
+    A trait object or bound (``&dyn T``, ``impl T``) is read only then: a glob
+    (``use std::io::*``) or the prelude brings in ``Write`` and ``IsTerminal``
+    with no line naming them, and a path (``dyn a::T``) is not looked up by
+    its tail. A standard trait is refused even when named, since the repo's
+    own trait of the name is then out of scope. Ceiling: a trait reached
+    through a parent module's glob (``use super::*``) is not read.
+    """
+    if not trait.isidentifier() or trait in _RUST_STD_TRAITS:
+        return False
+    name = re.escape(trait)
+    return bool(
+        re.search(rf"\btrait\s+{name}\b", cleaned)
+        or re.search(rf"\buse\b[^;]*\b{name}\b[^;]*;", cleaned)
+    )
 
 
 def _declared_type_name(raw: str, language: str) -> tuple[str | None, bool]:
