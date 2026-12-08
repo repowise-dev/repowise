@@ -108,7 +108,7 @@ the whole window again and stores the same runs.
 
 The plugin hands repowise the same `sentry-issues` export that
 `repowise evidence add` reads. Before it does, each sample loses its
-breadcrumbs, everything in the request but the method, and every frame's
+breadcrumbs, the user block and user tags, everything in the request but the method, and every frame's
 local variables and surrounding source lines, which no reader uses and which
 hold personal data. An export stays under 80% of repowise's input cap; past
 that, the least frequent issues are counted as left out. repowise's reader

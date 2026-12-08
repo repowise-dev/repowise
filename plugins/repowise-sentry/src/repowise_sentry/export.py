@@ -107,15 +107,19 @@ _FRAME_DROPS = frozenset(
 def slim_sample(event: Mapping[str, Any]) -> dict[str, Any]:
     """*event* without what no reader uses and what holds personal data.
 
-    Breadcrumbs go, the request keeps only its method (the route comes from
-    the transaction, never the URL), and every frame loses its variables and
-    surrounding source lines. Both the REST ``entries`` shape and the raw
+    Breadcrumbs and the user (``user``, ``userReport`` and ``user`` tags) go,
+    the request keeps only its method (the route comes from the transaction,
+    never the URL), and every frame loses its variables and surrounding
+    source lines. Both the REST ``entries`` shape and the raw
     store shape (``breadcrumbs``, ``request`` at the top) are slimmed.
     Everything else is kept as Sentry sent it.
     """
     out: dict[str, Any] = {}
     for key, value in event.items():
-        if key == "breadcrumbs":
+        if key in _EVENT_DROPS:
+            continue
+        if key == "tags" and isinstance(value, list):
+            out[key] = [tag for tag in value if not _user_tag(tag)]
             continue
         if key == "request" and isinstance(value, Mapping):
             out[key] = _method_only(value)
@@ -124,6 +128,18 @@ def slim_sample(event: Mapping[str, Any]) -> dict[str, Any]:
         else:
             out[key] = _without_frame_detail(value)
     return out
+
+
+#: Top-level event keys no reader uses that hold the user or what they did.
+_EVENT_DROPS = frozenset({"breadcrumbs", "user", "userReport"})
+
+
+def _user_tag(tag: Any) -> bool:
+    """A ``user`` tag (``email:...``, ``ip:...``), in the REST or the raw store shape."""
+    key = tag.get("key") if isinstance(tag, Mapping) else None
+    if isinstance(tag, list) and tag:
+        key = tag[0]
+    return isinstance(key, str) and (key == "user" or key.startswith("user."))
 
 
 def _is_breadcrumbs(entry: Any) -> bool:

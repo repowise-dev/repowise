@@ -43,6 +43,10 @@ def _fat_event() -> dict[str, Any]:
     # The raw store shape carries them at the top.
     event["breadcrumbs"] = {"values": [{"message": "x"}]}
     event["request"] = {"method": "POST", "url": "https://api.example.com/x?y=1", "data": "pw"}
+    # The user, as a block, a feedback report and a tag.
+    event["user"] = {"id": "42", "email": "sam@example.com", "ip_address": "203.0.113.9"}
+    event["userReport"] = {"email": "sam@example.com", "comments": "it broke"}
+    event["tags"] = [*event["tags"], {"key": "user", "value": "email:sam@example.com"}]
     return event
 
 
@@ -61,7 +65,15 @@ def test_a_large_event_is_slimmed_to_what_readers_use() -> None:
     assert len(text) < len(json.dumps(fat)) / 50
     assert _keys(slim).isdisjoint(_DROPPED)
     assert "breadcrumbs" not in slim and all(e["type"] != "breadcrumbs" for e in slim["entries"])
-    for needle in ("jane@example.com", "token=abc", "session=1", "10.0.0.1", "api.example.com"):
+    for needle in (
+        "jane@example.com",
+        "sam@example.com",
+        "203.0.113.9",
+        "token=abc",
+        "session=1",
+        "10.0.0.1",
+        "api.example.com",
+    ):
         assert needle not in text
     assert slim["request"] == {"method": "POST"}
     assert slim["entries"][1] == {"type": "request", "data": {"method": "GET"}}
@@ -76,9 +88,10 @@ def test_a_large_event_is_slimmed_to_what_readers_use() -> None:
         "colNo": None,
         "inApp": True,
     }
+    assert "user" not in slim and "userReport" not in slim
     assert (slim["release"], slim["tags"], slim["platform"]) == (
         fat["release"],
-        fat["tags"],
+        fat["tags"][:-1],
         fat["platform"],
     )
     # The input is left as it was.
