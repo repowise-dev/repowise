@@ -398,7 +398,7 @@ and place no frame:
 | Node | `Sentry.init({ release: sha })`, or `SENTRY_RELEASE` in the environment |
 | Browser JavaScript | `Sentry.init({ release: sha })`, with the SHA written in at build time |
 | Go | `sentry.Init(sentry.ClientOptions{Release: sha})`, or `SENTRY_RELEASE` |
-| Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE` |
+| Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE`. Set it explicitly: unset, Spring Boot takes the commit from `git.properties`, which names the commit the jar was built from, not always the one deployed |
 | .NET | `options.Release = sha`, or `SENTRY_RELEASE` |
 | Rust | `ClientOptions { release: Some(sha.into()), .. }`, or `SENTRY_RELEASE` |
 | OpenTelemetry | `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=$(git rev-parse HEAD)` |
