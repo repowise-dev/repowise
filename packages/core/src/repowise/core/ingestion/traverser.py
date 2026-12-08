@@ -1988,10 +1988,7 @@ def _parse_gitmodules(repo_root: Path) -> dict[str, str]:
         if not path:
             continue
         url = parser.get(section, "url", fallback="").strip().strip('"')
-        try:
-            url = strip_credentials(url)[:_SUBMODULE_URL_MAX]
-        except Exception:
-            url = ""
+        url = strip_credentials(url)[:_SUBMODULE_URL_MAX]
         submodules[path.strip().strip('"').replace("\\", "/")] = url
     return submodules
 

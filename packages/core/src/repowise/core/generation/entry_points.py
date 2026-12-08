@@ -152,10 +152,10 @@ def execution_reach(graph_builder: Any, paths: Iterable[str]) -> dict[str, int]:
     """
     import networkx as nx
 
-    try:
-        graph = graph_builder.file_subgraph()
-    except Exception:  # pragma: no cover - a missing or partial graph
+    subgraph = getattr(graph_builder, "file_subgraph", None)
+    if subgraph is None:
         return {}
+    graph = subgraph()
     nodes = graph.nodes
     scored = [p for p in paths if p in graph][:_REACH_CANDIDATES]
     return {
