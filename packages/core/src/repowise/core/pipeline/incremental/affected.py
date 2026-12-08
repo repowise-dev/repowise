@@ -578,8 +578,6 @@ def files_calling_roots(
     the binding's local name, so an import no call spells is passed over. The
     bindings' ``external:`` sources come from the saved resolutions.
     """
-    from repowise.core.ingestion.call_external import module_root
-    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
     from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
 
     found: set[str] = set()
@@ -587,18 +585,25 @@ def files_calling_roots(
         ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
         if ecosystem is None or path in skip or not parsed.calls:
             continue
-        heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
-        for imp, (_, sources, _) in zip(parsed.imports, resolutions[path][1], strict=True):
-            if any(
-                source
-                and source.startswith(_EXTERNAL_PREFIX)
-                and binding.local_name.split(".", 1)[0] in heads
-                and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
-                for binding, source in zip(imp.bindings, sources, strict=True)
-            ):
-                found.add(path)
-                break
+        if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
+            found.add(path)
     return found
+
+
+def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
+    """Whether a call of *parsed* can go through a package import rooted in *roots*."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
+
+    heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
+    return any(
+        source
+        and source.startswith(_EXTERNAL_PREFIX)
+        and binding.local_name.split(".", 1)[0] in heads
+        and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
+        for imp, (_, sources, _) in zip(parsed.imports, saved, strict=True)
+        for binding, source in zip(imp.bindings, sources, strict=True)
+    )
 
 
 def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
