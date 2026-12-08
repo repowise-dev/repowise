@@ -139,7 +139,8 @@ its methods ran, an unreachable file when one of its functions did, a zombie
 package when code under it did. A function renamed or deleted since the
 evidence was stored matches nothing. The rule applies when findings are
 written and again whenever such evidence is stored, so the order of
-`repowise update` and `repowise evidence add` does not matter.
+`repowise update` and `repowise evidence add` does not matter. Evidence removed
+later lifts the cut once the dead-code pass writes the finding again.
 
 ### Exempt by construction
 

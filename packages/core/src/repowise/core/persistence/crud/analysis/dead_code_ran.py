@@ -80,7 +80,7 @@ async def _error_sightings(session: AsyncSession, repository_id: str) -> dict[st
         # Newest window first, then the most frequent group: the line a
         # finding gets is the latest and broadest sighting.
         .order_by(
-            EvidenceRun.window_end.desc(),
+            EvidenceRun.window_end.desc().nulls_last(),
             EvidenceErrorGroup.count.desc(),
             EvidenceErrorGroup.group_key,
         )
