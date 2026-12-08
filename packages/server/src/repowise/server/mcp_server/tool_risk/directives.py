@@ -10,7 +10,7 @@ from sqlalchemy import select
 from repowise.core.analysis.risk_semantics import (
     structural_impact_contract,
 )
-from repowise.core.analysis.test_reachability import tests_matching_by_name
+from repowise.core.analysis.test_reachability import tests_to_update
 from repowise.core.analysis.test_selection import (
     Selection,
     is_runnable_test,
@@ -21,6 +21,8 @@ from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
+from repowise.core.test_paths import is_test_path
+from repowise.core.test_runners.packages import is_js_test
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -501,8 +503,8 @@ class ChangeTests:
 
     result: dict[str, Any] = field(default_factory=dict)
     selection: Selection | None = None
-    #: Files whose own code imports a changed file (no runner wiring).
-    importers: set[str] = field(default_factory=set)
+    #: Per changed file, the files whose own code imports it (no runner wiring).
+    importers: dict[str, set[str]] = field(default_factory=dict)
     #: pytest's collection roots, so a production ``test_*.py`` is not a test.
     roots: Any = None
     status: str = "selected"
@@ -515,52 +517,47 @@ def _tests_to_update(
     pr_blast_radius: dict,
     exclude_spec: Any,
 ) -> list[dict[str, str]]:
-    """Test files the change will probably need edited, strongest reason first.
+    """Test files the change will probably need edited (:func:`tests_to_update`).
 
-    Only tests the selection runs because of a changed file (not a rule that
-    runs them with every subset), that a runner collects, and that the change
-    does not already touch. Among those: a test named for a changed file
-    (``name_pair``), then one whose own code imports it (``imports``; a
-    conftest or setup file reaches tests through runner wiring, not an
-    import), then one that changes with it in git history (``co_change``). A
-    path keeps its first reason.
+    Runnable here means a test the selection runs because of a changed file
+    (not a rule that runs it with every subset), that a runner collects. A JS
+    or TS test file the selection does not hold at all counts when it imports
+    a changed file: the import is the evidence, and the selection misses a
+    test its runner config names (a custom ``testMatch``). A conftest or setup
+    file reaches tests through runner wiring, not an import, and is not a test.
     """
     selection = tests.selection
-    if selection is None:
-        return []
-    changed = set(changed_files)
-    eligible = set(
-        filter_path_list(
-            sorted(
-                t
-                for t in selection.test_files
-                if selected_by_change(selection, t)
-                and is_runnable_test(t, tests.roots)
-                and t not in changed
-            ),
-            exclude_spec,
-        )
+    runnable = (
+        [
+            t
+            for t in selection.test_files
+            if selected_by_change(selection, t) and is_runnable_test(t, tests.roots)
+        ]
+        if selection is not None
+        else []
     )
-    named = tests_matching_by_name(changed_files, sorted(eligible))
-    ordered: list[tuple[str | None, str]] = [
-        (path, "name_pair")
-        for source in changed_files
-        if source in named
-        for path in (named[source].all_tests or named[source].tests)
-    ]
-    ordered += [(path, "imports") for path in sorted(tests.importers)]
     # Indexing already drops pairs below the support floor; a row that still
     # records less is weak history, not a reason to edit a test.
-    ordered += [
-        (_as_path(e), "co_change")
+    co_changed = [
+        _as_path(e)
         for e in pr_blast_radius.get("cochange_warnings") or []
         if isinstance(e, dict) and e.get("support", MIN_CO_CHANGE_SUPPORT) >= MIN_CO_CHANGE_SUPPORT
     ]
-    rows: dict[str, str] = {}
-    for path, reason in ordered:
-        if path in eligible and path not in rows:
-            rows[path] = reason
-    return [{"path": path, "reason": reason} for path, reason in rows.items()]
+    # Only JS and TS runners name their tests in config the name rule cannot see
+    # (jest ``testMatch``, vitest ``include``): pytest's own config is read
+    # (``roots``), so a Python file under tests/ that is not runnable is a helper.
+    # A file the selection holds but did not pick for this change (it runs with
+    # every subset) is a known test, not one the runner model missed.
+    known = set(selection.test_files) if selection is not None else set()
+    rows = tests_to_update(
+        changed_files,
+        runnable,
+        tests.importers,
+        co_changed,
+        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+    )
+    kept = set(filter_path_list([r["path"] for r in rows], exclude_spec))
+    return [r for r in rows if r["path"] in kept]
 
 
 def _tests_to_run(
@@ -687,7 +684,7 @@ def _build_pr_directive(
     directive = {
         "may_break": may_break,
         "missing_cochanges": all_missing_cochanges[:3],
-        "reach": reach_band(pr_blast_radius.get("structural_impact_score")),
+        "reach": reach_band(pr_blast_radius.get("structural_impact_score"), len(all_may_break)),
         **gaps.fields,
         **tests_to_run_fields(
             all_tests_to_run, tests_to_run_basis, tests_fields, _TESTS_TO_RUN_LIMIT

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
@@ -350,3 +350,53 @@ def tests_matching_by_name(
         if found:
             out[target] = capped(target, found, "name-match")
     return out
+
+
+def tests_to_update(
+    changed_files: list[str],
+    runnable: Collection[str],
+    importers: Mapping[str, Iterable[str]],
+    co_changed: Iterable[str | None],
+    is_test: Callable[[str], bool],
+) -> list[dict[str, str]]:
+    """Test files a change will probably need edited, strongest reason first.
+
+    ``imports``: a test whose own code imports or references a changed file
+    (*importers*, by changed file), *runnable* ones first. It counts when
+    *runnable* holds it or *is_test* says it is a test the runner model could
+    not name (a ``*.jest.ts`` under a custom ``testMatch``): the import is the
+    evidence. ``name_pair``: a runnable test named for a changed file
+    that no test imports, the fallback for an unresolved graph, never beside
+    an import (``tests/browser/test_installation.py`` is not a test of
+    ``solver/installation.py`` that ``tests/app/test_installation.py``
+    imports). ``co_change``: a runnable test that changes with it in history.
+    A path keeps its first reason. Never a changed file.
+    """
+    changed = set(changed_files)
+    runnable = set(runnable) - changed
+    ordered: list[tuple[str, str]] = []
+    unimported: list[str] = []
+    for source in changed_files:
+        tests = sorted(
+            (
+                t
+                for t in importers.get(source, ())
+                if t not in changed and (t in runnable or is_test(t))
+            ),
+            key=lambda t: (t not in runnable, t),
+        )
+        ordered += [(t, "imports") for t in tests]
+        if not tests:
+            unimported.append(source)
+    named = tests_matching_by_name(unimported, sorted(runnable)) if unimported else {}
+    ordered += [
+        (path, "name_pair")
+        for source in unimported
+        if source in named
+        for path in (named[source].all_tests or named[source].tests)
+    ]
+    ordered += [(path, "co_change") for path in co_changed if path in runnable]
+    rows: dict[str, str] = {}
+    for path, reason in ordered:
+        rows.setdefault(path, reason)
+    return [{"path": path, "reason": reason} for path, reason in rows.items()]

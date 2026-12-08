@@ -401,7 +401,9 @@ class PRBlastRadiusAnalyzer:
             "recommended_reviewers": recommended_reviewers,
             "test_gaps": test_gaps,
             "test_impact": test_impact,
-            **structural_impact_contract(structural_impact_score),
+            **structural_impact_contract(
+                structural_impact_score, dependents=len(transitive_affected)
+            ),
         }
         if with_graph:
             result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))

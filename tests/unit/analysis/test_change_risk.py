@@ -146,6 +146,32 @@ def test_payload_includes_friendly_repo_relative_classification() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_lines_that_ship_nothing_are_not_the_change_size() -> None:
+    """Prose, a lockfile, generated and vendored code count no lines, test code a
+    quarter; every file still counts toward the spread, so a docs-only change is
+    a scored change of size zero."""
+    f = features_from_file_changes(
+        [
+            ("src/app.py", 10, 2),
+            ("tests/test_app.py", 40, 8),
+            ("README.md", 44, 3),
+            ("Cargo.lock", 46, 120),
+            ("vendor/lib/x.js", 5, 5),
+        ]
+    )
+    assert (f.la, f.ld, f.nf) == (20, 4, 5)
+    assert dict(f.lines_set_aside) == {"docs": 47, "generated": 166, "test": 36, "vendored": 10}
+    # Fix history weighs each file by how much of it changed, which is not the size.
+    assert dict(f.file_churn)["Cargo.lock"] == 166
+
+    docs_only = features_from_file_changes([("docs/guide.md", 300, 40)])
+    assert (docs_only.la, docs_only.ld, docs_only.nf) == (0, 0, 1)
+    assert (
+        score_change(docs_only).score
+        < score_change(features_from_file_changes([("src/a.py", 3, 0)])).score
+    )
+
+
 def test_features_from_file_changes_aggregates_diffusion() -> None:
     f = features_from_file_changes(
         [
@@ -674,7 +700,9 @@ def test_untracked_files_are_one_file_set_for_score_lines_and_delta(git_repo: Pa
 
     assert result.working_tree is True
     assert _working_tree_file_sets(git_repo, result) == ({"src/new.py", "notes.md"},) * 2
-    assert result.features.la == 3
+    # The note is a file of the change, but prose lines are not its size.
+    assert result.features.la == 2
+    assert result.features.lines_set_aside == (("docs", 1),)
 
 
 def test_a_tracked_edit_and_an_untracked_file_both_count(git_repo: Path) -> None:
@@ -946,7 +974,4 @@ def test_branch_change_range_preserves_two_dot_range_in_shallow_repo(
         == "true"
     )
 
-    assert (
-        branch_change_range(str(shallow), "main..feature")
-        == ("main..feature", None)
-    )
+    assert branch_change_range(str(shallow), "main..feature") == ("main..feature", None)

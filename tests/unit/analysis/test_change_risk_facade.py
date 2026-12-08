@@ -90,8 +90,10 @@ def test_facade_scores_file_stats_with_no_checkout():
     result = assess_change(_file_stat_features())
     assert result.risk.score == score_change(_file_stat_features()).score
     assert result.features.nf == 3
-    assert result.features.la == 47
+    # The readme's two lines are prose: a file of the change, not its size.
+    assert result.features.la == 45
     assert result.features.ld == 11
+    assert result.features.lines_set_aside == (("docs", 2),)
 
 
 def test_facade_and_model_agree_on_the_score():

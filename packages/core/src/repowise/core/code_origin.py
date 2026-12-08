@@ -350,10 +350,19 @@ _NATIVE_CODEGEN_SUFFIXES = (".gen.cpp", ".moc")
 _NATIVE_CODEGEN_PREFIXES = ("moc_", "qrc_")
 
 
+@cache
+def _lock_filenames() -> frozenset[str]:
+    from .ingestion.languages.registry import REGISTRY
+
+    return REGISTRY.lock_filenames()
+
+
 def _is_generated_name(name: str) -> bool:
     lowered = name.lower()
     return (
         ".generated." in lowered
+        # A package manager writes its lockfile; nobody edits one by hand.
+        or lowered in _lock_filenames()
         or lowered.endswith(_generated_suffixes())
         or lowered.endswith(_BUNDLE_SUFFIXES)
         or lowered.endswith(_CODEGEN_SUFFIXES)
