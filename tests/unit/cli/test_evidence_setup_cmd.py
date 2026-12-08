@@ -340,3 +340,18 @@ def test_the_collector_config_prints_with_its_call() -> None:
     text = console.export_text()
     assert "traces: {exporters: [file]}" in text
     assert "repowise evidence add traces.json --workload <service>" in text
+
+
+def test_an_unreadable_dependency_list_costs_only_the_error_offer(repo: Path, monkeypatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.core.evidence import runtime_setup
+
+    _index(repo)
+    without = json.loads(_setup("--format", "json").stdout)
+
+    async def broken(*_a):
+        raise OperationalError("select", {}, Exception("no such table: external_systems"))
+
+    monkeypatch.setattr(runtime_setup, "unconnected_error_reporters", broken)
+    assert json.loads(_setup("--format", "json").stdout) == without

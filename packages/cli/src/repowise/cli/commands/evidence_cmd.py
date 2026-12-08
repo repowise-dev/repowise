@@ -1095,7 +1095,6 @@ async def _stored_inputs(
     its plan and no empty store is left behind.
     """
     from repowise.cli.helpers import StaleIndexError, repo_index_session
-    from repowise.core.evidence.runtime_setup import load_runtime_inputs
     from repowise.core.evidence.setup import DOCTOR_COMMAND, UPDATE_COMMAND
     from repowise.core.persistence.crud.analysis.coverage import load_newest_ingest
     from repowise.core.persistence.crud.build_units import load_build_units
@@ -1110,7 +1109,7 @@ async def _stored_inputs(
                 ingest = await load_newest_ingest(session, repo_id)
                 commit = ingest.ingested_commit_sha if ingest is not None else None
                 units = await load_build_units(session, repo_id)
-                inputs = await load_runtime_inputs(session, repo_id) if runtime else None
+                inputs = await _runtime_inputs(session, repo_id) if runtime else None
                 return True, units, commit, inputs, None, DOCTOR_COMMAND
     except StaleIndexError as exc:
         # Written by an older repowise and not repairable in place; its message says to update.
@@ -1118,6 +1117,29 @@ async def _stored_inputs(
     # The session swallows read errors; ask once more to tell a store that
     # does not hold this repository from one that cannot be read.
     return False, None, None, None, await _index_read_error(repo_path), DOCTOR_COMMAND
+
+
+async def _runtime_inputs(session: Any, repo_id: str) -> Any:
+    """The stored runtime inputs, with the error trackers still to connect.
+
+    A failed read of those costs only the offer, never the plan.
+    """
+    from dataclasses import replace
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.evidence.runtime_setup import (
+        load_runtime_inputs,
+        unconnected_error_reporters,
+    )
+
+    inputs = await load_runtime_inputs(session, repo_id)
+    try:
+        async with session.begin_nested():
+            reporters = await unconnected_error_reporters(session, repo_id)
+    except SQLAlchemyError:
+        return inputs
+    return replace(inputs, error_reporters=reporters)
 
 
 async def _index_read_error(repo_path: Path) -> str | None:

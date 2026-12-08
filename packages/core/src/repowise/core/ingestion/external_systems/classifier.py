@@ -77,18 +77,24 @@ def classify(name: str) -> str:
 #: Packages that report a program's errors to a tracker ``evidence add`` reads, per
 #: manifest ecosystem, as the parsers name them (Maven and Gradle: ``group:artifact``).
 #: Left out: OpenTelemetry's API-only packages, which a library declares and which
-#: send nothing by themselves, and Sentry's build tooling (CLI, source-map upload
-#: plugins), which uploads files and reports no error. Ruby and PHP have no
-#: manifest parser, so a Gemfile or composer.json declares nothing here.
+#: send nothing by themselves, Sentry's build tooling (CLI, source-map upload
+#: plugins), which uploads files and reports no error, and BOMs and test helpers.
+#: Ruby and PHP have no manifest parser, so a Gemfile or composer.json declares
+#: nothing here.
 _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "pypi": (
         ("sentry", re.compile(r"sentry-sdk")),
-        ("opentelemetry", re.compile(r"opentelemetry-(?!api$|semantic-conventions$|proto$).+")),
+        (
+            "opentelemetry",
+            re.compile(r"opentelemetry-(?!api$|semantic-conventions$|proto$|test-utils$).+"),
+        ),
     ),
     "npm": (
         (
             "sentry",
-            re.compile(r"@sentry/(?!cli$|wizard$|types$|utils$|bundler-plugin-core$|.*-plugin$).+"),
+            re.compile(
+                r"@sentry/(?!cli$|wizard$|types$|utils$|bundler-plugin-core$|.*-plugin(-|$)).+"
+            ),
         ),
         (
             "opentelemetry",
@@ -100,18 +106,22 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ("opentelemetry", re.compile(r"go\.opentelemetry\.io/otel/(sdk|exporters)(/.+)?")),
     ),
     "maven": (
-        ("sentry", re.compile(r"io\.sentry:.+")),
+        ("sentry", re.compile(r"io\.sentry:(?!.*-bom$).+")),
         (
             "opentelemetry",
             re.compile(
                 r"io\.opentelemetry(\.[a-z.]+)?:"
-                r"(?!opentelemetry-api$|opentelemetry-context$|opentelemetry-semconv$).+"
+                r"(?!opentelemetry-api$|opentelemetry-context$|opentelemetry-semconv$"
+                r"|.*-bom(-alpha)?$|.*-testing$|.*-annotations$).+"
             ),
         ),
     ),
     "nuget": (
-        ("sentry", re.compile(r"sentry(\..+)?")),
-        ("opentelemetry", re.compile(r"opentelemetry(?!\.api(\..+)?$)(\..+)?")),
+        ("sentry", re.compile(r"sentry(\.(?!testing$).+)?")),
+        (
+            "opentelemetry",
+            re.compile(r"opentelemetry(?!\.api(\..+)?$|\.exporter\.inmemory$)(\..+)?"),
+        ),
     ),
     "cargo": (("sentry", re.compile(r"sentry(-(?!types$).+)?")),),
 }

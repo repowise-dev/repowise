@@ -113,16 +113,9 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
 
 
 async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
-    from repowise.core.evidence.runtime_setup import ERROR_KIND, error_reporters
+    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
 
-    stored = await session.execute(
-        select(EvidenceRun.id)
-        .where(EvidenceRun.repository_id == repo_id, EvidenceRun.kind == ERROR_KIND)
-        .limit(1)
-    )
-    if stored.first() is not None:
-        return {"error_reporters": ()}
-    return {"error_reporters": await error_reporters(session, repo_id)}
+    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
 
 
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:

@@ -213,7 +213,10 @@ def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
 async def test_an_error_tracker_production_code_reports_to_is_read_until_an_error_run_is_stored(
     indexed,
 ) -> None:
-    from repowise.core.evidence.runtime_setup import load_runtime_inputs
+    from repowise.core.evidence.runtime_setup import (
+        load_runtime_inputs,
+        unconnected_error_reporters,
+    )
     from repowise.core.persistence.models import EvidenceRun, ExternalSystem, HealthFileMetric
 
     root, factory, repo_id = indexed
@@ -239,7 +242,9 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
         )
         await session.flush()
         facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
-        inputs = await load_runtime_inputs(session, repo_id)
+        inputs = await unconnected_error_reporters(session, repo_id)
+        # The shared loader leaves it to `evidence setup`'s own read.
+        assert (await load_runtime_inputs(session, repo_id)).error_reporters == ()
         session.add(
             EvidenceRun(id="e", repository_id=repo_id, run_key="e", kind="error_event",
                         format="repowise-evidence-v1", source="cli", workload_name="api",
@@ -247,9 +252,9 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
         )  # fmt: skip
         await session.flush()
         stored = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
-        stored_inputs = await load_runtime_inputs(session, repo_id)
+        stored_inputs = await unconnected_error_reporters(session, repo_id)
 
     reporters = (("opentelemetry", "svc/go.mod"), ("sentry", "requirements.txt"))
-    assert facts.error_reporters == reporters and inputs.error_reporters == reporters
-    assert stored.error_reporters == () and stored_inputs.error_reporters == ()
+    assert facts.error_reporters == reporters and inputs == reporters
+    assert stored.error_reporters == () and stored_inputs == ()
     assert "errors" not in facts.unavailable

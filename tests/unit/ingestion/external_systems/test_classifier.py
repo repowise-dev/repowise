@@ -67,6 +67,18 @@ def test_display_name_strips_scope_and_normalises():
         ("@sentry/cli", "npm", None),
         ("@sentry/webpack-plugin", "npm", None),
         ("sentry-types", "cargo", None),
+        ("@sentry/babel-plugin-component-annotate", "npm", None),
+        ("opentelemetry-test-utils", "pypi", None),
+        ("io.opentelemetry:opentelemetry-bom", "maven", None),
+        ("io.opentelemetry:opentelemetry-sdk-testing", "maven", None),
+        (
+            "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations",
+            "maven",
+            None,
+        ),
+        ("io.sentry:sentry-bom", "maven", None),
+        ("OpenTelemetry.Exporter.InMemory", "nuget", None),
+        ("Sentry.Testing", "nuget", None),
         # The name in another ecosystem is another package (PyPI's ``sentry`` is the server).
         ("sentry", "pypi", None),
         ("SentryX", "nuget", None),

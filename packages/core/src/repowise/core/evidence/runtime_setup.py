@@ -161,8 +161,9 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
-    #: ``(source, manifest)`` of each error tracker production code reports to
-    #: (:func:`error_reporters`), while no ``error_event`` run is stored.
+    #: ``(source, manifest)`` of each error tracker production code reports to,
+    #: while no ``error_event`` run is stored (:func:`unconnected_error_reporters`);
+    #: ``evidence setup``'s loader reads it, the other callers leave it empty.
     error_reporters: tuple[tuple[str, str], ...] = ()
 
 
@@ -229,9 +230,6 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
             if run.kind == "profile" and run.workload_class in _ENTRY_RUN_CLASSES
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
-        error_reporters=()
-        if any(run.kind == ERROR_KIND for run in runs)
-        else await error_reporters(session, repository_id),
     )
 
 
@@ -266,6 +264,24 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
         return ()
     origins = await load_origins(session, repository_id, (m for _, m in found))
     return tuple(sorted(f for f in found if origins.get(f[1]) == "production"))
+
+
+async def unconnected_error_reporters(
+    session: Any, repository_id: str
+) -> tuple[tuple[str, str], ...]:
+    """:func:`error_reporters` while no ``error_event`` run is stored; empty once one is."""
+    from sqlalchemy import select
+
+    from ..persistence.models import EvidenceRun
+
+    stored = await session.execute(
+        select(EvidenceRun.id)
+        .where(EvidenceRun.repository_id == repository_id, EvidenceRun.kind == ERROR_KIND)
+        .limit(1)
+    )
+    if stored.first() is not None:
+        return ()
+    return await error_reporters(session, repository_id)
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -1544,4 +1560,5 @@ __all__ = [
     "stored_target_classes",
     "stores_run",
     "timed_target",
+    "unconnected_error_reporters",
 ]
