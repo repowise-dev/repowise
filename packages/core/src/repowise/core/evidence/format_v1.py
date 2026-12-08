@@ -862,16 +862,22 @@ def _error_identity(
     return fp, group_key(_name(raw.get("group"))[0], fp, specific, event)
 
 
+def _error_type(value: Any) -> tuple[str | None, str | None]:
+    """The exception type: one token (:data:`_TYPE_RE`), or None and why."""
+    exc_type, reason = _name(value)
+    if exc_type is None:
+        return None, "no_type" if reason == "no_name" else reason
+    return (exc_type, None) if _TYPE_RE.fullmatch(exc_type) else (None, "bad_type")
+
+
 def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """An ``error_event`` entry: one error group over the run's window
     (:mod:`.error_groups`). No message, user, request or local is read."""
     from .error_groups import MAX_FRAMES
 
-    exc_type, reason = _name(raw.get("type"))
+    exc_type, reason = _error_type(raw.get("type"))
     if exc_type is None:
-        return None, "no_type" if reason == "no_name" else reason
-    if not _TYPE_RE.fullmatch(exc_type):
-        return None, "bad_type"
+        return None, reason
     count = _count(raw.get("count"))
     if count is None:
         return None, "no_value"

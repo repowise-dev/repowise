@@ -205,6 +205,19 @@ def _start_line(by_file: Mapping[str, Any], path: str, symbol_id: str) -> int | 
     return None
 
 
+def _route_handler(entry: Mapping[str, Any], code: SampleCode, routes: Any) -> str | None:
+    """The handler of the sample's route, like a ``route_latency`` row's, only
+    at a sample commit the index can vouch for and when its file did not change."""
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
+    from .route_join import match_route
+
+    if entry["method"] is None or entry["route"] is None or code.refused is not None:
+        return None
+    handler = match_route(entry["method"], entry["route"], routes or {}).symbol_id
+    return None if handler is None or file_of_symbol(handler) in code.changed else handler
+
+
 def join_stack(
     entry: Mapping[str, Any],
     by_file: Mapping[str, Any],
@@ -218,10 +231,6 @@ def join_stack(
     *samples* holds the :class:`SampleCode` of each distinct sample commit;
     *routes* is the route index (``route_join.route_index``).
     """
-    from repowise.core.ingestion.symbol_identity import file_of_symbol
-
-    from .route_join import match_route
-
     code = samples.get(entry["sample_commit"]) or SampleCode(refused=RELEASE_UNKNOWN)
     placed = [(_place(f, by_file, origins, code), f) for f in entry["frames"]]
     raised = raised_frame(entry["frames"], origins)
@@ -230,12 +239,7 @@ def join_stack(
     else:
         (raised_id, raised_reason), _ = next(p for p in placed if p[1] is raised)
         raised_line = raised["line"] if raised_id is not None else None
-    handler = None
-    # Like the frames, the route joins only at a sample commit the index can vouch for.
-    if entry["method"] is not None and entry["route"] is not None and code.refused is None:
-        handler = match_route(entry["method"], entry["route"], routes or {}).symbol_id
-        if handler is not None and file_of_symbol(handler) in code.changed:
-            handler = None
+    handler = _route_handler(entry, code, routes)
     frames_json = json.dumps(
         [
             {"symbol_id": sid, "reason": why, "depth": f["depth"], "chain": f["chain"]}
