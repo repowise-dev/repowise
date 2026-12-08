@@ -1410,14 +1410,8 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
-            if match.re is _RUST_ANNOTATED and match.group("object"):
-                trait = strip_type_arguments(raw).strip()
-                if trait not in named_traits:
-                    named_traits[trait] = _rust_file_names_trait(cleaned, trait)
-                if not named_traits[trait]:
-                    continue
-            if pattern is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type")):
-                continue  # ``eng.Inner[Actual]``: a hop through its parameters is not read
+            if not _reads_type(match, cleaned, named_traits):
+                continue
             if pattern is _GO_FIELD and "." in raw:
                 # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
                 type_name, unwrapped = raw, False
@@ -1454,6 +1448,25 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
 
     found.sort()
     return tuple(found)
+
+
+def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool]) -> bool:
+    """May *match*'s type be read at all, before it is normalised?
+
+    A Rust trait object or bound only when the file names its trait
+    (``_rust_file_names_trait``, cached per file in *named_traits*); a Go
+    field of another package's generic type (``eng.Inner[Actual]``) never,
+    since a hop through its parameters is not read.
+    """
+    raw = match.group("type")
+    if match.re is _RUST_ANNOTATED and match.group("object"):
+        trait = strip_type_arguments(raw).strip()
+        if trait not in named_traits:
+            named_traits[trait] = _rust_file_names_trait(cleaned, trait)
+        return named_traits[trait]
+    return not (
+        match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
+    )
 
 
 def _rust_file_names_trait(cleaned: str, trait: str) -> bool:

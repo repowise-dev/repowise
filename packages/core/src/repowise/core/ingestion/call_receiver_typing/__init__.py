@@ -1332,16 +1332,18 @@ class ReceiverTypingMixin(
         _, class_id, tier = found
         sym_id = self._declares(class_id, call.target_name)
         if sym_id is None and language == "go":
-            # A Go method may sit in any file of its type's package; one in a
-            # test file is seen only from that package.
-            hit = self._package_method(class_id, call.target_name)
-            if hit is not None and _go_file_sees(file_path, hit[0]):
-                sym_id = hit[1]
+            sym_id = self._go_visible_method(file_path, class_id, call.target_name)
         if sym_id is None or self._refuses_recursion(sym_id, caller_id, call):
             return None
         if tier == "same_file":
             return ResolvedCall(caller_id, sym_id, 0.93, call.line, "receiver_chain_same_file")
         return ResolvedCall(caller_id, sym_id, 0.88, call.line, "receiver_chain_import")
+
+    def _go_visible_method(self, file_path: str, class_id: str, method: str) -> str | None:
+        """The Go method of *class_id* declared in another file of its package,
+        when *file_path* can see that file (``_go_file_sees``)."""
+        hit = self._package_method(class_id, method)
+        return hit[1] if hit is not None and _go_file_sees(file_path, hit[0]) else None
 
     def _chain_head(
         self, file_path: str, caller_id: str, language: str, head: str, line: int
