@@ -564,3 +564,23 @@ def test_the_group_cap_counts_what_it_cut_at_store(indexed) -> None:
         MAX_GROUPS_PER_RUN,
         3,
     )
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [
+        {},
+        {SHA: SampleCode(refused="release_unreadable")},
+        {SHA: SampleCode(changed=frozenset({"src/app.py"}))},
+    ],
+)
+def test_a_route_joins_no_handler_the_sample_release_cannot_vouch_for(samples) -> None:
+    routes = [SimpleNamespace(method="GET", path="/health", handler_symbol_id="src/app.py::build")]
+    (row,) = _joined(
+        [_frame("src/vendor/lib.py", "v")],
+        samples=samples,
+        routes=routes,
+        method="GET",
+        route="/health",
+    ).rows
+    assert row["handler_symbol_id"] is None
