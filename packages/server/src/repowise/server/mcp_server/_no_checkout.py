@@ -3,47 +3,156 @@
 A host that serves the tools from a stored index cannot read live files, so
 the default descriptions overpromise there: ``lines`` read from live files
 and ``complete``, a line-verified skeleton, verified source, a live line
-range, uncommitted work. Each entry swaps one such phrase for what holds
-without a checkout. Phrases, not whole descriptions, so an edit elsewhere in
-a docstring carries over; a test fails when a phrase no longer matches.
+range, uncommitted work. Such a host also resends the list every turn under a
+byte budget, so the most-served tools get a whole lean description
+(:data:`NO_CHECKOUT_DESCRIPTIONS`): the promises it cannot keep are gone, and
+it keeps every argument and the words that steer a call, without the prose
+the default docstring spends on response fields. A test holds every schema
+argument named in it, so a new argument cannot go undocumented here.
+Property descriptions are reworded phrase by phrase
+(:data:`NO_CHECKOUT_WORDING`); a test fails when a phrase no longer matches.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
-#: Tool name -> (where, old, new). *where* is ``"description"`` or the name of
-#: an input property whose description holds the phrase.
-NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
+#: Tool name -> the whole description it lists with no checkout.
+NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
+    "get_answer": (
+        "One cited answer to one how/where/why question. High confidence may be used "
+        "directly; medium and low lead with evidence to verify. `candidate_files` ranks "
+        "files worth opening beyond the citations."
+    ),
+    "get_change_risk": (
+        "Review an indexed commit or `base..head` range. Leads with `directive` (verdict "
+        "in `status`) and `health_delta` (what it newly made worse); `risk_percentile` and "
+        "`diff_shape` measure size, not danger.\n"
+        "Args:\n"
+        "revspec: an indexed commit or `base..head`.\n"
+        "per_commit: one row per commit of a range (up to 30).\n"
+        "include: findings|diagnostics|scales|tests.\n"
+        "finding_id: expand one `health_delta` finding.\n"
+        "extensions: file suffixes to count.\n"
+        "exclude_patterns, include_paths: gitignore-style paths to omit, keep.\n"
+        "baseline: commits sampled for the percentile; 0 disables it.\n"
+        "repo: usually omitted."
+    ),
+    "get_context": (
+        "Triage card for files, modules or symbols: summary, signatures with lines, "
+        "hotspot, fix_history, decision titles; a risk cue means get_risk. Batch targets "
+        "in one call. Whole file: Read it in your checkout, not get_symbol per signature. "
+        'Rename: grep your checkout. include=["files"] on a directory lists files '
+        "lacking tests."
+    ),
+    "get_dead_code": (
+        "Unused exports, unreachable files, zombie packages, tiered by confidence; for a "
+        "cleanup sweep, not a targeted fix. Production code only. "
+        "summary.call_resolution_basis names languages with 10%+ guessed call edges.\n"
+        "Args:\n"
+        "kind: unreachable_file|unused_export|unused_internal|zombie_package.\n"
+        "min_confidence: 0-1 (0.7 = cleanup-ready) or a tier.\n"
+        "tier: high|medium|low.\n"
+        "safe_only: deletion-ready only.\n"
+        "limit: per tier (up to 25).\n"
+        "directory, owner: path prefix, primary owner.\n"
+        "group_by: directory|owner.\n"
+        "include_internals: private symbols too.\n"
+        "include_zombie_packages, no_unreachable, no_unused_exports, include_unverified: "
+        "toggle finding kinds.\n"
+        "finding_id: one finding at any status.\n"
+        "repo: usually omitted."
+    ),
+    "get_health": (
+        "Code-health scores and findings from stored analysis. No targets: a dashboard "
+        "led by `fix_first`.\n"
+        "Args:\n"
+        "targets: file paths or `module:<name>`.\n"
+        "include: biomarkers|refactoring|trend|coverage|accuracy|signals|churn_complexity|"
+        "doc_drift|semantics|recipe|what_if|errors (production error groups; +suspects: "
+        "changes to read), or a dimension (performance adds measured costs).\n"
+        "only: keys to keep; biomarkers/accuracy/refactoring alias their block, "
+        "performance/defect/maintainability do not.\n"
+        "limit: rows per ranked list (0: none).\n"
+        "cursor: offset.\n"
+        "fix_id/finding_id/plan_id/opportunity_id: open one item.\n"
+        "refactoring_*/performance_*: queue filters.\n"
+        "scope: production drops non-production code.\n"
+        "counts: code_shape drops the git half of the score.\n"
+        "repo: usually omitted."
+    ),
+    "get_overview": (
+        "Orientation for an unfamiliar repo: packages, entry points, riskiest files, top "
+        "actions. Once per session. Compact; `more` names other blocks.\n"
+        "Args:\n"
+        'repo: alias, path or ID; "all" for cross-repo links.\n'
+        "include: content|outline|tour|decisions|graph|ownership|components|changes|tools|"
+        "actions|scope."
+    ),
+    "get_risk": (
+        "What history says about touching these files: bug fixes, churn, owners, "
+        "co-change, graph reach. `dependents`, `co_change_partners` and `directive.reach` "
+        "are a floor and correlation, not proof of breakage. With `changed_files` (PR "
+        "mode) read `directive` first. For a commit or range use get_change_risk.\n"
+        "Args:\n"
+        "targets: file paths; defaults to changed_files.\n"
+        "changed_files: the PR's files.\n"
+        "include: graph|owners; with changed_files: tests|blast.\n"
+        'since: "YYYY-MM-DD" or "90d": co_change_partners window (default all history, '
+        "recency-weighted).\n"
+        "repo: usually omitted."
+    ),
+    "get_symbol": (
+        "Follow-up read of one symbol by an id another response gave you; not an entry "
+        "point, and never walk a file symbol by symbol (Read it in your checkout). From "
+        "the index, unverified; pass a truncated result's `continuation` back as symbol_id."
+    ),
+    "get_why": (
+        "Why code is shaped this way: decision records and evidence commits. Call before "
+        "a refactor or pattern divergence. A path gets the rules in force first. Only "
+        "`answer_basis: decision` is a ruling; `authority: accepted` means it was signed."
+    ),
     "search_codebase": (
+        "Find code by concept, symbol or path, or resolve an identifier to a symbol_id; "
+        "for a how/where/why question call get_answer. Identifier, literal, `a|b|c` or "
+        "regex queries return `lines` (path, line, kind, text; `in` names the enclosing "
+        "symbol) from the index, never every match: grep your checkout before editing "
+        "each use. `candidates` lists files to Read, best first."
+    ),
+}
+
+#: Tool name -> (property, old, new): a phrase in an input property's description.
+NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "get_answer": (
         (
-            "description",
-            "read\nfrom live files; when `complete` is true they are every match, so no\n"
-            "grep is needed.",
-            "from\nthe index, never every match: grep your checkout before editing each use.",
+            "scope",
+            "Repository-relative path prefix; several, comma-separated, search their union.",
+            "Path prefix; several, comma-separated.",
         ),
     ),
     "get_context": (
         (
-            "description",
-            'Whole file, body-elided and line-verified: include=["skeleton"]\n'
-            "in ONE call, or Read it; do not call get_symbol per signature. Rename:\n"
-            'include=["references"] is the whole edit set when `complete`.',
-            "Whole file: Read it\nin your checkout; do not call get_symbol per signature. Rename:\n"
-            "grep your checkout for the edit set.",
+            "targets",
+            'Paths, "path::Symbol", "component:<name>", "change:<pr-123 or sha>", '
+            '"package:<name>".',
+            "Paths, path::Symbol, component:<name>, change:<pr-123 or sha>, package:<name>.",
+        ),
+    ),
+    "get_why": (
+        (
+            "query",
+            "A question, a file or module path, or omit for the decision dashboard.",
+            "A question or path; omit for the decision dashboard.",
         ),
     ),
     "get_symbol": (
         (
-            "description",
-            'whole file `get_context(include=["skeleton"])` or a Read is one call.',
-            "whole file a Read of your checkout is one call.",
-        ),
-        (
-            "description",
-            "Returns verified, line-numbered\nsource;",
-            "Served from the index with no\ncheckout, so unverified;",
+            "depth",
+            "1 is this symbol alone; 2-3 also return the bodies it calls, transitively, in "
+            "`callee_bodies`.",
+            "2-3 add the bodies it calls, transitively, in `callee_bodies`.",
         ),
         (
             "symbol_id",
@@ -52,44 +161,64 @@ NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
             '"path/to/file.py::Name" or an omission ref.',
         ),
     ),
-    "get_change_risk": (
-        (
-            "description",
-            "Review a commit, ``base..head`` range, or uncommitted work.",
-            "Review an indexed commit or ``base..head`` range.",
-        ),
-        (
-            "description",
-            "revspec: commit or ``base..head``. Omit for uncommitted work, or\n"
-            "            ``HEAD`` when the tree is clean.",
-            "revspec: an indexed commit or ``base..head``.",
-        ),
-    ),
-    "get_health": (
-        (
-            "description",
-            "Never recomputes;\n    ``repowise update`` does.",
-            "Never recomputes;\n    a re-index does.",
-        ),
-    ),
 }
 
 
 def phrase_pattern(old: str) -> re.Pattern[str]:
-    """*old* matched across any run of whitespace.
-
-    Docstring indentation is not stable: Python 3.13 strips it at compile
-    time, so a phrase that wraps onto an indented line must not depend on it.
-    """
+    """*old* matched across any run of whitespace."""
     return re.compile(r"\s+".join(map(re.escape, old.split())))
 
 
 def without_checkout(definition: dict[str, Any]) -> dict[str, Any]:
     """*definition* (a dumped ``tools/list`` entry) worded for no checkout, in place."""
+    name = definition["name"]
+    if name in NO_CHECKOUT_DESCRIPTIONS:
+        definition["description"] = NO_CHECKOUT_DESCRIPTIONS[name]
     properties = definition.get("inputSchema", {}).get("properties", {})
-    for where, old, new in NO_CHECKOUT_WORDING.get(definition["name"], ()):
-        holder = definition if where == "description" else properties.get(where)
+    for where, old, new in NO_CHECKOUT_WORDING.get(name, ()):
+        holder = properties.get(where)
         if holder and holder.get("description"):
             text = holder["description"]
             holder["description"] = phrase_pattern(old).sub(lambda _m, new=new: new, text)
+    return definition
+
+
+_ARG_NAMES = re.compile(r"[\w*]+(?:(?:, |/)[\w*]+)*")
+
+
+def without_arguments(definition: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+    """*definition* without the input properties *names*, in place.
+
+    For a host that does not serve some arguments. An ``Args:`` line names its
+    arguments before ``": "`` (``a, b:`` or ``a/b:``); a dropped name leaves
+    the line, the line leaves when it names none left, and the ``Args:``
+    heading leaves with its last line. A ``prefix_*`` name stays while a
+    property with that prefix does. Built for the one-line ``Args:`` entries
+    of :data:`NO_CHECKOUT_DESCRIPTIONS`.
+    """
+    schema = definition.get("inputSchema", {})
+    properties = schema.get("properties", {})
+    for name in names:
+        properties.pop(name, None)
+    if schema.get("required"):
+        schema["required"] = [n for n in schema["required"] if n in properties]
+
+    def kept(name: str) -> bool:
+        if name.endswith("*"):
+            return any(p.startswith(name[:-1]) for p in properties)
+        return name in properties
+
+    head, heading, args = definition.get("description", "").partition("\nArgs:\n")
+    lines = []
+    for line in args.split("\n") if heading else ():
+        listed, colon, rest = line.partition(": ")
+        if not colon or not _ARG_NAMES.fullmatch(listed):
+            lines.append(line)
+            continue
+        joiner = "/" if "/" in listed else ", "
+        left = [n for n in listed.split(joiner) if kept(n)]
+        if left:
+            lines.append(f"{joiner.join(left)}: {rest}")
+    if heading:
+        definition["description"] = head + (heading + "\n".join(lines) if lines else "")
     return definition

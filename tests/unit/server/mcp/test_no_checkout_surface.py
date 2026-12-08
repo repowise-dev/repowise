@@ -9,6 +9,7 @@ byte for byte what it was, and the reworded output is never larger.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -21,7 +22,12 @@ from repowise.core.registry.instructions import (
     server_instructions,
 )
 from repowise.server.mcp_server import tool_definitions
-from repowise.server.mcp_server._no_checkout import NO_CHECKOUT_WORDING, phrase_pattern
+from repowise.server.mcp_server._no_checkout import (
+    NO_CHECKOUT_DESCRIPTIONS,
+    NO_CHECKOUT_WORDING,
+    phrase_pattern,
+    without_arguments,
+)
 
 _ALL = sorted({*TOOL_LINES, *CHECK_CLAUSES, "get_overview", "get_health", "get_dead_code"})
 #: Words a server with no checkout cannot stand behind.
@@ -79,22 +85,75 @@ def test_every_no_checkout_phrase_still_matches_the_default_definitions():
     for name, swaps in NO_CHECKOUT_WORDING.items():
         props = defaults[name]["inputSchema"].get("properties", {})
         for where, old, _new in swaps:
-            holder = defaults[name] if where == "description" else props[where]
-            assert phrase_pattern(old).search(holder["description"]), (name, where, old)
+            assert phrase_pattern(old).search(props[where]["description"]), (name, where, old)
 
 
 def test_a_phrase_matches_whatever_the_docstring_indentation():
-    """Python 3.13 strips docstring indentation; the swap must still apply."""
-    from repowise.server.mcp_server._no_checkout import without_checkout
-
+    """Python 3.13 strips docstring indentation; a phrase must still match."""
+    pattern = phrase_pattern("Omit for uncommitted work, or ``HEAD`` when the tree is clean.")
     for indent in ("", "    ", "            "):
-        definition = {
-            "name": "get_change_risk",
-            "description": "revspec: commit or ``base..head``. Omit for uncommitted work, or\n"
-            f"{indent}``HEAD`` when the tree is clean.",
+        text = f"Omit for uncommitted work, or\n{indent}``HEAD`` when the tree is clean."
+        assert pattern.fullmatch(text), indent
+
+
+_ENGINE_TOOLS = sorted(NO_CHECKOUT_DESCRIPTIONS)
+#: Compact JSON bytes of the no-checkout tools/list for the lean-worded tools.
+#: A host resends it every turn under its own byte budget, so it never grows.
+NO_CHECKOUT_LIST_CEILING = 10_420
+
+
+def test_the_no_checkout_list_stays_under_its_byte_ceiling():
+    listed = tool_definitions(_ENGINE_TOOLS, workspace=False, no_checkout=True)
+    assert [d["name"] for d in listed] == _ENGINE_TOOLS
+    assert _size(listed) <= NO_CHECKOUT_LIST_CEILING, _size(listed)
+
+
+def _named(description: str, arg: str) -> bool:
+    """*arg* named as a word of *description*, or under a ``prefix_*`` it starts with."""
+    words = set(re.findall(r"[\w*]+", description))
+    return arg in words or any(w.endswith("_*") and arg.startswith(w[:-1]) for w in words)
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_every_argument_keeps_its_meaning_in_the_lean_wording(workspace):
+    """A new argument cannot go undocumented: its property or the description names it."""
+    default = {d["name"]: d for d in tool_definitions(_ENGINE_TOOLS, workspace=workspace)}
+    for lean in tool_definitions(_ENGINE_TOOLS, workspace=workspace, no_checkout=True):
+        assert lean["inputSchema"] == {
+            **default[lean["name"]]["inputSchema"],
+            "properties": lean["inputSchema"]["properties"],
         }
-        text = without_checkout(definition)["description"]
-        assert text == "revspec: an indexed commit or ``base..head``.", indent
+        props = lean["inputSchema"]["properties"]
+        assert props.keys() == default[lean["name"]]["inputSchema"]["properties"].keys()
+        for arg, spec in props.items():
+            assert spec.get("description") or _named(lean["description"], arg), (lean["name"], arg)
+
+
+def test_without_arguments_drops_the_property_and_its_args_line():
+    (health,) = tool_definitions(["get_health"], workspace=False, no_checkout=True)
+    gone = ["repo", "cursor", "fix_id", "plan_id", "finding_id", "opportunity_id"]
+    gone += [p for p in health["inputSchema"]["properties"] if p.startswith("refactoring_")]
+    text = without_arguments(health, gone)["description"]
+
+    assert not set(gone) & set(health["inputSchema"]["properties"])
+    assert "repo:" not in text and "fix_id" not in text and "refactoring_*" not in text
+    assert "\nperformance_*: queue filters." in text
+    assert "\nlimit: rows per ranked list" in text and "cursor" not in text
+
+    (change,) = tool_definitions(["get_change_risk"], workspace=False, no_checkout=True)
+    text = without_arguments(change, ["include_paths", "repo"])["description"]
+    assert "\nexclude_patterns: gitignore-style paths" in text
+
+    (overview,) = tool_definitions(["get_overview"], workspace=False, no_checkout=True)
+    text = without_arguments(overview, ["repo", "include"])["description"]
+    assert text == NO_CHECKOUT_DESCRIPTIONS["get_overview"].partition("\nArgs:\n")[0]
+    assert overview["inputSchema"]["properties"] == {}
+
+    (answer,) = tool_definitions(["get_answer"], workspace=False, no_checkout=True)
+    before = answer["description"]
+    without_arguments(answer, ["question"])
+    assert answer["description"] == before
+    assert "question" not in answer["inputSchema"].get("required", [])
 
 
 @pytest.mark.parametrize("workspace", [False, True])
@@ -112,7 +171,7 @@ def test_no_checkout_definitions_change_only_the_checkout_words(workspace):
 
     assert [d["name"] for d in variant] == [d["name"] for d in default]
     for before, after in zip(default, variant, strict=True):
-        if before["name"] not in NO_CHECKOUT_WORDING:
+        if before["name"] not in {*NO_CHECKOUT_WORDING, *NO_CHECKOUT_DESCRIPTIONS}:
             assert after == before
             continue
         assert after != before
