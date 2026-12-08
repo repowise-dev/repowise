@@ -72,12 +72,17 @@ export interface BuildErrorGroupPromptOptions {
   repoName?: string;
 }
 
-/** The question the prompt opens on: "Why does GET /x fail in production?" */
+/**
+ * The question the prompt opens on: "Why does GET /x fail with KeyError in
+ * production?" for an unhandled error, "raise" otherwise: a handled one may
+ * have served its request.
+ */
 export function errorGroupQuestion(group: ErrorGroup, run: ErrorRun | undefined): string {
   const env = run?.environment ?? "production";
   const route = errorRoute(group);
+  const verb = group.handled === false ? "fail with" : "raise";
   return route
-    ? `Why does \`${route}\` fail with \`${group.type}\` in ${env}?`
+    ? `Why does \`${route}\` ${verb} \`${group.type}\` in ${env}?`
     : `Why is \`${group.type}\` raised in ${env}?`;
 }
 

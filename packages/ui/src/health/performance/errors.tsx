@@ -147,8 +147,22 @@ export function errorRunLine(run: ErrorRun, copy: ErrorsCopy = ERRORS_COPY): str
     .join(" · ");
 }
 
+/**
+ * The run a row belongs to, when several are listed: its workload, with its
+ * environment when another listed run shares the workload (the store keeps
+ * one run per workload and environment).
+ */
+function runLabel(run: ErrorRun, shared: Set<string>): string {
+  return shared.has(run.workload) ? `${run.workload} (${run.environment})` : run.workload;
+}
+
 /** The row's machine facts: sample release, tests, handler, the rest of the stack, workload. */
-function rowFacts(group: ErrorGroup, run: ErrorRun | undefined, several: boolean, copy: ErrorsCopy) {
+function rowFacts(
+  group: ErrorGroup,
+  run: ErrorRun | undefined,
+  several: Set<string> | null,
+  copy: ErrorsCopy,
+) {
   return [
     group.handled === false ? copy.unhandled : null,
     group.sample_commit ? copy.sampleAt(sha7(group.sample_commit)) : copy.releaseNotSet,
@@ -157,7 +171,7 @@ function rowFacts(group: ErrorGroup, run: ErrorRun | undefined, several: boolean
       ? `${copy.handler} ${symbolSubject(group.handler)}`
       : null,
     group.on_stack.length > 0 ? copy.onStack(group.on_stack.length) : null,
-    several && run ? run.workload : null,
+    several && run ? runLabel(run, several) : null,
   ].filter((part): part is string => part != null);
 }
 
@@ -208,8 +222,11 @@ function ErrorRowItem({
 }: {
   group: ErrorGroup;
   run: ErrorRun | undefined;
-  /** More than one run is listed, so the row names its workload. */
-  several: boolean;
+  /**
+   * More than one run is listed, so the row names its run: the workloads
+   * listed more than once (once per environment). Null for a single run.
+   */
+  several: Set<string> | null;
   adapter: PerformanceViewAdapter;
   copy: ErrorsCopy;
   onPrompt: () => void;
@@ -273,7 +290,12 @@ export function ErrorsGroup({
   const [all, setAll] = useState(false);
   if (!errors || errors.runs.length === 0) return null;
   const runs = new Map(errors.runs.map((r) => [r.run_id, r]));
-  const several = errors.runs.length > 1;
+  const counted = new Map<string, number>();
+  for (const r of errors.runs) counted.set(r.workload, (counted.get(r.workload) ?? 0) + 1);
+  const several =
+    errors.runs.length > 1
+      ? new Set([...counted].filter(([, n]) => n > 1).map(([w]) => w))
+      : null;
   const listed = errors.groups;
   const shown = all ? listed : listed.slice(0, ERRORS_PREVIEW);
   const releaseNote = listed.some(

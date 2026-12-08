@@ -179,6 +179,20 @@ describe("Production errors section", () => {
     expect(within(second!).getByText("otel:checkout")).toBeTruthy();
   });
 
+  it("names the environment when one workload has runs in two", async () => {
+    const staging: ErrorRun = { ...RUN, run_id: "e3", environment: "staging", groups: 1, placed: 1, unplaced: {} };
+    const { a } = view({
+      ...STORED,
+      runs: [RUN, staging],
+      groups: [group(), group({ run_id: "e3", group_key: "s1", users: 50 })],
+      total: 4,
+    });
+    render(<PerformanceView adapter={a} />);
+    const [first, second] = within(await errorsList()).getAllByRole("listitem");
+    expect(within(first!).getByText("sentry:sentry.io/acme/api (production)")).toBeTruthy();
+    expect(within(second!).getByText("sentry:sentry.io/acme/api (staging)")).toBeTruthy();
+  });
+
   it("renders the page exactly as before when no error run is stored", async () => {
     const before = view(null);
     const { container: plain } = render(<PerformanceView adapter={before.a} />);
@@ -225,6 +239,11 @@ describe("buildErrorGroupPrompt", () => {
     expect(text).toContain(`Sample release: \`${SHA}\`.`);
     expect(text).toContain("Tests that ran it: `tests/test_auth.py::test_login`");
     expect(text).toContain("one sample event's");
+  });
+
+  it("asks why a handled error is raised, never that its request failed", () => {
+    const text = buildErrorGroupPrompt({ group: group({ handled: true }), run: RUN });
+    expect(text).toContain("## Why does `GET /api/users/{id}` raise `KeyError` in production?");
   });
 
   it("names the reason when no function is placed, and the type when no route is known", () => {
