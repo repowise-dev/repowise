@@ -1014,6 +1014,11 @@ async def store_evidence(
         await refresh_symbol_hotness(
             session, repo.id, head_commit=index_commit, repo_path=repo_path
         )
+    if doc.kind == "error_event":
+        # A function on a production error's stack is no dead-code cleanup candidate.
+        from repowise.core.persistence.crud import refresh_ran_findings
+
+        await refresh_ran_findings(session, repo.id)
     await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
     payload = {
         **summary,

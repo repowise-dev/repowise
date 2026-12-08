@@ -17,6 +17,7 @@ a path says otherwise.
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
+| `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
@@ -202,3 +203,15 @@ file another repo's package imports reach (`package_link_reaches` in
 `workspace/package_reach.py`, the rule get_risk's `affected_repos` also uses),
 keep the confidence. Each adds a
 `cross_repo_note` and withdraws `safe_to_delete`.
+
+Runtime evidence acts on the stored rows instead, so every reader, not only
+`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids that a
+`symbol_hotness` row of a `production`, `entry_point` or `load_test` run (not
+`stale`) or a production `evidence_error_groups` row (`raised_symbol_id`,
+`frames_json`) names, looks each up in `graph_nodes`, and matches an open
+finding by its node's file, name and start line (or an enclosing node, the
+file, or a folder for a zombie package). A matched row gets confidence
+`* 0.3`, `safe_to_delete = False` and one evidence line; a row already
+carrying that line is left alone. It runs at the end of every dead-code write,
+after every `symbol_hotness` rebuild (profile ingest, index, update) and after
+an `error_event` run is stored.

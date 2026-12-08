@@ -12,6 +12,7 @@ from . import (  # noqa: F401
     coverage,
     coverage_map,
     dead_code,
+    dead_code_ran,
     doc_drift,
     evidence,
     function_facts,
@@ -52,6 +53,7 @@ from .dead_code import (
     save_dead_code_findings,
     update_dead_code_status,
 )
+from .dead_code_ran import refresh_ran_findings, withhold_ran_findings
 from .doc_drift import (
     doc_drift_findings_stored,
     doc_drift_last_written,
@@ -274,6 +276,7 @@ __all__ = [
     "ranked_by_workload",
     "ranked_refactoring_suggestions",
     "refactoring_facet_counts",
+    "refresh_ran_findings",
     "replace_dead_code_findings",
     "replace_doc_drift_findings",
     "replace_doc_drift_guarded",
@@ -318,5 +321,6 @@ __all__ = [
     "upsert_health_findings",
     "upsert_health_metrics",
     "upsert_refactoring_suggestions",
+    "withhold_ran_findings",
     "write_function_facts",
 ]

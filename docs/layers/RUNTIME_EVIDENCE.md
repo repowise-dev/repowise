@@ -417,6 +417,7 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 | Dashboard | Code Health, Performance tab, with the measured rows beside the static findings |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
 | REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
+| Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
 
 Fields of each MCP row:
 [MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md#performance).

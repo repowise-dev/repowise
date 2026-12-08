@@ -26,6 +26,7 @@ from repowise.core.analysis.health.rows import field
 from ...models import DeadCodeFinding, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
+from .dead_code_ran import refresh_ran_findings
 from .shown import gated_counts, shown, ungated
 
 
@@ -142,6 +143,7 @@ async def save_dead_code_findings(
         batch = findings[i : i + _BATCH_SIZE]
         session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
         await session.flush()
+    await refresh_ran_findings(session, repository_id)
     await stamp_analysis_ran(session, repository_id, "dead_code")
 
 
@@ -211,6 +213,7 @@ async def replace_dead_code_findings(
         batch = writable[i : i + _BATCH_SIZE]
         session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
         await session.flush()
+    await refresh_ran_findings(session, repository_id)
     await stamp_analysis_ran(session, repository_id, "dead_code")
 
 
