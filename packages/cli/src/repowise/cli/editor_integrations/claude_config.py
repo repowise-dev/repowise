@@ -812,17 +812,7 @@ def _session_start_entry() -> dict:
 
 
 def _subagent_start_entry() -> dict:
-    return {
-        "matcher": _SUBAGENT_START_MATCHER,
-        "hooks": [
-            {
-                "type": "command",
-                "command": _augment_hook_command(),
-                "timeout": 10,
-                "statusMessage": "Loading repowise context...",
-            }
-        ],
-    }
+    return {**_session_start_entry(), "matcher": _SUBAGENT_START_MATCHER}
 
 
 def _backfill_event(hooks: dict, event: str, entry_factory) -> bool:

@@ -196,8 +196,6 @@ def _freshness_block(repo_path: Path, last_sync: str) -> str | None:
     A current index is what the agent assumes already (the ``CLAUDE.md`` block
     carries the indexed commit), and a HEAD git cannot read is no fact at all,
     so both stay silent. Only drift is news.
-
-    Subagents receive their steer from ``SubagentStart`` instead.
     """
     head = _git_head(repo_path)
     if head is None or head == last_sync:

@@ -146,28 +146,6 @@ def test_claude_user_prompt_submit_stays_silent(runner: CliRunner, tmp_path: Pat
     assert result.output == ""
 
 
-def test_claude_subagent_start_payload_returns_steer_in_indexed_repo(
-    runner: CliRunner, tmp_path: Path
-) -> None:
-    from repowise.core.agent_steer import AGENT_STEER_DEFERRED
-
-    _init_repowise_repo(tmp_path)
-
-    result = _invoke_augment(
-        runner,
-        {
-            "hook_event_name": "SubagentStart",
-            "cwd": str(tmp_path),
-            "session_id": f"parent-session-{tmp_path.name}",
-            "agent_id": f"agent-{tmp_path.name}",
-        },
-    )
-
-    assert result.exit_code == 0
-    context = _hook_context(result.output)
-    assert AGENT_STEER_DEFERRED in context
-
-
 def test_claude_subagent_start_parallel_emits_for_each_agent(
     runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
