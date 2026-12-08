@@ -635,11 +635,7 @@ async def _placed(
         relative_frame_paths,
     )
 
-    from .profile_formats.model import ProfileRun
-
     runtime_root = where.runtime
-    from .source_maps import remap_profile
-
     relative = relative_frame_paths(frames)
     if relative:
         found, _ = await load_frame_symbols(
@@ -651,43 +647,53 @@ async def _placed(
             loaded["jvm"] = await load_jvm_source_paths(session, repo_id)
         frames = list(place_jvm_frames(frames, root=runtime_root, files=loaded["jvm"]))
     if any(f.language == "go" for f in frames):
-        from .add import _anchor_modules
-
-        # The checkout's go.mod files say where each module sits; one changed
-        # since the sample's commit may place a module elsewhere, so none is read.
-        # Only when the checkout is at the sample's commit, with no go.mod edited.
-        if (
-            where.checkout is not None
-            and code.at_head
-            and not any(p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed)
-        ):
-            run = ProfileRun(tuple(frames), (), "samples")
-            frames = list(_anchor_modules(run, where.checkout, runtime_root, "").frames)
+        frames = _go_modules(frames, where, code)
     if any(f.language == "csharp" for f in frames):
         if "clr" not in loaded:
             loaded["clr"] = await load_clr_symbols(session, repo_id)
         frames = list(place_clr_frames(frames, root=runtime_root, symbols_by_file=loaded["clr"]))
     if any(f.language in _MAPPED_LANGUAGES for f in frames):
-        run = ProfileRun(tuple(frames), (), "samples")
-        mapped = list(
-            remap_profile(
-                run,
-                root=runtime_root,
-                read_lines=code.read_lines,
-                dirty_paths=code.check.changed,
-                executing=True,
-            ).frames
-        )
-        # A map read from disk for another commit than the checkout's may be a
-        # later build's: its positions are not the release's, so none is used,
-        # and a frame it would have moved places nowhere (it stops the search).
-        if code.at_head or not code.from_disk:
-            frames = mapped
-        else:
-            frames = [
-                f if m == f else replace(f, path="") for f, m in zip(frames, mapped, strict=True)
-            ]
+        frames = _mapped(frames, runtime_root, code)
     return frames
+
+
+def _go_modules(frames: list[ProfileFrame], where: _Where, code: CommitCode) -> list[ProfileFrame]:
+    """*frames* with each Go file named by a module path put under the runtime
+    root, read from the checkout's go.mod files: only when the checkout is at
+    the sample's commit with no go.mod edited, since a moved module would put
+    a frame in another directory's file."""
+    from .add import _anchor_modules
+    from .profile_formats.model import ProfileRun
+
+    if where.checkout is None or not code.at_head:
+        return frames
+    if any(p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed):
+        return frames
+    run = ProfileRun(tuple(frames), (), "samples")
+    return list(_anchor_modules(run, where.checkout, where.runtime, "").frames)
+
+
+def _mapped(frames: list[ProfileFrame], runtime_root: str, code: CommitCode) -> list[ProfileFrame]:
+    """*frames* mapped through the checkout's source maps, at the line that ran.
+    A map read from disk for another commit than the checkout's may be a later
+    build's: its positions are not the release's, so none is used, and a frame
+    it would have moved places nowhere (it stops the search)."""
+    from .profile_formats.model import ProfileRun
+    from .source_maps import remap_profile
+
+    run = ProfileRun(tuple(frames), (), "samples")
+    mapped = list(
+        remap_profile(
+            run,
+            root=runtime_root,
+            read_lines=code.read_lines,
+            dirty_paths=code.check.changed,
+            executing=True,
+        ).frames
+    )
+    if code.at_head or not code.from_disk:
+        return mapped
+    return [f if m == f else replace(f, path="") for f, m in zip(frames, mapped, strict=True)]
 
 
 #: Stored routes as a Sentry transaction is checked against them: every
