@@ -6,6 +6,7 @@ score, so a stubbed subprocess would only test the plumbing.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.analysis.decisions.landing import evidence_landings
+from repowise.server.mcp_server.tool_why import dashboard
 from repowise.server.mcp_server.tool_why.dashboard import _stale_row_currency
 
 _T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -119,3 +121,33 @@ def test_one_landing_read_answers_every_row_as_its_own_read_would(repo: Path) ->
         alone = _stale_row_currency(repo, row, files)
         assert _stale_row_currency(repo, row, files, landings=shared) == alone
         assert alone == {"commits_since": 1}
+
+
+def test_each_served_row_gets_its_own_count(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_grants(session: object, repository_id: str, ids: list[str]) -> dict:
+        return {}
+
+    monkeypatch.setattr(dashboard, "latest_grant_times", no_grants)
+    _commit(repo, "a.py", "a = 1\n", _LATER)
+    _commit(repo, "a.py", "a = 2\n", _LATER)
+    _commit(repo, "b.py", "b = 1\n", _LATER)
+    stale = [
+        SimpleNamespace(id="b", **vars(_decision(["b.py"]))),
+        SimpleNamespace(id="a", **vars(_decision(["a.py", "gone.py"]))),
+    ]
+    rows = [
+        {"id": "a", "affected_files": ["a.py", "gone.py"]},
+        {"id": "x", "affected_files": ["a.py"]},
+        {"id": "b", "affected_files": ["b.py"]},
+    ]
+    asyncio.run(dashboard._add_stale_row_currency(None, "r", repo, rows, stale))
+    assert rows == [
+        {
+            "id": "a",
+            "affected_files": ["a.py", "gone.py"],
+            "commits_since": 2,
+            "moved_files": ["gone.py"],
+        },
+        {"id": "x", "affected_files": ["a.py"]},
+        {"id": "b", "affected_files": ["b.py"], "commits_since": 1},
+    ]
