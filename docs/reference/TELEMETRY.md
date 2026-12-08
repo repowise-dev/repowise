@@ -57,7 +57,7 @@ agent such as `opencode` (`unknown` when nothing matches).
 |---|---|---|
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
-| `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
+| `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
 | `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |

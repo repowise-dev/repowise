@@ -73,6 +73,13 @@ def _option_name(token: str) -> str:
     return token[:2]
 
 
+#: A reason is a short snake_case slug. Anything else (a path, a message) a
+#: command put in ``reason`` by mistake is dropped, never sent.
+_REASON = re.compile(r"[a-z][a-z0-9_]{0,47}")
+#: The statuses an ``Exit`` may name for itself (:func:`repowise.cli.errors.with_reason`).
+_EXIT_STATUSES = frozenset({"check_failed"})
+
+
 def _failure_reason(exc: BaseException) -> str | None:
     """The coarse reason slug *exc* ends the command with, or None.
 
@@ -83,7 +90,7 @@ def _failure_reason(exc: BaseException) -> str | None:
     reason, since its name is the user's text.
     """
     reason = getattr(exc, "reason", None)
-    if isinstance(reason, str) and reason:
+    if isinstance(reason, str) and _REASON.fullmatch(reason):
         return reason
     if isinstance(exc, click.BadParameter) and exc.param is not None and exc.param.name:
         prefix = "missing" if isinstance(exc, click.MissingParameter) else "invalid"
@@ -98,6 +105,16 @@ def _report_reason(exc: BaseException) -> None:
         from repowise.cli.platform import telemetry
 
         telemetry.add_command_outcome(failure_reason=reason)
+
+
+def _option_names(cmd: click.Command | None) -> set[str]:
+    """Every option name *cmd* declares, both halves of a ``--x/--no-x`` pair."""
+    return {
+        name
+        for param in getattr(cmd, "params", ())
+        for name in (*param.opts, *param.secondary_opts)
+        if name.startswith("-")
+    }
 
 
 def _own_args(argv: list[str]) -> list[str]:
@@ -232,8 +249,10 @@ class InstrumentedGroup(click.Group):
             elif code == 130:
                 status = "interrupted"
             else:
-                status = "error"
-                error_type = "Exit"
+                # A verdict the command reached names its own status.
+                named = getattr(exc, "status", None)
+                status = named if named in _EXIT_STATUSES else "error"
+                error_type = None if named in _EXIT_STATUSES else "Exit"
                 _report_reason(exc)
             raise
         except SystemExit as exc:
@@ -341,11 +360,11 @@ class InstrumentedGroup(click.Group):
         subcommand of a group — so positional arguments (which may be file
         paths) are never logged.
         """
-        flags = [_option_name(tok) for tok in _own_args(sys.argv[1:]) if tok.startswith("-")]
-
         subcommand: str | None = None
+        declared = set(ctx.help_option_names) | {"--"} | _option_names(self)
         try:
             cmd = self.get_command(ctx, command)
+            declared |= _option_names(cmd)
             if isinstance(cmd, click.MultiCommand):
                 known = set(cmd.list_commands(ctx))
                 for tok in tail:
@@ -353,7 +372,11 @@ class InstrumentedGroup(click.Group):
                         continue
                     if tok in known:
                         subcommand = tok
+                        declared |= _option_names(cmd.get_command(ctx, tok))
                     break
         except Exception:
             pass
-        return subcommand, flags
+        # Only names the commands declare: an option-shaped value (``--workload
+        # --x``) or a timed command's own option is the user's text.
+        names = (_option_name(tok) for tok in _own_args(sys.argv[1:]) if tok.startswith("-"))
+        return subcommand, [name for name in names if name in declared]

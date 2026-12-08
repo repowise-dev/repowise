@@ -23,7 +23,6 @@ from rich.markup import escape
 from repowise.cli.ci import EXIT_GATE_FAILED, cannot_evaluate
 from repowise.cli.commands.perf_profile_cmd import perf_profile_command
 from repowise.cli.errors import with_reason
-from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
@@ -591,10 +590,13 @@ def _emit_behaviour_changed(
     raise _verdict_exit(_EXIT_SLOWER, "behaviour_changed")
 
 
-def _verdict_exit(code: int, verdict: str) -> IntendedExit:
+def _verdict_exit(code: int, verdict: str) -> click.exceptions.Exit:
     """The exit for a verdict the command reached: it measured and said so, so
-    telemetry records ``check_failed`` with the verdict, never ``error``."""
-    return with_reason(IntendedExit(code, "check_failed"), verdict)
+    telemetry records ``check_failed`` with the verdict, never ``error``. Still
+    a Click ``Exit``, so an embedding caller gets the code back as before."""
+    exc = with_reason(click.exceptions.Exit(code), verdict)
+    exc.status = "check_failed"
+    return exc
 
 
 def _run_once(command: str, timeout: float, cwd: Path) -> CommandRun:

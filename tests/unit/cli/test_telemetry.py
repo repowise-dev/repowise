@@ -484,15 +484,40 @@ class TestOutcomeClassification:
     def test_a_verdict_exit_is_a_check_result_with_its_verdict(
         self, monkeypatch: pytest.MonkeyPatch
     ):
+        import click
+
         from repowise.cli.errors import with_reason
-        from repowise.cli.exit_codes import IntendedExit
 
         def body() -> None:
-            raise with_reason(IntendedExit(1, "check_failed"), "slower")
+            exc = with_reason(click.exceptions.Exit(1), "slower")
+            exc.status = "check_failed"
+            raise exc
 
         props = self._run(monkeypatch, body)[0]["properties"]
-        assert props["status"] == "check_failed"
+        assert props["status"] == "check_failed" and props["error_type"] is None
         assert props["failure_reason"] == "slower"
+
+    def test_an_exit_names_only_a_known_status(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            exc = click.exceptions.Exit(1)
+            exc.status = "anything"
+            raise exc
+
+        props = self._run(monkeypatch, body)[0]["properties"]
+        assert (props["status"], props["error_type"]) == ("error", "Exit")
+
+    def test_a_reason_that_is_not_a_slug_is_dropped(self, monkeypatch: pytest.MonkeyPatch):
+        import click
+
+        def body() -> None:
+            exc = click.UsageError("bad")
+            exc.reason = "C:/private-canary/file"
+            raise exc
+
+        props = self._run(monkeypatch, body)[0]["properties"]
+        assert props["status"] == "usage_error" and "failure_reason" not in props
 
     def test_refusal_funnels_report_their_code(self, monkeypatch: pytest.MonkeyPatch):
         from repowise.cli.ci import cannot_evaluate
@@ -764,3 +789,26 @@ def test_the_timed_commands_options_are_never_recorded():
     argv = ["perf", "profile", "--format", "json", "--", "python", "-c", "pass", "--token=x"]
     assert _own_args(argv) == ["perf", "profile", "--format", "json", "--"]
     assert _own_args(["status", "--format", "json"]) == ["status", "--format", "json"]
+
+
+def test_only_declared_option_names_are_recorded(monkeypatch: pytest.MonkeyPatch):
+    """An option-shaped value, a typo'd option or a timed command's own option is
+    the user's text; only names the commands declare reach the event."""
+    import click
+
+    from repowise.cli._instrumented_group import InstrumentedGroup
+
+    @click.group(cls=InstrumentedGroup)
+    def root() -> None: ...
+
+    @root.command(context_settings={"ignore_unknown_options": True})
+    @click.option("--workload")
+    @click.option("--dirty/--clean", default=None)
+    @click.argument("rest", nargs=-1)
+    def sub(workload, dirty, rest) -> None: ...
+
+    argv = ["sub", "--workload", "--private-canary", "--clean", "--nosuch", "--", "x", "--workload"]
+    monkeypatch.setattr(sys, "argv", ["repowise", *argv])
+    CliRunner().invoke(root, argv)
+    (event,) = spool.claim()
+    assert event["properties"]["flags"] == ["--workload", "--clean", "--"]

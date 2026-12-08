@@ -274,7 +274,12 @@ def evidence_add(
     commit = commit.lower() if commit is not None else None
     named_environment = environment
     # The options left out, so a refusal of one reads as missing, not invalid.
-    unset = _unset(("--commit", commit), ("--class", workload_class))
+    unset = _unset(
+        ("--workload", workload), ("--command", command), ("--class", workload_class),
+        ("--commit", commit), ("--checkout-root", checkout_root), ("--runtime-root", runtime_root),
+        ("--environment", environment), ("--input-format", input_format),
+        ("--value-kind", value_kind), ("--measured-at", measured_at), ("--window", window),
+    )
     try:
         check_options(
             workload, workload_class, environment or detect_environment(), commit, command=command

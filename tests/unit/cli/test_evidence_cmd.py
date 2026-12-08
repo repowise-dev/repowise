@@ -768,15 +768,16 @@ def test_a_collapsed_profile_is_converted_and_stored(indexed, tmp_path_factory) 
     )
 
 
-def test_a_converted_profile_needs_its_clock(indexed, tmp_path_factory) -> None:
+def test_a_converted_profile_needs_its_clock(indexed, tmp_path_factory, instrumented) -> None:
     root, head = indexed
     other = tmp_path_factory.mktemp("other-checkout")
-    result = _add(
-        str(_collapsed(root, other)), "--workload", "w", "--class", "entry_point",
+    result, event = instrumented(evidence_cmd.evidence_group, [
+        "add", str(_collapsed(root, other)), "--workload", "w", "--class", "entry_point",
         "--commit", head,
-    )
+    ])
     assert result.exit_code == 2
     assert "--value-kind" in result.stderr
+    assert event["extra"] == {"failure_reason": "missing_value_kind"}
     assert _stored(root) == ([], [])
 
 
