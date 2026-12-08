@@ -455,6 +455,12 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     )
     first = _frames(_convert(root, new, _group((recover, panic, own_trim, frame), new)))[2]
     assert first["in_app"] is True and "path" not in first
+    # A filename alone (no directory) is never passed over as a library.
+    bare = RawFrame("handlers.fail", "handlers/fail.go", "", "", 3, None, None, 0, "go")
+    assert (
+        _frames(_convert(root, new, _group((recover, panic, bare, frame), new)))[2]["in_app"]
+        is True
+    )
     # A repository path that looks like a GOROOT still counts as the capture site.
     goroot_like = RawFrame(
         "main.capture", "", str(root / "go/src/app/main.go"), "", 4, None, True, 0, "go"

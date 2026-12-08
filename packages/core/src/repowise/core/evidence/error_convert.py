@@ -357,9 +357,10 @@ def _known_library(pf: ProfileFrame) -> bool:
 
     path = pf.path.removeprefix("file://")
     if pf.language == "go" and path and not _absolute(path):
-        # A -trimpath name: the standard library has no dot in its first
-        # segment, a dependency carries its @version; a module's own does neither.
-        return "@" in path or "." not in path.split("/", 1)[0]
+        # A relative Go name (-trimpath, or a filename alone) is a library only
+        # with a dependency's @version: the standard library's and the app's
+        # read alike, so either stops rather than being passed over.
+        return "@" in path
     return is_library_location(path, pf.function)
 
 
@@ -593,6 +594,8 @@ def _is_go_panic(raw: RawFrame, runtime_root: str) -> bool:
         return False
     if raw.module != "runtime" and not _runtime_panic_file(raw.abs_path or raw.path):
         return False
+    if raw.function == "runtime.gopanic" or raw.module == "runtime":
+        return True  # named by its package: the runtime's wherever it is installed
     pf = _bare_frame(raw)
     return not (pf.path and frame_paths([pf], root=runtime_root))
 
