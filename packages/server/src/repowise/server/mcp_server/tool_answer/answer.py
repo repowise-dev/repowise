@@ -119,7 +119,7 @@ from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
 from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
-from repowise.server.mcp_server._savings.interaction import timed_stage
+from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
     _gather_body_candidates,
@@ -906,6 +906,7 @@ async def _graded_payload(
     )
     if retrieved.scope and grade.split_names:
         grade = grade._replace(split_names=_split_in_scope(grade.split_names, retrieved.scope))
+    note_grade_reason(grade.grade_reason)
     if grade.off_topic:
         return _off_topic_payload(ask, grade.off_topic), grade, []
     payload = await build_synthesized_payload(

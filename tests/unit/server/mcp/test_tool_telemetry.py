@@ -319,6 +319,22 @@ class TestCallFacts:
         result = {"answer": "x", "degraded": "no-llm-provider"}
         assert wrapper._telemetry_properties("get_answer", result, 1)["provider_kind"] == "none"
 
+    def test_grade_reason_is_noted_where_the_answer_is_graded(self):
+        from repowise.server.mcp_server._savings import interaction
+
+        with interaction.begin("get_answer"):
+            interaction.note_grade_reason("hedge_unserved")
+            props = wrapper._telemetry_properties("get_answer", {"confidence": "low"}, 1)
+        assert props["grade_reason"] == "hedge_unserved"
+
+    def test_an_unknown_grade_reason_is_never_recorded(self):
+        from repowise.server.mcp_server._savings import interaction
+
+        with interaction.begin("get_answer"):
+            interaction.note_grade_reason("free text from somewhere")
+            props = wrapper._telemetry_properties("get_answer", {"confidence": "low"}, 1)
+        assert "grade_reason" not in props
+
     def test_every_provider_maps_to_a_fixed_kind(self):
         from repowise.core.providers.llm.specs import (
             PROVIDER_KINDS,
