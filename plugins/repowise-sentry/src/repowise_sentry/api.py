@@ -76,28 +76,30 @@ class SentryApi:
         url: str | None = f"organizations/{org}/issues/"
         query: Mapping[str, Any] | None = {**params, "limit": PAGE}
         while url is not None:
-            response = self._get("issues", url, query)
-            if response.status_code == 404:
-                raise SourceRefused(
-                    f"Sentry has no organization {org}, or the token cannot see it; "
-                    "check plugins.sentry.org."
-                )
-            page = _json(self._checked(response))
-            if not isinstance(page, list):
-                raise SourceUnavailable("Sentry's issue list was not a list; sync again later.")
-            items = [i for i in page if isinstance(i, Mapping) and str(i.get("id") or "")]
+            items, headers = self._issue_page(org, url, query)
             room = cap - len(kept)
             kept.extend(items[:room])
             left_out += max(0, len(items) - room)
-            url, more = _next_page(response.headers, self._http.base_url)
+            url, more = _next_page(headers, self._http.base_url)
             if len(kept) >= cap:
-                hits = _int(response.headers.get("X-Hits"))
-                left_out = max(left_out, (hits - len(kept)) if hits is not None else 0)
-                if more and hits is None:
-                    left_out += 1  # at least one more page; Sentry did not say how many
-                break
+                return kept, _past_cap(headers, len(kept), left_out, more)
             query = None  # the next link carries every parameter
         return kept, left_out
+
+    def _issue_page(
+        self, org: str, url: str, query: Mapping[str, Any] | None
+    ) -> tuple[list[Mapping[str, Any]], Mapping[str, str]]:
+        response = self._get("issues", url, query)
+        if response.status_code == 404:
+            raise SourceRefused(
+                f"Sentry has no organization {org}, or the token cannot see it; "
+                "check plugins.sentry.org."
+            )
+        page = _json(self._checked(response))
+        if not isinstance(page, list):
+            raise SourceUnavailable("Sentry's issue list was not a list; sync again later.")
+        items = [i for i in page if isinstance(i, Mapping) and str(i.get("id") or "")]
+        return items, response.headers
 
     def latest_event(self, org: str, issue_id: str, environment: str) -> Any:
         """The issue's latest event in *environment*, or None when Sentry cannot give it."""
@@ -182,6 +184,18 @@ def _next_page(headers: Mapping[str, str], base: httpx.URL) -> tuple[str | None,
     if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
         raise SourceUnavailable("Sentry's next page is on another host; it is not read.")
     return found.group(1), True
+
+
+def _past_cap(headers: Mapping[str, str], kept: int, seen_past: int, more: bool) -> int:
+    """Issues left out once the cap is reached: Sentry's ``X-Hits`` total when it gives one.
+
+    Without it, the ones read past the cap, plus one when another page has
+    results (at least one more; Sentry did not say how many).
+    """
+    hits = _int(headers.get("X-Hits"))
+    if hits is not None:
+        return max(seen_past, hits - kept)
+    return seen_past + (1 if more else 0)
 
 
 def _int(value: Any) -> int | None:
