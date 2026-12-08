@@ -23,6 +23,7 @@ PREFILTER_RE = re.compile(
 )
 _FINDS = {"find", "findBy", "findOne", "findOneBy", "count", "countBy"}
 _WRITES = {"insert", "update", "delete", "save"}
+_METHODS = _FINDS | _WRITES | {"createQueryBuilder", "query"}
 _SCOPES = {
     "statement_block",
     "class_body",
@@ -115,18 +116,7 @@ def _entity(cls: Any, args: list[Any]) -> _Entity | None:
 
 def _column(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
     if kind in {"ManyToOne", "OneToMany", "OneToOne", "ManyToMany"}:
-        target = args[0].child_by_field_name("body") if args else None
-        related = target.text.decode() if target is not None else "?"
-        entity.relations.add(related)
-        entity.incomplete |= kind not in {"ManyToOne", "OneToMany"} or any(
-            arg.type == "object" for arg in args
-        )
-        if kind == "ManyToOne":
-            prop = member.child_by_field_name("name")
-            if prop is None or prop.type != "property_identifier":
-                entity.incomplete = True
-                return
-            entity.foreign_keys[prop.text.decode()] = related
+        _relation(entity, member, kind, args)
         return
     if kind not in {"Column", "PrimaryColumn", "PrimaryGeneratedColumn"}:
         entity.incomplete |= kind.endswith("Column")
@@ -146,6 +136,21 @@ def _column(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
         entity.primary.add(key)
     if kind == "PrimaryGeneratedColumn":
         entity.generated.add(key)
+
+
+def _relation(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
+    target = args[0].child_by_field_name("body") if args else None
+    related = target.text.decode() if target is not None else "?"
+    entity.relations.add(related)
+    entity.incomplete |= kind not in {"ManyToOne", "OneToMany"} or any(
+        arg.type == "object" for arg in args
+    )
+    if kind == "ManyToOne":
+        prop = member.child_by_field_name("name")
+        if prop is None or prop.type != "property_identifier":
+            entity.incomplete = True
+            return
+        entity.foreign_keys[prop.text.decode()] = related
 
 
 def _resolve_foreign_keys(models: dict[str, _Entity | None]) -> None:
@@ -229,8 +234,12 @@ def _bindings(file: _File) -> dict[tuple[Any, str], tuple[str, str] | None]:
         ):
             owner = next((s for s in _scopes(node) if s.type == "class_body"), None)
             bindings[owner, "this." + key] = bound
-    # A reassignment can change the table even when the original declaration
-    # was unambiguous. Do not resolve calls using a stale binding.
+    _invalidate_reassignments(file, bindings)
+    return bindings
+
+
+def _invalidate_reassignments(file: _File, bindings: dict) -> None:
+    """A reassignment can change the table even for calls in a nested closure."""
     for node in file.walk():
         if node.type != "assignment_expression":
             continue
@@ -244,7 +253,6 @@ def _bindings(file: _File) -> dict[tuple[Any, str], tuple[str, str] | None]:
                 if bindings[binding] is not None:
                     bindings[binding] = ("repo", "?")
                 break
-    return bindings
 
 
 def _receiver(call: Any, receiver: Any, bindings: dict) -> tuple[str, str] | None:
@@ -281,17 +289,18 @@ def _builder(call: Any, args: list[Any]) -> tuple[str, dict[str, Any]] | None:
             return None
         if op == "where":
             where.clear()
-        fields = _object(params[0])
-        if fields is not None:
-            where.update(fields)
-        else:
-            match = re.fullmatch(
-                r"\s*" + re.escape(alias) + r"\.(\w+)\s*=\s*:\w+\s*", _string(params[0]) or ""
-            )
-            if not match:
-                return None
-            where[match[1]] = params[0]
+        fields = _predicate(params[0], alias)
+        if fields is None:
+            return None
+        where.update(fields)
     return None
+
+
+def _predicate(node: Any, alias: str) -> dict[str, Any] | None:
+    if node.type == "object":
+        return _object(node)
+    match = re.fullmatch(r"\s*" + re.escape(alias) + r"\.(\w+)\s*=\s*:\w+\s*", _string(node) or "")
+    return {match[1]: node} if match else None
 
 
 def _select(
@@ -353,13 +362,17 @@ def _write(entity: _Entity, op: str, args: list[Any]) -> list[dict[str, Any]]:
             columns = Columns(optional=changed)
         return [dict(verb=op, filters=Columns(optional=filters), columns=columns)]
 
-    data = _object(args[0])
+    return _insert_or_save(entity, op, args[0])
+
+
+def _insert_or_save(entity: _Entity, op: str, row: Any) -> list[dict[str, Any]]:
+    data = _object(row)
     if data is None or entity.fields(data) is None:
         return []
     # TypeORM inserts DEFAULT for omitted columns. save with an id first
     # checks for an existing row, then either inserts or updates a subset.
     inserted = frozenset(v for k, v in entity.columns.items() if k not in entity.generated)
-    sites = [dict(verb="insert", columns=Columns(inserted))]
+    sites: list[dict[str, Any]] = [dict(verb="insert", columns=Columns(inserted))]
     if op == "save" and entity.primary & data.keys():
         keys = Columns(frozenset(entity.columns[k] for k in entity.primary))
         changed = frozenset(entity.columns[k] for k in data.keys() - entity.primary)
@@ -393,21 +406,14 @@ def _sites(file: _File, models: dict[str, _Entity | None]) -> Iterator[Statement
     bindings = _bindings(file)
     for call in file.walk():
         receiver, op = _method(call)
-        if op == "query":
-            args = _arg_values(call)
-            if args and args[0].type in {"string", "template_string"}:
-                site = _text_site(file, args[0], whole=True)
-                if site:
-                    yield site
-            elif _receiver(call, receiver, bindings):
-                yield StatementSite(
-                    file.path, call.start_point[0] + 1, "sql", "table", None, None, "open"
-                )
-            continue
-        if op not in _FINDS and op not in _WRITES and op != "createQueryBuilder":
+        if op not in _METHODS:
             continue
         args = _arg_values(call)
         bound = _receiver(call, receiver, bindings)
+        line = call.start_point[0] + 1
+        if op == "query":
+            yield from _raw_query(file, line, args, bound is not None)
+            continue
         if bound is None:
             if op != "createQueryBuilder":
                 continue
@@ -416,7 +422,6 @@ def _sites(file: _File, models: dict[str, _Entity | None]) -> Iterator[Statement
         if kind == "manager":
             name = _target(args)
             args = args[1:] if args else None
-        line = call.start_point[0] + 1
         model = models.get(name)
         if model is None:
             yield StatementSite(file.path, line, "sql", "table", None, None, "open")
@@ -436,6 +441,17 @@ def _sites(file: _File, models: dict[str, _Entity | None]) -> Iterator[Statement
                 )
             continue
         yield from _open_sites(file.path, line, name, models)
+
+
+def _raw_query(
+    file: _File, line: int, args: list[Any] | None, known: bool
+) -> Iterator[StatementSite]:
+    if args and args[0].type in {"string", "template_string"}:
+        site = _text_site(file, args[0], whole=True)
+        if site:
+            yield site
+    elif known:
+        yield StatementSite(file.path, line, "sql", "table", None, None, "open")
 
 
 def _open_sites(
@@ -464,6 +480,16 @@ def _open_sites(
             pending.extend(related.relations)
 
 
+def _entities(file: _File) -> Iterator[tuple[str, _Entity | None]]:
+    for cls in file.walk():
+        if cls.type != "class_declaration":
+            continue
+        owner = cls.parent if cls.parent.type == "export_statement" else cls
+        for kind, args in _decorators(owner):
+            if kind == "Entity" and cls.child_by_field_name("name") is not None:
+                yield file.text(cls.child_by_field_name("name")), _entity(cls, args)
+
+
 def read_typeorm_sites(
     texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
 ) -> list[StatementSite]:
@@ -475,14 +501,8 @@ def read_typeorm_sites(
         if not ENTITY_RE.search(text):
             continue
         files.add(path)
-        for cls in _File(path, text).walk():
-            if cls.type != "class_declaration":
-                continue
-            owner = cls.parent if cls.parent.type == "export_statement" else cls
-            for kind, args in _decorators(owner):
-                if kind == "Entity" and cls.child_by_field_name("name") is not None:
-                    name = cls.child_by_field_name("name").text.decode()
-                    models[name] = None if name in models else _entity(cls, args)
+        for name, model in _entities(_File(path, text)):
+            models[name] = None if name in models else model
     if not models:
         return []
     _resolve_foreign_keys(models)

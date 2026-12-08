@@ -2761,18 +2761,25 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
-        if path.lower().endswith(_PRISMA_SUFFIXES) and (
-            _TYPEORM_ENTITY_RE.search(text)
-            or (inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text))
-        ):
-            return True
-        if path.lower().endswith(".prisma") or (
-            inputs.get("prisma")
-            and path.lower().endswith(_PRISMA_SUFFIXES)
-            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
-        ):
+        if _touches_js(path, text, inputs, helpers):
             return True
     return False
+
+
+def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[str]) -> bool:
+    """The first entity or schema enables its reader, even in an existing checkout."""
+    if path.lower().endswith(".prisma"):
+        return True
+    if not path.lower().endswith(_PRISMA_SUFFIXES):
+        return False
+    if _TYPEORM_ENTITY_RE.search(text) or (
+        inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
+    ):
+        return True
+    return bool(
+        inputs.get("prisma")
+        and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+    )
 
 
 def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
