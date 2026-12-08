@@ -120,10 +120,13 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
     has_main_func = False
     seen_package = False
     in_block = False
-    for raw in text.splitlines():
+    for raw in text.removeprefix("\ufeff").splitlines():
         line = raw.strip()
         if not line:
             continue
+        if not seen_package and line.startswith("//") and line[2:].lstrip().startswith("+build"):
+            # go/build trims the space after ``//``: ``//  +build`` counts.
+            line = "// " + line[2:].lstrip()
         if not seen_package and (in_block or line.startswith("/*")):
             # Text inside a block comment is no directive.
             in_block = "*/" not in line[2 if not in_block else 0 :]
@@ -131,7 +134,7 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
         if not seen_package and line.startswith(_BUILD_TAG_PREFIXES):
             build_lines.append(line)
             continue
-        if not seen_package and line.startswith("package "):
+        if not seen_package and line.split(None, 1)[0] == "package" and len(line.split()) > 1:
             pkg_name = line.split(None, 1)[1].split()[0].strip()
             seen_package = True
             continue

@@ -43,6 +43,29 @@ _TOKEN = re.compile(r"\s*(?:(&&|\|\||[!()])|([A-Za-z0-9_.]+))")
 _GO_VERSION = re.compile(r"go1\.(\d{1,6})$")
 # GOOS values whose only GOARCH is wasm, and the reverse.
 _WASM_OS = frozenset(("js", "wasip1"))
+# The architectures each port-restricted GOOS builds for (``go tool dist list``);
+# an OS absent here builds for any non-wasm architecture.
+_PORTS = {
+    "aix": ("ppc64",),
+    "android": ("386", "amd64", "arm", "arm64"),
+    "darwin": ("amd64", "arm64"),
+    "dragonfly": ("amd64",),
+    "freebsd": ("386", "amd64", "arm", "arm64", "riscv64"),
+    "illumos": ("amd64",),
+    "ios": ("amd64", "arm64"),
+    "js": ("wasm",),
+    "netbsd": ("386", "amd64", "arm", "arm64"),
+    "openbsd": ("386", "amd64", "arm", "arm64", "ppc64", "riscv64"),
+    "plan9": ("386", "amd64", "arm"),
+    "solaris": ("amd64",),
+    "wasip1": ("wasm",),
+    "windows": ("386", "amd64", "arm64"),
+    "zos": ("s390x",),
+}
+# ``amd64.v2``, ``arm.6``: an architecture feature level, which is not modelled.
+_ARCH_LEVEL = re.compile(rf"(?:{'|'.join(KNOWN_ARCH)})\.")
+# Longer expressions are read as unknown, which keeps every walk shallow.
+_MAX_TERMS = 128
 # More free tags than this is not worth 2**n tries; the pair reads as unproven.
 _MAX_FREE_TAGS = 10
 
@@ -61,6 +84,8 @@ def _parse_go_build(text: str) -> Expr:
         if match is None or match.end() == pos:
             raise ConstraintError(text)
         tokens.append(match.group(1) or match.group(2))
+        if len(tokens) > _MAX_TERMS:
+            raise ConstraintError(text)
         pos = match.end()
         while pos < len(text) and text[pos].isspace():
             pos += 1
@@ -146,6 +171,8 @@ def lines_expr(lines: tuple[str, ...]) -> Expr:
     if go_build:
         return _parse_go_build(go_build[0][len("//go:build") :])
     plus = [line.split("+build", 1)[1] for line in lines if "+build" in line]
+    if sum(len(re.findall(r"[^\s,]+", p)) for p in plus) > _MAX_TERMS:
+        raise ConstraintError(" ".join(plus))
     return _join("&&", [_parse_plus_build(p) for p in plus]) if plus else True
 
 
@@ -239,6 +266,8 @@ def satisfiable(expr: Expr) -> bool | None:
     The ``ignore`` tag, Go's convention for a file no build includes, is never set.
     """
     tags = _tags(expr, set())
+    if any(_ARCH_LEVEL.match(t) for t in tags):
+        return None  # an architecture feature level (amd64.v2) is not modelled
     free = sorted(t for t in tags if t not in KNOWN_OS and t not in KNOWN_ARCH and t != "unix")
     free = [t for t in free if t != "ignore"]
     if len(free) > _MAX_FREE_TAGS:
@@ -258,22 +287,25 @@ def satisfiable(expr: Expr) -> bool | None:
         )  # fmt: skip
         if spare is not None:
             os_domain.append(spare)
-    arch_domain = [a for a in KNOWN_ARCH if a in tags]
-    spare_arch = next((a for a in KNOWN_ARCH if a not in tags and a != "wasm"), None)
-    if spare_arch is not None:
-        arch_domain.append(spare_arch)
+    arch_named = [a for a in KNOWN_ARCH if a in tags]
     versions = [(int(m.group(1)), t) for t in free if (m := _GO_VERSION.match(t))]
     for bits in product((False, True), repeat=len(free)):
         on = frozenset(t for t, bit in zip(free, bits, strict=True) if bit)
         if versions and not _monotone(on, versions):
             continue
         for goos in os_domain:
-            for goarch in arch_domain if goos not in _WASM_OS else ("wasm",):
-                if goarch == "wasm" and goos not in _WASM_OS:
-                    continue
+            for goarch in _arch_domain(goos, arch_named):
                 if _holds(expr, goos, goarch, on):
                     return True
     return False
+
+
+def _arch_domain(goos: str, named: list[str]) -> list[str]:
+    """The named architectures *goos* builds for, plus one unnamed one standing for the rest."""
+    ports = _PORTS.get(goos) or tuple(a for a in KNOWN_ARCH if a != "wasm")
+    domain = [a for a in named if a in ports]
+    spare = next((a for a in ports if a not in named), None)
+    return [*domain, spare] if spare is not None else domain
 
 
 def compatible(left: Expr, right: Expr) -> bool | None:

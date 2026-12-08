@@ -1568,7 +1568,7 @@ class LanguageStrategiesMixin:
         for sibling in pkg.files:
             if sibling == file_path:
                 continue
-            if clause is not None and pkg.file_heads.get(sibling, (clause,))[0] != clause:
+            if clause and pkg.file_heads.get(sibling, (clause,))[0] != clause:
                 continue
             syms = self._file_symbols.get(sibling, {})
             sym_id = syms.get(call.target_name)

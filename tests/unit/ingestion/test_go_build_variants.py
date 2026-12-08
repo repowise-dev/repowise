@@ -305,3 +305,62 @@ def test_shadowed_name_gets_no_fan_out(tmp_path: Path) -> None:
         "p/u.go": ("go", "package p\n\nfunc U(F func()) { F() }\n"),
     }
     assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1
+
+
+def test_ports_limit_the_architectures() -> None:
+    assert compatible("aix", "amd64") is False
+    assert compatible("aix", "ppc64") is True
+    assert compatible("linux", "mips") is True
+
+
+def test_architecture_levels_are_undecided() -> None:
+    assert compatible("amd64.v2", ("!", "amd64.v1")) is None
+
+
+def test_many_plus_build_lines_are_unreadable_not_a_crash() -> None:
+    with pytest.raises(ConstraintError):
+        lines_expr(tuple(f"// +build t{i}" for i in range(1200)))
+
+
+def _two_copies() -> dict[str, tuple[str, str]]:
+    return {
+        "p/a_linux.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/b_windows.go": ("go", "package p\n\nfunc F() {}\n"),
+    }
+
+
+def test_spaced_plus_build_is_read(tmp_path: Path) -> None:
+    """go/build trims the space after ``//``, so ``//  +build`` constrains the file."""
+    header = "//  +build linux\n\n"
+    source = header + "package p\n\nfunc U() { F() }\n"
+    files = {**_two_copies(), "p/u.go": ("go", source)}
+    assert _callees(tmp_path, files, "p/u.go::U") == {"p/a_linux.go::F"}
+
+
+def test_byte_order_mark_and_tab_clause_are_read() -> None:
+    from repowise.core.ingestion.resolvers.go_workspace import _scan_go_file
+
+    name, _main, lines, _init, _func = _scan_go_file("\ufeff//go:build linux\n\npackage\tp\n")
+    assert (name, lines) == ("p", ("//go:build linux",))
+
+
+def test_raw_string_cgo_import_requires_cgo(tmp_path: Path) -> None:
+    files = {
+        "p/a.go": ("go", "//go:build !cgo\n\npackage p\n\nfunc F() {}\n"),
+        "p/b.go": ("go", "//go:build cgo\n\npackage p\n\nimport `C`\n\nfunc F() {}\n"),
+        "p/u.go": ("go", "//go:build !cgo\n\npackage p\n\nfunc U() { F() }\n"),
+    }
+    assert _callees(tmp_path, files, "p/u.go::U") <= {"p/a.go::F"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "func U() {\n\tvar (\n\t\tF = func() {}\n\t)\n\tF()\n}\n",
+        "func U(p S) { p.F() }\n",
+    ],
+    ids=["grouped-var", "qualifier-parameter"],
+)
+def test_a_local_binding_proves_no_copy(tmp_path: Path, body: str) -> None:
+    files = {**_two_copies(), "p/u.go": ("go", "package p\n\ntype S struct{ F func() }\n\n" + body)}
+    assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1

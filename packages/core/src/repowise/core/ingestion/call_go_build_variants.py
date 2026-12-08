@@ -21,6 +21,7 @@ from functools import cache
 from pathlib import PurePosixPath
 
 from .languages.go_build_constraints import ConstraintError, Expr, compatible, file_expr
+from .models import CallSite
 from .resolved_call import ResolvedCall
 from .symbol_identity import SYMBOL_SEP, file_of_symbol
 
@@ -36,7 +37,13 @@ def _binds(name: str) -> re.Pattern[str]:
         rf"|\bvar[ \t]+(?:\w+[ \t]*,[ \t]*)*{n}\b"
         rf"|[(,]\s*{n}[ \t]+[\w*\[(.]"
         rf"|[(,]\s*{n}[ \t]*,[\w \t,]*\bfunc\("
+        # A line of a grouped ``var (...)``: ``F = ...``, ``F T = ...``.
+        rf"|(?m:^[ \t]*{n}(?:[ \t]*,[ \t]*\w+)*(?:[ \t]+[\w.*\[\]() ]+?)?[ \t]*=(?!=))"
     )
+
+
+# ``import `C``` written as a raw string, which the import list may not carry.
+_RAW_CGO_IMPORT = re.compile(rb"(?m)^[ \t]*(?:import[ \t]*)?\(?[ \t]*`C`")
 
 
 class GoBuildVariantsMixin:
@@ -68,6 +75,8 @@ class GoBuildVariantsMixin:
                 if parsed is None:
                     continue
                 clause = pkg.file_heads.get(path, ("", ()))[0]
+                if not clause:
+                    continue  # an unread clause cannot tell a test package apart
                 for sym in parsed.symbols:
                     if sym.kind in _VARIANT_KINDS:
                         by_key[(clause, sym.id.partition(SYMBOL_SEP)[2])].append(sym.id)
@@ -89,7 +98,9 @@ class GoBuildVariantsMixin:
         pkg = index.package_for_file(path) if index is not None else None
         parsed = self._parsed_files.get(path)  # type: ignore[attr-defined]
         if pkg is not None and parsed is not None and path in pkg.file_heads:
-            cgo = any(imp.module_path == "C" for imp in parsed.imports)
+            cgo = any(imp.module_path == "C" for imp in parsed.imports) or bool(
+                _RAW_CGO_IMPORT.search(self._raw_source(path))  # type: ignore[attr-defined]
+            )
             dot = any("*" in imp.imported_names for imp in parsed.imports)
             if not (caller and (cgo or dot)):
                 try:
@@ -138,19 +149,22 @@ class GoBuildVariantsMixin:
                 kept.append(sym_id)
         return tuple(kept) or None
 
-    def _go_build_variants(self, resolved: ResolvedCall) -> tuple[str, ...] | None:
+    def _go_build_variants(
+        self, resolved: ResolvedCall, call: CallSite | None = None
+    ) -> tuple[str, ...] | None:
         """The Go copies *resolved* fans out to, or None when it is not a Go variant call."""
         if not resolved.callee_id.partition(SYMBOL_SEP)[0].endswith(".go"):
             return None
         group = self._go_variant_group(resolved.callee_id)
-        if group is None or self._go_caller_binds(resolved):
+        if group is None or self._go_caller_binds(resolved, call):
             return None
         return self._go_buildable_variants(file_of_symbol(resolved.caller_id), group)
 
-    def _go_caller_binds(self, resolved: ResolvedCall) -> bool:
-        """Does the caller bind the callee's name itself (a parameter, a local)?
+    def _go_caller_binds(self, resolved: ResolvedCall, call: CallSite | None) -> bool:
+        """Does the caller bind the callee's name, or its package qualifier, itself?
 
-        Then a bare call may run that binding, not the package function.
+        Then a bare call may run that binding, not the package function, and
+        ``p.F()`` may call a field of a local ``p``, not package ``p``.
         Deliberately a text check over the caller's lines: it can only keep
         the single edge, never add one.
         """
@@ -165,7 +179,10 @@ class GoBuildVariantsMixin:
         raw = self._raw_source(file_of_symbol(resolved.caller_id))  # type: ignore[attr-defined]
         lines = raw.decode("utf-8", "replace").splitlines()
         body = "\n".join(lines[caller.start_line - 1 : caller.end_line])
-        return _binds(callee.name).search(body) is not None
+        names = [callee.name]
+        if call is not None and call.receiver_name:
+            names.append(call.receiver_name)
+        return any(_binds(name).search(body) for name in names)
 
     def _go_variant_choice(self, caller_file: str, candidates: set[str]) -> str | None:
         """One copy standing for *candidates* when they are all variants of one name.

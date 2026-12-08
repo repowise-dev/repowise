@@ -1296,7 +1296,7 @@ class CallResolver(
 
                 results.extend(
                     replace(resolved, callee_id=variant)
-                    for variant in self._build_variants(resolved)
+                    for variant in self._build_variants(resolved, call)
                 )
 
         return results
