@@ -120,6 +120,10 @@ def build_signature(
         recv_text = node_text(recv_node, src) if recv_node else ""
         recv_prefix = f"{recv_text} " if recv_text else ""
         return f"func {recv_prefix}{name}{params_text}{_ret(('result',))}"
+    if node_type == "method_elem":
+        # Go interface method: its result types too, so a changed result is a
+        # changed surface and the update rebuilds what depends on it.
+        return f"{name}{params_text}{_ret(('result',))}"
     if node_type in ("struct_item", "struct_specifier"):
         return f"struct {name}"
     if node_type in ("enum_item", "enum_specifier"):

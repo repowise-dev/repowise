@@ -145,7 +145,13 @@ def _go_package_methods(graph) -> dict[tuple[str, str], dict[str, list[str]]]:
 
 
 def _answers_for(graph, impl: str, ancestor: str) -> bool:
-    """False for a Rust method written outside *ancestor*'s ``impl`` block."""
+    """False for a Rust method written outside *ancestor*'s ``impl`` block.
+
+    The trait is compared by bare name: a type implementing two different
+    traits that share a name (``a::Store``, ``b::Store``) would have each
+    method answer for both. Deliberate ceiling; the written path could be
+    resolved through the file's ``use`` items if that ever shows up.
+    """
     node = graph.nodes[impl]
     if node.get("language") != "rust":
         return True
