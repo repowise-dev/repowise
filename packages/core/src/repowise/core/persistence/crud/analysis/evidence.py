@@ -1970,9 +1970,7 @@ async def error_group_tally(
     if not run_ids:
         return out
     result = await session.execute(
-        select(
-            EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason, func.count()
-        )
+        select(EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason, func.count())
         .where(EvidenceErrorGroup.run_id.in_(list(run_ids)))
         .group_by(EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason)
     )
@@ -2035,6 +2033,79 @@ async def error_groups(
     return {"runs": [error_run(r, tally.get(r.id, {})) for r in kept], "groups": groups}
 
 
+async def new_error_groups(
+    session: AsyncSession, repository_id: str, **rule: Any
+) -> dict[str, Any] | None:
+    """The error groups new since their workload's earlier runs
+    (``error_groups.new_groups``, *rule* its keyword arguments), as
+    :func:`error_groups` shapes them: each workload and environment's newest
+    run, then its new groups, most users first. None when no ``error_event``
+    run is stored.
+
+    A series' earlier runs are every stored run of it but the newest, so a
+    group is remembered only as far back as retention keeps runs
+    (``evidence.history_runs``): a group that recurs less often than that
+    reads as new unless its provider says it was first seen before the oldest
+    one still stored. Reads: the runs, their tally, the earlier runs' keys,
+    then one keyed statement per series that has an earlier run.
+    """
+    from ....evidence.error_groups import new_groups
+    from ....evidence.error_payload import error_group, error_run, most_users
+    from ....evidence.hotness import newest_runs, run_age_key
+
+    runs = await _production_runs(session, repository_id, "error_event")
+    if not runs:
+        return None
+    newest = newest_runs(runs)
+    kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
+    earlier, since = await _earlier_error_keys(session, [r for r in runs if r.id not in newest])
+    groups: list[dict[str, Any]] = []
+    for run in kept:
+        series = (run.workload_name, run.environment)
+        if series not in earlier:
+            continue  # a first run is the baseline: nothing in it is new
+        rows = await session.execute(
+            select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id == run.id)
+        )
+        found = new_groups(
+            [error_group(row) for row in rows.scalars()],
+            earlier[series],
+            remembered_since=since[series],
+            **rule,
+        )
+        groups.extend(cast("list[dict[str, Any]]", found))
+    tally = await error_group_tally(session, [r.id for r in kept])
+    return {
+        "runs": [error_run(r, tally.get(r.id, {})) for r in kept],
+        "groups": sorted(groups, key=most_users),
+    }
+
+
+async def _earlier_error_keys(
+    session: AsyncSession, runs: list[EvidenceRun]
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], datetime | None]]:
+    """The group keys of *runs* per (workload, environment), and when the
+    oldest of each series' runs starts (its window, else its age). A series
+    with an empty run still has an entry, so its groups are compared."""
+    from ....evidence.hotness import run_age_key
+
+    series_of = {r.id: (r.workload_name, r.environment) for r in runs}
+    keys: dict[tuple[str, str], set[str]] = {s: set() for s in series_of.values()}
+    since: dict[tuple[str, str], datetime | None] = {}
+    for run in sorted(runs, key=run_age_key, reverse=True):
+        since[series_of[run.id]] = as_utc(run.window_start or run.measured_at or run.ingested_at)
+    ids = list(series_of)
+    for i in range(0, len(ids), _BATCH_SIZE):
+        result = await session.execute(
+            select(EvidenceErrorGroup.run_id, EvidenceErrorGroup.group_key).where(
+                EvidenceErrorGroup.run_id.in_(ids[i : i + _BATCH_SIZE])
+            )
+        )
+        for run_id, key in result:
+            keys[series_of[run_id]].add(key)
+    return keys, since
+
+
 def _error_group_filter(symbols: Collection[str] | None, files: Collection[str] | None) -> Any:
     """Groups raised in or handled by one of *symbols*, or by a function of
     one of *files*; None (every group) when neither is given, and no group
@@ -2094,6 +2165,7 @@ __all__ = [
     "hotness_inputs",
     "list_evidence_runs",
     "measured_status",
+    "new_error_groups",
     "newer_unranked",
     "newest_unranked_note",
     "production_window_claims",
