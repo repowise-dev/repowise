@@ -165,6 +165,9 @@ def test_error_questions_route(question):
         "how does the auth service check a token",
         "Which breaking changes reached production in the last release?",
         "How does the worker handle sigterm on shutdown?",
+        "Where are the breaking API changes documented for production?",
+        "How does GET /default handle page breaks?",
+        "How do we render a broken image on live traffic?",
         "",
     ],
 )
@@ -529,6 +532,13 @@ def test_a_path_subject_matches_where_the_error_was_raised_not_its_handler():
         ("What I/O errors and/or crashes happened in production?", ["a", "b"]),
         ("Which functions in `service.py` failed in production?", ["a"]),
         ("What failed in prod inside AuthService?", ["a"]),
+        ("Which of the failing modules crashed in production?", ["a", "b"]),
+        ("What failed in prod in the `src.auth` modules?", ["a"]),
+        ("What failed in prod in src/?", ["a", "b"]),
+        ("What failed in prod in ./src/db/?", ["b"]),
+        ("What failed in prod in lib/?", []),
+        ("What failed in prod under src/db?", ["b"]),
+        ("What failed in prod under src/payments?", []),
     ],
 )
 def test_a_package_directory_or_file_named_is_a_subject(question, kept):
@@ -558,3 +568,37 @@ def test_a_route_as_written_wins_over_another_converter_of_one_template():
     assert pick_groups(asked, groups) == [by_id]
     # Written another way, the template still takes both.
     assert pick_groups("What failed in production on GET /project/{id}?", groups) == groups
+
+
+def test_a_file_stem_alone_is_no_function_and_prose_is_no_type():
+    validate = _g(group_key="v", raised_in="a/login.py::validate", handler=None)
+    lower = _g(group_key="p", type="panic", raised_in=f"{MODELS}::save", handler=None)
+    # ``login`` names a function; one raised in ``login.py`` is not it.
+    assert pick_groups("what does login throw in prod", [validate]) == []
+    # A stored type in lower case is a word of the sentence too.
+    assert pick_groups("any error that made us panic in production?", [validate, lower]) == [
+        validate,
+        lower,
+    ]
+    assert not wants_errors("what is the SIGNAL handling in production config?")
+
+
+def test_routes_types_and_classes_are_not_read_across():
+    by_name = _g(group_key="name", route="/project/<project_name>")
+    by_id = _g(group_key="id", route="/project/<int:project_id>", type="Timeout")
+    # Only the other converter is stored: it is not the asked route.
+    assert pick_groups("Why does GET /project/<int:id> fail in production?", [by_name]) == []
+    assert pick_groups("Why does GET /project/me fail in production?", [by_id]) == []
+    assert pick_groups("Why does GET /project/42 fail in production?", [by_id]) == [by_id]
+    # A route's word is the route's, not a type; a type written first is one.
+    timeout_route = _g(group_key="t", route="/Timeout")
+    assert pick_groups("Why does GET /Timeout return 500?", [timeout_route, by_id]) == [
+        timeout_route
+    ]
+    assert pick_groups("Timeout in production: what failed?", [timeout_route, by_id]) == [by_id]
+    # A lower-case name is a function, never the class it shares a name with.
+    method = _g(group_key="m", raised_in="src/service.py::auth::fail", handler=None)
+    function = _g(group_key="f", raised_in="src/worker.py::auth", handler=None)
+    assert pick_groups("What does auth throw in prod?", [method, function]) == [function]
+    sig = _g(group_key="s", type="SIGABRT")
+    assert pick_groups("Where have we seen sigabrt crashes in production?", [sig, by_id]) == [sig]

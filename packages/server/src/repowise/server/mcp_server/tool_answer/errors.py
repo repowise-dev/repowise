@@ -39,17 +39,21 @@ _log = logging.getLogger(__name__)
 #: Groups an answer leads with; ``get_health(include=["errors"])`` lists the rest.
 ERRORS_ANSWER_GROUPS = 3
 
-#: Failure said in plain words: ``what went wrong``, ``broke``, ``blew up``
-#: (``breaking changes`` names a release note, not a failure).
+#: Failure said in plain words: ``what went wrong``, ``broke``, ``is broken``,
+#: ``blew up``. ``breaking`` (changes) and ``breaks`` (page breaks) name other
+#: things, and ``broken`` alone a state (``a broken link``).
 _WENT_WRONG = (
-    r"(?:went|go(?:es|ing|ne)?)\s+wrong|broke|broken|breaks|breaking(?!\s+changes?)"
+    r"(?:went|go(?:es|ing|ne)?)\s+wrong|broke|(?:is|are|was|were|got|been)\s+broken"
     r"|(?:blew|blow(?:s|ing|n)?)\s+up"
 )
 
-#: A native crash signal (``SIGSEGV``, ``SIGABRT``): what a crash reporter
-#: records as the type. Upper case only: ``sigterm`` in prose is rare, and a
-#: signal is always read as a type subject (:func:`_types_named`).
-_SIGNAL = r"(?-i:SIG[A-Z]{2,8})"
+#: A native crash signal (``SIGSEGV``, ``sigabrt``): what a crash reporter
+#: records as the type, so it is also always a type subject (:data:`_TYPE_SHAPED`).
+#: The POSIX names only: ``SIG`` alone also starts ``signal``, ``sigma``, ``sight``.
+_SIGNAL = (
+    r"SIG(?:ABRT|SEGV|FPE|ILL|BUS|TRAP|KILL|TERM|INT|QUIT|HUP|PIPE|ALRM|SYS|USR[12]"
+    r"|XCPU|XFSZ|STKFLT|IOT|EMT)"
+)
 
 #: A failure word: what an error tracker records.
 _FAIL = (
@@ -130,19 +134,25 @@ _FILE_TOKEN = re.compile(r"[\w./()\[\]@-]*\w\.[A-Za-z]\w*")
 #: A directory a question writes (``anitya/lib/``, ``src/billing/api``,
 #: `` `src/billing` ``): a relative path that names no code file and is not a
 #: route (a route starts with ``/``). One slash, unquoted and without a
-#: trailing one, is prose (``and/or``, ``I/O``, ``client/server``), not a path.
+#: trailing one, is prose (``and/or``, ``I/O``, ``client/server``), not a path,
+#: unless it is where something failed (``under src/payments``).
 _DIR_TOKEN = re.compile(
     r"`([A-Za-z_][\w.-]*(?:/[\w.-]+)+/?)`"
-    r"|(?<![\w./:`-])([A-Za-z_][\w.-]*(?:/[\w.-]+){2,}/?|[A-Za-z_][\w.-]*/[\w.-]+/)(?![\w/`])"
+    r"|(?<![\w./:`-])(?:\./)?([A-Za-z_][\w.-]*(?:/[\w.-]+){2,}/?|[A-Za-z_][\w.-]*(?:/[\w.-]+)?/)"
+    r"(?![\w/`])"
+    r"|\b(?i:in|under|inside|within|from)\s+(?:the\s+)?(?:\./)?([A-Za-z_][\w.-]*/[\w-]+)(?![\w/`])"
 )
 
 #: A package, module or directory named in words (``in the system package``,
 #: ``from the `anitya.lib.versions` module``): its name is a subject, the
 #: groups raised in a file under a directory (or of a stem) of that name.
+#: A plural (``the failing modules``) names one only written as a name
+#: (backticked or dotted).
 _CONTAINER = re.compile(
     r"\b(?:in|inside|within|under|from|of)\s+(?:the\s+|our\s+|its\s+|this\s+)?"
     r"(?:[\w.-]+\s+){0,3}?`?([\w.:-]+)`?\s+"
-    r"(?:packages?|modules?|director(?:y|ies)|folders?|namespaces?|crates?)\b",
+    r"(?:(package|module|directory|folder|namespace|crate)|packages|modules|directories"
+    r"|folders|namespaces|crates)\b",
     re.IGNORECASE,
 )
 #: Words that stand before ``modules`` without naming one (``of our modules``).
@@ -183,7 +193,7 @@ _SEGMENTS = re.compile(r"[.#]|::")
 #: An exception type by its shape (``KeyError``, ``SQLException``,
 #: ``Mysql2::Error::ConnectionError``), or a native crash signal (``SIGSEGV``).
 _TYPE_SHAPED = re.compile(
-    r"\b(?:[A-Za-z_]\w*(?:::|\.))*[A-Z]\w*(?:Error|Exception)\b|\bSIG[A-Z]{2,8}\b"
+    rf"\b(?:[A-Za-z_]\w*(?:::|\.))*[A-Z]\w*(?:Error|Exception)\b|\b(?i:{_SIGNAL})\b"
 )
 
 #: Each word a question writes, as a stored type would be written
@@ -243,6 +253,8 @@ class _Subjects(NamedTuple):
     #: ``anitya.lib.versions`` as ``("anitya", "lib", "versions")``).
     containers: set[tuple[str, ...]]
     names: set[str]
+    #: The question without the routes, paths and containers it writes.
+    prose: str
 
 
 def _asked(question: str) -> _Subjects:
@@ -257,13 +269,14 @@ def _asked(question: str) -> _Subjects:
         text = text.replace(token, " ")
     paths = {f.strip("`").removeprefix("./") for f in files}
     for match in _DIR_TOKEN.finditer(text):
-        written = match.group(1) or match.group(2)
+        written = match.group(1) or match.group(2) or match.group(3)
         paths.add(written.removeprefix("./").rstrip("/") + "/")
     text = _DIR_TOKEN.sub(" ", text)
     containers = {
         tuple(p.lower() for p in _PATH_PARTS.split(m.group(1)) if p)
         for m in _CONTAINER.finditer(text)
         if m.group(1).lower() not in _NOT_A_CONTAINER
+        and (m.group(2) or _PATH_PARTS.search(m.group(1)) or f"`{m.group(1)}`" in m.group(0))
     }
     containers.discard(())
     text = _CONTAINER.sub(" ", text)
@@ -272,7 +285,7 @@ def _asked(question: str) -> _Subjects:
     names |= {w for quoted in _QUOTED.findall(text) for w in _WORD.findall(quoted)}
     for match in _THROWS.finditer(text):
         names.update(_WORD.findall(match.group("subject")))
-    return _Subjects(routes, paths, containers, names)
+    return _Subjects(routes, paths, containers, names, text)
 
 
 def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -294,7 +307,7 @@ def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapp
         picked = [g for g in picked if _in_paths(g, asked.paths)]
     if asked.containers:
         picked = [g for g in picked if _in_containers(g, asked.containers)]
-    types = _types_named(question, asked.names, groups)
+    types = _types_named(asked.prose, asked.names, groups)
     if types:
         picked = [g for g in picked if _last(g["type"]) in types]
     named = {n for n in asked.names if _last(n) not in types}
@@ -305,17 +318,18 @@ def pick_groups(question: str, groups: Sequence[Mapping[str, Any]]) -> list[Mapp
     return picked
 
 
-def _types_named(question: str, names: set[str], groups: Sequence[Mapping[str, Any]]) -> set[str]:
-    """The exception types *question* names, each as :func:`_last` reads it:
+def _types_named(prose: str, names: set[str], groups: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The exception types a question names, each as :func:`_last` reads it:
     a type-shaped name, a name whose last part a stored group's type has, and
-    a word written exactly as a stored type or its last part (``SIGABRT``,
-    ``plainError``). The question's first word is a sentence's, not a type
-    (``Error rates in prod?``)."""
+    a word of its *prose* (routes and paths taken out: ``GET /Timeout`` names
+    a route) written exactly as a stored type or its last part (``Timeout``,
+    ``plainError``) unless it is all lower case (``panic``, ``error`` are
+    prose)."""
     stored = {_last(g["type"]) for g in groups}
     types = {_last(n) for n in names if _last(n) in stored or _TYPE_SHAPED.fullmatch(n)}
     written = {t for g in groups for t in (g["type"].lstrip("*"), _SEGMENTS.split(g["type"])[-1])}
-    words = [w.lstrip("*") for w in _TYPE_WORD.findall(question)][1:]
-    return types | {_last(w) for w in words if w in written}
+    words = [w.lstrip("*") for w in _TYPE_WORD.findall(prose)]
+    return types | {_last(w) for w in words if w in written and not w.islower()}
 
 
 def _on_routes(
@@ -335,8 +349,8 @@ def _on_routes(
             rows.append((g, method, written, _route_key(r).partition(" ")[2]))
     tiers = (
         lambda row, a: row[2] == a[2],
-        lambda row, a: row[3] == a[1],
-        lambda row, a: _takes(row[3], a[1]),
+        lambda row, a: row[3] == a[1] and _converters_take(row[2], a[2]),
+        lambda row, a: _takes(row[3], a[1]) and _converters_take(row[2], a[2]),
     )
     for same in tiers:
         found = [
@@ -345,6 +359,36 @@ def _on_routes(
         if found:
             return found
     return []
+
+
+#: A Werkzeug converter parameter (``<int:id>``, ``<name>``): its converter,
+#: ``string`` when it names none.
+_CONVERTER = re.compile(r"<(?:([A-Za-z_]\w*)(?:\([^<>]*\))?:)?[A-Za-z_]\w*>")
+#: A parameter of another syntax (``{id}``, ``:id``, ``[id]``): no converter known.
+_OTHER_PARAM = re.compile(r"\{[^/]*\}|:\w+|\[[^/]*\]|\*")
+
+
+def _converter(segment: str) -> str | None:
+    m = _CONVERTER.fullmatch(segment)
+    return (m.group(1) or "string") if m else None
+
+
+def _converters_take(stored: str, asked: str) -> bool:
+    """Whether no converter of *stored* (as the sample wrote it) refuses what
+    *asked* writes in its place: ``<int:id>`` is not ``<name>``, nor takes
+    ``me``. The join's template reads every parameter as one, so this is
+    where ``/project/<int:id>`` and ``/project/<name>`` stay two routes."""
+    ours, theirs = stored.strip("/").split("/"), asked.strip("/").split("/")
+    if len(ours) != len(theirs):
+        return True
+    for mine, written in zip(ours, theirs, strict=True):
+        held, wanted = _converter(mine), _converter(written)
+        if held and wanted and held != wanted:
+            return False
+        literal = wanted is None and not _OTHER_PARAM.fullmatch(written)
+        if held in ("int", "float") and literal and not written.replace(".", "", 1).isdigit():
+            return False
+    return True
 
 
 def _takes(template: str, concrete: str) -> bool:
@@ -385,10 +429,11 @@ def _in_containers(group: Mapping[str, Any], containers: set[tuple[str, ...]]) -
 
 def _names(group: Mapping[str, Any], names: set[str]) -> bool:
     """Whether one of *names* names the function *group* was raised in or its
-    handler, or the class (or file stem) it was raised in."""
+    handler, or (a capitalised name, ``AuthService``) the class it was raised
+    in: ``auth`` names a function, not a class that happens to share it."""
     raised, handler = group["raised_in"], group["handler"]
     return any(
-        (raised and (_name_of(raised, n) or _name_of(raised, n, container=True)))
+        (raised and (_name_of(raised, n) or (n[:1].isupper() and _name_of(raised, n, True))))
         or (handler and _name_of(handler, n))
         for n in names
     )
@@ -403,6 +448,10 @@ def _name_of(symbol_id: str, name: str, container: bool = False) -> bool:
     stem = path.rsplit("/", 1)[-1].split(".", 1)[0]
     held = [p.lower() for p in [stem, *_SEGMENTS.split(qualified)] if p]
     if container:
+        # The class a method is in; a module-level function has none (its
+        # file stem alone is a module, read by :func:`_in_containers`).
+        if len(_SEGMENTS.split(qualified)) < 2:
+            return False
         held = held[:-1]
     asked = [p.lower() for p in _SEGMENTS.split(name) if p]
     return bool(asked) and held[-len(asked) :] == asked
