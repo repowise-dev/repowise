@@ -2246,6 +2246,8 @@ export interface ErrorGroup {
   raised_line: number | null;
   raised_reason: string | null;
   on_stack: string[];
+  tests?: string[] | null;
+  tests_basis?: "per_test_map" | "call_graph" | null;
 }
 
 /** One error workload's newest run: ``evidence.error_payload.error_run``. */

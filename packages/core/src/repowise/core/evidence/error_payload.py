@@ -96,17 +96,44 @@ def most_users(group: Mapping[str, Any]) -> tuple[Any, ...]:
     return (users is None, -(users or 0), -group["count"], group["group_key"])
 
 
-def errors_payload(found: Mapping[str, Any] | None, *, limit: int) -> dict[str, Any]:
+def listed_groups(found: Mapping[str, Any] | None, *, limit: int) -> list[dict[str, Any]]:
+    """The groups :func:`errors_payload` lists: at most *limit*, most users first."""
+    if found is None:
+        return []
+    return sorted(found["groups"], key=most_users)[:limit]
+
+
+def _with_tests(group: Mapping[str, Any], tests: Mapping[str, Any]) -> dict[str, Any]:
+    """*group* with the tests of the function it was raised in, as a measured
+    row names them (*tests*: ``crud.function_row_tests``); null when none is named."""
+    found = tests.get(group["raised_in"]) if group["raised_in"] else None
+    return {
+        **group,
+        "tests": found.tests if found is not None else None,
+        "tests_basis": found.basis if found is not None else None,
+    }
+
+
+def errors_payload(
+    found: Mapping[str, Any] | None,
+    *,
+    limit: int,
+    tests: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """The REST payload from ``crud.error_groups`` (*found*, None when no
     error run is stored): each newest run, then at most *limit* groups, most
-    users first, with how many there are in all."""
+    users first, with how many there are in all. *tests* (``{symbol id:
+    RowTests}`` for the listed groups' ``raised_in``) adds each group's
+    ``tests`` and ``tests_basis``."""
     if found is None:
         return {"status": NO_ERROR_RUNS, "runs": [], "groups": [], "total": 0}
-    groups = sorted(found["groups"], key=most_users)
+    groups = listed_groups(found, limit=limit)
+    if tests is not None:
+        groups = [_with_tests(g, tests) for g in groups]
     return {
         "status": ERRORS_STORED,
         "runs": found["runs"],
-        "groups": groups[:limit],
+        "groups": groups,
         "total": sum(run["groups"] for run in found["runs"]),
     }
 
@@ -117,5 +144,6 @@ __all__ = [
     "error_group",
     "error_run",
     "errors_payload",
+    "listed_groups",
     "most_users",
 ]

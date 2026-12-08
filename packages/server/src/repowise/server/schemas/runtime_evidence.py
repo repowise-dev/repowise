@@ -942,6 +942,12 @@ class ErrorGroup(_Strict):
     raised_reason: str | None
     #: Other repository functions on the sample stack, in stack order.
     on_stack: list[str]
+    #: The tests of the function it was raised in, as a measured row names
+    #: them (at most three); null when no function is named or nothing is known.
+    tests: list[str] | None = None
+    #: ``per_test_map``: tests the per-test map saw run its lines;
+    #: ``call_graph``: its nearest tests by call graph, where no map has its file.
+    tests_basis: Literal["per_test_map", "call_graph"] | None = None
 
 
 class ErrorsResponse(_Strict):
