@@ -64,7 +64,7 @@ def resolve_import_targets(
         from ..resolvers.tcl import resolve_tcl_statement
 
         single = resolve_tcl_statement(imp, path, ctx)
-    if language == "csharp":
+    elif language == "csharp":
         # ``using Foo.Bar;`` (a namespace) must not import one arbitrary file of
         # the namespace — the per-type edges come from the same-namespace
         # scan's explicit-using tier. A ``using static X.Y.Z`` or alias
@@ -82,6 +82,7 @@ def resolve_import_targets(
                 or binding.is_module_alias
             ),
         )
+        return (single,) if single else ()
     else:
         single = resolve_import(imp.module_path, path, language, ctx)
     return (single,) if single else ()

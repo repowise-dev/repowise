@@ -197,7 +197,7 @@ def resolve_csharp_same_namespace_refs(
                     if ns in ns_types and ns not in own_namespaces
                 )
 
-        if not own_namespaces and not global_ns:
+        if not own_namespaces and not global_ns and not explicit_ns:
             return None
 
         # Types declared in namespaces this file explicitly ``using``s —

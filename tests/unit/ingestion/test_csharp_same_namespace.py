@@ -243,3 +243,16 @@ class TestExplicitUsingTier:
         assert added == 1
         edge = g["src/App/Holder.cs"]["src/App/Widget.cs"]
         assert edge["hint_source"] == "same_namespace"
+
+    def test_file_without_namespace_still_gets_explicit_using_edges(self) -> None:
+        # Regression: the early return must not skip a file that declares no
+        # namespace but explicitly `using`s one — its named types still link.
+        texts = {
+            "src/Helpers/Doer.cs": "namespace Acme.Helpers;\npublic class Doer {}\n",
+            "src/Top.cs": "using Acme.Helpers;\npublic class Top { Doer d; }\n",
+        }
+        g = _graph_for(texts)
+        added = resolve_csharp_same_namespace_refs(g, None, texts, None)
+        assert added == 1
+        edge = g["src/Top.cs"]["src/Helpers/Doer.cs"]
+        assert edge["hint_source"] == "explicit_using"
