@@ -298,11 +298,9 @@ async def run_issue_fetch(
         # the links before it are stored as a partial fetch.
         for link in batches:
             if isinstance(link, IssueNote):
-                text = _masked(str(link.text or "").strip(), request.credentials)
-                if text and len(outcome.notes) < MAX_NOTES:
-                    outcome.notes.append(text[:MAX_NOTE])
-                continue
-            resolved.extend(index.resolve(link))
+                _add_note(outcome, link, request.credentials)
+            else:
+                resolved.extend(index.resolve(link))
     except Exception as exc:
         outcome.status, outcome.error = _failure(exc, request.credentials)
     finally:
@@ -320,6 +318,13 @@ async def run_issue_fetch(
         # A database error quotes the values it was bound to, so only its type goes out.
         outcome.status, outcome.error = "failed", f"storing the links failed ({type(exc).__name__})"
     return outcome
+
+
+def _add_note(outcome: FetchOutcome, note: IssueNote, credentials: Any) -> None:
+    """Keep *note* for the host, masked before it is cut, up to :data:`MAX_NOTES`."""
+    text = _masked(str(note.text or "").strip(), credentials)
+    if text and len(outcome.notes) < MAX_NOTES:
+        outcome.notes.append(text[:MAX_NOTE])
 
 
 def _failure(exc: BaseException, credentials: Any) -> tuple[str, str]:
