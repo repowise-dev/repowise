@@ -4,8 +4,9 @@ Cold: one fresh ``repowise mcp <repo> --no-workspace`` server per call, timing
 the first call only (spawn and handshake excluded). Warm: one server, each case
 called once to warm it, then timed ``--runs`` times. Reports the median, min
 and max per case. ``--outputs`` writes each case's response text;
-``--compare`` checks the responses against such a file, so a speed change can
-show it answers byte for byte the same. Needs a real indexed repository and
+``--compare`` checks every response, warm and cold, against such a file, so a
+speed change can show it answers byte for byte the same. A tool error stops
+the run. Needs a real indexed repository and
 does not run in CI.
 
     python scripts/measure_get_why_latency.py --repo . --runs 5 --outputs before.json
@@ -55,7 +56,11 @@ async def _call(session: Any, args: dict[str, Any]) -> tuple[float, str]:
     started = time.perf_counter()
     result = await session.call_tool("get_why", args)
     elapsed = time.perf_counter() - started
-    return elapsed, "".join(getattr(c, "text", "") for c in result.content)
+    text = "".join(getattr(c, "text", "") for c in result.content)
+    if result.isError:
+        # A timed error is not an answer: stop instead of recording it.
+        raise RuntimeError(f"get_why({args}) failed: {text[:300]}")
+    return elapsed, text
 
 
 async def _cold(repo: str, args: dict[str, Any]) -> tuple[float, str]:
@@ -106,30 +111,35 @@ def main() -> int:
         "| Case | Mode | Median (s) | Min (s) | Max (s) | Same answer every run |",
         "|------|------|-----------:|--------:|--------:|:---------------------:|",
     ]
-    answers: dict[str, str] = {}
+    seen: dict[str, list[str]] = {}
     for label, (times, texts) in asyncio.run(_warm(repo, args.runs)).items():
-        answers[label] = texts[0]
+        seen[label] = texts
         lines.append(_row(label, "warm", times, len(set(texts)) == 1))
     if not args.skip_cold:
         for label, call_args in CASES:
             timed = [asyncio.run(_cold(repo, call_args)) for _ in range(args.runs)]
-            texts = [text for _, text in timed]
-            stable = len(set(texts)) == 1 and texts[0] == answers[label]
-            lines.append(_row(label, "cold", [t for t, _ in timed], stable))
+            seen[label] += [text for _, text in timed]
+            lines.append(_row(label, "cold", [t for t, _ in timed], len(set(seen[label])) == 1))
     print("\n".join(lines))
 
     if args.outputs:
-        args.outputs.write_text(json.dumps(answers, indent=1), encoding="utf-8")
+        first = {label: texts[0] for label, texts in seen.items()}
+        args.outputs.write_text(json.dumps(first, indent=1), encoding="utf-8")
     if args.compare:
-        before = json.loads(args.compare.read_text(encoding="utf-8"))
-        differ = [label for label in answers if before.get(label) != answers[label]]
-        print(
-            f"\nResponses identical to {args.compare.name}: "
-            f"{len(answers) - len(differ)}/{len(answers)}"
-            + (f"; differ: {', '.join(differ)}" if differ else "")
-        )
-        return 1 if differ else 0
+        return _compare(args.compare, seen)
     return 0
+
+
+def _compare(path: Path, seen: dict[str, list[str]]) -> int:
+    """1 unless every response of every case, warm and cold, matches *path*."""
+    before = json.loads(path.read_text(encoding="utf-8"))
+    differ = [label for label, texts in seen.items() if set(texts) != {before.get(label)}]
+    print(
+        f"\nCases whose every response matches {path.name}: "
+        f"{len(seen) - len(differ)}/{len(seen)}"
+        + (f"; differ: {', '.join(differ)}" if differ else "")
+    )
+    return 1 if differ else 0
 
 
 if __name__ == "__main__":

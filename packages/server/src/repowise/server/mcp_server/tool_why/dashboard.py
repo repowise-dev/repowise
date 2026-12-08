@@ -7,11 +7,10 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from repowise.core.analysis.decisions.landing import evidence_landings
 from repowise.core.analysis.decisions.lifecycle import RULE_DRIFTED, rule_drift_reason
 from repowise.core.persistence.crud.decision_staleness import latest_grant_times
 from repowise.core.persistence.database import get_session
-from repowise.core.precedent.currency import GIT_TIMEOUT_S, decision_commits_since
+from repowise.core.precedent.currency import decision_commits_since
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import (
     OmissionCollector,
@@ -37,11 +36,7 @@ from repowise.server.mcp_server.tool_why.loading import _attach_decision_evidenc
 
 
 def _stale_row_currency(
-    root: Path,
-    decision: object,
-    files: list[str],
-    accepted_at: datetime | None = None,
-    landings: dict | None = None,
+    root: Path, decision: object, files: list[str], accepted_at: datetime | None = None
 ) -> dict:
     """What git can say about one stale row: commits since, and files gone.
 
@@ -50,16 +45,14 @@ def _stale_row_currency(
     the anchor the stored staleness score uses (its birth, the landing of its
     evidence, or its latest reviewed grant, whichever is latest). ``files`` is
     the served, capped list, so ``moved_files`` never names a file the row
-    does not show. *landings* is a read shared across rows; without it the
-    row reads its own.
+    does not show.
     """
     count = decision_commits_since(
         root,
         created_at=getattr(decision, "created_at", None),
         nodes=json.loads(getattr(decision, "affected_files_json", None) or "[]"),
-        evidence_commits=_evidence_commits(decision),
+        evidence_commits=json.loads(getattr(decision, "evidence_commits_json", None) or "[]"),
         accepted_at=accepted_at,
-        landings=landings,
     )
     extra: dict = {}
     if count is not None:
@@ -70,36 +63,26 @@ def _stale_row_currency(
     return extra
 
 
-def _evidence_commits(decision: object) -> list[str]:
-    return json.loads(getattr(decision, "evidence_commits_json", None) or "[]")
-
-
 async def _add_stale_row_currency(
     session: object, repository_id: str, root: Path, rows: list[dict], stale: list
 ) -> None:
     """Stamp each served stale row with :func:`_stale_row_currency`.
 
-    One landing read for all the rows, as the stored staleness score reads
-    them, then the rows' counts side by side: a read per row walked the
-    first-parent line once per row, one after the other.
+    The rows' git reads run side by side: each places its evidence on the
+    first-parent line, a walk that took seconds per row one after another.
+    Each row keeps its own read, so a slow or failed one costs that row alone.
     """
     by_id = {d.id: d for d in stale}
     served = [(row, by_id[row["id"]]) for row in rows if row["id"] in by_id]
     if not served:
         return
     grants = await latest_grant_times(session, repository_id, [d.id for _, d in served])
-    landings = await asyncio.to_thread(
-        evidence_landings,
-        root,
-        [sha for _, d in served for sha in _evidence_commits(d)],
-        timeout=GIT_TIMEOUT_S,
-    )
     extras = await asyncio.gather(
         *(
             asyncio.to_thread(
-                _stale_row_currency, root, d, row["affected_files"], grants.get(d.id), landings
+                _stale_row_currency, root, decision, row["affected_files"], grants.get(decision.id)
             )
-            for row, d in served
+            for row, decision in served
         )
     )
     for (row, _), extra in zip(served, extras, strict=True):

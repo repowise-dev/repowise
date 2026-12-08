@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.analysis.decisions.landing import evidence_landings
 from repowise.server.mcp_server.tool_why import dashboard
 from repowise.server.mcp_server.tool_why.dashboard import _stale_row_currency
 
@@ -93,61 +92,39 @@ def test_omits_the_count_when_git_cannot_answer(tmp_path: Path) -> None:
     assert _stale_row_currency(tmp_path, _decision(["a.py"]), ["a.py"]) == {}
 
 
-def _evidenced(files: list[str], commits: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(
-        affected_files_json=json.dumps(files),
-        evidence_commits_json=json.dumps(commits),
-        created_at=_BORN,
-    )
+def test_each_served_row_gets_the_count_its_own_read_gives(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rows read side by side; each must come back as reading it alone did,
+    # on its own row. Row "a" cites a branch commit merged after the record was
+    # written, so its count starts at the merge.
+    async def no_grants(session: object, repository_id: str, ids: list[str]) -> dict:
+        return {}
 
-
-def test_one_landing_read_answers_every_row_as_its_own_read_would(repo: Path) -> None:
-    # Two records written before their evidence landed: one on a branch merged
-    # later, one committed straight to the line. A read shared across the rows
-    # must anchor each one where reading its own evidence alone did.
+    monkeypatch.setattr(dashboard, "latest_grant_times", no_grants)
     _git(repo, "checkout", "-q", "-b", "topic")
     _commit(repo, "a.py", "a = 1\n", _T0)
     branch = _git(repo, "rev-parse", "HEAD")
     _git(repo, "checkout", "-q", "main")
     _git(repo, "merge", "-q", "--no-ff", "-m", "land topic", "topic", when=_LATER)
-    _commit(repo, "b.py", "b = 1\n", _LATER)
-    direct = _git(repo, "rev-parse", "HEAD")
     _commit(repo, "a.py", "a = 2\n", _ACCEPTED)
-    _commit(repo, "b.py", "b = 2\n", _ACCEPTED)
-    rows = [_evidenced(["a.py"], [branch[:12]]), _evidenced(["b.py"], [direct])]
-    shared = evidence_landings(repo, [c for r in rows for c in json.loads(r.evidence_commits_json)])
-    for row in rows:
-        files = json.loads(row.affected_files_json)
-        alone = _stale_row_currency(repo, row, files)
-        assert _stale_row_currency(repo, row, files, landings=shared) == alone
-        assert alone == {"commits_since": 1}
-
-
-def test_each_served_row_gets_its_own_count(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def no_grants(session: object, repository_id: str, ids: list[str]) -> dict:
-        return {}
-
-    monkeypatch.setattr(dashboard, "latest_grant_times", no_grants)
-    _commit(repo, "a.py", "a = 1\n", _LATER)
-    _commit(repo, "a.py", "a = 2\n", _LATER)
-    _commit(repo, "b.py", "b = 1\n", _LATER)
-    stale = [
-        SimpleNamespace(id="b", **vars(_decision(["b.py"]))),
-        SimpleNamespace(id="a", **vars(_decision(["a.py", "gone.py"]))),
-    ]
+    _commit(repo, "b.py", "b = 1\n", _ACCEPTED)
+    a = SimpleNamespace(id="a", **vars(_decision(["a.py", "gone.py"])))
+    a.evidence_commits_json = json.dumps([branch[:12]])
+    stale = [SimpleNamespace(id="b", **vars(_decision(["b.py"]))), a]
     rows = [
         {"id": "a", "affected_files": ["a.py", "gone.py"]},
         {"id": "x", "affected_files": ["a.py"]},
         {"id": "b", "affected_files": ["b.py"]},
     ]
+    alone = {d.id: _stale_row_currency(repo, d, json.loads(d.affected_files_json)) for d in stale}
     asyncio.run(dashboard._add_stale_row_currency(None, "r", repo, rows, stale))
+    assert alone == {
+        "a": {"commits_since": 1, "moved_files": ["gone.py"]},
+        "b": {"commits_since": 1},
+    }
     assert rows == [
-        {
-            "id": "a",
-            "affected_files": ["a.py", "gone.py"],
-            "commits_since": 2,
-            "moved_files": ["gone.py"],
-        },
+        {"id": "a", "affected_files": ["a.py", "gone.py"], **alone["a"]},
         {"id": "x", "affected_files": ["a.py"]},
-        {"id": "b", "affected_files": ["b.py"], "commits_since": 1},
+        {"id": "b", "affected_files": ["b.py"], **alone["b"]},
     ]
