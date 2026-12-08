@@ -250,7 +250,7 @@ async def persist_nodes(ctx: FullUpdatePersist) -> None:
 async def persist_dead_code(ctx: FullUpdatePersist) -> None:
     # Repo-wide: dead code is a cross-file property, so a file-scoped write
     # would keep an unchanged module's stale verdict.
-    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
 
     with timed(ctx.timings, "persist.dead_code"):
         await replace_dead_code_findings(
@@ -259,6 +259,9 @@ async def persist_dead_code(ctx: FullUpdatePersist) -> None:
             [dataclasses.asdict(f) for f in ctx.dead_code_report.findings],
             scope=ctx.dead_code_report.authoritative_paths,
         )
+        # Health (and its symbol_hotness rebuild) ran before this step, so the
+        # findings just written are checked against fresh evidence here.
+        await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def refresh_externals(ctx: FullUpdatePersist) -> None:

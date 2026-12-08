@@ -584,3 +584,41 @@ def test_a_route_joins_no_handler_the_sample_release_cannot_vouch_for(samples) -
         route="/health",
     ).rows
     assert row["handler_symbol_id"] is None
+
+
+def test_storing_an_error_run_withholds_a_dead_code_finding_on_its_stack(indexed) -> None:
+    root, head = indexed
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    with db:
+        repo_id, path, name, start = db.execute(
+            "SELECT repository_id, file_path, name, start_line FROM wiki_symbols"
+            " WHERE symbol_id = 'src/app.py::build'"
+        ).fetchone()
+        db.execute("DELETE FROM graph_nodes WHERE node_id = 'src/app.py::build'")
+        db.execute(
+            "INSERT INTO graph_nodes (id, repository_id, node_id, node_type, language,"
+            " symbol_count, has_error, is_test, is_entry_point, is_reachability_root,"
+            " pagerank, betweenness, community_id, community_meta_json, name, file_path,"
+            " start_line, created_at)"
+            " VALUES ('n1', ?, 'src/app.py::build', 'symbol', 'python', 0, 0, 0, 0, 0,"
+            " 0, 0, 0, '{}', ?, ?, ?, ?)",
+            (repo_id, name, path, start, datetime.now(UTC).isoformat()),
+        )
+        db.execute(
+            "INSERT INTO dead_code_findings (id, repository_id, kind, file_path, symbol_name,"
+            " confidence, reason, commit_count_90d, evidence_json, safe_to_delete, status,"
+            " start_line, analyzed_at)"
+            " VALUES ('f1', ?, 'unused_export', ?, ?, 1.0, 'r', 0, '[]', 1, 'open', ?, ?)",
+            (repo_id, path, name, start, datetime.now(UTC).isoformat()),
+        )
+    db.close()
+
+    _ingest(root, _doc(_entry(sample=_sample(head))).encode(), workload="w", workload_class=None)
+
+    db = sqlite3.connect(root / ".repowise" / "wiki.db")
+    confidence, safe, evidence = db.execute(
+        "SELECT confidence, safe_to_delete, evidence_json FROM dead_code_findings"
+    ).fetchone()
+    db.close()
+    assert (confidence, safe) == (0.3, 0)
+    assert json.loads(evidence)[0].startswith("Runtime evidence saw this code run in production")
