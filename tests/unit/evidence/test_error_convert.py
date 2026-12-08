@@ -424,6 +424,17 @@ def test_go_frame_joins_by_the_line_that_ran_and_its_qualified_name(indexed) -> 
     off = replace(panic, in_app=False)
     stops = _frames(_convert(root, new, _group((*libs, off, *libs, off, *apps, frame), new)))
     assert stops[0]["reason"] == "nested_panic"
+    # A -trimpath runtime panic frame (no directory) is the marker and passed over.
+    trimmed = replace(panic, abs_path="runtime/panic.go", in_app=None)
+    *_, joined = _frames(_convert(root, new, _group((recover, trimmed, frame), new)))
+    assert joined["function"] == "handler"
+    # An app's own internal/runtime/panic.go is no marker: the stack is a capture site.
+    own = replace(panic, abs_path=str(root / "internal/runtime/panic.go"), in_app=True)
+    assert _frames(_convert(root, new, _group((own, frame), new)))[0]["reason"] == "capture_site"
+    # Thirty recovery frames cannot crowd the panicking frame out of the cut.
+    crowd = tuple(replace(recover, line=i + 1) for i in range(30))
+    *_, joined = _frames(_convert(root, new, _group((*crowd, panic, frame), new)))
+    assert joined["function"] == "handler"
     # A repository path that looks like a GOROOT still counts as the capture site.
     goroot_like = RawFrame(
         "main.capture", "", str(root / "go/src/app/main.go"), "", 4, None, True, 0, "go"

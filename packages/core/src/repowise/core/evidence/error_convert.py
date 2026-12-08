@@ -258,13 +258,22 @@ def _depths(frames: Sequence[RawFrame]) -> list[int]:
     return depths
 
 
-def _kept(frames: Sequence[RawFrame], stops: Collection[int] = ()) -> list[int]:
+def _kept(
+    frames: Sequence[RawFrame], stops: Collection[int] = (), handlers: Collection[int] = ()
+) -> list[int]:
     """The frames the cap keeps: library ones last, except a frame a Go rule
     stops at (*stops*), which must survive the cut for the stop to hold."""
     from .error_groups import MAX_FRAMES
 
-    order = sorted(range(len(frames)), key=lambda i: frames[i].in_app is False and i not in stops)
+    order = sorted(range(len(frames)), key=lambda i: _cap_rank(frames[i], i, stops, handlers))
     return sorted(order[:MAX_FRAMES])
+
+
+def _cap_rank(frame: RawFrame, i: int, stops: Collection[int], handlers: Collection[int]) -> int:
+    """Stops first, then frames that may raise, then libraries and the recovery."""
+    if i in stops:
+        return 0
+    return 2 if frame.in_app is False or i in handlers else 1
 
 
 def _capped_sample(frames: Sequence[RawFrame], runtime_root: str) -> _Sample:
@@ -272,7 +281,8 @@ def _capped_sample(frames: Sequence[RawFrame], runtime_root: str) -> _Sample:
     first, so a cut never hides the ``panic`` frame they turn on."""
     preset = dict(_recovery_frames(frames, runtime_root))
     depths = _depths(frames)
-    kept = _kept(frames, [i for i, why in preset.items() if why != _PANIC_HANDLER])
+    handlers = {i for i, why in preset.items() if why == _PANIC_HANDLER}
+    kept = _kept(frames, preset.keys() - handlers, handlers)
     return _Sample([(depths[i], frames[i]) for i in kept], [preset.get(i) for i in kept], [])
 
 
@@ -563,14 +573,18 @@ def _to_resolve(s: _Sample, runtime_root: str) -> list[tuple[_Sample, int, Profi
     return todo
 
 
+def _runtime_panic_file(path: str) -> bool:
+    """The Go runtime's own ``panic.go``: under a GOROOT's ``src/`` or, built
+    with ``-trimpath``, named ``runtime/panic.go`` alone; never an app's file."""
+    path = path.replace("\\", "/")
+    return path == "runtime/panic.go" or path.endswith("/src/runtime/panic.go")
+
+
 def _is_go_panic(raw: RawFrame) -> bool:
     return (
         _is_go(raw)
         and raw.function in _GO_PANIC_FUNCTIONS
-        and (
-            raw.module == "runtime"
-            or ("/" + (raw.abs_path or raw.path).replace("\\", "/")).endswith("/runtime/panic.go")
-        )
+        and (raw.module == "runtime" or _runtime_panic_file(raw.abs_path or raw.path))
     )
 
 
@@ -588,8 +602,11 @@ def _recovery_frames(frames: Sequence[RawFrame], runtime_root: str) -> list[tupl
     panics = [i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw)]
     if not panics:
         return _capture_site(frames, runtime_root)
-    reason = _PANIC_HANDLER if len(panics) == 1 else _NESTED_PANIC
-    return [(i, reason) for i in range(panics[-1]) if frames[i].chain == 0]
+    if len(panics) > 1:
+        return [(i, _NESTED_PANIC) for i in range(panics[-1]) if frames[i].chain == 0]
+    # The panic frame itself is passed over too: a -trimpath build names it with
+    # no directory, which would otherwise stop the search short of the raiser.
+    return [(i, _PANIC_HANDLER) for i in range(panics[0] + 1) if frames[i].chain == 0]
 
 
 def _capture_site(frames: Sequence[RawFrame], runtime_root: str) -> list[tuple[int, str]]:
@@ -663,11 +680,15 @@ def _go_modules(frames: list[ProfileFrame], where: _Where, code: CommitCode) -> 
     the sample's commit with no go.mod edited, since a moved module would put
     a frame in another directory's file."""
     from .add import _anchor_modules
+    from .ingest import uncommitted_paths
     from .profile_formats.model import ProfileRun
 
     if where.checkout is None or not code.at_head:
         return frames
-    if any(p.rsplit("/", 1)[-1] == "go.mod" for p in code.check.changed):
+    edited = uncommitted_paths(where.checkout)
+    if edited is None or any(
+        p.rsplit("/", 1)[-1] == "go.mod" for p in (*code.check.changed, *edited)
+    ):
         return frames
     run = ProfileRun(tuple(frames), (), "samples")
     return list(_anchor_modules(run, where.checkout, where.runtime, "").frames)
