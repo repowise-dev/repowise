@@ -72,7 +72,13 @@ and an `update` that defers to one already running reports `outcome: deferred`.
 
 `init` exiting 2 reports `gap_kinds`, the fixed labels of what it left undone
 (`pages_failed`, `embed_failed`, `cost_unconfirmed`, `docs_failed`,
-`index_warnings`, `repos_failed`, `other`). A `distill` whose wrapped command
+`index_warnings`, `repos_failed`, `other`). With `index_warnings` it also
+reports `warning_kinds`, the fixed labels of the indexing steps that warned
+(`git`, `git_partial_clone`, `parse_skipped`, `grammar_missing`,
+`grammar_queries`, `graph_resolve`, `graph_step`, `graph_frameworks`,
+`manifests`, `api_contracts`, `flows`, `dead_code`, `doc_drift`, `coverage`, `health`, `decisions`,
+`checkpoint`, `other`). An `init` refused because an update holds the repo
+reports `failure_reason: update_running`. A `distill` whose wrapped command
 exits non-zero reports `status: ok` with `child_exit_nonzero: true`. Any
 command whose output reader closed early (`repowise status | head`) reports
 `status: ok` with `pipe_closed: true`.

@@ -555,12 +555,19 @@ def run_repo_generation(
             - {""}
         )
         reason_note = "".join(f"  [dim]· {r[:160]}[/dim]\n" for r in reasons[:3])
+        # A run built from code resumes from code; --no-prose keeps it that
+        # way on a machine where a model is also configured.
+        resume_fix = (
+            "[bold]repowise init --resume --no-prose[/bold] to build the pages that failed"
+            if deterministic
+            else "[bold]repowise init --resume[/bold] to generate the pages that "
+            "failed, without re-spending on the ones that succeeded"
+        )
         console.print(
             f"\n  [{WARN}]The documentation is incomplete: some pages were not written.[/]\n"
             f"{placeholder_note}"
             f"{reason_note}"
-            "  [dim]Run [bold]repowise init --resume[/bold] to generate the pages that "
-            "failed, without re-spending on the ones that succeeded.[/dim]\n"
+            f"  [dim]Run {resume_fix}.[/dim]\n"
         )
 
     # KG enrichment is layer naming and the guided tour, both pure prompting.
