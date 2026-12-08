@@ -307,6 +307,7 @@ class InstrumentedGroup(click.Group):
                 else:
                     status = "error"
                     error_type = type(cause).__name__ if cause else "SystemExit"
+                    _report_reason(exc)
                     _record_group_leaves(exc)
             raise
         except (KeyboardInterrupt, click.exceptions.Abort):
