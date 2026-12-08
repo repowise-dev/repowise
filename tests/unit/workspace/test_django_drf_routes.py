@@ -16,6 +16,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.framework_routes import django_includes, django_url_lists
 from repowise.core.workspace.contracts import bind_symbol_ids
 from repowise.core.workspace.extractors.http import HttpExtractor
@@ -923,3 +925,63 @@ def test_a_module_under_a_list_included_twice_stores_no_route(tmp_path: Path) ->
     }
     rows = _rows(tmp_path, _repo(tmp_path, files))
     assert not [p for _, p in rows if p.endswith("/ping")]
+
+
+@pytest.mark.parametrize(
+    ("binding", "handler"),
+    [
+        ("from hc.api import views", "views.metrics"),
+        ("import hc.api.views as endpoints", "endpoints.metrics"),
+        ("from hc.api.views import metrics as endpoint", "endpoint"),
+    ],
+)
+def test_plain_function_view_uses_urlconf_imports(
+    tmp_path: Path, binding: str, handler: str
+) -> None:
+    files = {
+        "hc/urls.py": (
+            f"from django.urls import path\n{binding}\n"
+            f"urlpatterns = [path('api/metrics/', {handler})]\n"
+        ),
+        "hc/api/views.py": "def metrics(request): pass\n",
+        "hc/front/views.py": "def metrics(request): pass\n",
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows[("*", "/api/metrics")] == "hc/api/views.py::metrics"
+
+
+@pytest.mark.parametrize(
+    ("binding", "handler"),
+    [
+        ("from hc.unindexed import views", "views.metrics"),
+        ("from hc.unindexed.views import metrics", "metrics"),
+        ("from hc.api import views\nfrom hc.front import views", "views.metrics"),
+    ],
+)
+def test_plain_function_view_never_guesses_an_unresolved_import(
+    tmp_path: Path, binding: str, handler: str
+) -> None:
+    files = {
+        "hc/urls.py": (
+            f"from django.urls import path\n{binding}\n"
+            f"urlpatterns = [path('api/metrics/', {handler})]\n"
+        ),
+        # A lone same-named function must not supply a repo-wide fallback.
+        "hc/front/views.py": "def metrics(request): pass\n",
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows[("*", "/api/metrics")] is None
+
+
+def test_wrapped_plain_function_view_keeps_no_handler(tmp_path: Path) -> None:
+    files = {
+        "hc/urls.py": (
+            "from django.urls import path\n"
+            "from django.contrib.auth.decorators import login_required\n"
+            "from hc.api import views\n"
+            "urlpatterns = [path('api/metrics/', login_required(views.metrics))]\n"
+        ),
+        "hc/api/views.py": "def metrics(request): pass\n",
+    }
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert rows[("*", "/api/metrics")] is None
