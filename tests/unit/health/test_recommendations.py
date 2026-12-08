@@ -119,6 +119,20 @@ def test_default_order_is_deterministic() -> None:
     assert forward == reverse == ["A", "B", "C"]
 
 
+def test_equal_rank_plans_order_by_line_start_before_id() -> None:
+    earlier = vars(_plan("handle", rtype="extract_method")) | {"line_start": 10, "id": "z-id"}
+    later = vars(_plan("handle", rtype="extract_method")) | {"line_start": 200, "id": "a-id"}
+
+    forward = [
+        (item.suggestion.line_start, item.id) for item in build_recommendations([later, earlier])
+    ]
+    reverse = [
+        (item.suggestion.line_start, item.id) for item in build_recommendations([earlier, later])
+    ]
+
+    assert forward == reverse == [(10, "z-id"), (200, "a-id")]
+
+
 def test_a_test_file_plan_never_leads_the_canonical_order() -> None:
     plans = [
         _plan("helper", file_path="tests/test_core.py", impact=9.0),
