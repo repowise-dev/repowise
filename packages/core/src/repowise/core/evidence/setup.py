@@ -574,10 +574,9 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
             _step(root, "", "repowise config set plugins.sentry.org <org>"),
             _step(root, "", "repowise config set plugins.sentry.projects <project>"),
             _step(root, "", "repowise config set plugins.sentry.runtime_root <path>"),
-            {
-                **_step(root, "", "repowise sources sync --source sentry"),
-                "env": {SENTRY_TOKEN_ENV: "<token>"},
-            },
+            # No `env`: the person saves the token in .repowise/.env, which the
+            # plugin reads; a placeholder set here would win over it.
+            _step(root, "", "repowise sources sync --source sentry"),
         ]
         return {
             "source": source,

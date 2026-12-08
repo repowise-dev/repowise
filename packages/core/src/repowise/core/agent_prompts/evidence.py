@@ -24,9 +24,9 @@ CONNECT_EVIDENCE = (
     "replace `<args>` with arguments that exercise real work, in the command and in its "
     "`ingest` line's workload (for a CLI `app`: `build --release`, and the workload "
     "`app build`), then run both. If the program cannot run here, run the steps of "
-    "`next_call.fallback` instead, when it has one. A step whose `purpose` asks for what "
-    "only I have (a token, an account's names) waits for me: ask me once, never make a value "
-    "up, and skip it if I give none. Then tell me what `repowise "
+    "`next_call.fallback` instead, when it has one. A `next_call` whose `purpose` asks for "
+    "what only I have (a token, an account's names) waits for me: ask me once, never make a "
+    "value up, and skip it if I give none. Then tell me what `repowise "
     "evidence status` reports, and the `reason` setup gave or why you stopped."
 )
 

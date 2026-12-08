@@ -199,7 +199,9 @@ def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkey
     from repowise.cli.commands import evidence_cmd
 
     refreshed: list[Path] = []
-    monkeypatch.setattr(evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path))
+    monkeypatch.setattr(
+        evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path)
+    )
 
     assert _sync(root)[0] == 0  # not configured: nothing stored, nothing refreshed
     assert refreshed == []

@@ -504,7 +504,8 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
         "repowise config set plugins.sentry.runtime_root <path>",
         "repowise sources sync --source sentry",
     ]
-    assert errors["steps"][-1]["env"] == {"REPOWISE_PLUGIN_SENTRY_TOKEN": "<token>"}
+    # The token comes from .repowise/.env: a placeholder in the step would win over it.
+    assert "env" not in errors["steps"][-1]
     assert (
         "repowise evidence add event.json --workload <service> --runtime-root <path>"
         in errors["purpose"]
