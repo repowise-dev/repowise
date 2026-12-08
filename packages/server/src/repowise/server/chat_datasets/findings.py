@@ -118,6 +118,9 @@ async def load_dead_code(ctx: LoadContext) -> list[dict[str, Any]]:
     served, _outside = await shown_production_findings(
         ctx.session, ctx.repository.id, **_cross_repo_cut(ctx.alias)
     )
+    # get_dead_code_findings orders by confidence descending; the query above
+    # has no order, so sort here to keep the dataset rows in the same order.
+    served = sorted(served, key=lambda f: field(f, "confidence") or 0.0, reverse=True)
     return dead_code_rows(served, await ctx.rows("files"))
 
 
