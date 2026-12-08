@@ -860,6 +860,9 @@ _BUILD_SUFFIXES = (
     ".podspec",
     # Cake (C# make): ``build.cake`` and its loaded ``*.cake`` scripts
     ".cake",
+    # Unreal Engine module and target rules, which UnrealBuildTool compiles and runs
+    ".build.cs",
+    ".target.cs",
     ".rockspec",
 )
 # Bundler configs, gulp files, any extension a JS tool's config takes, and

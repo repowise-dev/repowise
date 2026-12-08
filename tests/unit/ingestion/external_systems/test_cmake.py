@@ -80,6 +80,18 @@ def test_a_drive_letter_path_counts_as_absolute():
     assert cmake._resolve_repo_rel("core", "${SDK}/inc", repo_root_posix=root) == "${SDK}/inc"
 
 
+def test_get_filename_component_names_a_source_root(tmp_path):
+    _write(tmp_path, "app/cpp/CMakeLists.txt", """
+        get_filename_component(NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../native" ABSOLUTE)
+        get_filename_component(UP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared/x.txt" DIRECTORY)
+        add_library(analysis SHARED ${NATIVE_DIR}/dsp/tempo.cpp ${UP_DIR}/io.cpp jni/glue.cpp)
+    """)
+    cm = cmake.parse_cmake_lists(tmp_path / "app/cpp/CMakeLists.txt", repo_root=tmp_path)
+    assert sorted(cm.targets[0].sources) == [
+        "app/cpp/jni/glue.cpp", "app/shared/io.cpp", "native/dsp/tempo.cpp",
+    ]
+
+
 def test_add_subdirectory_reactor(tmp_path):
     _write(tmp_path, "CMakeLists.txt", """
         add_subdirectory(libfoo)
