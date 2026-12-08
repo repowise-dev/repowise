@@ -535,11 +535,14 @@ class TestOutcomeClassification:
         # On POSIX rich's console catches the BrokenPipeError itself and raises
         # SystemExit(1) while handling it (``Console.on_broken_pipe``), so the
         # pipe error only reaches the group as the exit's context.
+        def on_broken_pipe() -> None:  # what rich does, minus the devnull redirect
+            raise SystemExit(1)
+
         def body() -> None:
             try:
                 raise BrokenPipeError(32, "Broken pipe")
             except BrokenPipeError:
-                raise SystemExit(1)  # noqa: B904 - rich's exact form
+                on_broken_pipe()
 
         rec = self._run(monkeypatch, body)
         assert rec
