@@ -31,7 +31,18 @@ from typing import Any
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp"})
+# Shell and Dockerfile resolve through no language pass of their own: their
+# imports (``source``, ``FROM``) and calls go through the shared resolvers,
+# and every other file sees only their surface (functions, ENTRYPOINT/EXPOSE,
+# imports), so an edit that leaves it unchanged re-resolves just the file.
+# Objective-C resolves through the shared tiers plus its includes, which the
+# include-reach check covers like C/C++; a surface change to it still rebuilds.
+# HTML gives other files only its path: its ``<script src>``/``<link href>``
+# imports resolve against the path set, and the only steps that read its text
+# (LWC and Salesforce flow framework edges) draw edges out of the page itself,
+# which the patch clears and re-derives. Template dialects (``{% extends %}``)
+# are not parsed, so no file resolves through one.
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads

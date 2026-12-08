@@ -14,7 +14,7 @@ exactly that, and this module is the CLI's caller of it — the same wiring the
 HTTP server's chat router already does, built from the same pieces
 ``search_cmd`` builds its own store from.
 
-Deliberately *not* set: ``_vector_store_ready`` and ``_lancedb_ready``. Those
+Deliberately *not* set: ``_vector_store_ready`` and ``_converter_import_ready``. Those
 are the MCP server's signals that a background load has finished, and a command
 here loads synchronously before it calls anything, so there is nothing to wait
 for. ``tool_search._wait_for_vector_state`` skips the wait when they are
@@ -198,23 +198,24 @@ def _budgeted(tool_name: str, result: dict, arguments: Mapping[str, Any] | None)
 
 
 #: Tools whose answer reads the vector store. Only these open it up front:
-#: importing lancedb costs about a second, which every other tool skips.
+#: loading it reads the whole matrix, which every other tool skips.
 _VECTOR_TOOLS = frozenset({"search_codebase", "get_answer"})
 
 
 async def _connect_or_degrade(store: Any) -> Any:
-    """Open a LanceDB store now, or fall back and say so in ``_meta``.
+    """Open the vector store now, or fall back and say so in ``_meta``.
 
-    The store imports lancedb lazily, so a missing or broken install only
-    fails on first use. A vector tool makes that use, so it is made here,
-    where a failure can still be reported instead of passing for healthy.
+    The store loads lazily, so an unreadable one (or a LanceDB store that
+    cannot be converted) only fails on first use. A vector tool makes that
+    use, so it is made here, where a failure can still be reported instead of
+    passing for healthy.
     """
-    from repowise.core.persistence.vector_store import InMemoryVectorStore, LanceDBVectorStore
+    from repowise.core.persistence.vector_store import InMemoryVectorStore, NumpyVectorStore
 
-    if not isinstance(store, LanceDBVectorStore):
+    if not isinstance(store, NumpyVectorStore):
         return store
     try:
-        await store._ensure_connected()
+        await store.open()
         return store
     except Exception as exc:
         # The tool still answers from full-text search.
@@ -225,7 +226,7 @@ async def _connect_or_degrade(store: Any) -> Any:
 
 
 async def _open_vector_store(repo_path: Path) -> Any:
-    """The repo's LanceDB store, or an in-memory one when there is none.
+    """The repo's vector store, or an in-memory one when there is none.
 
     Mirrors the MCP server's ``_load_vector_stores`` rather than
     ``search_cmd._search_semantic``: the difference is that ``search`` decides
@@ -233,7 +234,6 @@ async def _open_vector_store(repo_path: Path) -> Any:
     make that judgement internally. Building the store the way the server does
     is what keeps a CLI answer and an MCP answer the same answer.
     """
-    from repowise.cli.helpers import REPOWISE_DIR
     from repowise.cli.providers.embedders import build_embedder, resolve_embedder_for_repo
     from repowise.core.persistence.vector_store import InMemoryVectorStore
 
@@ -247,12 +247,16 @@ async def _open_vector_store(repo_path: Path) -> Any:
     from repowise.server.mcp_server import _state
 
     _state._vector_store_errors.pop("", None)
-    lance_dir = repo_path / REPOWISE_DIR / "lancedb"
-    if lance_dir.is_dir():
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        store_on_disk,
+        vectors_dir,
+    )
 
+    store_dir = vectors_dir(repo_path)
+    if store_on_disk(store_dir):
         # Not opened here: see ``_connect_or_degrade``.
-        return LanceDBVectorStore(str(lance_dir), embedder=embedder)
+        return NumpyVectorStore(store_dir, embedder=embedder)
     return InMemoryVectorStore(embedder=embedder)
 
 

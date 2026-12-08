@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from repowise.core.persistence.crud.analysis.performance import PerformanceHeadline
 
-from repowise.core.agent_steer import AGENT_STEER
+from repowise.core.agent_steer import AGENT_STEER, AGENT_STEER_DEFERRED
+from repowise.core.ingestion.tech_stack import TechStackItem
 
 from .sections import DEFAULT_SECTIONS
 
@@ -25,13 +26,6 @@ def _render_tool_table(*, keyless: bool = False, listed: frozenset[str] | None =
     from .tool_table import render_tool_table
 
     return render_tool_table(keyless=keyless, listed=listed)
-
-
-@dataclass(frozen=True)
-class TechStackItem:
-    name: str
-    version: str | None
-    category: str  # "language" | "framework" | "database" | "infra"
 
 
 @dataclass(frozen=True)
@@ -147,6 +141,9 @@ class EditorFileData:
     decisions_in_force: bool = False
     #: Whether agents are asked to record decisions here (``decisions.mode: full``).
     record_decisions: bool = True
+    #: Whether stored runtime evidence ranks any function, which is what earns
+    #: the speed-work line pointing at the measured rows.
+    measured_evidence: bool = False
     build_commands: dict[str, str] = field(default_factory=dict)
     avg_confidence: float = 0.0
     code_health: CodeHealthBlock | None = None
@@ -165,10 +162,13 @@ class EditorFileData:
 
         return listed_default_tools(TOOL_TABLE_ROWS, client=client, override=self.mcp_tools)
 
-    @property
-    def steer(self) -> str:
-        """The call-first line the block leads with, whatever sections are on."""
-        return AGENT_STEER
+    def steer(self, client: str) -> str:
+        """The call-first line the block leads with, whatever sections are on.
+
+        ``claude`` (Claude Code defers tool schemas) gets the scoped MUST; a
+        client that loads schemas up front gets the plain call-first line.
+        """
+        return AGENT_STEER_DEFERRED if client == "claude" else AGENT_STEER
 
     @property
     def keyless(self) -> bool:
@@ -263,5 +263,5 @@ class WorkspaceEditorFileData:
 
     @property
     def steer(self) -> str:
-        """The call-first line, the same one each repo's own block leads with."""
-        return AGENT_STEER
+        """The call-first line, the same one each repo's own CLAUDE.md leads with."""
+        return AGENT_STEER_DEFERRED

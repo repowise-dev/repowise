@@ -17,9 +17,10 @@ The orchestration below holds no policy of its own.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from ....evidence.format_v1 import is_import_row
 from ....evidence.query_counts import strongest
 from ....ingestion.symbol_identity import file_of_symbol
 from ...execution_roles import COLD_ROLES, ENTRY_ROLES, hottest_role
@@ -116,6 +117,10 @@ class PerformanceOpportunity:
     may_lead: bool
     # Other causes observed on the same lines; see :mod:`.siblings`.
     siblings: tuple[dict[str, Any], ...] = ()
+    # A measured hotspot's ``evidence.action_row`` row (JSON form): why, next
+    # step, drivers, tests and verify; for a database loop cause a production
+    # statement row confirms, that row. ``None`` for every other cause.
+    measured_row: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -149,6 +154,7 @@ class PerformanceOpportunity:
             "fix": self.fix.as_dict() if self.fix else None,
             "may_lead": self.may_lead,
             "siblings": [dict(entry) for entry in self.siblings],
+            **({"measured_row": self.measured_row} if self.measured_row is not None else {}),
         }
 
 
@@ -410,12 +416,28 @@ def _assemble(
 _TOP_PLACE_POINTS = 3
 
 
-def _measured_hotspot(symbol_id: str, workload: str, rank: int | None) -> PerformanceOpportunity:
+#: What a measured hotspot with no next step asks for when its run says
+#: nothing more about it (no verdict on its row).
+PROFILE_IT = "profile it to find the repeated work"
+
+
+def _measured_hotspot(
+    symbol_id: str, workload: str, rank: int | None, row: Mapping[str, Any] | None = None
+) -> PerformanceOpportunity:
     """A work item for a function a leading workload measured above the lead
     bar where no static finding names a cause.
 
+    *row* is the function's ``evidence.action_row`` row (JSON form) from that
+    workload's run. Its next step, when a rule fired on what the run measured
+    inside the function (``evidence.next_step``), is the item's why and its
+    one step, and only then may the item lead: a measured item says what to
+    do before it is the first thing to fix. Without one it is stored
+    ``investigate`` (a person reads it before acting) and stays listed with
+    the generic step, never first and never in ``now``. Unit-test and benchmark runs never get
+    here (*hot* is a leading workload's tier), so they never lead either.
+
     The run is the proof of cost (``confirmed`` ``measured``) and of reach
-    (``measured``), so it is plan-ready work in production, never a guess:
+    (``measured``), so it is work in production, never a guess:
     ``evidence.hotness`` lists production functions only (``code_origin``),
     charges library and built-in time to the repo frame that called it, never
     counts a wait as self time, and ranks no stale row, so a framework,
@@ -460,11 +482,15 @@ def _measured_hotspot(symbol_id: str, workload: str, rank: int | None) -> Perfor
         "measured": workload,
         "confirmed": "measured",
     }
+    step = (row or {}).get("next_step")
+    leads = may_lead(marker, set(), facets) and step is not None
     fix = PerformanceFix(
         "reduce_measured_self_time",
         "advisory",
-        f"The {workload} run measured this function above the lead bar and no "
-        "static check names the cause: profile it to find the repeated work.",
+        f"The {workload} run measured this function above the lead bar: {step['why']}."
+        if step
+        else f"The {workload} run measured this function above the lead bar and no "
+        f"static check names the cause: {PROFILE_IT}.",
     )
     return PerformanceOpportunity(
         opportunity_id=stable_id(key),
@@ -476,7 +502,8 @@ def _measured_hotspot(symbol_id: str, workload: str, rank: int | None) -> Perfor
         terminal_sink=None,
         shared_path_suffix=(),
         intervention_symbol=key_intervention_symbol(key),
-        intervention_kind=key_intervention_kind(key),
+        # An import row is the file's top level, not a function.
+        intervention_kind="module" if is_import_row(symbol_id) else key_intervention_kind(key),
         terminal_sinks=(),
         resource_fingerprints=(),
         affected_call_sites_total=1,
@@ -500,14 +527,18 @@ def _measured_hotspot(symbol_id: str, workload: str, rank: int | None) -> Perfor
         provenance="direct",
         confidence="high",
         facets=facets,
-        actionability_state="plan_ready",
+        # Without a step no rule names the fix, so a person reads it before
+        # acting: stored ``investigate``, out of the ``now`` scope, still
+        # listed (``queue.eligibility.measured_investigate``).
+        actionability_state="plan_ready" if leads else "investigate",
         actionability_reason="measured_cost",
         prerequisites=(),
         rank_score=sum(factors.values()),
         rank_factors=factors,
         why_ranked=why_ranked(factors, inputs),
         fix=fix,
-        may_lead=may_lead(marker, set(), facets),
+        may_lead=leads,
+        measured_row=dict(row) if row is not None else None,
     )
 
 
@@ -516,9 +547,10 @@ def measured_hotspots(
     measured: Mapping[str, str],
     hot: frozenset[str],
     ranks: Mapping[str, int] | None = None,
+    rows: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[PerformanceOpportunity]:
     """One :func:`_measured_hotspot` per function in *hot* that no static
-    cause owns.
+    cause owns, carrying its action row from *rows* (by symbol id).
 
     A static group whose live member's loop owner is the function already
     carries the measurement (:func:`_confirmed`, read off the same live
@@ -533,11 +565,82 @@ def measured_hotspots(
         for members in groups.values()
         for f in ([m for m in members if not _inert(m)] or members)
     }
+    # An import row (``<path>::<module>``) is no function to profile for
+    # repeated work: it becomes an item only when a rule named the import the
+    # run did not need (its row carries a step), and speaks on the measured view
+    # otherwise.
     return [
-        _measured_hotspot(symbol_id, measured[symbol_id], (ranks or {}).get(symbol_id))
+        _measured_hotspot(
+            symbol_id,
+            measured[symbol_id],
+            (ranks or {}).get(symbol_id),
+            (rows or {}).get(symbol_id),
+        )
         for symbol_id in sorted(hot - owned)
-        if symbol_id in measured and "::" in symbol_id
+        if symbol_id in measured
+        and "::" in symbol_id
+        and (not is_import_row(symbol_id) or ((rows or {}).get(symbol_id) or {}).get("next_step"))
     ]
+
+
+def _sends_at(member: Any, symbol_id: str, line: int | None) -> bool:
+    """Whether *member* is a live loop of *symbol_id* whose lines hold *line*:
+    the loop findings the statement rule reads (``crud.evidence._database_loops``)."""
+    # Deferred: the evidence package imports this one.
+    from ....evidence.statement_step import LOOP_KINDS
+
+    return (
+        line is not None
+        and not _inert(member)
+        and not member.details.get("loop_not_batchable")
+        and member.marker in LOOP_KINDS
+        and member.details.get("role_owner") == symbol_id
+        and (member.line_start or 0) <= line <= (member.line_end or member.line_start or 0)
+    )
+
+
+def _statement_led(
+    groups: Mapping[Any, list[Any]], rows: Mapping[str, tuple[str, Mapping[str, Any]]]
+) -> dict[Any, tuple[str, str, Mapping[str, Any]]]:
+    """The database loop cause each statement-led function owns, keyed by its
+    group: ``(symbol id, workload, row)``.
+
+    A group qualifies when its intervention is the function (the item names
+    the function that sends the statements, never a helper its loops call),
+    it crosses a database boundary, and a live member is a loop the statement
+    rule reads (``evidence.statement_step.LOOP_KINDS``), owned by the function,
+    whose lines hold the statement's site (the step's ``line``): the finding
+    that rule found. A function with no such group, or more than one, leads
+    nothing: its row stays listed in the statements table.
+    """
+    if not rows:
+        return {}
+    owners: dict[str, list[Any]] = {}
+    for key, members in groups.items():
+        symbol_id = key_intervention_symbol(key)
+        if symbol_id in rows and key_boundary(key) == "db":
+            line = rows[symbol_id][1]["next_step"].get("line")
+            if any(_sends_at(m, symbol_id, line) for m in members):
+                owners.setdefault(symbol_id, []).append(key)
+    return {
+        keys[0]: (symbol_id, *rows[symbol_id])
+        for symbol_id, keys in owners.items()
+        if len(keys) == 1
+    }
+
+
+def _with_window(
+    measured: Mapping[str, str],
+    hot: frozenset[str],
+    held: tuple[str, str, Mapping[str, Any]] | None,
+) -> tuple[Mapping[str, str], frozenset[str]]:
+    """*measured* and *hot* for one group: with its statement-led function
+    added when a window led it. The window counted the loop's per-item
+    statements in production, which confirms the cause as a leading run's
+    measurement does; a profile's workload stays first."""
+    if held is None:
+        return measured, hot
+    return {held[0]: held[1], **measured}, hot | {held[0]}
 
 
 def build_performance_opportunities(
@@ -551,6 +654,8 @@ def build_performance_opportunities(
     in_tests: Mapping[str, str] | None = None,
     hot_in_tests: frozenset[str] = frozenset(),
     ranks: Mapping[str, int] | None = None,
+    measured_rows: Mapping[str, Mapping[str, Any]] | None = None,
+    statement_rows: Mapping[str, tuple[str, Mapping[str, Any]]] | None = None,
 ) -> list[PerformanceOpportunity]:
     """Group, link, and rank performance rows in one deterministic pass.
 
@@ -567,27 +672,36 @@ def build_performance_opportunities(
     ``measured_in_tests`` when nothing stronger confirms the cause. A
     function in *hot* that no static cause owns becomes a measured hotspot
     of its own (:func:`measured_hotspots`), ordered by *ranks*, its best
-    place in a leading workload's run.
+    place in a leading workload's run, carrying its row from *measured_rows*.
+    *statement_rows* maps a function whose production statement row names
+    the per-item (N+1) step to that window's workload and the row; the one
+    database loop cause it owns is confirmed by it and leads with it
+    (:func:`_statement_led`).
     """
     cap = max(0, evidence_limit)
     opportunities: list[PerformanceOpportunity] = []
     sites: dict[str, set[Any]] = {}
     groups = group_observations(findings)
-    for opportunity in measured_hotspots(groups, measured or {}, hot, ranks):
+    for opportunity in measured_hotspots(groups, measured or {}, hot, ranks, measured_rows):
         opportunities.append(opportunity)
         sites[opportunity.opportunity_id] = set()
+    led = _statement_led(groups, statement_rows or {})
     for key, members in groups.items():
+        held = led.get(key)
+        group_measured, group_hot = _with_window(measured or {}, hot, held)
         opportunity = _assemble(
             key,
             members,
             cap,
             origins or {},
-            measured or {},
+            group_measured,
             queries or {},
-            hot,
+            group_hot,
             in_tests or {},
             hot_in_tests,
         )
+        if held is not None:
+            opportunity = replace(opportunity, may_lead=True, measured_row=dict(held[2]))
         opportunities.append(opportunity)
         sites[opportunity.opportunity_id] = {facts.site for facts in members}
     return link_siblings(opportunities, sites, rank_sort_key)

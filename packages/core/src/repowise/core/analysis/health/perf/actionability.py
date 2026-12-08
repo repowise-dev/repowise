@@ -16,7 +16,7 @@ Three separate questions live here and must not collapse into one label:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -61,6 +61,30 @@ FixStrategy = Literal[
 #: The marker of a cause no static finding names: a function a leading
 #: workload measured above the lead bar (``perf.opportunities.measured_hotspots``).
 MEASURED_HOTSPOT = "measured_hotspot"
+
+
+#: The ``details_json`` key a cause that may lead with a measured next step
+#: stores that step's rule under (``crud.performance.opportunity_details``):
+#: a measured hotspot, or a database loop a production statement row confirms.
+LEADS_WITH_STEP = "measured_step"
+
+
+def to_investigate(
+    biomarker_type: str | None, state: str | None, details: Mapping[str, Any]
+) -> bool:
+    """A measured hotspot with no next step to lead with: no rule fired on
+    what its run measured, so a person reads it before acting. Stored
+    ``investigate`` at finalize (``opportunities._measured_hotspot``), so the
+    Performance view's ``now`` scope, its actionability facet and filter
+    leave it out of ``plan_ready``; Fix first labels it ``investigate``, the
+    headline counts it apart from ``now``, and the agent surfaces leave it
+    out (SQL twin: ``crud.agent_hidden``). A row stored before the state was
+    (``plan_ready`` with no step stored) reads as one too, until the next
+    update stores it again."""
+    return biomarker_type == MEASURED_HOTSPOT and (
+        state == "investigate" or not details.get(LEADS_WITH_STEP)
+    )
+
 
 BATCHABLE_MARKERS = frozenset({"io_in_loop", "nested_loop_with_io"})
 BATCHABLE_BOUNDARIES = frozenset({"db", "network"})
@@ -393,6 +417,7 @@ __all__ = [
     "BATCHABLE_BOUNDARIES",
     "BATCHABLE_MARKERS",
     "BOUNDARY_NOUN",
+    "LEADS_WITH_STEP",
     "LOCK_SERIALIZED_BOUNDARIES",
     "NO_STRATEGY_FOR_MARKER",
     "Actionability",
@@ -405,4 +430,5 @@ __all__ = [
     "actionability",
     "assess_fix",
     "provenance_confidence",
+    "to_investigate",
 ]

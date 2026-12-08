@@ -137,7 +137,8 @@ export default async function WorkspaceDashboardPage() {
     topCoChange: topPair
       ? { a: topPair.source_repo, b: topPair.target_repo, sessions: topPair.frequency }
       : null,
-    lowest: lowest ? { name: lowest.name, score: lowest.score } : null,
+    // The ribbon's own figure, so the tour card and the ribbon print one number.
+    lowest: lowest ? { name: lowest.name, value: lowest.mark.value } : null,
     notIndexed: repos.filter((r) => statusOf(r) === "needs_index").map((r) => r.alias),
     members: indexed.map((r) => r.alias),
   };

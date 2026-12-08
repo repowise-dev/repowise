@@ -87,7 +87,7 @@ def test_the_table_names_the_command_the_ingest_line_and_the_next_steps(repo: Pa
 
 
 def test_test_timings_name_the_environment_the_report_needs() -> None:
-    timings = {"flag": "--reporters=jest-junit", "env": "A={x}", "report": "junit.xml", "ingest": None}
+    timings = {"flag": "--reporters=jest-junit", "env": {"A": "{x}"}, "report": "junit.xml", "ingest": None}
     (line,) = evidence_cmd._timings_lines(timings)
     assert line == (
         "  test timings: add [cyan]--reporters=jest-junit[/cyan] to the test command "
@@ -137,14 +137,21 @@ def test_an_indexed_repository_lists_runtime_targets_and_profiles_first(repo: Pa
 
     (unit,) = payload["units"]
     assert [t["class"] for t in unit["runtime"]] == ["entry_point", "unit_test"]
-    # The entry point waits for the arguments of a real run, so the tests are profiled first.
-    assert payload["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
-    assert payload["next_call"]["steps"][-1]["run"] == "repowise evidence status"
+    # No run of the program is stored, so it comes first, waiting for the arguments of a real
+    # run; the tests are what to run when it cannot run here.
+    assert payload["next_call"]["purpose"].startswith("Profile a real run of app first")
+    assert payload["next_call"]["steps"][-1]["run"].startswith("repowise perf profile --no-baseline")
+    assert payload["next_call"]["fallback"]["purpose"].startswith(
+        "Profile python tests (unit_test)"
+    )
     table = _setup()
+    words = " ".join(table.stdout.split())
     assert "entry_point app: python -c" in table.stdout
-    assert "Replace <args> with the arguments" in " ".join(table.stdout.split())
-    assert payload["next_call"]["optional"]["workloads"] == ["app"]
-    assert "Optional: app. Fill <args>" in " ".join(table.stdout.split())
+    assert "Replace <args> with the arguments" in words
+    assert "If the program cannot run here: Profile python tests (unit_test)" in words
+    # The one entry point is the call's steps, so nothing is left to name under optional.
+    assert "optional" not in payload["next_call"]
+    assert "Optional:" not in words
 
 
 def test_an_index_that_cannot_be_read_is_not_mistaken_for_none(repo: Path) -> None:
@@ -266,3 +273,21 @@ def test_workspace_member_prints_the_running_command_name(
     ev = CliRunner().invoke(evidence_cmd.evidence_group, ["setup"])
     assert ev.exit_code == 0, (ev.output, ev.exception)
     assert "evidence reads" in ev.output
+
+
+def test_a_runtime_targets_installs_print_once_beside_it() -> None:
+    """A server target never reaches next_call, so its install (dotnet-trace) prints with it."""
+    trace = "dotnet tool install --global dotnet-trace"
+    target = {"class": "entry_point", "workload": "dotnet run", "command": "dotnet-trace collect -p <pid>",
+              "reason": "Start the program to measure.", "ingest": None,
+              "prerequisites": [trace, "git clean -fqx -- .repowise/dotnet-run.nettrace"]}
+    unit = {
+        "root": "", "stack": "dotnet", "runner": "dotnet test", "package_manager": "dotnet",
+        "coverage": {"command": "dotnet test", "prerequisites": ["dotnet restore"], "found": [], "ingest": None,
+                     "reason": None, "notes": []},
+        "runtime": [target, {**target, "workload": "dotnet run 2", "prerequisites": [trace, "dotnet restore"]}],
+    }
+    text = "\n".join(evidence_cmd._setup_lines(unit))
+    assert text.count(f"needs: [cyan]{trace}[/cyan]") == 1
+    assert text.count("dotnet restore") == 1 and "git clean" not in text
+    assert text.index(trace) < text.index("dotnet-trace collect")

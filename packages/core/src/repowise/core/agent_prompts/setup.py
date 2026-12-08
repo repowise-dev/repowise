@@ -21,7 +21,14 @@ FINISH_SETUP = (
     "`repowise next --format json`. Work only through the actions whose tier is "
     "`improve_signal`, in the order printed. Each one has a `command`, or a `next_call` "
     "with the directory (`cwd`) it runs in. Run it exactly as printed, without changing "
-    "its flags. If a step fails, read the error, fix the cause (a missing tool or "
+    "its flags. When an action's `commands` has a `cli` ending in `--format json` (the "
+    "coverage and runtime evidence setup actions), run that `cli` instead. It prints a "
+    "`next_call`: run its "
+    "steps, then run that `cli` again, until `next_call` is null or repeats. A step with "
+    "`<args>` in it is yours to finish: replace "
+    "`<args>` with arguments of a representative run, in the command and in its ingest "
+    "line's workload. If the program cannot run here, run the steps of `next_call.fallback` "
+    "instead, when it has one. If a step fails, read the error, fix the cause (a missing tool or "
     "dependency) and run it again once. After each action, run `repowise next --format "
     "json` again and continue with what it prints. Stop when no `improve_signal` action "
     "is left, or when it repeats one you already ran.\n"
@@ -51,8 +58,10 @@ EVIDENCE_RULES = frozenset({"evidence_found", "runtime_missing", "runtime_stale"
 SETUP_STEP_RULES = EVIDENCE_RULES | {
     "sync_hook_missing",
     "coverage_found",
+    "sources_unsynced",
     "decisions_unchecked",
     "docs_model_ready",
+    "provider_missing",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",

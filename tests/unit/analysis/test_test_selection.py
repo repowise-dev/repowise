@@ -363,6 +363,59 @@ def test_an_unimported_helper_adds_nothing_when_every_known_test_runs() -> None:
     assert "no test imports that helper" in sel.reasons[0]
 
 
+def _helper_route(readers):
+    tiers = _tiers(
+        inferred=[
+            _inferred("src/a.py", "tests/test_a.py", "call-graph"),
+            _inferred("src/a.py", "tests/autobahn/client.py", "import-graph"),
+        ]
+    )
+    if readers is not None:
+        tiers["helper_readers"] = {"tests/autobahn/client.py": readers}
+    known = ["tests/test_a.py", "tests/test_b.py", "tests/autobahn/test_autobahn.py"]
+    return _select(["src/a.py"], tiers, known_tests=known)
+
+
+def test_an_unimported_helper_only_tests_name_selects_those_tests() -> None:
+    """A test starting the helper by path is its user; nothing else can be."""
+    sel = _helper_route(["tests/autobahn/test_autobahn.py"])
+    assert not sel.run_all, sel.reasons
+    assert sel.test_files == ("tests/test_a.py", "tests/autobahn/test_autobahn.py")
+    assert sel.reasons == (
+        "tests/autobahn/client.py is a test helper no test imports; the 1 test file(s) "
+        "naming it run for it (e.g. tests/autobahn/test_autobahn.py).",
+    )
+
+
+def test_an_unimported_helper_no_test_names_runs_nothing_for_itself() -> None:
+    """A type-check input or a script run by hand: no test can run it."""
+    sel = _helper_route([])
+    assert not sel.run_all, sel.reasons
+    assert sel.test_files == ("tests/test_a.py",)
+    assert sel.reasons == (
+        "tests/autobahn/client.py is a test helper no test imports or names, so no test runs it.",
+    )
+
+
+@pytest.mark.parametrize("readers", [None, ["tests/conftest.py"], ["tests/other_helper.py"]])
+def test_an_unimported_helper_other_test_code_names_still_runs_everything(readers) -> None:
+    """A conftest or helper naming it reaches tests unknown; one not read for is unknown."""
+    sel = _helper_route(readers)
+    assert sel.run_all
+    assert "no test imports that helper" in sel.reasons[0]
+
+
+def test_a_changed_helper_no_test_imports_or_names_needs_no_test() -> None:
+    path = "tests/typing/typing_options.py"
+    tiers = _tiers(inferred=[_inferred(path, path, "changed-test")])
+    tiers["helper_readers"] = {path: []}
+    sel = _select([path], tiers)
+    assert not sel.run_all, sel.reasons
+    assert sel.test_files == ()
+    tiers["helper_readers"] = {path: ["tests/test_typing.py"]}
+    assert _select([path], tiers).test_files == ("tests/test_typing.py",)
+
+
 def test_an_unimported_helper_still_runs_everything_when_a_peer_is_not_selected() -> None:
     tiers = _tiers(
         inferred=[
@@ -1337,6 +1390,116 @@ def test_a_module_level_change_keeps_the_graph_tests_beside_coverage() -> None:
     assert selection.tests == ("tests/test_a.py::t", "tests/test_wide.py")
 
 
+def _module_tiers(readers: list[str], **extra):
+    tiers = _tiers(
+        covered={
+            "tests/test_a.py::t|run": {"test_file": "tests/test_a.py", "source_files": ["src/a.py"]}
+        },
+        **extra,
+    )
+    tiers["module_covered"] = {"src/a.py": readers}
+    tiers["measured_test_files"] = ["tests/test_a.py", "tests/test_wide.py", "tests/test_far.py"]
+    return tiers
+
+
+def test_a_module_level_change_runs_the_tests_reading_its_names() -> None:
+    """A measured test that ran no code reading a changed name, and imports none, is left out."""
+    tiers = _module_tiers(
+        ["tests/test_a.py", "tests/test_far.py"],
+        inferred=[
+            _inferred("src/a.py", "tests/test_wide.py", "import-graph"),
+            _inferred("src/a.py", "tests/test_new.py", "import-graph"),
+        ],
+    )
+    selection = _select(["src/a.py"], tiers)
+    assert not selection.run_all
+    # test_far reads a changed name through a module the graph walk did not name;
+    # test_new was never measured, so the graph's word stands.
+    assert set(selection.test_files) == {
+        "tests/test_a.py",
+        "tests/test_far.py",
+        "tests/test_new.py",
+    }
+    assert "module-readers" in selection.why["tests/test_far.py"]
+    assert any(
+        r.startswith("src/a.py: 2 test file(s) ran code reading a name its module-level change")
+        and "1 test file(s) the map never ran still run for it" in r
+        for r in selection.reasons
+    )
+
+
 def test_function_coverage_still_runs_the_tests_every_subset_runs() -> None:
     selection = _select(["src/a.py"], _function_tiers(), unplaced_tests=["tests/test_z.py"])
     assert set(selection.test_files) == {"tests/test_a.py", "tests/test_z.py"}
+
+
+def test_tcl_dot_test_files_are_collected_and_their_helpers_are_code() -> None:
+    assert is_runnable_test("tests/parser.test", is_test=True)
+    assert is_runnable_test("generic/parser.test", is_test=True)
+    assert not is_runnable_test("tests/parser.test")
+    assert not is_runnable_test("lib/api.test")
+    assert not is_runnable_test("data/input.test")
+    assert not is_runnable_test("data/input.test", is_test=False)
+    assert is_code_file("tests/helpers.tcl") and is_test_helper("tests/helpers.tcl")
+    assert not is_runnable_test("tests/all.tcl")
+    assert not is_runnable_test("tests/helpers.tcl")
+
+
+def test_indexed_tcl_test_outside_test_tree_is_selected() -> None:
+    test = "generic/parser.test"
+    tiers = _tiers(inferred=[_inferred("lib/parser.tcl", test, "import-graph")])
+    sel = _select(["lib/parser.tcl"], tiers, known_tests=[test])
+    assert not sel.run_all
+    assert sel.test_files == (test,)
+
+
+@pytest.mark.parametrize("test", ["generic/parser.test", "tests/parser.test"])
+def test_changed_indexed_tcl_test_selects_itself(test: str) -> None:
+    tiers = _tiers(inferred=[_inferred(test, test, "changed-test")])
+    sel = _select([test], tiers, known_tests=[test])
+    assert not sel.run_all
+    assert sel.test_files == (test,)
+
+
+def test_checkout_tcl_tests_are_detected_from_contents() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.test_collection import (
+        Checkout,
+        _checkout_tests,
+        empty_result,
+        select,
+    )
+
+    texts = {
+        "generic/parser.test": "package require tcltest\n",
+        "tests/test_py.py": "def test_ok(): pass\n",
+        "tests/input.test": "plain data\n",
+        "tests/missing.test": None,
+    }
+    checkout = Checkout(
+        tracked=list(texts),
+        pytest_texts=[],
+        roots=read_pytest_roots(()),
+        read=texts.get,
+        exists=lambda path: path in texts,
+    )
+    tests, unreadable = _checkout_tests(checkout)
+    assert tests == ["generic/parser.test", "tests/test_py.py"]
+    assert unreadable == ["tests/missing.test"]
+
+    change = SimpleNamespace(files={"lib/a.tcl": None}, deleted=set(), label="HEAD")
+    plan = SimpleNamespace(namers={}, scopes={}, project_dirs=set())
+    sel = select(change, empty_result(1), _NONE, checkout, plan)
+    assert sel.run_all
+    assert any("Cannot read tests/missing.test" in r for r in sel.reasons)
+
+
+def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
+    from repowise.core.analysis.conftest_routes import _add_import_check, _Scope
+
+    scope = _Scope([], {}, ["tests/a.test", "tests/b.test"], True)
+    chosen: dict[str, str] = {}
+    assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
+    assert _add_import_check("tests/conftest.py", chosen, scope) is None
+    assert chosen == {"tests/a.test": "conftest-import-check"}

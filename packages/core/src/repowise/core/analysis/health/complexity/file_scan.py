@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..perf.io_boundaries import _finish_io_names, _io_visit
-from .ast_utils import _UNIT_LAMBDA_KINDS
+from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
 from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
@@ -121,7 +121,8 @@ def scan_file(
 
     eh_kinds = _eh_node_kinds(language, lmap)
     class_kinds = lmap.class_kinds
-    unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS)
+    extra_unit_kinds = lmap.extra_unit_kinds
+    unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS) | extra_unit_kinds
     is_rust = language == "rust"
 
     stack: list[tuple[Node, int]] = [(root, 0)]
@@ -136,7 +137,9 @@ def scan_file(
             _eh_visit(node, language, lmap, hits)
         if class_kinds and t in class_kinds and node.is_named:
             class_nodes.append(node)
-        if t in unit_kinds:
+        if t in unit_kinds and (
+            not extra_unit_kinds or t not in extra_unit_kinds or is_extra_function_unit(node, lmap)
+        ):
             function_nodes.append(node)
         if (
             is_rust

@@ -16,6 +16,7 @@ becomes an endpoint, a queue or a table.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Protocol
 
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 
     from .base import SourceFile
     from .calls import CallShape
+
+_log = logging.getLogger(__name__)
 
 
 class ContractDialect(Protocol):
@@ -79,10 +82,21 @@ def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contra
 
 
 def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
-    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped."""
+    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped.
+
+    A dialect that fails on one file gives no contracts for that file only:
+    the failure is logged and the run reads the other files.
+    """
     if not runs_on(dialect, ctx):
         return []
-    return without_comments(dialect.extract(ctx), ctx)
+    try:
+        found = dialect.extract(ctx)
+    except Exception:
+        _log.warning(
+            "%s dialect failed on %s; skipped that file", dialect.name, ctx.rel_path, exc_info=True
+        )
+        return []
+    return without_comments(found, ctx)
 
 
 class RepoPass(Protocol):

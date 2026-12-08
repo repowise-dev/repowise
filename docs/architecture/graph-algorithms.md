@@ -27,7 +27,7 @@ Symbol-level edges (all carry a `confidence` score from 0.0 to 1.0):
 |-----------|--------|---------|
 | `defines` | GraphBuilder `add_file()` | `login.py` defines `validate_token` |
 | `has_method` | GraphBuilder `add_file()` | `AuthService` has_method `login` |
-| `calls` | `CallResolver` (39 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
+| `calls` | `CallResolver` (40 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
 | `dispatches_to` | Heritage pass | base `Handler.run` dispatches_to `JsonHandler.run` |
 | `references` | `@reference.name` captures | a dispatch table names `on_signal` without calling it |
 | `framework_binds` | Framework handlers | a pytest fixture binds to the test that requests it |
@@ -83,7 +83,7 @@ an argument; the last is captured as a reference, since passing a handler is
 not invoking it.
 
 **Resolution** turns a captured name and receiver (`save` on `repo` in
-`repo.save(draft)`) into one declaration in one file. This is where the 39
+`repo.save(draft)`) into one declaration in one file. This is where the 40
 resolution origins live.
 
 A missed capture is silent, since nothing internal knows the call existed, so
@@ -115,8 +115,8 @@ though someone had written it.
   several wrong edges for each right one.
 - **Against compiler indexes for more languages.** Java reads 0.898 to
   1.000 precision against javac across seven repositories. C on git,
-  a repository held out from all tuning, reads 0.979 precision at
-  0.837 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
+  a repository held out from all tuning, reads 0.974 precision at
+  0.920 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
   static analyser) are in the same table.
 
 Unused methods are not reported for any language because method-level precision
@@ -125,7 +125,7 @@ recommending wrong deletions. `global_unique` stays at 0.50 because a labelled
 guess serves reachability better than a missing edge.
 
 Tables, intervals and pre-registrations are in
-[BENCHMARKS.md](../BENCHMARKS.md#accuracy-by-language) and
+[BENCHMARKS.md](../BENCHMARKS.md#call-graph-accuracy-by-language) and
 [repowise-bench/graph](https://github.com/repowise-dev/repowise-bench/tree/master/graph).
 
 ---
@@ -231,10 +231,12 @@ Sometimes the iterative computation oscillates and doesn't settle on stable scor
 
 ```python
 try:
-    return nx.pagerank(filtered, alpha=alpha)
+    return pagerank(filtered, alpha=alpha)
 except nx.PowerIterationFailedConvergence:
     return {node: 1.0 / n for node in filtered.nodes()}
 ```
+
+`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy.
 
 If PageRank doesn't converge, every file gets equal score `1/N`. This is safe; no file gets unfairly prioritized.
 
@@ -463,7 +465,7 @@ Think of it as automated "package detection." Even if your code doesn't use clea
 
 `detect_file_communities()` in `core/analysis/communities.py` tries three partitioners in order:
 
-1. **Leiden** (`graspologic_native.leiden`, seed 42, called directly for the same partition as `graspologic.partition.leiden` without importing the full graspologic package). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`), so a default install skips this step.
+1. **Leiden** (`graspologic_native.leiden`, seed 42, called directly for the same partition as `graspologic.partition.leiden` without importing the full graspologic package). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`, Python 3.11 and 3.12, as graspologic requires), so a default install, or Python 3.13 and later, skips this step.
 2. **Louvain** (`networkx.community.louvain_communities`, `seed=42`, `threshold=1e-4`, `max_level=10`). This is what a default install runs.
 3. **Directory grouping**: if Louvain raises, files are grouped by their first path segment.
 

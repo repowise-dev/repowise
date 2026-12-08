@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from ..lang_helpers.anonymous_classes import is_anonymous_member
 from ..languages.receiver_types import (
@@ -30,6 +30,7 @@ from ..languages.receiver_types import (
     ScopeMarks,
     bound_types,
     external_type_name,
+    go_named_container,
     in_spans,
     merge_spans,
     names_in_span,
@@ -49,13 +50,21 @@ from ..models import STRING_LITERAL_RECEIVER, CallSite, NamedBinding, ParsedFile
 from ..resolved_call import ResolvedCall
 from ..return_types import (
     declared_return_type,
+    normalize_return_type,
     signature_parameter_count,
     signature_parameter_range,
 )
-from ..symbol_identity import id_segment_name
+from ..symbol_identity import (
+    base_symbol_id,
+    id_segment_name,
+    is_type_forward_declaration,
+    symbols_by_id,
+)
 from ..type_names import (
     POINTER_LIKE_MEMBERS,
     bare_type_name,
+    csharp_extension_receiver,
+    is_resolvable_type_name,
     type_qualifier,
 )
 
@@ -138,6 +147,7 @@ _NOT_A_TYPE = frozenset(
 # ``this``. Go has no such name: its receiver is a parameter, typed from the
 # body, and a ``pkg.Var`` head types nothing, so it cannot pass for ``s.field``.
 _CHAIN_SELF: dict[str, str | None] = {
+    "csharp": "this",
     "python": "self",
     "typescript": "this",
     "go": None,
@@ -216,6 +226,16 @@ def _admits(symbol: Symbol, argument_count: int | None) -> bool:
     return fewest <= argument_count and (most is None or argument_count <= most)
 
 
+def _takes_on_receiver(extension: Symbol, argument_count: int | None) -> bool:
+    """Could C# *extension* take *argument_count* arguments after its receiver fills ``this``?"""
+    # The range already reads ``this`` as optional; here it is always filled.
+    admitted = signature_parameter_range(extension.signature or "", "csharp")
+    if argument_count is None or admitted is None:
+        return True
+    fewest, most = admitted
+    return fewest <= argument_count and (most is None or argument_count < most)
+
+
 def _enclosing_id(symbol_id: str) -> str:
     """The id of the symbol enclosing *symbol_id*: a method's class."""
     # Our own ``path::Class::method`` ID separator, not a type qualifier.
@@ -225,9 +245,15 @@ def _enclosing_id(symbol_id: str) -> str:
 def _fields_by_class(
     declarations: tuple[Declaration, ...], symbols: Sequence[Symbol], language: str
 ) -> dict[str, dict[str, str | None]]:
+    # A forward declaration has no body, so it owns no field; read as a class
+    # span, ``class Pool* pool_;`` would own the field it is written in.
     return types_by_class(
         declarations,
-        {s.id: (s.start_line, s.end_line) for s in _type_symbols(symbols)},
+        {
+            s.id: (s.start_line, s.end_line)
+            for s in _type_symbols(symbols)
+            if not is_type_forward_declaration(vars(s))
+        },
         [(s.start_line, s.end_line) for s in symbols if s.kind in _FUNCTION_KINDS],
         language,
     )
@@ -245,16 +271,42 @@ def class_field_types(parsed: ParsedFile, text: str) -> dict[str, dict[str, str 
     return _fields_by_class(scan_declarations(text, language), parsed.symbols, language)
 
 
+def go_named_containers(parsed: ParsedFile, text: str) -> dict[str, str]:
+    """``{type id: container}`` for the Go named container types *parsed* declares.
+
+    ``type methodTrees []methodTree``: the same reading a range over a
+    ``methodTrees`` makes (``RangeVariableTypes._go_underlying_container``), so
+    a caller can tell whether an edit changed what such a range yields.
+    """
+    if parsed.file_info.language != "go":
+        return {}
+    lines = text.splitlines()
+    out: dict[str, str] = {}
+    for symbol in parsed.symbols:
+        if symbol.kind == "type_alias" and 0 < symbol.start_line <= len(lines):
+            container = go_named_container(lines[symbol.start_line - 1], symbol.name)
+            if container:
+                out[symbol.id] = container
+    return out
+
+
 def _type_symbols(symbols: Sequence[Symbol]) -> list[Symbol]:
-    """The types *symbols* declare, less an ``impl`` of a type declared beside it.
+    """The types *symbols* declare, less an ``impl`` or a forward declaration of one beside it.
 
     A Rust ``impl Foo`` shares ``Foo``'s id and adds methods, never a second
     type or a field, so the struct alone answers for the name and its span.
-    The parser already drops a Swift ``extension`` of a same-file type.
+    A C++ ``struct Builder;`` shares the id of the ``struct Builder {..}`` it
+    names and has no members, so the definition answers there too. The parser
+    already drops a Swift ``extension`` of a same-file type.
     """
-    declared = {s.id for s in symbols if s.kind in _TYPE_KINDS and s.kind != "impl"}
+    types = [s for s in symbols if s.kind in _TYPE_KINDS]
+    declared = {s.id for s in types if s.kind != "impl"}
+    defined = {s.id for s in types if s.kind != "impl" and not s.is_declaration}
     return [
-        s for s in symbols if s.kind in _TYPE_KINDS and (s.kind != "impl" or s.id not in declared)
+        s
+        for s in types
+        if (s.kind != "impl" or s.id not in declared)
+        and not (s.is_declaration and s.id in defined)
     ]
 
 
@@ -279,6 +331,29 @@ def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     return by_name
 
 
+def _ends_the_statement(text: str, at: int) -> bool:
+    """Whether, from *at*, *text* holds nothing but one balanced ``(...)`` (it
+    may span lines) and then the end of the line or a comment."""
+    if text.startswith("(", at):
+        depth = 0
+        for index in range(at, len(text)):
+            char = text[index]
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                at = index + 1
+                break
+        else:
+            return False
+    rest = text[at:].split("\n", 1)[0].strip()
+    return not rest or rest.startswith("#")
+
+
+def _rebinds_global(text: str, name: str) -> bool:
+    """Whether a ``global`` statement in Python *text* names *name*: a function
+    may rebind the module's name to anything."""
+    return re.search(rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(name)}\b", text, re.M) is not None
+
+
 class ReceiverTypingMixin(
     JavaTypeVisibility,
     PythonReturnTypes,
@@ -296,6 +371,7 @@ class ReceiverTypingMixin(
         # few slots always hit and a whole repo's source never stays resident.
         # Scans are memoised per function, not per reference.
         self._source_text: dict[str, str] = {}
+        self._raw_sources: dict[str, bytes] = {}
         self._declarations: dict[str, tuple[Declaration, ...]] = {}
         self._call_assignments: dict[str, tuple[CallAssignment, ...]] = {}
         self._destructurings: dict[str, tuple[Destructuring, ...]] = {}
@@ -315,6 +391,10 @@ class ReceiverTypingMixin(
         self._returned_modules: dict[str, str | None] = {}
         # {file: {type name: [type symbol ids]}}, built once on first use.
         self._type_ids: dict[str, dict[str, list[str]]] | None = None
+        # {directory: its Go files}, built once on first use, as ``_type_ids``.
+        self._go_files_by_dir: dict[str, tuple[str, ...]] | None = None
+        # Go selector chains through package variables (``GoSelectorTypes``).
+        self._go_selector_walk: Any = None
         self._bindings: dict[str, tuple[tuple[int, str], ...]] = {}
         self._binding_positions: dict[str, tuple[tuple[int, int, str], ...]] = {}
         self._bound_names: dict[tuple[str, str], frozenset[str]] = {}
@@ -353,7 +433,7 @@ class ReceiverTypingMixin(
         site = self._extension_methods.get(key)
         if site is None:
             return None
-        type_name, method_name = key
+        type_name, method_name = id_segment_name(key[0]), key[1]
         if not self._writes_one_type(file_path, site[0], type_name):
             return None
         if self._reaches_a_member(type_name, method_name, argument_count):
@@ -455,16 +535,42 @@ class ReceiverTypingMixin(
         type_name: str,
     ) -> tuple[str, str] | None:
         """Read a C++ alias before asking which class declares the member."""
-        if self._language_of(file_path) == "cpp":
-            position = self._cpp_receiver_position(
-                file_path, caller_id, call.receiver_name or "", type_name
+        if self._language_of(file_path) != "cpp":
+            return self._typed_receiver_class_target(file_path, call, caller_id, type_name)
+        position = self._cpp_receiver_position(
+            file_path, caller_id, call.receiver_name or "", type_name
+        )
+        if position is None:
+            return None
+        # ``Shape::Result r;`` names the member alias of ``Shape``, not a bare ``Result``.
+        alias = not self._declared_types_named(type_name)
+        receiver = call.receiver_name or ""
+        scope = self._cpp_written_scope(file_path, receiver, type_name) if alias else None
+        aliased = None if scope else self._cpp_aliased_type(file_path, type_name, position)
+        found = None
+        if aliased is not None:
+            found = self._typed_receiver_class_target(file_path, call, caller_id, aliased)
+        if found is None and alias:
+            found = self._cpp_expanded_target(
+                file_path, call, caller_id, type_name, scope, position
             )
-            if position is None:
-                return None
-            type_name = self._cpp_aliased_type(file_path, type_name, position)
-            if type_name is None:
-                return None
-        return self._typed_receiver_class_target(file_path, call, caller_id, type_name)
+        return found
+
+    def _cpp_expanded_target(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        type_name: str,
+        scope: str | None,
+        position: int,
+    ) -> tuple[str, str] | None:
+        """The member *call* names on the class the alias *type_name*, under *scope*, expands to."""
+        written = f"{scope}::{type_name}" if scope else type_name
+        expanded = self._cpp_alias_class(file_path, caller_id, written, position)
+        if expanded is None:
+            return None
+        return self._typed_receiver_class_target(file_path, call, caller_id, expanded)
 
     def _typed_receiver_class_target(
         self,
@@ -502,6 +608,8 @@ class ReceiverTypingMixin(
             promoted = self._go_embedded_method(file_path, bare, call.target_name)
             if promoted is not None and promoted[1] != caller_id:
                 return promoted[1], "import"
+        if found is None and self._language_of(file_path) == "cpp":
+            found = self._cpp_reached_method(file_path, call, caller_id, bare)
         if found is None and self._language_of(file_path) == "cpp":
             return self._cpp_base_class_target(call, caller_id, bare)
         return found
@@ -588,8 +696,13 @@ class ReceiverTypingMixin(
             return None
 
         # The caller's own file first: a nested class here outranks a
-        # same-named one in a package sibling.
-        sym_id = self._file_methods.get(file_path, {}).get(key)
+        # same-named one in a package sibling, and a class declared in the
+        # calling function (named under it) outranks both.
+        file_methods = self._file_methods.get(file_path, {})
+        caller_scope = base_symbol_id(caller_id).removeprefix(f"{file_path}::")
+        sym_id = file_methods.get((f"{caller_scope}::{type_name}", call.target_name))
+        if sym_id is None:
+            sym_id = file_methods.get(key)
         if sym_id is not None:
             return sym_id, "same_file"
 
@@ -665,6 +778,10 @@ class ReceiverTypingMixin(
             return self._call_typed_receiver(file_path, call, caller_id, type_name)
         if self._means_the_wrapper(file_path, caller_id, language, call, receiver_name, scope):
             return None
+        if language == "cpp":
+            type_name = self._cpp_handle_held(
+                typing_file, file_path, call, receiver_name, type_name
+            )
 
         found = self._member_target(typing_file, call, caller_id, type_name, language)
         if found is None:
@@ -677,6 +794,9 @@ class ReceiverTypingMixin(
             return self._framework_typed_call(caller_id, sym_id, tier, call.line)
         if scope == "field":
             return self._field_typed_call(caller_id, sym_id, tier, call.line)
+        if scope == "imported":
+            # The instance came in through an import, so the edge is an import's.
+            return self._body_typed_call(caller_id, sym_id, "import", call.line)
         return self._body_typed_call(caller_id, sym_id, tier, call.line)
 
     def _receiver_type_and_scope(
@@ -732,8 +852,162 @@ class ReceiverTypingMixin(
             type_name = self._framework_receiver_type(file_path, caller_id, language, receiver_name)
             if type_name is not None:
                 return type_name, "framework", file_path
+        return self._module_scope_type(file_path, caller_id, language, receiver_name, line)
+
+    def _module_scope_type(
+        self, file_path: str, caller_id: str, language: str, receiver_name: str, line: int | None
+    ) -> tuple[str | None, str, str]:
+        """The type a module-scope declaration gives *receiver_name*: this file's
+        own, else in Python the instance an import binds it to (``imported``)."""
         type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
+        if type_name is None and language == "python":
+            imported = self._imported_instance_type(file_path, caller_id, receiver_name, line)
+            if imported is not None:
+                return imported[0], "imported", imported[1]
         return type_name, "body", file_path
+
+    def _imported_instance_type(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> tuple[str, str, str] | None:
+        """The type of the module-level instance ``from pkg.loader import name``
+        binds, and the file declaring it: ``connection_loader =
+        PluginLoader(...)`` read in ``pkg/loader.py``, so
+        ``connection_loader.all()`` reaches ``PluginLoader.all``.
+
+        Only a name (aliased or not) this file binds once, at module scope, from a
+        repository file (or the package re-exporting it) that declares it once
+        at module scope and never rebinds it through ``global``. A name the
+        caller or this file binds itself refuses. Ceiling: Python only; a
+        chained ``loader.connection_loader.all()`` and JS/TS ``import {
+        client }`` stay unresolved until each gets its own precision check.
+        """
+        binding = self._imported_name_binding(file_path, caller_id, name, line)
+        if binding is None:
+            return None
+        exported = binding.exported_name or name
+        source = self._instance_file(binding.source_file or "", exported, file_path)
+        if source is None:
+            return None
+        type_name = self._module_types_in(source, "python").get(exported)
+        if type_name is None:
+            type_name = self._assigned_class(source, exported)
+        if type_name is None or _rebinds_global(self._text_of(source), exported):
+            return None
+        return type_name, source, exported
+
+    def _assigned_class(self, source: str, name: str) -> str | None:
+        """The class *source* assigns to *name*: an instance of it
+        (``cache_loader = _CacheLoader(...)``) or the class itself
+        (``chord = _chord``), when the class is declared in *source*. The scan
+        behind :meth:`_module_types_in` reads only a capitalised constructor.
+
+        Only when the file binds *name* once, at any indentation and by no
+        ``for``, ``as`` or import, at column 0, and the right side is the bare
+        class or one call of it with nothing after (``Cls().build()``, ``Cls()
+        if c else D()`` and ``Cls() or x`` are not the class's).
+        """
+        text = self._text_of(source)
+        word = re.escape(name)
+        binds = re.findall(rf"^[ \t]*{word}[ \t]*(?::[^=\n]+)?=(?!=)", text, re.M)
+        if len(binds) != 1 or re.search(
+            rf"\bas[ \t]+{word}\b|^[ \t]*for[ \t]+{word}\b|^[ \t]*(?:from|import)\b[^\n]*\b{word}\b",
+            text,
+            re.M,
+        ):
+            return None
+        match = re.search(rf"^{word}[ \t]*(?::[^=\n]+)?=[ \t]*([A-Za-z_]\w*)[ \t]*", text, re.M)
+        if match is None or not _ends_the_statement(text, match.end()):
+            return None
+        symbol = self._symbols_by_id.get(f"{source}::{match.group(1)}")
+        return match.group(1) if symbol is not None and symbol.kind == "class" else None
+
+    def _imported_class_member(
+        self, imported: tuple[str, str, str], call: CallSite, caller_id: str
+    ) -> ResolvedCall | None:
+        """The method *call* names on the class *imported* reads, declared or the
+        one its ancestors declare. Reached where the typed tier declines a
+        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``),
+        and only for a value its file builds from that class, never one an
+        annotation alone types (``current_app: FlaskProxy = LocalProxy(...)``)."""
+        type_name, source, exported = imported
+        if self._assigned_class(source, exported) != type_name:
+            return None
+        found = self._class_named(source, type_name, caller_id)
+        if found is None:
+            return None
+        class_id = found[1]
+        method = self._declares(class_id, call.target_name) or self._ancestor_method(
+            class_id, call.target_name, caller_id
+        )
+        if method is None or method == caller_id:
+            return None
+        return self._body_typed_call(caller_id, method, "import", call.line)
+
+    def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* imports *name* more than once, or it or the file
+        the import reads rebinds it through ``global``."""
+        parsed = self._parsed_files.get(file_path)
+        imports = parsed.imports if parsed else ()
+        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
+            return True
+        if _rebinds_global(self._text_of(file_path), name):
+            return True
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        source = binding.source_file if binding is not None else None
+        exported = (binding.exported_name if binding is not None else None) or name
+        return bool(source) and _rebinds_global(self._text_of(source), exported)
+
+    def _imports_a_module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path*'s ``from x import name`` binds a value its repository
+        file assigns at module scope (an instance, a constant), not a module,
+        class or function: no symbol of that file is its attribute."""
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return False
+        exported = binding.exported_name or name
+        return self._instance_file(binding.source_file, exported, file_path) is not None
+
+    def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
+        """The repository file declaring *exported* at module scope, as an import
+        from *source* reads it (a package re-export followed), or None.
+
+        ``from . import cli`` binds the submodule ``cli.py``, even when that
+        module also declares a ``cli = Group()`` of its own, so it is none.
+        """
+        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
+            f"{exported}/__init__.py"
+        ):
+            return None
+        if not self._module_value(source, exported):
+            source = self._barrel_origins.get(source, {}).get(exported) or ""
+        if source in ("", file_path) or not self._module_value(source, exported):
+            return None
+        return source
+
+    def _module_value(self, file_path: str, name: str) -> bool:
+        """Whether *file_path* assigns *name* at module scope (a variable or a
+        constant symbol), whatever its type."""
+        symbol = self._symbols_by_id.get(f"{file_path}::{name}")
+        return symbol is not None and symbol.kind in ("variable", "constant")
+
+    def _imported_name_binding(
+        self, file_path: str, caller_id: str, name: str, line: int | None
+    ) -> NamedBinding | None:
+        """The ``from x import name`` binding *name* reads at *line*: the file's
+        only import of the name, of a name (not a module), that neither the
+        caller, this file's module scope nor a ``global`` in this file rebinds."""
+        binding = self._import_bindings.get(file_path, {}).get(name)
+        if binding is None or binding.is_module_alias or binding.source_file is None:
+            return None
+        if self._imported_name_ambiguous(file_path, name):
+            return None
+        if self._import_maps.source_at(file_path, name, line) != binding.source_file:
+            return None
+        if name in self._module_types_in(file_path, "python"):
+            return None
+        if self._binds_locally(file_path, caller_id, "python", name):
+            return None
+        return binding
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool
@@ -910,7 +1184,7 @@ class ReceiverTypingMixin(
         if call.receiver_name and language not in BINDING_LANGUAGES:
             return False
         return language in CALL_SHADOW_LANGUAGES and self._binds_locally(
-            file_path, caller_id, language, call.target_name, call.line
+            file_path, caller_id, language, call.target_name, call.line, call.start_byte or None
         )
 
     def _binds_locally(
@@ -920,13 +1194,17 @@ class ReceiverTypingMixin(
         language: str,
         name: str,
         through_line: int | None = None,
+        through_byte: int | None = None,
     ) -> bool:
         """Does the caller, or a function enclosing it, bind *name* itself?
 
         Scopes are asked innermost first, so a ``global`` stops the walk. When
         *through_line* is given only positional bindings at or before it count:
         a callback's parameter further down cannot shadow a use above, while a
-        hoisted declaration binds its whole scope. When the scope first binds
+        hoisted declaration binds its whole scope. *through_byte*, the use's
+        offset, applies the same rule within that line: in ``make({ id }, ({ id
+        }) => ...)`` the parameter is written after the first ``id`` and does
+        not hide it. When the scope first binds
         *name* on the line an in-body import binds it (``const { f } =
         require(...)``), *name* is the import's unless another binding of it,
         at any other position from that line through *through_line*, shadows it.
@@ -941,10 +1219,37 @@ class ReceiverTypingMixin(
             line = scope.first_bound.get(name)
             if line is None or (through_line is not None and line > through_line):
                 continue
+            if (
+                line == through_line
+                and through_byte is not None
+                and self._bound_only_after(file_path, language, name, line, through_byte)
+            ):
+                continue
             if binding is None or line != import_line or through_line is None:
                 return True
             return self._rebinds_import(file_path, language, binding, through_line)
         return False
+
+    def _bound_only_after(
+        self, file_path: str, language: str, name: str, line: int, use_byte: int
+    ) -> bool:
+        """Is every binding of *name* on *line* written to the right of the use at *use_byte*?"""
+        # Offsets are into the raw bytes tree-sitter parsed (``_text_of`` folds
+        # CRLF); the scan counts characters, so the line's head is decoded.
+        raw = self._raw_source(file_path)
+        if len(raw) < use_byte:
+            # Unread or changed since the parse: no column, so the binding stands.
+            return False
+        head = raw[raw.rfind(b"\n", 0, use_byte) + 1 : use_byte]
+        use_column = len(head.decode("utf-8", errors="replace"))
+        columns = [
+            column
+            for _, column, bound in _in_lines(
+                self._binding_positions_for(file_path, language), line, line
+            )
+            if bound == name
+        ]
+        return bool(columns) and min(columns) > use_column
 
     def _rebinds_import(
         self, file_path: str, language: str, binding: NamedBinding, through_line: int
@@ -1036,12 +1341,17 @@ class ReceiverTypingMixin(
             if symbol is None or symbol.kind not in _TYPE_KINDS:
                 return None
             return file_path, class_id, "same_file"
-        type_name, _, typing_file = self._receiver_type_and_scope(
+        type_name, scope, typing_file = self._receiver_type_and_scope(
             file_path, caller_id, language, head, line
         )
+        if self._csharp_qualified_head_field(file_path, caller_id, language, head, scope):
+            return None
         if type_name is not None and language == "python" and "::" in type_name:
             return self._located(file_path, type_name)  # typed from a call
-        return None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        found = None if type_name is None else self._class_named(typing_file, type_name, caller_id)
+        if found is not None and scope == "imported":
+            return found[0], found[1], "import"
+        return found
 
     def _chain_hop(
         self, found: tuple[str, str, str], field: str, language: str
@@ -1053,6 +1363,8 @@ class ReceiverTypingMixin(
         declared return type.
         """
         class_file, class_id, tier = found
+        if language == "csharp" and self._csharp_qualified_field_type(class_id, field):
+            return None
         fields = self._field_types_in(class_file, language).get(class_id, {})
         if field in fields:
             type_name = fields[field]
@@ -1066,6 +1378,21 @@ class ReceiverTypingMixin(
         if hop is None:
             return None
         return hop[0], hop[1], max(tier, hop[2], key=_CHAIN_TIER_RANK.__getitem__)
+
+    def _csharp_qualified_head_field(
+        self, file_path: str, caller_id: str, language: str, head: str, scope: str | None
+    ) -> bool:
+        """Whether a chain's head is a C# field of the caller's class with a qualified type."""
+        if language != "csharp" or scope != "field":
+            return False
+        _, owner = self._field_owner(file_path, caller_id, language)
+        return self._csharp_qualified_field_type(owner, head)
+
+    def _csharp_qualified_field_type(self, class_id: str, field: str) -> bool:
+        """A qualified field type cannot be proved by a chain's bare-name lookup."""
+        symbol = self._symbols_by_id.get(f"{class_id}::{field}")
+        raw = declared_return_type(symbol.signature or "") if symbol is not None else None
+        return raw is not None and bool(type_qualifier(raw))
 
     def _dart_getter_type_id(self, class_file: str, class_id: str, name: str) -> str | None:
         """The class the Dart getter *name* of *class_id* is declared to return.
@@ -1128,8 +1455,12 @@ class ReceiverTypingMixin(
 
         Neither binds the name, so the file's own free-call tiers say which
         class a written name means. A nullable ``T?`` is the class ``T``; a
-        generic or prefixed spelling types nothing.
+        generic or prefixed spelling types nothing. A Go package sibling is
+        the one type of the name another file of the directory declares:
+        Go's package is its directory, and an unqualified name is in it.
         """
+        if self._language_of(file_path) == "go":
+            return self._go_package_type(file_path, type_name)
         scope = self._symbols_by_id.get(scope_id or "")
         written = type_name.rstrip("?")
         if (
@@ -1140,6 +1471,29 @@ class ReceiverTypingMixin(
             return None
         found = self._class_seen_from(file_path, scope.id, written, scope.start_line)
         return None if found is None else self._located(file_path, found.callee_id)
+
+    def _go_package_type(self, file_path: str, type_name: str) -> tuple[str, str, str] | None:
+        """``(file, class id, "import")`` for the one Go type *type_name* names in
+        *file_path*'s directory, outside the file itself; two refuse."""
+        if not type_name.isidentifier():
+            return None
+        package = file_path.rpartition("/")[0]
+        found = [
+            (path, class_id)
+            for path in self._go_package_files(package)
+            if path != file_path and (class_id := self._only_type_in(path, type_name))
+        ]
+        return (found[0][0], found[0][1], "import") if len(found) == 1 else None
+
+    def _go_package_files(self, package: str) -> tuple[str, ...]:
+        """The Go files directly in directory *package*, indexed once per resolver."""
+        if self._go_files_by_dir is None:
+            by_dir: dict[str, list[str]] = {}
+            for path, parsed in self._parsed_files.items():
+                if parsed.file_info.language == "go":
+                    by_dir.setdefault(path.rpartition("/")[0], []).append(path)
+            self._go_files_by_dir = {d: tuple(paths) for d, paths in by_dir.items()}
+        return self._go_files_by_dir.get(package, ())
 
     def _only_type_in(self, file_path: str, type_name: str) -> str | None:
         """The id of the single type *file_path* declares as *type_name*."""
@@ -1264,10 +1618,15 @@ class ReceiverTypingMixin(
         return True, next(iter(hits.values())) if len(hits) == 1 else None
 
     def _ancestor_names(self, type_name: str, language: str) -> list[str]:
-        """The names of the repo ancestors of the one *language* type *type_name* names."""
+        """The names of the repo ancestors of the one *language* type *type_name* names.
+
+        A C# name keeps its generic arity (``IFoo`1``), as receiver lookups key it.
+        """
         type_id = self._unique_type_id(type_name, language)
         return [
-            symbol.name
+            f"{symbol.name}`{count}"
+            if language == "csharp" and (count := symbol.type_parameter_count)
+            else symbol.name
             for ancestor in (self._ancestors_of(type_id) if type_id is not None else ())
             if (symbol := self._symbols_by_id.get(ancestor)) is not None
         ]
@@ -1284,12 +1643,49 @@ class ReceiverTypingMixin(
             return None
         if language == "kotlin" and _kotlin_member_applies(type_name, call):
             return None
-        # Extensions are indexed by the type they name, written without arity.
-        key = (id_segment_name(type_name), call.target_name)
+        # A C# extension is keyed by its type's generic arity (``Foo`1``), a
+        # Kotlin one by the bare name.
+        spelled = type_name if language == "csharp" else id_segment_name(type_name)
+        key = (spelled, call.target_name)
         extension = self._extension_target(file_path, key, call.argument_count)
         if extension is None or self._symbols_by_id[extension[0]].language != language:
             return None
+        library = language == "csharp" and spelled not in self._csharp_type_keys
+        if library and not self._takes_library_extension(extension[0], spelled, call):
+            return None
         return self._extension_typed_call(caller_id, *extension, call.line)
+
+    def _takes_library_extension(self, sym_id: str, extended: str, call: CallSite) -> bool:
+        """May a call on a library-typed receiver bind the repo extension *sym_id*?
+
+        The library type's own members and bases are out of sight, so the key
+        alone is weak evidence. It binds only when one repo extension of the
+        name takes the call's arity (the receiver fills ``this``), or when every
+        one that does extends *extended* in *sym_id*'s overload set and the
+        arguments pick a single member of it. Anything else abstains.
+
+        Ceiling: a library type's own member of the name and arity, which C#
+        prefers, is not seen; a repo extension sharing a BCL member's name and
+        arity takes that call.
+        """
+        takers = {
+            s.id: s
+            for s in self._csharp_extensions_named(call.target_name)
+            if _takes_on_receiver(s, call.argument_count)
+        }
+        rep = self._overload_rep.get(sym_id, sym_id)
+        if not takers or any(
+            self._overload_rep.get(taker, taker) != rep
+            or csharp_extension_receiver(s.signature or "") != extended
+            for taker, s in takers.items()
+        ):
+            return False
+        if rep not in self._overload_members:
+            return len(takers) == 1
+        # The member the edge will be narrowed to must be one that takes the call.
+        filled = self._csharp_receiver_filled(rep, call)
+        picked = self._deciding_overloads(rep, filled.argument_count, filled.argument_types)
+        return len(picked) == 1 and picked[0] in takers
 
     def _means_the_wrapper(
         self,
@@ -1496,6 +1892,9 @@ class ReceiverTypingMixin(
             )
         else:
             types = types_in_span(declarations, *span)
+            if language == "cpp" and None in types.values():
+                local = self._cpp_without_class_fields(file_path, declarations)
+                types = types_in_span(local, *span)
             if language in RANGE_LANGUAGES:
                 self._type_range_variables(file_path, language, span, types, caller_id)
 
@@ -1527,7 +1926,10 @@ class ReceiverTypingMixin(
 
         A Python or Rust name may be rebound (a Rust `let` shadows), so one the
         body also binds other than by a call assignment is skipped, and one
-        whose call assignments do not all yield a type is unanswerable.
+        whose call assignments do not all yield a type is unanswerable. So is
+        a C++ one: sibling blocks reuse a name, and the body is read as one
+        scope. A C++ free call that is no function call records a name (see
+        ``_cpp_call_assigned_type``).
         """
         assignments = self._call_assignments_for(file_path, language)
         sites = self._call_sites_for(file_path)
@@ -1539,14 +1941,17 @@ class ReceiverTypingMixin(
             if assignment.name in declared or assignment.name in rebound:
                 continue
             site = sites.get((assignment.line, assignment.receiver, assignment.target))
-            type_id = (
-                None
-                if site is None
-                else self._site_returned_type_id(file_path, site, assignment.awaited)
-            )
+            if language == "cpp":
+                type_id = self._cpp_call_assigned_type(
+                    file_path, site, assignment.target, assignment.receiver
+                )
+            elif site is None:
+                type_id = None
+            else:
+                type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
             if type_id is not None:
                 record_type(types, assignment.name, type_id)
-            elif language in ("python", "rust"):
+            elif language in ("cpp", "python", "rust"):
                 types[assignment.name] = None
 
     def _add_destructured_locals(
@@ -1690,8 +2095,10 @@ class ReceiverTypingMixin(
         (``Result<T>``) or prefixed (``p.Foo``) return type types nothing.
         """
         raw = declared_return_type(symbol.signature or "") or ""
-        written = _awaited_type(raw, symbol.language) if awaited else raw
-        written = (written or "").rstrip("?")
+        if symbol.language == "cpp":
+            written = self._cpp_returned_class_name(symbol, path, raw) or ""
+        else:
+            written = ((_awaited_type(raw, symbol.language) if awaited else raw) or "").rstrip("?")
         if not written.isidentifier() or self._csharp_type_parameter(symbol, path, written):
             return None
         found = self._class_seen_from(path, symbol.id, written, symbol.start_line)
@@ -1819,8 +2226,56 @@ class ReceiverTypingMixin(
             by_class = self._class_scope_types(
                 file_path, self._declarations_for(file_path, language), language
             )
+            if language == "csharp":
+                self._add_csharp_declared_fields(file_path, by_class)
             _store_capped(self._field_types, file_path, by_class, _SOURCE_CACHE_FILES)
         return by_class
+
+    def _add_csharp_declared_fields(
+        self, file_path: str, by_class: dict[str, dict[str, str | None]]
+    ) -> None:
+        """Read C# property and field types the AST kept, regardless of line layout."""
+        parsed = self._parsed_files.get(file_path)
+        symbols = parsed.symbols if parsed else ()
+        generic_scopes = tuple(
+            f"{s.id}::" for s in symbols if s.type_parameter_count and s.kind != "method"
+        )
+        for symbol in symbols:
+            declared = self._csharp_declared_field_type(file_path, symbol, generic_scopes)
+            if declared is not None:
+                owner, type_name = declared
+                record_type(by_class.setdefault(owner, {}), symbol.name, type_name)
+
+    def _csharp_declared_field_type(
+        self, file_path: str, symbol: Symbol, generic_scopes: tuple[str, ...]
+    ) -> tuple[str, str] | None:
+        """The declaring class and usable type of an AST-backed C# field/property."""
+        owner = _enclosing_id(symbol.id)
+        owner_symbol = self._symbols_by_id.get(owner)
+        raw = declared_return_type(symbol.signature or "")
+        if symbol.kind != "variable" or raw is None or owner_symbol is None:
+            return None
+        if owner_symbol.kind not in _TYPE_KINDS or type_qualifier(raw):
+            return None
+        type_name = normalize_return_type(raw, "csharp")
+        if type_name is None or not self._csharp_nominal_field_type(
+            file_path, symbol.id, type_name, generic_scopes
+        ):
+            return None
+        return owner, type_name
+
+    def _csharp_nominal_field_type(
+        self, file_path: str, symbol_id: str, type_name: str, generic_scopes: tuple[str, ...]
+    ) -> bool:
+        """A resolvable name, or a proven same-file S/U outside generic scopes."""
+        if is_resolvable_type_name(type_name, "csharp"):
+            return True
+        return (
+            len(type_name) == 1
+            and type_name.isupper()
+            and self._only_type_in(file_path, type_name) is not None
+            and not any(symbol_id.startswith(scope) for scope in generic_scopes)
+        )
 
     def _class_scope_types(
         self, file_path: str, declarations: tuple[Declaration, ...], language: str
@@ -1906,9 +2361,26 @@ class ReceiverTypingMixin(
         spans = self._symbol_spans.get(file_path)
         if spans is None:
             parsed = self._parsed_files.get(file_path)
-            spans = {s.id: (s.start_line, s.end_line) for s in (parsed.symbols if parsed else ())}
+            held = symbols_by_id(parsed.symbols if parsed else ())
+            spans = {sym_id: (s.start_line, s.end_line) for sym_id, s in held.items()}
             _store_capped(self._symbol_spans, file_path, spans, _SOURCE_CACHE_FILES)
         return spans
+
+    def _raw_source(self, file_path: str) -> bytes:
+        """One file's bytes as the parser saw them, or empty if it cannot be read."""
+        raw = self._raw_sources.get(file_path)
+        if raw is not None:
+            return raw
+        raw = (getattr(self, "_source_map", None) or {}).get(file_path)
+        parsed = self._parsed_files.get(file_path)
+        if raw is None and parsed is not None:
+            try:
+                raw = Path(parsed.file_info.abs_path).read_bytes()
+            except OSError:
+                raw = None
+        raw = raw or b""
+        _store_capped(self._raw_sources, file_path, raw, _SOURCE_CACHE_FILES)
+        return raw
 
     def _text_of(self, file_path: str) -> str:
         """One file's source, or empty if it cannot be read."""

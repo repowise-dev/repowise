@@ -495,3 +495,95 @@ def test_a_spaced_comparison_is_not_read_as_type_arguments():
     from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
 
     assert list(wrapper_calls('if (api < limit && max > ("/api/x")) {}', frozenset())) == []
+
+
+class TestImportedUrlBuilders:
+    def _extract_paths(self, tmp_path, files: dict[str, str]) -> set[tuple[str, str, str]]:
+        from repowise.core.workspace.extractors.http import HttpExtractor
+
+        for rel, text in files.items():
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        return {
+            (c.meta["client"], c.meta["method"], c.meta["path"])
+            for c in HttpExtractor().extract(tmp_path, "web")
+            if c.role == "consumer"
+        }
+
+    def test_namespace_import(self, tmp_path):
+        files = {
+            "src/endpoints.ts": "export const user = () => `/api/user`;\n",
+            "src/svc.ts": (
+                "import axios from 'axios';\n"
+                "import * as endpoints from './endpoints';\n"
+                "axios.get(endpoints.user());\n"
+            ),
+        }
+        assert self._extract_paths(tmp_path, files) == {("axios", "GET", "/api/user")}
+
+    def test_named_import(self, tmp_path):
+        files = {
+            "src/endpoints.ts": "export const user = () => `/api/user`;\n",
+            "src/svc.ts": (
+                "import axios from 'axios';\n"
+                "import { user } from './endpoints';\n"
+                "axios.get(user());\n"
+            ),
+        }
+        assert self._extract_paths(tmp_path, files) == {("axios", "GET", "/api/user")}
+
+    def test_argument_hole(self, tmp_path):
+        files = {
+            "src/endpoints.ts": (
+                "export const conv = (id: string) => `/api/conv/${id}`;\n"
+                "export const userByOrg = (org: string, u: string) => `/api/orgs/${org}/users/${u}`;\n"
+            ),
+            "src/svc.ts": (
+                "import axios from 'axios';\n"
+                "import * as endpoints from './endpoints';\n"
+                "axios.get(endpoints.conv(123));\n"
+                "axios.post(endpoints.userByOrg('org1', 'u1'), data);\n"
+            ),
+        }
+        assert self._extract_paths(tmp_path, files) == {
+            ("axios", "GET", "/api/conv/{param}"),
+            ("axios", "POST", "/api/orgs/{param}/users/{param}"),
+        }
+
+    def test_object_members_beside_an_inline_source_map(self):
+        from repowise.core.workspace.extractors.http.url_builders import url_builder_mounts
+
+        # A 300k-character word: tried at every character it took minutes.
+        source_map = "//# sourceMappingURL=data:application/json;base64," + "eyJ2" * 75_000
+        # A long run of digits: stepped over in one go, holding no state per digit.
+        digits = "const big = '" + "9" * 2_000_000 + "';"
+        content = (
+            "export default {\n"
+            "  user: () => '/api/user',\n"
+            "  conv: (id) => `/api/conv/${id}`,\n"
+            "  $org: () => '/api/org',\n"
+            "};\n" + digits + "\n" + source_map + "\n"
+        )
+        mounts = url_builder_mounts(ScanContext("web", "src/endpoints.ts", ".ts", content))
+        assert mounts == {
+            "url-builder:endpoints:user": "/api/user",
+            "url-builder:endpoints:conv": "/api/conv/{param}",
+            "url-builder:endpoints:$org": "/api/org",
+            "url-builders-present": "",
+        }
+
+    def test_branching_builder_is_unresolved(self, tmp_path):
+        files = {
+            "src/endpoints.ts": (
+                "export const branching = (m: string) => m === 'admin' ? '/admin' : '/user';\n"
+                "export const user = () => '/api/user';\n"
+            ),
+            "src/svc.ts": (
+                "import axios from 'axios';\n"
+                "import * as endpoints from './endpoints';\n"
+                "axios.get(endpoints.branching('admin'));\n"
+                "axios.get(endpoints.user());\n"
+            ),
+        }
+        assert self._extract_paths(tmp_path, files) == {("axios", "GET", "/api/user")}

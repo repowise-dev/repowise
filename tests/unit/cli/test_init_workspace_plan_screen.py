@@ -201,6 +201,7 @@ def screen(monkeypatch: Any):
     monkeypatch.setattr(provider_selection, "_detect_provider_status", lambda _r: {})
     monkeypatch.setattr(module, "outside_lines", lambda _p: ())
     monkeypatch.setattr("repowise.cli.editor_setup.planned_agents", lambda *_a: ("Claude Code",))
+    monkeypatch.setattr("repowise.cli.editor_setup.unplanned_agents", lambda *_a: ())
     monkeypatch.setattr(
         "repowise.cli.editor_setup.is_editor_setup_disabled", lambda _flag=False: False
     )

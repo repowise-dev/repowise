@@ -30,7 +30,8 @@ From an agent: `get_change_risk()` scores the working tree or HEAD,
 `get_risk(changed_files=["src/api/routes.ts", "src/middleware/cors.ts"])` runs PR mode.
 `get_change_risk` leads with what the change newly made worse: it compares the health of
 both revisions and keeps diff shape as supporting context. In the dashboard, the Commits
-page leads its table with review priority.
+page leads each row with what the commit did to code health; size and spread is the
+last column.
 
 ### What gets scored
 
@@ -82,7 +83,9 @@ caused. For a range, the record is read at the fork point. Up to 20,000 commits 
 walked, once per repository state. A bug fix is a commit whose subject matches `fix`,
 `bug`, `patch`, `resolves`, `closes #N` or `fixes #N`, and does not contain `docs`,
 `typo`, `bump`, `deps`, `chore`, `lint`, `format` or `style`. The same rule feeds the
-health layer and [bug-fix history](BUG_HISTORY.md).
+health layer and [bug-fix history](BUG_HISTORY.md). This record reads git alone; the
+index-backed `prior_fixes` overlap also counts commits an issue source links to a bug
+and names the issue.
 
 ### The diff-shape score
 
@@ -101,8 +104,9 @@ in every payload.
 
 ### What the sample is anchored to
 
-`repowise risk` samples recent commits live (`--baseline`, default 200). The web UI uses
-the indexed commit history.
+`repowise risk` samples recent commits live (`--baseline`, default 200). The Commits page
+ranks each indexed commit against the 200 indexed commits before it, and leaves one with
+fewer than 8 before it unranked, as a live change is.
 
 | Subject | Sample runs back from |
 |---|---|
@@ -124,7 +128,7 @@ from it. The response opens with a `directive` block:
 |---|---|
 | `may_break` | Production files in structural reverse-import reach of the diff. Candidates for review, not proven breakage |
 | `missing_cochanges` | Files that historically change with these but are not in the diff |
-| `tests_to_run`, `tests_to_run_basis` | Which tests to run, from the same selection `repowise impacted-tests` makes; `measured` when coverage decided a changed file, else `inferred`. `tests_run_all` says when every test must run, `tests_to_run_why` why each listed test is in. `include=["tests"]` adds the typed `test_recommendations` rows |
+| `tests_to_run`, `tests_to_run_basis` | Which tests to run, from the same selection `repowise impacted-tests` makes; `measured` when coverage decided a changed file, else `inferred`. `tests_run_all` says when every test must run (also when the selection holds over half of a suite of 10 or more test files), `tests_to_run_why` why each listed test is in. `include=["tests"]` adds the typed `test_recommendations` rows |
 | `missing_tests` | Changed files with a test gap; present only when coverage can back it |
 | `coverage` | `{status, reason}` when there is no per-test coverage map |
 | `tests_to_update` | Up to three test files the change will probably need edited, with why: `name_pair`, `imports` or `co_change`; empty when none qualify |
@@ -150,7 +154,7 @@ probability and does not decide review. MCP carries only the band, as `directive
 response and the CLI keep the score with its exact deprecated alias
 `overall_risk_score`.
 
-## Independent changes
+### Independent changes
 
 This answers whether the files in front of you are one change or several. It is a
 structural property of the diff, with no score. Only indexed source files in a language
@@ -172,7 +176,7 @@ least two groups. `repowise risk` prints the groups under the driver table;
 `--format json` and `get_change_risk` carry them as `independent_changes` (absent
 without an index).
 
-## Branch overlap
+### Branch overlap
 
 Branch overlap answers one question: which other open branches edit the files this
 change edits. It is git first, so it works in a fresh clone with no index.
@@ -207,7 +211,11 @@ nothing overlaps or the branch scan times out.
 - `--exclude` / `-x PATTERN` (repeatable, gitignore-style) omits files. The same filter
   applies to the sampled commits, so the comparison stays like for like.
 - `.riskignore` at the repository root holds project-wide, risk-only patterns. They
-  apply automatically and combine with `-x`.
+  apply automatically and combine with `-x`. The indexed commit rows behind the
+  Commits page and review priority leave the same files out, so a commit that
+  touches only those paths ranks as size zero there too. The files stay indexed for
+  search, docs and chat. After an edit to `.riskignore`, the next `repowise update`
+  re-scores the stored commits.
 - `--ext` counts only the listed suffixes.
 - `--baseline N` sets the sample size; `0` turns ranking off and leaves only
   `fallback_band`.
@@ -264,6 +272,16 @@ rank without gating), and the GitLab template as the `repowise-risk` job when
 Method, calibration and every public scale:
 [architecture/change-risk.md](../architecture/change-risk.md).
 
+## Where it shows up
+
+- **CLI**: `repowise risk` (a change, or `--target` for files) and `repowise overlap`.
+- **MCP**: `get_change_risk` for a change; `get_risk(changed_files=[...])` for PR mode.
+- **Dashboard**: the Commits page leads each commit with its health delta; size and
+  spread is a supporting column.
+- **REST**: `GET /api/repos/{repo_id}/risk/range`.
+- **CI**: the `risk` gate in the GitHub Action and the `repowise-risk` GitLab job (see
+  [In CI](#in-ci)).
+
 ## Reference
 
 ### `repowise risk [REVSPEC]`
@@ -295,7 +313,13 @@ Full CLI entries:
 [`repowise overlap`](../reference/CLI_REFERENCE.md#repowise-overlap). MCP schemas:
 [`get_change_risk`](../agent/MCP_TOOLS.md#get_change_risk),
 [`get_risk`](../agent/MCP_TOOLS.md#get_risk). REST:
-`GET /api/repos/{repo_id}/risk/range`. Related: [BUG_HISTORY.md](BUG_HISTORY.md)
-(per-file and per-symbol fix counts), [CODE_HEALTH.md](CODE_HEALTH.md) (file-level
-scores) and [Workspaces](../scale/WORKSPACES.md) (cross-repo blast radius and
-contracts).
+`GET /api/repos/{repo_id}/risk/range`.
+
+## See also
+
+- [INTELLIGENCE_LAYERS.md](INTELLIGENCE_LAYERS.md): every layer at a glance.
+- [architecture/change-risk.md](../architecture/change-risk.md): the model, its
+  calibration and every public scale.
+- [BUG_HISTORY.md](BUG_HISTORY.md): per-file and per-symbol fix counts.
+- [CODE_HEALTH.md](CODE_HEALTH.md): file-level scores.
+- [Workspaces](../scale/WORKSPACES.md): cross-repo blast radius and contracts.

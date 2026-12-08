@@ -36,13 +36,14 @@ if TYPE_CHECKING:
     from .engine import HealthAnalyzer
 
 #: Function facts a finding inside the function carries in its details.
-_FUNCTION_FACTS = ("deprecated", "gated_off")
+_FUNCTION_FACTS = ("deprecated", "gated_off", "test_code")
 
 
 def _mark_function_facts(
     findings: list[HealthFindingData], functions: list[FunctionComplexity]
 ) -> None:
-    """Stamp ``deprecated`` / ``gated_off`` on findings inside such a function; absent elsewhere."""
+    """Stamp ``deprecated`` / ``gated_off`` / ``test_code`` on findings inside
+    such a function; absent elsewhere."""
     spans = [
         (fact, fc.name, fc.start_line, fc.end_line)
         for fc in functions
@@ -230,6 +231,8 @@ class _RunConfig:
     disabled_refactorings: list[str]
     refactoring_enabled: bool
     refactoring_min_confidence: str | None
+    #: ``health.duplication.enabled``: off, the pass drops the clone caches too.
+    duplication_enabled: bool = True
 
     @classmethod
     def read(cls, config: dict | None) -> _RunConfig:
@@ -243,6 +246,7 @@ class _RunConfig:
             disabled_refactorings=list(cfg.get("disabled_refactorings", ())),
             refactoring_enabled=flag(cfg.get("refactoring_enabled"), True),
             refactoring_min_confidence=cfg.get("refactoring_min_confidence"),
+            duplication_enabled=flag(cfg.get("duplication_enabled"), True),
         )
 
     @property

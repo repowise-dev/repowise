@@ -49,6 +49,8 @@ export function useFirstLookCopy(): FirstLookCopy {
       copyItemPrompt: s("copyItemPrompt"),
       countOf: (n, total) => t("countOf", { n, total }),
       moreInApp: (n) => t("moreInApp", { n }),
+      notInReport: s("notInReport"),
+      openSection: (title) => t("openSection", { title }),
       linesCovered: s("linesCovered"),
       branchesCovered: s("branchesCovered"),
       table: record("table") as FirstLookCopy["table"],
@@ -76,8 +78,12 @@ export function useFirstLookCopy(): FirstLookCopy {
       rewriteWithModel: s("rewriteWithModel"),
       writing: s("writing"),
       approxCost: (cost) => t("approxCost", { cost }),
+      costUnder: (cost) => t("costUnder", { cost }),
       repoReport: s("repoReport"),
       openReport: s("openReport"),
+      healthTile: s("healthTile"),
+      showingOf: (shown, total) => t("showingOf", { shown, total }),
+      generatedOn: (date) => t("generatedOn", { date }),
     };
   }, [t]);
 }

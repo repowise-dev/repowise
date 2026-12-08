@@ -46,6 +46,7 @@ from repowise.core.analysis.health.fix_first.build import (
     judge_findings,
     symbol_key,
 )
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.queue.counts import NOT_IN_QUEUE, Judgement
 from repowise.core.analysis.health.queue.eligibility import DEFAULT_QUEUE_STATES, MIN_WORTH
 from repowise.core.analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
@@ -73,7 +74,13 @@ from ...models import (
     RefactoringOpportunity,
     RefactoringSuggestion,
 )
-from ...read_snapshots import decode_or_none, read_snapshot, refresh_snapshot, snapshot_key
+from ...read_snapshots import (
+    build_and_store,
+    decode_or_none,
+    read_snapshot,
+    refresh_snapshot,
+    snapshot_key,
+)
 from ...sql import json_text
 from .plain_rows import plain_rows, row_shape
 from .refactoring import shown_plan_predicate
@@ -175,7 +182,9 @@ async def _function_changes(
     blame pass skipped for size; ``None`` when the repository keeps no
     function history at all."""
     b = GitFunctionBlame
-    any_row = await session.execute(select(b.id).where(b.repository_id == repo_id).limit(1))
+    any_row = await session.execute(
+        select(b.id).where(b.repository_id == repo_id, b.history_only.is_(False)).limit(1)
+    )
     if any_row.first() is None:
         return None, set()
     leads = [(f.file_path, symbol_key(f.file_path, f.function_name)) for f in findings] + [
@@ -190,7 +199,7 @@ async def _function_changes(
         session,
         keys,
         lambda piece: select(b.symbol_id, b.mod_count).where(
-            b.repository_id == repo_id, b.symbol_id.in_(piece)
+            b.repository_id == repo_id, b.symbol_id.in_(piece), b.history_only.is_(False)
         ),
     )
     changes = {r.symbol_id: r.mod_count for r in rows}
@@ -227,7 +236,9 @@ async def _blame_skipped(session: AsyncSession, repo_id: str, paths: set[str]) -
         session,
         candidates,
         lambda piece: (
-            select(b.file_path).where(b.repository_id == repo_id, b.file_path.in_(piece)).distinct()
+            select(b.file_path)
+            .where(b.repository_id == repo_id, b.file_path.in_(piece), b.history_only.is_(False))
+            .distinct()
         ),
     )
     return candidates - {r.file_path for r in blamed}
@@ -382,7 +393,11 @@ async def _performance(session: AsyncSession, repo_id: str) -> list[Any]:
     p = PerformanceOpportunity
     # Details are decoded only for a cause the builder can make an item of.
     ready = and_(
-        p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+        or_(
+            p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+            # ``queue.eligibility.measured_investigate``: listed, labelled investigate.
+            and_(p.actionability_state == "investigate", p.biomarker_type == MEASURED_HOTSPOT),
+        ),
         p.plan_state == "available",
         p.fix_strategy.is_not(None),
     )
@@ -660,6 +675,13 @@ async def _stamp(session: AsyncSession, repo_id: str) -> tuple[Any, ...]:
 #: The stored production queue's ``read_snapshots.kind``.
 SNAPSHOT_KIND = "fix_first"
 _KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION)
+#: The key a reader stores the queue under: never the writer's, so an index
+#: run rebuilds over it and writes the judgements a reader does not.
+_READ_KEY = snapshot_key(SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION, "read")
+#: The whole-repository queue (test files kept), stored by the reader that
+#: builds it: no index run writes it, so it never carries judgements.
+ALL_SNAPSHOT_KIND = "fix_first_all"
+_ALL_READ_KEY = snapshot_key(ALL_SNAPSHOT_KIND, FIX_FIRST_MODEL_VERSION, "read")
 #: Its count vocabulary, stored beside it.
 COUNTS_KIND = "fix_first_counts"
 _COUNTS_KEY = snapshot_key(COUNTS_KIND, FIX_FIRST_MODEL_VERSION)
@@ -819,15 +841,26 @@ async def _judged_findings(session: AsyncSession, repo_id: str) -> list[Any]:
 
 
 async def _stored(session: AsyncSession, repo_id: str, scope: str) -> FixFirstQueue | None:
-    """The stored production queue, when one is current and fits the model."""
+    """The stored queue for *scope*, when one is current and fits the model."""
+    if scope == "all":
+        payload = await read_snapshot(session, repo_id, ALL_SNAPSHOT_KIND, _ALL_READ_KEY)
+        return decode_or_none(FixFirstQueue, payload) if payload is not None else None
     if scope != "production":
         return None
     payload = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
+    if payload is None:
+        payload = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _READ_KEY)
     return decode_or_none(FixFirstQueue, payload) if payload is not None else None
 
 
 def clear_fix_first_cache() -> None:
     _cache.clear()
+
+
+def drop_fix_first_repo(repository_id: str) -> None:
+    """Forget every queue kept for *repository_id*."""
+    for key in [k for k in _cache if k[1] == repository_id]:
+        del _cache[key]
 
 
 async def load_fix_first(
@@ -868,13 +901,47 @@ async def load_fix_first(
         if full is not None:
             _remember((*base, True, None, None), full)
         else:
-            full = await _build(
-                session, repository_id, limit=None, scope=scope, item_id=None, verify=verify
-            )
+            full = await _build_unstored(session, repository_id, scope=scope, verify=verify)
             _remember((*base, verify, None, None), full)
     queue = full if key[-2:] == (None, None) else queue_view(full, limit=limit, item_id=item_id)
     _remember(key, queue)
     return queue
+
+
+async def _build_unstored(
+    session: AsyncSession, repository_id: str, *, scope: str, verify: bool
+) -> FixFirstQueue:
+    """The queue no stored row answered, built here; a verified production or
+    whole-repository queue is also stored for the next process, as the actions
+    view is (:func:`~repowise.core.persistence.read_snapshots.build_and_store`).
+
+    A write to a store the queue reads drops the row (``evidence add``, a
+    coverage ingest), and only an index run wrote it back, so until the next
+    update every new process (``repowise health``, an MCP server) built the
+    whole queue again. The row carries a key of its own (``_READ_KEY``), so
+    the next index run rebuilds it and writes the judgements a reader never
+    does. Ceiling: the counts row stays unwritten here, so a count reads this
+    stored queue instead; the next index run stores both. The whole-repository
+    queue (``scope="all"``, the Code Health default) has a kind of its own that
+    only readers write, so an input write drops it like the production row.
+    """
+    if scope not in ("production", "all") or not verify:
+        return await _build(
+            session, repository_id, limit=None, scope=scope, item_id=None, verify=verify
+        )
+    built: list[FixFirstQueue] = []
+
+    async def build(on: AsyncSession) -> dict[str, Any]:
+        built.append(
+            await _build(on, repository_id, limit=None, scope=scope, item_id=None, verify=True)
+        )
+        return asdict(built[-1])
+
+    kind, key = (
+        (SNAPSHOT_KIND, _READ_KEY) if scope == "production" else (ALL_SNAPSHOT_KIND, _ALL_READ_KEY)
+    )
+    await build_and_store(session, repository_id, kind, key, build)
+    return built[-1]
 
 
 def _cached(key: tuple[Any, ...]) -> FixFirstQueue | None:
@@ -977,11 +1044,13 @@ async def _build(
 
 
 __all__ = [
+    "ALL_SNAPSHOT_KIND",
     "CACHE_SIZE",
     "COUNTS_KIND",
     "FINDING_FILES",
     "SNAPSHOT_KIND",
     "clear_fix_first_cache",
+    "drop_fix_first_repo",
     "load_fix_first",
     "queue_view",
     "stored_item_counts",

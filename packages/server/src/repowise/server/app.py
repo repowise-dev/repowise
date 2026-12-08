@@ -68,6 +68,7 @@ from repowise.server.routers import (
     owners,
     pages,
     platform,
+    plugins,
     providers,
     refactoring,
     reports,
@@ -116,7 +117,7 @@ def _build_embedder():
         return get_embedder(name, **embedder_kwargs(name))
     logger.warning(
         "embedder.mock_active: set REPOWISE_EMBEDDER=gemini, openai, openrouter, "
-        "ollama, or edenai for real RAG"
+        "ollama, fastembed, or edenai for real RAG"
     )
     return KeylessEmbedder()
 
@@ -224,7 +225,7 @@ async def _shutdown(app: FastAPI, *, scheduler, vector_store, engine) -> None:
     scheduler.shutdown(wait=False)
     with suppress(Exception):
         await vector_store.close()
-    # Close cached per-repo vector stores (LanceDB connections).
+    # Close cached per-repo vector stores (drops their loaded vectors).
     try:
         from repowise.server.search_helpers import close_workspace_vector_stores
 
@@ -252,9 +253,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await _reset_stale_jobs(session_factory)
     fts = await _open_fts(engine)
 
-    # Reuse the repo-local LanceDB index written by CLI init/update. A fresh
+    # Reuse the repo-local vector store written by CLI init/update. A fresh
     # in-memory store is used only when this database cannot be associated with
-    # a repository or the optional LanceDB runtime is unavailable.
+    # a repository.
     embedder = _build_query_embedder()
     from repowise.server.search_helpers import build_primary_vector_store
 
@@ -370,6 +371,7 @@ _ROUTERS = (
     platform,
     settings,
     setup,
+    plugins,
 )
 
 

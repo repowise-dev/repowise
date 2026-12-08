@@ -195,7 +195,7 @@ export function PlanSection({
 }) {
   const presentation = planPresentation(opportunity);
   const href =
-    plan.planId && plan.matches
+    !opportunity.investigate && plan.planId && plan.matches
       ? adapter.refactoringPlanHref?.(plan.planId, opportunity.opportunity_id)
       : undefined;
   const steps = opportunity.plan_steps ?? [];
@@ -205,8 +205,9 @@ export function PlanSection({
       <p className="text-sm font-medium text-[var(--color-text-primary)]">{presentation.label}</p>
       <OpportunityTags opportunity={opportunity} />
       <p className="mt-1 text-sm text-[var(--color-text-tertiary)]">{presentation.detail}</p>
-      {opportunity.fix ? <ProposedFix fix={opportunity.fix} /> : null}
-      {steps.length > 0 ? <PlanSteps steps={steps} /> : null}
+      {/* An investigate cause's plan is the generic one: not offered (`planPresentation`). */}
+      {opportunity.fix && !opportunity.investigate ? <ProposedFix fix={opportunity.fix} /> : null}
+      {steps.length > 0 && !opportunity.investigate ? <PlanSteps steps={steps} /> : null}
       <StoredPlanStatus plan={plan} enabled={enabled} />
       {href ? (
         <a

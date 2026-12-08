@@ -41,6 +41,7 @@ def reparse_repo(
         _merge_parse_results,
         _read_sources,
         _split_cached,
+        macro_facts_of,
         parse_guarded,
         report_parse_failures,
     )
@@ -56,10 +57,11 @@ def reparse_repo(
 
     fi_and_bytes = _read_sources(file_infos, None)
     # Read init/update's extractor-aware caches; leave writing them to those runs.
+    macro_facts = macro_facts_of(Path(repo_path), fi_and_bytes)
     _cache, cached_hits, to_parse, _skipped = _split_cached(
-        repo_path, fi_and_bytes, None, write_cache=False
+        repo_path, fi_and_bytes, None, write_cache=False, macro_facts=macro_facts
     )
-    results = parse_guarded(to_parse)
+    results = parse_guarded(to_parse, macro_facts=macro_facts)
     report_parse_failures(to_parse, results)
     merged = _merge_parse_results(cached_hits, to_parse, results, None)
     # Unreadable / unparseable files are skipped, as in init.

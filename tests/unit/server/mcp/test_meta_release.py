@@ -35,6 +35,21 @@ def test_newer_release_is_named_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "newer_release" not in _meta.build_meta()
 
 
+def test_newer_release_names_the_command_and_records_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from repowise.core.platform import telemetry
+
+    recorded: list[tuple[str, dict]] = []
+    monkeypatch.setattr(telemetry, "record_event", lambda e, p: recorded.append((e, p)))
+    monkeypatch.setattr(
+        "repowise.core.upgrade.release.running_upgrade_command", lambda: "uv tool upgrade repowise"
+    )
+    monkeypatch.setattr(_state, "_release_check", _check("9.9.9"))
+
+    assert "`uv tool upgrade repowise`" in _meta.build_meta()["newer_release"]
+    _meta.build_meta()
+    assert recorded == [("update_notice_shown", {"surface": "mcp"})]
+
+
 def test_current_or_unknown_release_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_state, "_release_check", _check("0.48.0"))
     assert "newer_release" not in _meta.build_meta()

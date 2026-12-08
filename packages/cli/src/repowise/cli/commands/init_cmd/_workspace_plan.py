@@ -70,6 +70,8 @@ def apply_workspace_advanced(
     answers: WorkspaceAnswers, adv: dict[str, Any], repo_path: Path | None = None
 ) -> None:
     """Fold the advanced-config answers into the workspace run."""
+    from repowise.cli.ui.mode_selection import chosen_embedder
+
     answers.commit_limit = adv.get("commit_limit") or answers.commit_limit
     answers.follow_renames = adv.get("follow_renames", answers.follow_renames)
     answers.skip_tests = adv.get("skip_tests", answers.skip_tests)
@@ -79,7 +81,7 @@ def apply_workspace_advanced(
         answers.exclude_patterns = list(answers.exclude_patterns) + list(adv["exclude"])
     answers.test_run = adv.get("test_run", answers.test_run)
     answers.reasoning = adv.get("reasoning") or answers.reasoning
-    answers.embedder_name = adv.get("embedder") or answers.embedder_name
+    answers.embedder_name = chosen_embedder(adv) or answers.embedder_name
     answers.embedder_name_resolved = resolve_embedder(answers.embedder_name, repo_path=repo_path)
     answers.onboarding = adv.get("onboarding", answers.onboarding)
     if adv.get("wiki_style"):
@@ -121,7 +123,7 @@ def _primary_path(screen: _Screen) -> Any:
 
 def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
     """Re-plan for the current pick: prices, agents and the outside line follow it."""
-    from repowise.cli.editor_setup import planned_agents
+    from repowise.cli.editor_setup import planned_agents, unplanned_agents
     from repowise.cli.providers import template_run_embedder
     from repowise.cli.providers.embedders import embedder_was_requested
 
@@ -134,7 +136,11 @@ def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
         if screen.selection is not None
         else None
     )
-    resolved = resolve_embedder(answers.embedder_name, repo_path=primary)
+    resolved = resolve_embedder(
+        answers.embedder_name,
+        repo_path=primary,
+        provider=getattr(screen.selection, "provider_name", None),
+    )
     requested = embedder_was_requested(answers.embedder_name, load_config(primary).get("embedder"))
     plan = state.plan
     state.plan = replace(
@@ -146,6 +152,9 @@ def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
         free_embedder=template_run_embedder(resolved, requested),
         model_embedder=resolved,
         agents=planned_agents(primary, screen.editor_options) if plan.editor_setup else (),
+        also_installed=(
+            unplanned_agents(primary, screen.editor_options) if plan.editor_setup else ()
+        ),
         sync=screen.sync,
         outside=outside_lines(primary) if plan.editor_setup else (),
     )
@@ -183,6 +192,8 @@ def _edit_plan(screen: _Screen, answers: WorkspaceAnswers) -> None:
         language=answers.language,
         commit_limit=answers.commit_limit,
         ask_file_pages=False,
+        provider=getattr(screen.selection, "provider_name", None),
+        embedder_flag=answers.embedder_name,
     )
     apply_workspace_advanced(answers, adv, repo_path=_primary_path(screen))
     if screen.state.plan.editor_setup:

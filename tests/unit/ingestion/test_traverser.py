@@ -270,6 +270,74 @@ class TestIncLanguageDetection:
             assert _detect_language(f) == "cpp"
 
 
+# A minimal Qt Linguist translation.
+_QT_TRANSLATION = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<!DOCTYPE TS>\n"
+    '<TS version="2.1" language="de_DE">\n'
+    "<context>\n    <name>MainWindow</name>\n    <message>\n"
+    '        <location filename="mainwindow.cpp" line="12"/>\n'
+    "        <source>Open</source>\n        <translation>Offnen</translation>\n"
+    "    </message>\n</context>\n</TS>\n"
+)
+
+
+class TestQtLinguistTranslations:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _QT_TRANSLATION,
+            "﻿" + _QT_TRANSLATION,
+            '<!DOCTYPE TS>\n<TS version="2.1">\n</TS>\n',
+            '<TS version="2.0" language="fr">\n</TS>\n',
+            '\n  <?xml version="1.0"?>\n<TS></TS>\n',
+        ],
+    )
+    def test_a_translation_is_not_typescript(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "app_de.ts"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "unknown"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "export const answer = 42;\n",
+            '/// <reference types="node" />\nexport {};\n',
+            "/* <?xml version='1.0'?> <TS> */\nexport const x = 1;\n",
+            "// <!DOCTYPE TS>\nexport const x = 1;\n",
+            "const items: Array<T> = [];\nfunction first<T>(xs: Array<T>): T { return xs[0]; }\n",
+            'export const markup = "<?xml version=\\"1.0\\"?><TS></TS>";\n',
+            "",
+        ],
+    )
+    def test_typescript_stays_typescript(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "module.ts"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "typescript"
+
+    def test_source_bytes_take_precedence_over_the_working_tree(self, tmp_path: Path) -> None:
+        f = tmp_path / "app.ts"
+        f.write_text("export const x = 1;\n")
+        assert _content_language(f, "typescript", _QT_TRANSLATION.encode()) is None
+        f.write_text(_QT_TRANSLATION)
+        assert _content_language(f, "typescript", b"export const x = 1;\n") == "typescript"
+
+    def test_other_typescript_extensions_are_not_read(self, tmp_path: Path) -> None:
+        for name in ("view.tsx", "mod.mts", "mod.cts"):
+            # Never written, so a read would find no file.
+            assert _content_language(tmp_path / name, "typescript") == "typescript"
+
+    def test_traversal_skips_translations_and_keeps_typescript(self, tmp_path: Path) -> None:
+        (tmp_path / "i18n").mkdir()
+        (tmp_path / "i18n" / "app_de.ts").write_text(_QT_TRANSLATION, encoding="utf-8")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.ts").write_text("export const x: Array<number> = [];\n")
+        traverser = FileTraverser(tmp_path)
+        found = {f.path: f.language for f in traverser.traverse()}
+        assert found == {"src/app.ts": "typescript"}
+        assert traverser.stats.skipped_unknown_language == 1
+
+
 # ---------------------------------------------------------------------------
 # File traversal
 # ---------------------------------------------------------------------------
@@ -1225,6 +1293,26 @@ class TestTraversalStats:
         traverser = FileTraverser(tmp_path)
         list(traverser.traverse())
         assert traverser.stats.skipped_blocked_extension >= 1
+
+    def test_engine_assets_are_blocked_without_being_opened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assets = ["Content/Hero.uasset", "Content/Map.umap", "Art/hero.psd", "Audio/Main.bank"]
+        for rel in assets:
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_bytes(b"\x00" * 64)
+        (tmp_path / "app.py").write_text("pass")
+        sniffed: list[str] = []
+        real_is_binary = traverser_mod._is_binary
+        monkeypatch.setattr(
+            traverser_mod,
+            "_is_binary",
+            lambda p: sniffed.append(p.name) or real_is_binary(p),
+        )
+        traverser = FileTraverser(tmp_path)
+        list(traverser.traverse())
+        assert traverser.stats.skipped_blocked_extension == len(assets)
+        assert sniffed == []
 
     def test_stats_lang_counts(self, tmp_path: Path) -> None:
         (tmp_path / "a.py").write_text("pass")

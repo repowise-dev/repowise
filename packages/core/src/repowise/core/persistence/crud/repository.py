@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
 from ...git_head import read_head_commit, resolve_git_dir
+from ...utc import as_utc
 from ..models import (
     GenerationJob,
     Page,
@@ -153,13 +154,6 @@ def index_synced_at(repo: Repository | None) -> datetime | None:
     "up to date" re-stamp in ``reconcile_repo_head_commit``.
     """
     return as_utc(getattr(repo, "updated_at", None))
-
-
-def as_utc(stamp: datetime | None) -> datetime | None:
-    """*stamp* as timezone-aware UTC; SQLite hands these columns back naive."""
-    if not isinstance(stamp, datetime):
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
 
 
 ANALYSIS_RAN_KEY = "analysis_ran_at"

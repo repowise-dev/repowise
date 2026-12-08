@@ -12,7 +12,7 @@ from repowise.core.persistence.crud import (
     delete_git_commits_by_sha,
     get_author_commit_counts,
     get_commit_experience_inputs,
-    get_commit_risk_scores,
+    get_commit_risk_history,
     get_git_commit,
     get_git_commits,
     get_latest_commit_committed_at,
@@ -106,7 +106,7 @@ async def test_upsert_is_idempotent_on_sha(async_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_commit_risk_scores(async_session) -> None:
+async def test_get_commit_risk_history(async_session) -> None:
     repo = await insert_repo(async_session)
     rows = [
         _row("aaa", risk=2.0, ts=3000),
@@ -116,9 +116,9 @@ async def test_get_commit_risk_scores(async_session) -> None:
     await upsert_git_commits_bulk(async_session, repo.id, rows)
     await async_session.commit()
 
-    scores = await get_commit_risk_scores(async_session, repo.id)
-    # Null-scored commits are excluded; order is unspecified, so compare as a set.
-    assert sorted(scores) == [2.0, 8.5]
+    history = await get_commit_risk_history(async_session, repo.id)
+    # Null-scored commits are excluded; the rest run oldest first.
+    assert history == [("bbb", 8.5), ("aaa", 2.0)]
 
 
 @pytest.mark.asyncio

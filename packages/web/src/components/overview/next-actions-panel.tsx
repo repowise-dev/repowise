@@ -54,9 +54,14 @@ function useNextActionsCopy(): NextActionsCopy {
   );
 }
 
+/** Rows "Do next" shows before "Show all": the top three, each with its prompt. */
+const TOP = 3;
+
 /**
- * The local app's binding for "Do next": its routes and its write path. The
- * list itself is the shared component; its words come from `overview.next`.
+ * The local app's binding for "Do next", the Overview's one work list: its
+ * routes and its write path. The list itself is the shared component; its
+ * words come from `overview.next`. Open, top three first; with no work in
+ * either time frame it says so in one line.
  */
 export function NextActionsPanel({ repoId, data }: { repoId: string; data: ActionsResponse }) {
   // The server-rendered view seeds the key; after an answer, revalidating it
@@ -83,7 +88,8 @@ export function NextActionsPanel({ repoId, data }: { repoId: string; data: Actio
   return (
     <NextActions
       data={view ?? data}
-      defaultOpen={false}
+      preview={TOP}
+      emptyLine={tNext("empty")}
       copy={copy}
       unavailableHint={tNext.rich("runUpdate", {
         code: (chunks) => <code className="font-mono text-[0.85em]">{chunks}</code>,
