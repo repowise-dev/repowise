@@ -264,3 +264,19 @@ def test_two_rows_of_one_file_keep_its_name_unique():
         "citations": ["src/report.py", "src/solver.py::solve", "src/solver.py::retry"],
     }
     assert answer_anchor(raw, "how is it solved").path == "src/solver.py"
+
+
+def test_a_bold_not_found_ends_its_sentence_inside_the_markers():
+    raw = {
+        "answer": "**Not found.** The retrieved files cover `src/cli/schema.py`.",
+        "citations": ["src/cli/schema.py"],
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None
+
+
+def test_a_page_id_in_a_not_found_sentence_is_not_a_file():
+    raw = {
+        "answer": "Not found in onboarding/active_landscape or the files retrieved.",
+        "citations": ["onboarding/active_landscape", "src/app.py"],
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None

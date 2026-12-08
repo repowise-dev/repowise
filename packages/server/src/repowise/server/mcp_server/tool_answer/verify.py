@@ -243,12 +243,26 @@ def is_not_found(payload: dict[str, Any]) -> bool:
     """Whether a written reply opens by saying nothing retrieved answers the question."""
     if payload.get("degraded"):
         return False
-    answer = str(payload.get("answer") or "").strip()
+    # Emphasis off before the split: "**Not found.** ..." ends its sentence
+    # inside the markers, where the split would not see the full stop.
+    answer = _EMPHASIS_RE.sub("", str(payload.get("answer") or "")).strip()
     first = re.split(r"(?<=[.!?])\s+|\n+", answer, maxsplit=1)[0]
-    if not _NOT_FOUND_RE.search(re.sub(r"[*`_]+", "", first).lower()):
+    if not _NOT_FOUND_RE.search(first.replace("`", "").lower()):
         return False
-    rows = [r for r in payload.get("citations") or [] if _openable(r)]
+    # Files only: a page id reads like a directory (``onboarding/how_it_works``),
+    # and naming one does not answer the question.
+    rows = [r for r in payload.get("citations") or [] if _openable(r) and _is_file_shaped(r)]
     return _first_named(rows, first) is None
+
+
+# Markdown emphasis; underscores only at a word edge, so snake_case stays whole.
+_EMPHASIS_RE = re.compile(r"\*+|(?<!\w)_+|_+(?!\w)")
+
+
+def _is_file_shaped(row: Any) -> bool:
+    """Whether a cited row's last path segment carries a file extension."""
+    name = _path_of(row).rsplit("/", 1)[-1]
+    return "." in name.strip(".")
 
 
 def answer_anchor(payload: dict[str, Any], question: str) -> Anchor | None:
