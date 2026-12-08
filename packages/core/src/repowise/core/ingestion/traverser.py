@@ -1347,6 +1347,34 @@ def _typescript_language(abs_path: Path, source: bytes | None = None) -> Languag
     return "typescript"
 
 
+# DTrace scripts and USDT provider definitions share ``.d`` with the D language.
+# Any one of these in the head marks DTrace: a ``dtrace`` shebang, a
+# ``#pragma D`` option, a ``provider name {`` block, or a probe description
+# (``provider:module:function:name``) opening a clause. None is valid D.
+_DTRACE_HEAD_RE = re.compile(
+    rb"\A#!.*\bdtrace\b"
+    rb"|^[ \t]*#pragma[ \t]+D\b"
+    rb"|^[ \t]*provider[ \t]+\w+[ \t]*\{"
+    rb"|^[ \t]*[\w*?\-]*:[\w*?\-]*:[\w*?\-]*:[\w*?\-]+[ \t]*(?:[/{,]|$)",
+    re.MULTILINE,
+)
+
+_DTRACE_SNIFF_BYTES = 4096
+
+
+def _dtrace_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``dlang``, or ``None`` for a ``.d`` file that is a DTrace script or provider.
+
+    Only the first few KB of a ``.d`` file are read.
+    """
+    if abs_path.suffix.lower() != ".d":
+        return "dlang"
+    head = _head(abs_path, source, _DTRACE_SNIFF_BYTES)
+    if head is not None and _DTRACE_HEAD_RE.search(head):
+        return None
+    return "dlang"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1393,6 +1421,8 @@ def _content_language(
         return _objc_header_language(abs_path, source) or language
     if language == "typescript":
         return _typescript_language(abs_path, source)
+    if language == "dlang":
+        return _dtrace_language(abs_path, source)
     return language or _dclgen_language(abs_path, source) or _tcltest_language(abs_path, source)
 
 
