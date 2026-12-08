@@ -1539,3 +1539,15 @@ def test_a_syntax_error_outside_the_symbol_does_not_block_it() -> None:
     lines = ["function run() {", "  work();", "}", "let x = @@;"]
     run = _sym("lib/x.js", "x.run", 1, 3)
     assert _placed(_ran_in(lines, [run], 2, 3, "run")) == (run, False)
+
+
+
+def test_two_functions_starting_on_the_symbols_line_leave_its_own_unknown() -> None:
+    # The quoted method is not indexed; B.run is. Neither may claim the frame.
+    lines = ['const a = { "run"() { throw Error("x"); } }; class B { run() {} }']
+    b_run = _sym("lib/x.js", "x.B.run", 1, 1, "method")
+    assert _ran_in(lines, [b_run], 1, 23, "Object.run").resolved == ()
+    # A callback inside the symbol's own function is no rival.
+    lines = ["function run() { return [1].map((x) => x.y.z); }"]
+    run = _sym("lib/x.js", "x.run", 1, 1)
+    assert _placed(_ran_in(lines, [run], 1, 18, "run")) == (run, False)

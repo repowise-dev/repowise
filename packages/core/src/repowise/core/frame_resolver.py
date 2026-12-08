@@ -2802,8 +2802,9 @@ def _js_rows(root: Any, first: int, last: int) -> Iterator[Any]:
 
 
 def _js_own_node(root: Any, symbol: IndexedSymbol, text: list[str]) -> Any:
-    """*symbol*'s own function node: the first function starting on its first
-    line, or after its decorators only, that ends inside it; None when none."""
+    """*symbol*'s own function node: the one outermost function starting on its
+    first line, or after its decorators only, that ends inside it; None when
+    none, or when two do."""
     first = symbol.start_line - 1
     last = first
     while last < len(text) - 1 and text[last].lstrip().startswith("@"):
@@ -2815,7 +2816,15 @@ def _js_own_node(root: Any, symbol: IndexedSymbol, text: list[str]) -> Any:
         and first <= node.start_point[0] <= last
         and node.end_point[0] <= symbol.end_line - 1
     ]
-    return min(candidates, key=lambda node: node.start_byte, default=None)
+    # Only the outermost ones: a callback inside the symbol's own function is no rival.
+    outermost = [
+        node
+        for node in candidates
+        if not any(_js_around(other, node) and not _js_same(other, node) for other in candidates)
+    ]
+    # Two functions start there (a method and another object's method on one
+    # line): the line does not say which one is the symbol's.
+    return outermost[0] if len(outermost) == 1 else None
 
 
 def _js_holders(root: Any, text: list[str], line: int, column: int | None) -> list[Any] | None:
