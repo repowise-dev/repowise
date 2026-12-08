@@ -371,6 +371,17 @@ def test_without_an_index_routes_keep_the_star_rows_under_their_prefix(tmp_path:
     assert not [p for _, p in rows if "lonely" in p]
 
 
+@pytest.mark.parametrize("entry", ['path("", views.home)', 're_path("^$", views.home)'])
+def test_an_unprefixed_empty_django_route_is_the_root(tmp_path: Path, entry: str) -> None:
+    (tmp_path / "urls.py").write_text(
+        "from django.urls import include, path, re_path\n"
+        "from . import views\n"
+        f'urlpatterns = [{entry}, path("api/", include([path("", views.home)]))]\n',
+        encoding="utf-8",
+    )
+    assert set(_rows(tmp_path, None)) == {("*", "/"), ("*", "/api")}
+
+
 def test_url_lists_and_pair_includes_are_read() -> None:
     text = 'urlpatterns = [path("a/", include(("app.urls", "app"))), path("b/", include([]))]\n'
     assert list(django_includes(text)) == [("a/", "app.urls")]

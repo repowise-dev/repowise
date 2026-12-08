@@ -94,7 +94,7 @@ class DjangoDialect:
         for route in outside_comments(ctx, django_routes(ctx.content)):
             # No chain under a regex prefix: no one path.
             for nesting in django_nestings(lists, route.offset) or ():
-                path = join_prefixes(mount, *nesting, route.path or "")
+                path = join_prefixes(mount, *nesting, route.path or "") or "/"
                 out.extend(_route_contracts(ctx, views, route, path))
         return out
 
