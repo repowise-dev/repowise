@@ -870,6 +870,20 @@ def _error_type(value: Any) -> tuple[str | None, str | None]:
     return (exc_type, None) if _TYPE_RE.fullmatch(exc_type) else (None, "bad_type")
 
 
+def _error_facts(raw: dict[str, Any]) -> dict[str, Any]:
+    """An entry's optional facts, each None when absent or not of its shape."""
+    handled, status = raw.get("handled"), raw.get("status")
+    return {
+        "handled": handled if isinstance(handled, bool) else None,
+        "level": _member(raw.get("level"), ERROR_LEVELS),
+        "status": status if isinstance(status, str) and _REASON_RE.fullmatch(status) else None,
+        "users": _count(raw.get("users")),
+        "first_seen": _seen(raw.get("first_seen")),
+        "last_seen": _seen(raw.get("last_seen")),
+        "seen_scope": _member(raw.get("seen_scope"), SEEN_SCOPES),
+    }
+
+
 def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """An ``error_event`` entry: one error group over the run's window
     (:mod:`.error_groups`). No message, user, request or local is read."""
@@ -889,19 +903,12 @@ def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]
     fp, key = _error_identity(raw, exc_type, frames, sample["sample_event"])
     if key is None or not _TYPE_RE.fullmatch(key):
         return None, "no_group" if key is None else "bad_group"
-    handled, status = raw.get("handled"), raw.get("status")
     return {
         "group_key": key,
         "fingerprint": fp,
         "type": exc_type,
-        "handled": handled if isinstance(handled, bool) else None,
-        "level": _member(raw.get("level"), ERROR_LEVELS),
-        "status": status if isinstance(status, str) and _REASON_RE.fullmatch(status) else None,
+        **_error_facts(raw),
         "count": count,
-        "users": _count(raw.get("users")),
-        "first_seen": _seen(raw.get("first_seen")),
-        "last_seen": _seen(raw.get("last_seen")),
-        "seen_scope": _member(raw.get("seen_scope"), SEEN_SCOPES),
         **sample,
         "frames": _kept_frames(frames, MAX_FRAMES),
         "frames_cut": max(len(frames) - MAX_FRAMES, 0),
