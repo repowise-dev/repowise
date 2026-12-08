@@ -2177,8 +2177,8 @@ def _render_template_page_set(
         prior_page_ids=prior_ids,
         full_scope=full_scope,
         stats_out=out.render_stats,
-        # Config persistence embeds the finalized pages and treats failure as
-        # fatal before stamping its fingerprint. Do not embed them twice.
+        # Config persistence embeds the finalized pages (_embed_config_pages),
+        # so a config run does not embed them twice here.
         embed_during_generation=not run.config.generation_changed,
     )
     structure_ids = set() if full_scope else structure_ids_to_render(run, prior_ids)
@@ -2198,6 +2198,9 @@ def _render_template_page_set(
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=prior_ids,
                 stats_out=out.render_stats,
+                # Same as above: a failed embed here would also land in
+                # ``degraded`` and abort a config run before anything is saved.
+                embed_during_generation=not run.config.generation_changed,
             )
         )
     return pages

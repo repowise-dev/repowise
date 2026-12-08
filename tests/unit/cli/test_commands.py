@@ -472,6 +472,49 @@ def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monke
     assert run.degraded == []
 
 
+def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypatch):
+    """Structure pages rendered on a config run are embedded once, at persist.
+
+    Embedding them at render time put a failed embed into ``degraded``, which a
+    config run turns into an abort before anything is saved.
+    """
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command, deterministic
+
+    calls: dict[str, bool] = {}
+
+    def _pages(**kwargs):
+        calls["pages"] = kwargs.get("embed_during_generation", True)
+        return []
+
+    def _page_ids(**kwargs):
+        calls["page_ids"] = kwargs.get("embed_during_generation", True)
+        return []
+
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _pages)
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_page_ids", _page_ids)
+    monkeypatch.setattr(command, "structure_ids_to_render", lambda run, prior: {"scc:1"})
+    run = SimpleNamespace(
+        config=SimpleNamespace(generation_changed=True),
+        **{
+            name: None
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "cfg", "degraded", "dead_code_report"]
+        },
+        affected=SimpleNamespace(regenerate=[]),
+    )
+
+    command._render_template_page_set(
+        SimpleNamespace(concurrency=1),
+        run,
+        SimpleNamespace(render_stats={}),
+        {},
+        full_scope=False,
+    )
+
+    assert calls == {"pages": False, "page_ids": False}
+
+
 class TestBuildRepoGraph:
     """The shared traverse/parse/build helper used by both the incremental
     rebuild and the config-triggered re-score paths."""
