@@ -592,10 +592,8 @@ def _is_go_panic(raw: RawFrame, runtime_root: str) -> bool:
 
     if not (_is_go(raw) and raw.function in _GO_PANIC_FUNCTIONS):
         return False
-    if raw.module != "runtime" and not _runtime_panic_file(raw.abs_path or raw.path):
-        return False
-    if raw.function == "runtime.gopanic" or raw.module == "runtime":
-        return True  # named by its package: the runtime's wherever it is installed
+    if not _runtime_panic_file(raw.abs_path or raw.path):
+        return False  # a module named runtime is not proof: only the runtime's own file is
     pf = _bare_frame(raw)
     return not (pf.path and frame_paths([pf], root=runtime_root))
 
