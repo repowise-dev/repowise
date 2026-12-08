@@ -331,8 +331,12 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
 @click.option(
     "--dry-run", is_flag=True, default=False, help="Show affected pages without regenerating."
 )
-@click.option("--render-budget", type=click.IntRange(min=1), default=None,
-              help="Max stale pages built from code to render this run; resume on the next update.")
+@click.option(
+    "--render-budget",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Max stale pages built from code to render this run; resume on the next update.",
+)
 @click.option(
     "--workspace",
     "-w",
@@ -763,8 +767,10 @@ def _resolve_target(opts: UpdateOptions):
 
 def _validate_update_options(opts: UpdateOptions) -> None:
     if opts.render_budget is not None and (opts.render_budget < 1 or opts.full or opts.defer_docs):
-        raise reasoned_error("--render-budget requires a positive budget without --full or --defer-docs.",
-                             reason="invalid_render_budget")
+        raise reasoned_error(
+            "--render-budget requires a positive budget without --full or --defer-docs.",
+            reason="invalid_render_budget",
+        )
     if opts.refresh_git and opts.full:
         raise reasoned_error(
             "--refresh-git keeps the current index scope; use --full separately to upgrade it.",
@@ -786,8 +792,10 @@ def _validate_update_options(opts: UpdateOptions) -> None:
 
 def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> UpdateOutcome:
     if opts.render_budget is not None:
-        raise reasoned_error("--render-budget supports one repo at a time; pass --no-workspace.",
-                             reason="render_budget_needs_one_repo")
+        raise reasoned_error(
+            "--render-budget supports one repo at a time; pass --no-workspace.",
+            reason="render_budget_needs_one_repo",
+        )
     if opts.refresh_git:
         raise reasoned_error(
             "--refresh-git supports one repo at a time. Pass its path and --no-workspace.",
@@ -1131,7 +1139,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1764,11 +1772,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 
@@ -2105,8 +2109,10 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Index-only: re-render a template wiki (no model), persist, and finish."""
     docs_mode = resolve_docs_mode(run.state)
     if opts.render_budget is not None and (docs_mode != "deterministic" or opts.defer_docs):
-        raise reasoned_error("--render-budget requires documentation built from code without --defer-docs.",
-                             reason="render_budget_needs_template_wiki")
+        raise reasoned_error(
+            "--render-budget requires documentation built from code without --defer-docs.",
+            reason="render_budget_needs_template_wiki",
+        )
     pages = _TemplatePages(
         docs_mode=docs_mode,
         renderer_render_ok=docs_mode != "llm" and not opts.defer_docs,
@@ -2155,7 +2161,8 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     if opts.render_budget is not None or run.state.get("pending_render_pages"):
         paths = [pf.file_info.path for pf in run.parsed_files]
         hydrate_symbol_complexity(
-            run.repo_path, run.parsed_files,
+            run.repo_path,
+            run.parsed_files,
             set(paths) - {fd.path for fd in run.file_diffs},
         )
         complete_git_meta = with_stored_git_meta(run.repo_path, run.git_meta_map, paths)
@@ -2169,8 +2176,8 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
         content_paths=run.affected.regenerate if opts.render_budget is None else (),
         load_revisions=opts.render_budget is not None,
     )
-    full_scope = run.full_generation or run.renderer_changed or bool(
-        run.state.get("pending_render_pages")
+    full_scope = (
+        run.full_generation or run.renderer_changed or bool(run.state.get("pending_render_pages"))
     )
 
     degraded = run.degraded
@@ -2179,19 +2186,21 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
     out.renderer_render_ok = not (
         run.renderer_changed or run.wiki_rebuild or run.state.get("pending_render_pages")
-    ) or (
-        bool(out.pages) and len(degraded) == degraded_before_render
-    )
+    ) or (bool(out.pages) and len(degraded) == degraded_before_render)
     if opts.render_budget is not None:
         if "render_stale_ids" not in out.render_stats and not out.renderer_render_ok:
             raise RuntimeError("Documentation render planning failed; completion was not recorded.")
-        selected = out.render_stats.get("render_stale_ids", set())
+        stale_ids = out.render_stats.get("render_stale_ids")
+        selected: set[str] = stale_ids if isinstance(stale_ids, set) else set()
         out.render_stats["render_backlog"] = len(selected - {p.page_id for p in out.pages})
-        out.renderer_render_ok = (out.render_stats["render_backlog"] == 0
-                                 and len(degraded) == degraded_before_render)
+        out.renderer_render_ok = (
+            out.render_stats["render_backlog"] == 0 and len(degraded) == degraded_before_render
+        )
         run.state["pending_render_pages"] = out.render_stats["render_backlog"]
         if not out.renderer_render_ok:
-            console.print(f"  Pages built from code still pending: {out.render_stats.get('render_backlog', 0)}")
+            console.print(
+                f"  Pages built from code still pending: {out.render_stats.get('render_backlog', 0)}"
+            )
     elif out.renderer_render_ok:
         run.state.pop("pending_render_pages", None)
     if run.config.generation_changed and len(degraded) > degraded_before_render:
@@ -2227,14 +2236,25 @@ def _render_template_page_set(
     )
 
     assert run.config is not None
-    if opts.render_budget is not None:
+    # A caller that only needs the plain render passes a bare options object.
+    render_budget = getattr(opts, "render_budget", None)
+    if render_budget is not None:
         return regenerate_deterministic_pages(
-            repo_path=run.repo_path, parsed_files=run.parsed_files, source_map=run.source_map,
-            graph_builder=run.graph_builder, repo_structure=run.repo_structure,
-            git_meta_map=run.render_git_meta, regenerate_paths=run.affected.regenerate,
-            cfg=run.cfg, concurrency=opts.concurrency, degraded=run.degraded,
-            dead_code_report=run.dead_code_report, prior_page_ids=prior_ids,
-            full_scope=True, stats_out=out.render_stats, render_budget=opts.render_budget,
+            repo_path=run.repo_path,
+            parsed_files=run.parsed_files,
+            source_map=run.source_map,
+            graph_builder=run.graph_builder,
+            repo_structure=run.repo_structure,
+            git_meta_map=run.render_git_meta,
+            regenerate_paths=run.affected.regenerate,
+            cfg=run.cfg,
+            concurrency=opts.concurrency,
+            degraded=run.degraded,
+            dead_code_report=run.dead_code_report,
+            prior_page_ids=prior_ids,
+            full_scope=True,
+            stats_out=out.render_stats,
+            render_budget=render_budget,
             changed_paths={fd.path for fd in run.file_diffs},
             embed_during_generation=not run.config.generation_changed,
         )
@@ -2296,11 +2316,11 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     config_embed_failed = bool(
         config.generation_changed and pages.render_stats.get("embed_failed_pages")
     )
-    if "render_stale_ids" in pages.render_stats:
+    stale_ids = pages.render_stats.get("render_stale_ids")
+    if isinstance(stale_ids, set):
         from .deterministic import mark_render_backlog
 
-        mark_render_backlog(run.repo_path,
-                            pages.render_stats["render_stale_ids"] - {p.page_id for p in pages.pages})
+        mark_render_backlog(run.repo_path, stale_ids - {p.page_id for p in pages.pages})
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
     _persist_index_only_update(
@@ -2398,9 +2418,10 @@ def _full_generation_page_ids(
     full_render = run.config.generation_changed or (
         (run.renderer_changed or run.wiki_rebuild) and pages.renderer_render_ok
     )
-    if (template_wiki and full_render and pages.renderer_render_ok and not pages.docs_deferred):
-        if "render_page_ids" in pages.render_stats:
-            return pages.render_stats["render_page_ids"]
+    if template_wiki and full_render and pages.renderer_render_ok and not pages.docs_deferred:
+        page_ids = pages.render_stats.get("render_page_ids")
+        if isinstance(page_ids, set):
+            return page_ids
         return {page.page_id for page in pages.pages}
     return None
 
@@ -2948,8 +2969,10 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.render_budget is not None and (
         not run.index_only or resolve_docs_mode(run.state) != "deterministic"
     ):
-        raise reasoned_error("--render-budget requires documentation built from code and --index-only or --no-docs.",
-                             reason="render_budget_needs_template_wiki")
+        raise reasoned_error(
+            "--render-budget requires documentation built from code and --index-only or --no-docs.",
+            reason="render_budget_needs_template_wiki",
+        )
     if not opts.defer_docs:
         resolve_wiki_rebuild(opts, run)
     _collect_working_tree(opts, run)

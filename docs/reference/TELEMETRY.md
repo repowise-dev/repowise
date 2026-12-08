@@ -120,6 +120,9 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `refresh_git_conflicts_with_full` | --refresh-git and --full cannot be combined. |
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
+| `invalid_render_budget` | --render-budget takes a positive count and not --full or --defer-docs. |
+| `render_budget_needs_one_repo` | --render-budget runs on one repo, not a workspace. |
+| `render_budget_needs_template_wiki` | --render-budget needs a deterministic wiki without --defer-docs. |
 | `update_running` | An update is running on this repo and holds its write lock. |
 | `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |

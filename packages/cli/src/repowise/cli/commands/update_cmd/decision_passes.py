@@ -44,11 +44,7 @@ def run_decision_passes(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> 
     # A history-window change re-runs git archaeology; its failure must fail the
     # run, or the new fingerprint would suppress the only retry. Model-only, so
     # with no provider there is nothing to re-run.
-    if (
-        run.config.git_changed
-        and provider is not None
-        and policy.llm_allowed("git_archaeology")
-    ):
+    if run.config.git_changed and provider is not None and policy.llm_allowed("git_archaeology"):
         _rerun_git_archaeology(run, docs, policy, provider)
 
     with timed(run.timings, "decisions.history"):
@@ -199,11 +195,12 @@ def _source_groups(run: UpdateRun, sources: set[str]) -> list[tuple[str, set[str
             # rebase, shallow clone). ``base..head`` can no longer name the
             # commits this source owes, and an empty range never advances it,
             # so the source would be stuck for good. Restart at the run's base.
+            restart = run.base_ref or base
             run.degraded.append(
                 f"Decision mining ({source}): stored commit {base[:8]} is no longer "
-                f"in history; mining from {run.base_ref[:8]}"
+                f"in history; mining from {restart[:8]}"
             )
-            base = run.base_ref
+            base = restart
         if base:
             groups.setdefault(base, set()).add(source)
     return sorted(groups.items())
@@ -348,9 +345,7 @@ def _skipped(opts: UpdateOptions, run: UpdateRun, label: str, verbose_label: str
         console.print(f"[yellow]{verbose_label}: {exc}[/yellow]")
 
 
-def _run_session_passes(
-    opts: UpdateOptions, run: UpdateRun, docs: DocsPass, policy: Any
-) -> None:
+def _run_session_passes(opts: UpdateOptions, run: UpdateRun, docs: DocsPass, policy: Any) -> None:
     # The indexed file set bounds which paths a session-mined record may govern.
     indexed_files = frozenset(run.source_map) if run.source_map else None
     _mine_session_decisions(opts, run, docs, policy, indexed_files)
@@ -484,6 +479,7 @@ def _classify_hook_efficacy(opts: UpdateOptions, run: UpdateRun) -> None:
 def _evolve_decisions(opts: UpdateOptions, run: UpdateRun, docs: DocsPass, provider: Any) -> None:
     # With no provider evolution still queues the governed pages a change
     # touched for regeneration; it only skips the judge that changes status.
+    assert run.base_ref is not None, "decision evolution needs the run's base"
     try:
         evo = _run_decision_evolution(
             run.repo_path,
