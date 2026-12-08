@@ -4,7 +4,8 @@ Open a published store read-only with :func:`open_store` (check it first with
 :func:`publishable`) and build its context with ``store.context(alias)``, or
 build one over an engine you opened with :func:`embedded_context`. Wrap a tool
 with :func:`tool_middleware`, then call it inside ``with serving(ctx):``. Pass
-``telemetry=False`` when the host does its own usage accounting.
+``telemetry=False`` when the host does its own usage accounting, and
+``finding_status={table: {key: status}}`` when it keeps finding triage itself.
 
 A host that pays for get_answer itself passes ``answer_provider=`` (an LLM
 provider object with the ``generate`` shape of ``repowise.core.providers.llm``)
