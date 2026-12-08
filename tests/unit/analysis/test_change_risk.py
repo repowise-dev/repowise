@@ -172,6 +172,13 @@ def test_lines_that_ship_nothing_are_not_the_change_size() -> None:
     )
 
 
+def test_small_test_edits_add_up_before_rounding() -> None:
+    """Ten one-line test edits are 2.5 counted lines, not ten rounded zeros."""
+    f = features_from_file_changes([(f"tests/test_m{i}.py", 1, 0) for i in range(10)])
+    assert (f.la, f.ld) == (2, 0)
+    assert dict(f.lines_set_aside) == {"test": 8}
+
+
 def test_features_from_file_changes_aggregates_diffusion() -> None:
     f = features_from_file_changes(
         [

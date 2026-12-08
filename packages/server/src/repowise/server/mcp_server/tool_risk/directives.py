@@ -549,15 +549,19 @@ def _tests_to_update(
     # A file the selection holds but did not pick for this change (it runs with
     # every subset) is a known test, not one the runner model missed.
     known = set(selection.test_files) if selection is not None else set()
-    rows = tests_to_update(
+    # Excluded paths go before ranking: an excluded importer must not stand in
+    # for a changed file and so hold back its name-pair fallback.
+    importers = {
+        source: set(filter_path_list(sorted(paths), exclude_spec))
+        for source, paths in tests.importers.items()
+    }
+    return tests_to_update(
         changed_files,
-        runnable,
-        tests.importers,
-        co_changed,
+        filter_path_list(runnable, exclude_spec),
+        importers,
+        filter_path_list(co_changed, exclude_spec),
         lambda path: path not in known and is_js_test(path) and is_test_path(path),
     )
-    kept = set(filter_path_list([r["path"] for r in rows], exclude_spec))
-    return [r for r in rows if r["path"] in kept]
 
 
 def _tests_to_run(

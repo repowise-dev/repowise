@@ -65,7 +65,7 @@ class ChangeFeatures:
     # come from. Carried so fix-history attribution costs no extra git call.
     # Empty when the vector was rebuilt from stored metrics, which keep no paths.
     file_churn: tuple[tuple[str, int], ...] = ()
-    # ``(kind, lines)`` the size above leaves out (:func:`counted_lines`), so a
+    # ``(kind, lines)`` the size above leaves out (:func:`line_share`), so a
     # README-only commit that reads "+0 -0" says why. Informational, not a feature.
     lines_set_aside: tuple[tuple[str, int], ...] = ()
 
@@ -99,52 +99,54 @@ _ORIGIN_LINE_SHARE: dict[str, float] = {
 _PROSE_SUFFIXES = (DOC_EXTENSIONS - {".txt"}) | {".markdown"}
 
 
-def counted_lines(path: str, added: int, deleted: int) -> tuple[int, int, str | None]:
-    """``(added, deleted, kind)``: the lines of *path* the diff size counts.
+def line_share(path: str) -> tuple[float, str | None]:
+    """``(share, kind)``: the share of *path*'s changed lines the diff size counts.
 
     *kind* names why lines were left out (``docs``, ``test``, ``generated``,
     ``vendored``, ``docs_example``, ``data``), ``None`` when all count.
     """
     if PurePosixPath(path).suffix.lower() in _PROSE_SUFFIXES:
-        return 0, 0, "docs"
+        return 0.0, "docs"
     origin = path_origin(path)
     share = _ORIGIN_LINE_SHARE.get(origin, 0.0)
-    if share == 1.0:
-        return added, deleted, None
-    return round(added * share), round(deleted * share), origin
+    return share, None if share == 1.0 else origin
 
 
 def _accumulate(
     changes: Iterable[tuple[str, int, int]],
-) -> tuple[int, int, int, set[str], set[str], list[int], list[tuple[str, int]], dict[str, int]]:
+) -> tuple[int, int, int, set[str], set[str], list[float], list[tuple[str, int]], dict[str, int]]:
     """Totals over ``(path, additions, deletions)`` rows, lines counted by origin.
 
-    ``files`` keeps each file's raw churn: fix-history attribution weighs a
-    file by how much of it changed, which is not the size question.
+    Shares add up unrounded and round once per change, so ten one-line test
+    edits count as the 2.5 lines they are, not as zero. ``files`` keeps each
+    file's raw churn: fix-history attribution weighs a file by how much of it
+    changed, which is not the size question.
     """
-    la = ld = nf = 0
+    la = ld = 0.0
+    nf = 0
     dirs: set[str] = set()
     subs: set[str] = set()
-    per_file: list[int] = []
+    per_file: list[float] = []
     files: list[tuple[str, int]] = []
-    set_aside: dict[str, int] = {}
+    set_aside: dict[str, float] = {}
     for path, additions, deletions in changes:
         a = max(int(additions or 0), 0)
         d = max(int(deletions or 0), 0)
-        ca, cd, kind = counted_lines(path, a, d)
-        la += ca
-        ld += cd
+        share, kind = line_share(path)
+        la += a * share
+        ld += d * share
         nf += 1
-        if kind is not None and a + d > ca + cd:
-            set_aside[kind] = set_aside.get(kind, 0) + a + d - ca - cd
-        if ca + cd:
-            per_file.append(ca + cd)
+        if kind is not None and a + d:
+            set_aside[kind] = set_aside.get(kind, 0.0) + (a + d) * (1.0 - share)
+        if (a + d) * share:
+            per_file.append((a + d) * share)
         if a + d:
             files.append((path, a + d))
         segs = path.split("/")
         dirs.add("/".join(segs[:-1]))
         subs.add(segs[0])
-    return la, ld, nf, dirs, subs, per_file, files, set_aside
+    aside = {kind: round(lines) for kind, lines in set_aside.items() if round(lines)}
+    return round(la), round(ld), nf, dirs, subs, per_file, files, aside
 
 
 def _numstat_changes(numstat: str, counts: Callable[[str], bool]) -> list[tuple[str, int, int]]:
@@ -163,7 +165,7 @@ def _numstat_changes(numstat: str, counts: Callable[[str], bool]) -> list[tuple[
     return changes
 
 
-def _entropy(per_file: list[int]) -> float:
+def _entropy(per_file: list[float]) -> float:
     """Shannon entropy of the per-file churn distribution (diffusion)."""
     total = sum(per_file)
     if total <= 0 or len(per_file) < 2:
