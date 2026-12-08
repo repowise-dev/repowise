@@ -49,6 +49,7 @@ from repowise.server.mcp_server._transport import (
     classify_termination,
     client_closure_types,
     guard_stdout,
+    is_client_closure,
     log_outcome,
 )
 from repowise.server.mcp_server._why_pointer import decisions_line
@@ -1236,10 +1237,26 @@ def group_leaves(exc: BaseException, *, _depth: int = 0) -> list[BaseException]:
     return [leaf for child in exc.exceptions for leaf in group_leaves(child, _depth=_depth + 1)]
 
 
+def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
+    """The leaf that says what ended the run.
+
+    An interrupt first, so Ctrl-C is still a stop whatever else failed beside
+    it. Then the first error. A SystemExit or a cancellation that rode along
+    beside a real error is not the explanation: raised first, it filed the
+    crash under the group's wrapper class and hid the error. A group with
+    neither raises its first leaf.
+    """
+    for wanted in (KeyboardInterrupt, Exception):
+        for leaf in leaves:
+            if isinstance(leaf, wanted):
+                return leaf
+    return leaves[0]
+
+
 def _raise_group_leaf(
     group: BaseExceptionGroup, transport: str, leaves: list[BaseException] | None = None
 ) -> NoReturn:
-    """Log every leaf of a failed task group and re-raise the first.
+    """Log every leaf of a failed task group and re-raise the first error.
 
     The first carries the class names of all of them in
     :data:`GROUP_LEAF_TYPES_ATTR`, which is what lets the layer recording the
@@ -1251,8 +1268,8 @@ def _raise_group_leaf(
         # A cancelled run is how a client-initiated shutdown looks, not a fault.
         if isinstance(leaf, Exception):
             _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=leaf)
-    log_outcome(SERVER_FAULT, transport, type(found[0]).__name__)
-    first = found[0]
+    first = _leaf_to_raise(found)
+    log_outcome(SERVER_FAULT, transport, type(first).__name__)
     # Best effort: a leaf class with __slots__ refuses the attribute, and the
     # sibling names are not worth losing the exception over.
     with contextlib.suppress(AttributeError, TypeError):
@@ -1379,11 +1396,13 @@ def run_mcp(
             log_outcome(CLIENT_CLOSED, transport, type(leaves[0]).__name__)
             return CLIENT_CLOSED
         _raise_group_leaf(group, transport, leaves=leaves)
-    except client_closure_types() as exc:
+    except (*client_closure_types(), OSError, SystemExit) as exc:
         # An ungrouped hang-up: the pipe broke, or the run was cancelled under
         # us. The clause names those classes rather than catching broadly, so
-        # an interrupt and a server fault are never swallowed here.
-        if transport != "stdio":
+        # an interrupt is never swallowed here. OSError and SystemExit are in
+        # it only for Windows' form of a broken pipe and rich's exit on one;
+        # any other is re-raised.
+        if transport != "stdio" or not is_client_closure(exc):
             raise
         log_outcome(CLIENT_CLOSED, transport, type(exc).__name__)
         return CLIENT_CLOSED

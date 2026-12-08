@@ -342,3 +342,139 @@ def test_the_guard_says_stdout_is_writable() -> None:
     with guard_stdout() as guard:
         assert guard.writable() is True
         assert sys.stdout.writable() is True
+
+
+# --- Windows' form of a broken pipe ----------------------------------------
+
+
+def _einval(filename: str | None = None) -> OSError:
+    import errno
+
+    return OSError(errno.EINVAL, "Invalid argument", filename)
+
+
+def test_windows_einval_on_a_closed_pipe_is_a_hang_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows raises OSError EINVAL, not BrokenPipeError, when the reader is gone."""
+    monkeypatch.setattr(_transport.sys, "platform", "win32")
+
+    assert is_client_closure(_einval()) is True
+
+
+@pytest.mark.parametrize(
+    ("platform", "exc"),
+    [
+        ("win32", _einval("C:/bad|path")),  # opening a bad path names the file
+        ("linux", _einval()),  # POSIX reports a closed pipe as BrokenPipeError
+    ],
+)
+def test_other_einval_is_still_a_fault(
+    monkeypatch: pytest.MonkeyPatch, platform: str, exc: OSError
+) -> None:
+    monkeypatch.setattr(_transport.sys, "platform", platform)
+
+    assert is_client_closure(exc) is False
+
+
+def test_a_windows_closed_pipe_returns_instead_of_raising(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    """Reproduced on Windows: a client closing stdout ended as server_fault, exit 1."""
+    monkeypatch.setattr(_transport.sys, "platform", "win32")
+
+    def hang_up(**_kw):
+        raise ExceptionGroup("closed", [_einval()])
+
+    monkeypatch.setattr(_server.mcp, "run", hang_up)
+    assert _server.run_mcp(transport="stdio") == CLIENT_CLOSED
+
+    monkeypatch.setattr(_server.mcp, "run", lambda **_kw: (_ for _ in ()).throw(_einval()))
+    assert _server.run_mcp(transport="stdio") == CLIENT_CLOSED
+
+
+def test_any_other_oserror_still_raises(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    monkeypatch.setattr(_transport.sys, "platform", "win32")
+    monkeypatch.setattr(
+        _server.mcp, "run", lambda **_kw: (_ for _ in ()).throw(OSError("address in use"))
+    )
+
+    with pytest.raises(OSError, match="address in use"):
+        _server.run_mcp(transport="stdio")
+
+
+# --- which leaf a failed group raises ---------------------------------------
+
+
+def test_an_error_is_raised_over_a_system_exit_beside_it(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    """Raised first, the SystemExit filed the crash under the group wrapper."""
+
+    def boom(**_kw):
+        raise BaseExceptionGroup("mixed", [SystemExit(1), PermissionError("locked")])
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    with pytest.raises(PermissionError) as raised:
+        _server.run_mcp(transport="stdio")
+    from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
+
+    assert getattr(raised.value, GROUP_LEAF_TYPES_ATTR) == ("PermissionError", "SystemExit")
+
+
+def test_an_interrupt_beside_an_error_is_still_a_stop(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    def boom(**_kw):
+        raise BaseExceptionGroup("mixed", [PermissionError("locked"), KeyboardInterrupt()])
+
+    monkeypatch.setattr(_server.mcp, "run", boom)
+
+    with pytest.raises(KeyboardInterrupt):
+        _server.run_mcp(transport="stdio")
+
+
+def _rich_exit_on_broken_pipe() -> SystemExit:
+    """What rich's Console.on_broken_pipe raises: SystemExit(1) while handling the pipe."""
+    try:
+        try:
+            raise BrokenPipeError(32, "Broken pipe")
+        except BrokenPipeError:
+            raise SystemExit(1)  # noqa: B904 - rich raises it bare, inside the handler
+    except SystemExit as exit_:
+        return exit_
+
+
+def test_rich_exiting_on_a_closed_stderr_is_a_hang_up() -> None:
+    assert is_client_closure(_rich_exit_on_broken_pipe()) is True
+
+
+def test_a_bare_system_exit_is_not_a_hang_up() -> None:
+    assert is_client_closure(SystemExit(1)) is False
+
+
+def test_a_closed_pipe_with_rich_exiting_beside_it_returns(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    """The group seen in the field: the writer's broken pipe and rich's exit."""
+
+    def hang_up(**_kw):
+        raise BaseExceptionGroup("closed", [BrokenPipeError(), _rich_exit_on_broken_pipe()])
+
+    monkeypatch.setattr(_server.mcp, "run", hang_up)
+    assert _server.run_mcp(transport="stdio") == CLIENT_CLOSED
+
+    monkeypatch.setattr(
+        _server.mcp, "run", lambda **_kw: (_ for _ in ()).throw(_rich_exit_on_broken_pipe())
+    )
+    assert _server.run_mcp(transport="stdio") == CLIENT_CLOSED
+
+
+def test_a_system_exit_with_no_closed_pipe_still_raises(
+    monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
+) -> None:
+    monkeypatch.setattr(_server.mcp, "run", lambda **_kw: (_ for _ in ()).throw(SystemExit(3)))
+
+    with pytest.raises(SystemExit):
+        _server.run_mcp(transport="stdio")
