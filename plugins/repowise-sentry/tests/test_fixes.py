@@ -112,7 +112,7 @@ def test_a_commit_sentry_resolved_through_its_fix_words_counts(sentry: FakeSentr
             basis="Sentry resolved MY-API-26 in this commit",
         )
     ]
-    assert _notes(found) == ["1 commit counts as fixes: Sentry resolved MY-API-26."]
+    assert _notes(found) == ["1 commit counts as a fix: Sentry resolved MY-API-26."]
 
 
 def test_resolved_in_a_commit_counts_from_its_activity_or_its_status(sentry: FakeSentry) -> None:
@@ -176,8 +176,8 @@ def test_a_commit_not_asked_about_is_skipped_and_counted(sentry: FakeSentry) -> 
     found = _fetch(sentry)
     assert _links(found) == []
     assert _notes(found) == [
-        "2 commits Sentry resolved issues in are not in this repository's recent history, "
-        "so not counted."
+        "Sentry also resolved issues in 2 commits that are not in this repository's recent "
+        "history, which do not count."
     ]
 
 
@@ -289,7 +289,9 @@ def test_more_issues_than_the_cap_says_so(sentry: FakeSentry, monkeypatch) -> No
     _known(sentry, _resolved_in_release())
     commits = (IssueCommit(FIX, "Two fixes", "Fixes MY-API-26, fixes MY-API-27"),)
     found = _fetch(sentry, _request(*commits))
-    assert _notes(found)[-1].endswith("1 older issue the messages name were not read.")
+    assert _notes(found)[-1].endswith(
+        "1 older issue was not read: a sync reads the newest 1 the messages name."
+    )
     assert MAX_ISSUES == 200
 
 
@@ -349,5 +351,59 @@ def test_a_complete_sync_hands_the_note_to_the_host(sentry: FakeSentry) -> None:
     _known(sentry, _resolved_in_release())
     outcome, handed = _sync(sentry, _request())
     assert outcome.status == "ok"
-    assert outcome.notes == ["1 commit counts as fixes: Sentry resolved MY-API-26."]
-    assert [len(links) for links, complete in handed if complete] == [1]
+    assert outcome.notes == ["1 commit counts as a fix: Sentry resolved MY-API-26."]
+    assert [(len(links), complete) for links, complete in handed] == [(1, False)]
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"activity": "not a list"},
+        {
+            "activity": [
+                ["set_resolved_in_release"],
+                {"type": "set_resolved_in_release", "data": []},
+            ]
+        },
+        {"activity": [{"type": "set_resolved_in_commit", "data": {"commit": "f1" + "0" * 38}}]},
+        {"statusDetails": ["inCommit"], "metadata": "KeyError"},
+        {"activity": [{"type": "set_resolved_in_commit", "data": {"commit": {"id": "f10"}}}]},
+    ],
+)
+def test_an_odd_answer_links_nothing_and_never_fails(sentry: FakeSentry, odd: dict) -> None:
+    _known(sentry, {**_issue(status="resolved"), **odd})
+    outcome, handed = _sync(sentry, _request())
+    assert outcome.status == "ok", outcome.error
+    assert [links for links, _ in handed] == [[]]
+
+
+def test_a_rollup_counts_every_projects_short_ids(sentry: FakeSentry) -> None:
+    _known(sentry, _resolved_in_release())
+    notes = IssueCommit(FIX, "Release notes", "Fixes MY-API-26, WEB-1, WEB-2, WEB-3, OPS-4")
+    assert _fetch(sentry, _request(notes)) == []
+    assert sentry.requests == []
+
+
+def test_a_revert_sentry_names_is_neither_linked_nor_counted(sentry: FakeSentry) -> None:
+    _known(sentry, _resolved_in_release(OTHER))
+    commits = (
+        IssueCommit(OTHER, 'Revert "Handle the missing key"', "Fixes MY-API-26"),
+        IssueCommit(FIX, "Handle the missing key", "Fixes MY-API-26"),
+    )
+    assert _fetch(sentry, _request(*commits)) == []
+
+
+def test_an_instance_url_with_a_user_or_password_is_refused(sentry: FakeSentry) -> None:
+    # The HTTP client would send them as Basic credentials in place of the token.
+    request = _request(**{BASE_URL.key: "https://ops:hunter2@sentry.acme.test"})
+    outcome, _ = _sync(sentry, request)
+    assert outcome.status == "refused" and "user or password" in outcome.error
+    assert "hunter2" not in outcome.error and sentry.requests == []
+
+
+def test_every_sync_only_adds(sentry: FakeSentry) -> None:
+    """Sentry forgets old issues; a fix it recorded stays one."""
+    assert SentryFixes.keeps_links is True
+    _known(sentry, _resolved_in_release())
+    _, handed = _sync(sentry, _request())
+    assert [complete for _, complete in handed] == [False]

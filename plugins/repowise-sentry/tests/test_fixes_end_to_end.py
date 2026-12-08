@@ -209,3 +209,17 @@ def test_nothing_resolved_adds_no_words(checkout, plugin) -> None:
     assert _issue_line(result.output) == (
         "issue-source sentry: stored 0 issue links. Next: repowise update"
     )
+
+
+def test_a_fix_stays_once_sentry_forgets_the_issue(checkout, plugin) -> None:
+    from repowise.core.persistence.crud.issue_links import load_tracker_fixes
+
+    root, shas = checkout
+    _sentry_knows(plugin, "MY-API-26", "6081234567", "my-api", shas["fix"])
+    assert _sync(root).exit_code == 0
+    # Past Sentry's retention the issue is gone: its short id answers 404.
+    plugin.short_ids.clear()
+    result = _sync(root)
+    assert result.exit_code == 0, result.output
+    fixes = asyncio.run(_read(root, lambda session: load_tracker_fixes(session, "r1")))
+    assert fixes == {shas["fix"]: frozenset({"sentry:MY-API-26"})}

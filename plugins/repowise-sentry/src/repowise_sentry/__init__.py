@@ -164,6 +164,8 @@ class SentryFixes:
 
     name = "sentry"
     settings = (TOKEN, ORG, PROJECTS, BASE_URL)
+    #: Only add links: Sentry forgets old issues, but their fixes stay fixes.
+    keeps_links = True
 
     def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
         self._transport = transport
@@ -198,9 +200,12 @@ def _issue_url(base_url: str, org: str) -> str:
     Built from the instance URL, which only the environment sets, and the
     checked org slug: nothing from Sentry's answers or the checkout.
     """
-    if not base_url.startswith("https://"):
+    parts = urlsplit(base_url)
+    if parts.scheme != "https" or not parts.hostname:
         return ""
-    return f"{base_url}/organizations/{org}/issues/"
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    host = host if parts.port is None else f"{host}:{parts.port}"
+    return f"https://{host}{parts.path.rstrip('/')}/organizations/{org}/issues/"
 
 
 def _project_export(
@@ -281,6 +286,11 @@ def _instance(base_url: str) -> tuple[str, str]:
         raise SourceRefused(
             f"{BASE_URL.key} must be an https URL such as https://sentry.io, since the token "
             "is sent there."
+        )
+    if parts.username is not None or parts.password is not None:
+        # The HTTP client would send them in place of the token.
+        raise SourceRefused(
+            f"{BASE_URL.key} must not hold a user or password; the token is enough."
         )
     default = 443 if parts.scheme == "https" else 80
     instance = host if parts.port in (None, default) else f"{host}:{parts.port}"

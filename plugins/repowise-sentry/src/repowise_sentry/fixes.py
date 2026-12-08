@@ -17,6 +17,10 @@ count: unhandled, or at level error or fatal. A commit Sentry names that is
 not one the request asked about (another repository, a branch commit that
 never landed) is skipped and counted, never linked.
 
+Sentry forgets an issue after its retention and lists only an issue's latest
+activity, while a commit it resolved an issue in stays a fix, so the source
+keeps its links (``keeps_links``): a sync adds, and never removes one.
+
 Ceiling: an issue resolved in a commit whose message does not name it (the
 API's resolve-in-commit with no fix words anywhere) is not found. Finding it
 would mean listing every resolved issue on each sync.
@@ -61,19 +65,20 @@ _SHORT_ID = re.compile(r"\b([A-Z0-9_-]+-[A-Z0-9]+)\b", re.IGNORECASE)
 _BASE32 = frozenset("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
 
-def short_ids(message: str, projects: Iterable[str]) -> list[str]:
+def short_ids(message: str, projects: Iterable[str] | None) -> list[str]:
     """Short ids of *projects*' issues that *message* says it fixes, first mention first.
 
     ``Fixes API-4F2`` gives ``API-4F2`` when ``api`` is a configured project.
     The prefix is the project slug, so ``MY-API-1A`` is issue ``1A`` of ``my-api``.
+    *projects* None keeps every project's.
     """
-    wanted = {p.lower() for p in projects}
+    wanted = None if projects is None else {p.lower() for p in projects}
     found: dict[str, None] = {}
     for words in _FIX_WORDS.finditer(message or ""):
         for short in _SHORT_ID.findall(words.group(1)):
             prefix, _, number = short.rpartition("-")
             number = number.upper()
-            if prefix.lower() in wanted and set(number) <= _BASE32:
+            if (wanted is None or prefix.lower() in wanted) and set(number) <= _BASE32:
                 found.setdefault(f"{prefix.upper()}-{number}", None)
     return list(found)
 
@@ -93,16 +98,22 @@ def resolving_commits(issue: Mapping[str, Any]) -> list[str]:
     """The commits Sentry records as resolving *issue*, as full lowercase shas, each once."""
     found: list[Any] = []
     if issue.get("status") == "resolved":
-        found.append(_commit_id((issue.get("statusDetails") or {}).get("inCommit")))
-    for activity in issue.get("activity") or ():
+        found.append(_commit_id(_mapping(issue.get("statusDetails")).get("inCommit")))
+    activities = issue.get("activity")
+    for activity in activities if isinstance(activities, list) else ():
         if isinstance(activity, Mapping) and activity.get("type") in RESOLVED_ACTIVITY:
-            found.append(_commit_id((activity.get("data") or {}).get("commit")))
+            found.append(_commit_id(_mapping(activity.get("data")).get("commit")))
     shas = (str(sha).lower() for sha in found if isinstance(sha, str))
     return list(dict.fromkeys(sha for sha in shas if is_full_sha(sha)))
 
 
 def _commit_id(commit: Any) -> Any:
-    return commit.get("id") if isinstance(commit, Mapping) else None
+    return _mapping(commit).get("id")
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """*value* when Sentry sent an object, else an empty one."""
+    return value if isinstance(value, Mapping) else {}
 
 
 def resolved_links(
@@ -153,8 +164,13 @@ def _named(commit: IssueCommit, projects: Sequence[str]) -> list[str]:
 
 
 def _ignored(commit: IssueCommit, projects: Sequence[str]) -> bool:
-    """A revert (it quotes the fix it undoes) or a rollup: Sentry may still name it, it never counts."""
-    return commit.subject.startswith('Revert "') or len(_named(commit, projects)) >= ROLLUP
+    """A revert (it quotes the fix it undoes) or a rollup: Sentry may still name it, it never counts.
+
+    The rollup counts every project's short ids, so the project filter cannot
+    shrink a release-notes commit below the cap.
+    """
+    message = f"{commit.subject}\n{commit.body}"
+    return commit.subject.startswith('Revert "') or len(short_ids(message, None)) >= ROLLUP
 
 
 def _issue(
@@ -204,9 +220,9 @@ def _title(issue: Mapping[str, Any]) -> str:
     A Sentry title quotes the error's message, which can hold user data;
     repowise never stores one (the error readers drop it too).
     """
-    kind = str((issue.get("metadata") or {}).get("type") or "").strip()
+    kind = str(_mapping(issue.get("metadata")).get("type") or "").strip()
     culprit = str(issue.get("culprit") or "").strip()
-    return f"{kind} in {culprit}" if kind and culprit else kind
+    return f"{kind} in {culprit}" if kind and culprit else kind or culprit
 
 
 def _note(fixed: Mapping[str, list[str]], outside: int, unread: int) -> str:
@@ -216,16 +232,21 @@ def _note(fixed: Mapping[str, list[str]], outside: int, unread: int) -> str:
         keys = (k for found in fixed.values() for k in found)
         shorts = list(dict.fromkeys(k.removeprefix(KEY_PREFIX) for k in keys))
         listed = ", ".join(shorts[:3]) + (f" and {len(shorts) - 3} more" if len(shorts) > 3 else "")
-        verb = "counts" if len(fixed) == 1 else "count"
-        parts.append(f"{_plural(len(fixed), 'commit')} {verb} as fixes: Sentry resolved {listed}.")
+        counted = (
+            "1 commit counts as a fix"
+            if len(fixed) == 1
+            else f"{len(fixed)} commits count as fixes"
+        )
+        parts.append(f"{counted}: Sentry resolved {listed}.")
     if outside:
+        those = "1 commit that is" if outside == 1 else f"{outside} commits that are"
         parts.append(
-            f"{_plural(outside, 'commit')} Sentry resolved issues in "
-            f"{'is' if outside == 1 else 'are'} not in this repository's recent history, "
-            "so not counted."
+            f"Sentry also resolved issues in {those} not in this repository's recent history, "
+            "which do not count."
         )
     if unread:
-        parts.append(f"{_plural(unread, 'older issue')} the messages name were not read.")
+        those = "1 older issue was" if unread == 1 else f"{unread} older issues were"
+        parts.append(f"{those} not read: a sync reads the newest {MAX_ISSUES} the messages name.")
     return " ".join(parts)
 
 

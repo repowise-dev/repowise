@@ -89,7 +89,7 @@ against your checkout.
 | `plugins.sentry.org` | required | Organization slug |
 | `plugins.sentry.projects` | required | Project slugs whose errors this repository raises |
 | `plugins.sentry.environments` | `[production]` | Environments to read |
-| `REPOWISE_PLUGIN_SENTRY_BASE_URL` | `https://sentry.io` | Where the token is sent: `https://de.sentry.io` for an EU organization, or your self-hosted URL. Environment only |
+| `REPOWISE_PLUGIN_SENTRY_BASE_URL` | `https://sentry.io` | Where the token is sent: `https://de.sentry.io` for an EU organization, or your self-hosted URL, with no user or password in it. Environment only |
 | `plugins.sentry.runtime_root` | the checkout | The directory the code ran from in production (`/app`), when stack paths are absolute |
 | `plugins.sentry.max_groups` | `500` | Most issues a sync reads per project and environment, most frequent first |
 
@@ -156,8 +156,12 @@ the commit. These never count:
 Each sync reads the commits repowise's bug history covers, finds the short ids
 of the configured projects after fix words (`Fixes`, `Closes`, `Resolves`, as
 Sentry reads them), and asks Sentry about each issue: two requests per issue,
-none when no message names one. An issue resolved in a commit whose message
-never names it is not found.
+none when no message names one, at most the newest 200 issues per sync. An
+issue resolved in a commit whose message never names it is not found.
+
+A sync only adds fixes. Sentry deletes an issue once its events age past
+retention, but the commit that resolved it stays a fix, so a fix repowise
+stored is kept.
 
 ```
 $ repowise sources sync --source sentry

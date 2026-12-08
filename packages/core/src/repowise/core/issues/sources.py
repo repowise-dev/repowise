@@ -41,6 +41,9 @@ The contract:
 * A source may also yield an :class:`IssueNote`: one sentence the host
   prints after what the sync stored (``repowise sources sync``), such as
   which issues the links came from. It links nothing.
+* A source whose tracker forgets old issues while its links stay true sets
+  ``keeps_links = True``: its fetches only add, so a link it stored stays
+  until a link of the same commit and key replaces it.
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ MAX_TITLE = 200
 MAX_BASIS = 200
 MAX_URL = 2048
 MAX_NOTE = 300
+#: Notes one fetch may show.
+MAX_NOTES = 3
 
 
 @dataclass(frozen=True)
@@ -293,8 +298,9 @@ async def run_issue_fetch(
         # the links before it are stored as a partial fetch.
         for link in batches:
             if isinstance(link, IssueNote):
-                if text := str(link.text or "").strip():
-                    outcome.notes.append(_masked(text[:MAX_NOTE], request.credentials))
+                text = _masked(str(link.text or "").strip(), request.credentials)
+                if text and len(outcome.notes) < MAX_NOTES:
+                    outcome.notes.append(text[:MAX_NOTE])
                 continue
             resolved.extend(index.resolve(link))
     except Exception as exc:
@@ -305,9 +311,11 @@ async def run_issue_fetch(
             # Closing a generator must not mask what the fetch did.
             with contextlib.suppress(Exception):
                 close()
+    # A source that keeps its links hands every fetch over as partial: it only adds.
+    complete = outcome.status == "ok" and getattr(source, "keeps_links", False) is not True
     try:
         if resolved or outcome.status == "ok":
-            outcome.stored.append(await store(resolved, outcome.status == "ok"))
+            outcome.stored.append(await store(resolved, complete))
     except Exception as exc:
         # A database error quotes the values it was bound to, so only its type goes out.
         outcome.status, outcome.error = "failed", f"storing the links failed ({type(exc).__name__})"
