@@ -434,7 +434,11 @@ def run_class(
     if given is None and spec.default_class is not None:
         return spec.default_class, None
     if given is None:
-        return None, "name the workload class: one of " + ", ".join(FLAG_WORKLOAD_CLASSES) + "."
+        return None, (
+            "name the workload class: add --class with one of "
+            + ", ".join(FLAG_WORKLOAD_CLASSES)
+            + " (entry_point for a command or script you ran)."
+        )
     if given not in spec.classes:
         allowed = ", ".join(c for c in spec.classes if c != "production")
         return None, f"{given!r} does not apply to a {kind} run; use one of {allowed}."

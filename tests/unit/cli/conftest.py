@@ -29,3 +29,29 @@ def _unicode_terminal(monkeypatch):
     from repowise.cli import _stdio
 
     monkeypatch.setattr(_stdio, "_original_stdout_encoding", "utf-8")
+
+
+@pytest.fixture
+def instrumented(monkeypatch):
+    """Run a command group under the root's telemetry wrapper.
+
+    Returns ``run(group, args) -> (result, fields)``: the ``CliRunner`` result
+    and the keyword arguments of the one ``command_run`` event recorded.
+    """
+    from click.testing import CliRunner
+
+    from repowise.cli._instrumented_group import InstrumentedGroup
+    from repowise.cli.platform import telemetry
+
+    recorded: list[dict] = []
+    monkeypatch.setattr(telemetry, "maybe_show_notice", lambda: None)
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: recorded.append(kw))
+
+    def run(group, args):
+        root = InstrumentedGroup("repowise")
+        root.add_command(group)
+        result = CliRunner(mix_stderr=False).invoke(root, [group.name, *args])
+        assert len(recorded) == 1, result.output
+        return result, recorded.pop()
+
+    return run

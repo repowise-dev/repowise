@@ -22,6 +22,8 @@ from rich.markup import escape
 
 from repowise.cli.ci import EXIT_GATE_FAILED, cannot_evaluate
 from repowise.cli.commands.perf_profile_cmd import perf_profile_command
+from repowise.cli.errors import with_reason
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     find_repowise_repo_root,
@@ -586,7 +588,13 @@ def _emit_behaviour_changed(
                 run,
             )
         )
-    raise click.exceptions.Exit(_EXIT_SLOWER)
+    raise _verdict_exit(_EXIT_SLOWER, "behaviour_changed")
+
+
+def _verdict_exit(code: int, verdict: str) -> IntendedExit:
+    """The exit for a verdict the command reached: it measured and said so, so
+    telemetry records ``check_failed`` with the verdict, never ``error``."""
+    return with_reason(IntendedExit(code, "check_failed"), verdict)
 
 
 def _run_once(command: str, timeout: float, cwd: Path) -> CommandRun:
@@ -725,7 +733,7 @@ def _emit_comparison(
             click.echo(line)
     # Informational: a slower verdict exits 1 so an agent can branch on it.
     if result.verdict == "slower":
-        raise click.exceptions.Exit(_EXIT_SLOWER)
+        raise _verdict_exit(_EXIT_SLOWER, "slower")
 
 
 def _context_lines(
@@ -1093,7 +1101,7 @@ def _emit_check(result: dict, name: str, fmt: str) -> None:
                 notices.print(f"[yellow]Not judged ({words}):[/yellow] {escape(', '.join(names))}")
         notices.print("[dim]Timing is not judged; perf measure compares wall time.[/dim]")
     if result["verdict"] == "regressed":
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise _verdict_exit(EXIT_GATE_FAILED, "regressed")
 
 
 __all__ = ["perf_check_command", "perf_group", "perf_measure_command"]

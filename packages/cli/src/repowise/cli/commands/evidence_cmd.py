@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -28,6 +28,7 @@ from repowise.cli.commands._report_ingest import (
     refuse_partial,
     report_stored_partial,
 )
+from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     get_db_url_for_repo,
@@ -272,12 +273,14 @@ def evidence_add(
     notices = notice_console(fmt)
     commit = commit.lower() if commit is not None else None
     named_environment = environment
+    # The options left out, so a refusal of one reads as missing, not invalid.
+    unset = {o for o, v in (("--commit", commit), ("--class", workload_class)) if v is None}
     try:
         check_options(
             workload, workload_class, environment or detect_environment(), commit, command=command
         )
     except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+        _refuse(exc, fmt, unset)
 
     repo_path = _resolve_repo(repo, notices)
     said, ran_at = _said_or_ran(measured_at)
@@ -302,13 +305,13 @@ def evidence_add(
             window=window,
         )
     except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+        _refuse(exc, fmt, unset)
     if payload["stored"]:
         _refresh_agent_files(repo_path, notices)
     if fmt == "json":
         emit_json(payload)
     if not payload["stored"]:
-        raise click.exceptions.Exit(1)
+        raise with_reason(click.exceptions.Exit(1), payload.get("reason") or "not_stored")
 
 
 def add_run(
@@ -346,7 +349,10 @@ def add_run(
     ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
-        raise click.BadParameter(f"{root} is not a directory.", param_hint="--checkout-root")
+        raise with_reason(
+            click.BadParameter(f"{root} is not a directory.", param_hint="--checkout-root"),
+            "invalid_checkout_root",
+        )
 
     from repowise.core.repo_config import load_repo_config
 
@@ -364,7 +370,8 @@ def add_run(
     # converted profile is a profile).
     stored_class, why = run_class(read_kind(prepared), workload_class)
     if why is not None:
-        raise click.BadParameter(why, param_hint="--class")
+        reason = "missing_class" if workload_class is None else "invalid_class"
+        raise with_reason(click.BadParameter(why, param_hint="--class"), reason)
     if stored_class == "production" and named_environment is None:
         # Production ran where users are, not on the machine adding the file.
         environment = "production"
@@ -399,8 +406,13 @@ def _file_workload(prepared: PreparedEvidence) -> str:
         except EvidenceFormatError as exc:
             raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
     if named is None:
-        raise click.MissingParameter(
-            ctx=click.get_current_context(silent=True), param_hint="'--workload'", param_type="option"
+        raise with_reason(
+            click.MissingParameter(
+                ctx=click.get_current_context(silent=True),
+                param_hint="'--workload'",
+                param_type="option",
+            ),
+            "missing_workload",
         )
     return named
 
@@ -420,11 +432,11 @@ def _read_run(
     try:
         paths = evidence_paths(files)
     except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+        raise _unreadable(exc) from None
     try:
         heads = [_size_and_head(path) for path in paths]
     except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+        raise _unreadable(exc) from None
     # Checked before reading, so a file too large is never loaded.
     for path, (size, head) in zip(paths, heads, strict=True):
         check_file_size(size, max_file_mb, str(path), head)
@@ -468,6 +480,12 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
         )
 
 
+def _unreadable(exc: OSError) -> click.BadParameter:
+    """The usage error for a FILE that could not be read."""
+    message = f"cannot read {exc.filename or 'FILE'}: {exc.strerror}"
+    return with_reason(click.BadParameter(message, param_hint="FILE"), "unreadable_file")
+
+
 def _size_and_head(path: Path) -> tuple[int, bytes]:
     """*path*'s size and the first bytes its format is sniffed from."""
     from repowise.core.evidence.profile_formats import SNIFF_BYTES
@@ -476,12 +494,23 @@ def _size_and_head(path: Path) -> tuple[int, bytes]:
         return os.fstat(f.fileno()).st_size, f.read(SNIFF_BYTES)
 
 
-def _refuse(exc: EvidenceRefusedError, fmt: str) -> NoReturn:
-    """A usage error for an option at fault, else the refusal for the file."""
+def _refuse(exc: EvidenceRefusedError, fmt: str, unset: Collection[str] = ()) -> NoReturn:
+    """A usage error for an option at fault, else the refusal for the file.
+    *unset* names the options left out, whose refusal is recorded as missing."""
     if exc.option is not None:
-        raise click.BadParameter(str(exc), param_hint=exc.option) from None
+        reason = _option_reason(exc.option, missing=exc.option in unset)
+        raise with_reason(click.BadParameter(str(exc), param_hint=exc.option), reason) from None
     emit_refusal(exc.code, str(exc), fmt, remedy=exc.hint)
     raise exc  # unreachable: emit_refusal exits
+
+
+def _option_reason(option: str, *, missing: bool = False) -> str:
+    """``invalid_<option>`` (``missing_<option>`` for one left out) for the option
+    a refusal names: ``--checkout-root`` -> ``invalid_checkout_root``, ``FILE`` ->
+    ``invalid_file``. The name comes from the code that refused it, never from
+    what was typed."""
+    prefix = "missing_" if missing else "invalid_"
+    return prefix + option.lstrip("-").replace("-", "_").lower()
 
 
 async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
@@ -906,7 +935,13 @@ def evidence_setup_command(repo: str | None, write: bool, ci: str | None, fmt: s
         repowise evidence setup --write --ci gitlab
     """
     if ci is not None and not write:
-        raise click.UsageError("--ci names the file --write writes; add --write.")
+        raise with_reason(
+            click.UsageError(
+                f"--ci names the file --write writes; add --write: "
+                f"repowise evidence setup --write --ci {ci}"
+            ),
+            "ci_needs_write",
+        )
     _print_setup(repo, fmt, write=write, ci=ci, command="evidence")
 
 

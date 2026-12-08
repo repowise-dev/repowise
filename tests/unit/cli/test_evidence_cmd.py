@@ -1746,3 +1746,61 @@ def test_an_error_workload_past_the_cap_says_how_to_raise_it(indexed) -> None:
     as_json = _json(json_result)
     assert (as_json["stored"], as_json["reason"]) == (False, "max_workloads")
     assert set(as_json) == {"kind", "workload", "environment", "stored", "reason", "remedy"}
+
+
+@pytest.mark.parametrize(
+    ("args", "reason", "message"),
+    [
+        (["--workload", "w", "--commit", "b" * 40], "missing_class", "add --class with one of"),
+        (["--workload", "w", "--class", "entry_point"], "missing_commit",
+         "--commit $(git rev-parse HEAD)"),
+        (["--workload", "w", "--class", "entry_point", "--commit", "abc"], "invalid_commit",
+         "40- or 64-character"),
+        (["--workload", "w", "--class", "smoke"], "invalid_class", "is not one of"),
+        (["--workload", "w", "--class", "entry_point", "--measured-at", "noon"],
+         "invalid_measured_at", "2026-12-05T09:00:00Z"),
+    ],
+)
+def test_a_refused_option_records_why(indexed, instrumented, args, reason, message) -> None:
+    root, _head = indexed
+    result, event = instrumented(evidence_cmd.evidence_group, ["add", str(_write(root)), *args])
+    assert result.exit_code == 2
+    assert message in result.stderr
+    assert event["status"] == "usage_error" and event["error_type"] == "BadParameter"
+    assert event["extra"] == {"failure_reason": reason}
+
+
+def test_a_missing_file_records_why(indexed, instrumented) -> None:
+    root, _head = indexed
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(root / "nope.json"), "--workload", "w", "--class", "entry_point"],
+    )
+    assert result.exit_code == 2
+    assert event["extra"] == {"failure_reason": "unreadable_file"}
+
+
+def test_a_run_nothing_matched_records_why(indexed, instrumented) -> None:
+    root, head = indexed
+    path = _write(root, symbols=[{"path": "src/app.py", "function": "gone", "total": 3}])
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(path), "--workload", "w", "--class", "entry_point", "--commit", head],
+    )
+    assert result.exit_code == 1
+    assert event["status"] == "error" and event["error_type"] == "Exit"
+    assert event["extra"]["failure_reason"] in ("nothing_matched", "mostly_unmapped")
+
+
+def test_a_refused_file_records_its_refusal_code(indexed, instrumented) -> None:
+    root, head = indexed
+    path = root / "bad.json"
+    path.write_text(json.dumps({"format": "repowise-evidence-v1", "kind": "profile"}))
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(path), "--workload", "w", "--class", "entry_point", "--commit", head,
+         "--format", "json"],
+    )
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["error"] == "invalid_evidence"
+    assert event["extra"] == {"failure_reason": "invalid_evidence"}

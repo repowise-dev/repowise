@@ -73,6 +73,34 @@ def _option_name(token: str) -> str:
     return token[:2]
 
 
+def _failure_reason(exc: BaseException) -> str | None:
+    """The coarse reason slug *exc* ends the command with, or None.
+
+    A ``reason`` attached at the raise site (:mod:`repowise.cli.errors`) wins.
+    Otherwise a refused or missing option names itself by its parameter's
+    declared name (``invalid_runs``, ``missing_workload``): that name comes from
+    the command's code, never from what was typed. An unknown option has no
+    reason, since its name is the user's text.
+    """
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and reason:
+        return reason
+    if isinstance(exc, click.BadParameter) and exc.param is not None and exc.param.name:
+        prefix = "missing" if isinstance(exc, click.MissingParameter) else "invalid"
+        return f"{prefix}_{exc.param.name}"
+    return None
+
+
+def _own_args(argv: list[str]) -> list[str]:
+    """*argv* up to and including the first bare ``--``.
+
+    What follows ``--`` is another program's command line (``perf measure --
+    pytest -k slow``): its option names are the user's, not repowise's, so
+    they are never recorded. The ``--`` itself stays, as the sign one was given.
+    """
+    return argv[: argv.index("--") + 1] if "--" in argv else argv
+
+
 class InstrumentedGroup(click.Group):
     """Root group that emits one telemetry event per invocation.
 
@@ -197,6 +225,9 @@ class InstrumentedGroup(click.Group):
             else:
                 status = "error"
                 error_type = "Exit"
+                reason = _failure_reason(exc)
+                if reason:
+                    telemetry.add_command_outcome(failure_reason=reason)
             raise
         except SystemExit as exc:
             if exc.code in (0, None):
@@ -205,6 +236,9 @@ class InstrumentedGroup(click.Group):
                 status = "interrupted"
             elif isinstance(exc, IntendedExit):
                 status = exc.status
+                reason = _failure_reason(exc)
+                if reason:
+                    telemetry.add_command_outcome(failure_reason=reason)
             else:
                 status = "error"
                 # Mirror the ``Exit`` branch above and name the class, or this
@@ -235,6 +269,9 @@ class InstrumentedGroup(click.Group):
             # branch must sit *before* the ClickException one below.
             status = "usage_error"
             error_type = type(exc).__name__  # class name only, never the message
+            reason = _failure_reason(exc)
+            if reason:
+                telemetry.add_command_outcome(failure_reason=reason)
             raise
         except click.ClickException as exc:
             status = "error"
@@ -242,10 +279,8 @@ class InstrumentedGroup(click.Group):
             # Only the exception that actually ends the command reports its
             # reason. Recording at the raise site instead attributed a failure
             # to runs that caught it and went on to succeed.
-            reason = getattr(exc, "reason", None)
-            if isinstance(reason, str) and reason:
-                from repowise.cli.platform import telemetry
-
+            reason = _failure_reason(exc)
+            if reason:
                 telemetry.add_command_outcome(failure_reason=reason)
             raise
         except Exception as exc:
@@ -305,7 +340,7 @@ class InstrumentedGroup(click.Group):
         subcommand of a group — so positional arguments (which may be file
         paths) are never logged.
         """
-        flags = [_option_name(tok) for tok in sys.argv[1:] if tok.startswith("-")]
+        flags = [_option_name(tok) for tok in _own_args(sys.argv[1:]) if tok.startswith("-")]
 
         subcommand: str | None = None
         try:
