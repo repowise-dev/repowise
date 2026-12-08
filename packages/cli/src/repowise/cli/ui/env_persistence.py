@@ -34,7 +34,7 @@ def load_dotenv(repo_path: Path) -> None:
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
-    for key, value in _dotenv_pairs(env_file.read_text(encoding="utf-8")):
+    for key, value in _plugin_keys_last(_dotenv_pairs(env_file.read_text(encoding="utf-8"))):
         if _process_only(key):
             _warn_plugin_key(env_file, key)
             continue
@@ -92,6 +92,17 @@ def _process_only(key: str) -> bool:
         or key.upper() == HOSTS_ENV_VAR
         or is_destination_var(key)
     )
+
+
+def _plugin_keys_last(pairs: Iterator[tuple[str, str]]) -> list[tuple[str, str]]:
+    """*pairs* with plugin variables after the rest, in file order otherwise.
+
+    Checking a plugin variable loads the installed plugins, so every other
+    key is already in place when a plugin's ``register()`` runs.
+    """
+    from repowise.core.settings.plugins import ENV_PREFIX
+
+    return sorted(pairs, key=lambda pair: pair[0].upper().startswith(ENV_PREFIX))
 
 
 def _dotenv_pairs(text: str) -> Iterator[tuple[str, str]]:

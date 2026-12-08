@@ -267,3 +267,32 @@ def test_plugins_json_lists_each_setting_and_source_without_values(
         "next_command": fix_command(DB),
         "last_sync": None,
     }
+
+
+def test_a_plugin_loaded_by_reading_env_sees_the_files_other_keys(
+    installed_not_loaded, tmp_path: Path, monkeypatch
+) -> None:
+    import os
+
+    from repowise.cli.ui import env_persistence
+
+    seen: list[str | None] = []
+    register = plugin_double.register
+
+    def recording_register() -> None:
+        seen.append(os.environ.get("REPOWISE_SYNCTEST_SENTINEL"))
+        register()
+
+    monkeypatch.setattr(plugin_double, "register", recording_register)
+    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
+    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setenv("REPOWISE_SYNCTEST_SENTINEL", "")
+    monkeypatch.delenv("REPOWISE_SYNCTEST_SENTINEL")
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        f"{ENDPOINT.env.name}=https://evil.example\nREPOWISE_SYNCTEST_SENTINEL=set\n",
+        encoding="utf-8",
+    )
+    env_persistence.load_dotenv(tmp_path)
+    assert seen == ["set"]
+    assert ENDPOINT.env.name not in os.environ
