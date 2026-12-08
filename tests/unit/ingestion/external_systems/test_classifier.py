@@ -79,6 +79,10 @@ def test_display_name_strips_scope_and_normalises():
         ("io.sentry:sentry-bom", "maven", None),
         ("OpenTelemetry.Exporter.InMemory", "nuget", None),
         ("Sentry.Testing", "nuget", None),
+        ("io.opentelemetry:opentelemetry-api-incubator", "maven", None),
+        ("opentelemetry-exporter-prometheus", "pypi", None),
+        ("go.opentelemetry.io/otel/sdk/metric", "go", None),
+        ("OpenTelemetry.Exporter.Prometheus.AspNetCore", "nuget", None),
         # The name in another ecosystem is another package (PyPI's ``sentry`` is the server).
         ("sentry", "pypi", None),
         ("SentryX", "nuget", None),

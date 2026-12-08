@@ -220,7 +220,13 @@ def _errors_found(rule: str, reporters: tuple[tuple[str, str], ...]) -> RuleOutc
         done_when="A production error run is stored.",
         command=EVIDENCE_SETUP,
         marks=("errors", source, *declared),
-        commands=_SETUP_CALL,
+        commands=(
+            ActionCommand(
+                "The steps that connect it, under `errors` (the plan's `next_call` once "
+                "nothing runnable is left)",
+                cli=SETUP_COMMAND,
+            ),
+        ),
     )
 
 

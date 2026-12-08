@@ -238,16 +238,22 @@ ERROR_KIND = "error_event"
 
 
 async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, str], ...]:
-    """``(source, manifest)`` for each error tracker a production manifest declares a
-    runtime dependency reporting to (:func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`),
-    sorted. A dev dependency, or a manifest whose ``code_origin`` is not production
-    (tests, examples, tooling), does not count: that code reports nothing from production.
+    """``(source, manifest)`` for each error tracker a manifest of production code
+    declares a runtime dependency reporting to
+    (:func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`), sorted.
+
+    A manifest counts only when its folder holds production code, by the stored
+    ``code_origin`` of the files under it: a manifest's own origin says nothing
+    (``pom.xml`` and ``Cargo.toml`` are ``build`` files wherever they sit), while
+    a test fixture's, an example's or a vendored copy's folder holds no production
+    file. A dev dependency, or one in a ``requirements-test.txt`` (any
+    :data:`~repowise.core.ingestion.external_systems.pypi.DEV_GROUPS` group), does
+    not count either.
     """
     from sqlalchemy import select
 
     from ..ingestion.external_systems.classifier import error_reporter
     from ..persistence.models import ExternalSystem
-    from .ingest import load_origins
 
     rows = await session.execute(
         select(ExternalSystem.name, ExternalSystem.ecosystem, ExternalSystem.declared_in).where(
@@ -259,11 +265,35 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
         (source, row.declared_in)
         for row in rows
         if (source := error_reporter(row.name, row.ecosystem)) is not None
+        and not _dev_requirements(row.declared_in)
     }
-    if not found:
-        return ()
-    origins = await load_origins(session, repository_id, (m for _, m in found))
-    return tuple(sorted(f for f in found if origins.get(f[1]) == "production"))
+    folders = {posixpath.dirname(m) for _, m in found}
+    production = {f for f in folders if await _holds_production_code(session, repository_id, f)}
+    return tuple(sorted(f for f in found if posixpath.dirname(f[1]) in production))
+
+
+def _dev_requirements(manifest: str) -> bool:
+    """Whether *manifest* is a ``requirements-<group>.txt`` of a development group."""
+    from ..ingestion.external_systems.pypi import DEV_GROUPS, requirements_group
+
+    name = posixpath.basename(manifest)
+    return name.startswith("requirements") and requirements_group(name) in DEV_GROUPS
+
+
+async def _holds_production_code(session: Any, repository_id: str, folder: str) -> bool:
+    """Whether a stored ``production`` file sits under *folder* (``""``: the repository)."""
+    from sqlalchemy import select
+
+    from ..persistence.models import HealthFileMetric
+
+    query = select(HealthFileMetric.file_path).where(
+        HealthFileMetric.repository_id == repository_id,
+        HealthFileMetric.code_origin == "production",
+    )
+    if folder:
+        escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(HealthFileMetric.file_path.like(f"{escaped}/%", escape="\\"))
+    return (await session.execute(query.limit(1))).first() is not None
 
 
 async def unconnected_error_reporters(

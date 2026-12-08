@@ -915,11 +915,11 @@ def _print_setup(
 
 
 def _print_errors(plan: dict[str, Any], notices: Any) -> None:
-    """The error tracker offer, unless ``next_call`` already is it."""
+    """The error tracker offer, unless ``next_call`` already is it (then it has no steps here)."""
     from repowise.core.evidence.setup import ERROR_TRACKERS
 
     errors = plan.get("errors")
-    if errors is None or (plan["next_call"] or {}).get("steps") == errors["steps"]:
+    if errors is None or "steps" not in errors:
         return
     tracker = ERROR_TRACKERS[errors["source"]]
     notices.print(

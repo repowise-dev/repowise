@@ -494,8 +494,9 @@ _SENTRY = RuntimeInputs(error_reporters=(("sentry", "requirements.txt"),))
 def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_path: Path) -> None:
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
 
-    errors = plan["errors"]
-    assert (errors["source"], errors["declared_in"]) == ("sentry", ["requirements.txt"])
+    # One copy of the call: next_call holds it, `errors` names the tracker.
+    assert plan["errors"] == {"source": "sentry", "declared_in": ["requirements.txt"]}
+    errors = plan["next_call"]
     assert [s["run"] for s in errors["steps"]] == [
         "pip install repowise-sentry",
         "repowise config set plugins.sentry.org <org>",
@@ -504,7 +505,7 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     ]
     assert errors["steps"][-1]["env"] == {"REPOWISE_PLUGIN_SENTRY_TOKEN": "<token>"}
     assert "repowise evidence add event.json --workload <service>" in errors["purpose"]
-    assert plan["next_call"] == {"purpose": errors["purpose"], "steps": errors["steps"]}
+    assert set(errors) == {"purpose", "steps"}
     assert plan["reason"] is None
 
 
@@ -515,7 +516,9 @@ def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
 
     assert plan["next_call"] == without["next_call"]
+    # Not the call yet, so `errors` carries its steps.
     assert plan["errors"]["source"] == "sentry"
+    assert plan["errors"]["steps"][0]["run"] == "pip install repowise-sentry"
     assert "errors" not in without
     assert {k: v for k, v in plan.items() if k != "errors"} == without
 
@@ -525,14 +528,13 @@ def test_opentelemetry_is_offered_through_the_collector_file_exporter(tmp_path: 
 
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=runtime)
 
-    errors = plan["errors"]
-    assert errors["source"] == "opentelemetry"
+    assert plan["errors"] == {"source": "opentelemetry", "declared_in": ["go.mod"]}
+    errors = plan["next_call"]
     assert errors["collector"].splitlines()[0] == "exporters:"
     assert len(errors["collector"].splitlines()) == 6
     assert [s["run"] for s in errors["steps"]] == [
         "repowise evidence add traces.json --workload <service>"
     ]
-    assert plan["next_call"]["collector"] == errors["collector"]
 
 
 def test_sentry_wins_when_both_trackers_are_declared(tmp_path: Path) -> None:

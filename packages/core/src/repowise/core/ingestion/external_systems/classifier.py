@@ -78,7 +78,8 @@ def classify(name: str) -> str:
 #: manifest ecosystem, as the parsers name them (Maven and Gradle: ``group:artifact``).
 #: Left out: OpenTelemetry's API-only packages, which a library declares and which
 #: send nothing by themselves, Sentry's build tooling (CLI, source-map upload
-#: plugins), which uploads files and reports no error, and BOMs and test helpers.
+#: plugins), which uploads files and reports no error, BOMs and test helpers, and
+#: OpenTelemetry's metrics-only packages (:data:`_METRICS_ONLY`), which carry no exception.
 #: Ruby and PHP have no manifest parser, so a Gemfile or composer.json declares
 #: nothing here.
 _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
@@ -111,7 +112,7 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
             "opentelemetry",
             re.compile(
                 r"io\.opentelemetry(\.[a-z.]+)?:"
-                r"(?!opentelemetry-api$|opentelemetry-context$|opentelemetry-semconv$"
+                r"(?!opentelemetry-api(-.+)?$|opentelemetry-context$|opentelemetry-semconv$"
                 r"|.*-bom(-alpha)?$|.*-testing$|.*-annotations$).+"
             ),
         ),
@@ -127,6 +128,10 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
 }
 
 
+#: OpenTelemetry packages for metrics alone (a Prometheus exporter, a metrics SDK).
+_METRICS_ONLY = re.compile(r"prometheus|metric")
+
+
 def error_reporter(name: str, ecosystem: str) -> str | None:
     """``sentry`` or ``opentelemetry`` when *name*, declared in an *ecosystem*
     manifest, is a package that reports errors there; None otherwise."""
@@ -135,7 +140,8 @@ def error_reporter(name: str, ecosystem: str) -> str | None:
         key = re.sub(r"[-_.]+", "-", key)
     for source, pattern in _ERROR_REPORTERS.get(ecosystem, ()):
         if pattern.fullmatch(key):
-            return source
+            metrics = source == "opentelemetry" and _METRICS_ONLY.search(key)
+            return None if metrics else source
     return None
 
 

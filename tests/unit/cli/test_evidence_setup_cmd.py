@@ -294,7 +294,7 @@ def test_a_runtime_targets_installs_print_once_beside_it() -> None:
 
 
 def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo: Path) -> None:
-    from repowise.core.persistence.models import ExternalSystem
+    from repowise.core.persistence.models import ExternalSystem, HealthFileMetric
 
     _index(repo)
     without = _setup().stdout
@@ -305,6 +305,8 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo:
             async with get_session(create_session_factory(engine)) as session:
                 session.add(ExternalSystem(repository_id="r1", name="sentry-sdk", ecosystem="pypi",
                                            declared_in="pyproject.toml"))
+                session.add(HealthFileMetric(repository_id="r1", file_path="app/__init__.py",
+                                             code_origin="production"))
         finally:
             await engine.dispose()
 

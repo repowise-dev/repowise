@@ -222,14 +222,24 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
     root, factory, repo_id = indexed
     declared = (
         ("sentry-sdk", "pypi", "requirements.txt", False),
-        # Only a dev dependency, a test fixture's manifest, an API-only package, an example
-        # and a manifest stored as generated: none reports from production.
-        ("@sentry/react", "npm", "web/package.json", True),
-        ("opentelemetry-sdk", "pypi", "tests/fixtures/app/requirements.txt", False),
-        ("@opentelemetry/api", "npm", "web/package.json", False),
-        ("io.sentry:sentry", "maven", "examples/demo/pom.xml", False),
-        ("go.opentelemetry.io/otel/sdk", "go", "gen/go.mod", False),
+        # A Java service's pom.xml is a build file, yet its folder holds production code.
+        ("io.sentry:sentry-spring-boot-starter", "maven", "svc/pom.xml", False),
         ("go.opentelemetry.io/otel/sdk", "go", "svc/go.mod", False),
+        # A dev dependency, a test requirements file, an API-only package, and folders
+        # holding no production file (a test fixture, an example): none reports from
+        # production.
+        ("@sentry/react", "npm", "web/package.json", True),
+        ("sentry-sdk", "pypi", "requirements-test.txt", False),
+        ("@opentelemetry/api", "npm", "web/package.json", False),
+        ("opentelemetry-sdk", "pypi", "tests/fixtures/app/requirements.txt", False),
+        ("io.sentry:sentry", "maven", "examples/demo/pom.xml", False),
+    )
+    files = (
+        ("app/main.py", "production"),
+        ("svc/src/main/java/App.java", "production"),
+        ("web/src/index.ts", "production"),
+        ("tests/fixtures/app/main.py", "test"),
+        ("examples/demo/src/Demo.java", "docs_example"),
     )
     async with get_session(factory) as session:
         session.add_all(
@@ -237,8 +247,9 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
                            is_dev_dep=dev)
             for name, eco, path, dev in declared
         )  # fmt: skip
-        session.add(
-            HealthFileMetric(repository_id=repo_id, file_path="gen/go.mod", code_origin="generated")
+        session.add_all(
+            HealthFileMetric(repository_id=repo_id, file_path=path, code_origin=origin)
+            for path, origin in files
         )
         await session.flush()
         facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
@@ -254,7 +265,11 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
         stored = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
         stored_inputs = await unconnected_error_reporters(session, repo_id)
 
-    reporters = (("opentelemetry", "svc/go.mod"), ("sentry", "requirements.txt"))
+    reporters = (
+        ("opentelemetry", "svc/go.mod"),
+        ("sentry", "requirements.txt"),
+        ("sentry", "svc/pom.xml"),
+    )
     assert facts.error_reporters == reporters and inputs == reporters
     assert stored.error_reporters == () and stored_inputs == ()
     assert "errors" not in facts.unavailable

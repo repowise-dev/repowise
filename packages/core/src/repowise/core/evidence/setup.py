@@ -450,9 +450,10 @@ def evidence_setup(
         None if coverage_only or runtime is None else errors_offer(root, runtime.error_reporters)
     )
     # The error tracker comes last: it needs the person's token, everything runnable first.
-    first = _next_call(
+    runnable = _next_call(
         root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
-    ) or _errors_call(errors)
+    )
+    first = runnable or _errors_call(errors)
     # The entry point a call leads with is its steps, so ``optional`` names only the others.
     lead = None if leads else _lead_target(planned)
     led = lead if lead is not None and _leads_with(first, lead) else None
@@ -484,7 +485,7 @@ def evidence_setup(
         "reason": reason,
     }
     if errors is not None:
-        plan["errors"] = errors
+        plan["errors"] = _errors_block(errors, called=runnable is None)
     if ci is not None:
         plan["ci"] = ci_snippet(stacks, ci, branch)
     return plan
@@ -576,6 +577,14 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
         "collector": OTEL_COLLECTOR_SNIPPET,
         "steps": [_step(root, "", "repowise evidence add traces.json --workload <service>")],
     }
+
+
+def _errors_block(errors: dict[str, Any], *, called: bool) -> dict[str, Any]:
+    """The plan's ``errors``: the tracker and where it is declared, and its call
+    unless ``next_call`` already is that call (one copy of it in the plan)."""
+    if called:
+        return {"source": errors["source"], "declared_in": errors["declared_in"]}
+    return errors
 
 
 def _errors_call(errors: dict[str, Any] | None) -> dict[str, Any] | None:
