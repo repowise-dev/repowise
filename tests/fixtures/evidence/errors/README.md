@@ -97,6 +97,89 @@ the framework's route template. `n5_bundle/` holds the minified bundle and its m
 | sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF9-STRIPPED | N_stripped_binary | src/items.cpp::Inventory::restock | - |
 | sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF4-STRIPPED | N_stripped_binary | src/config.cpp::load_config | - |
 | sentry/issues_export_native.json | native_app (sentry-native 0.x, crashpad, C++17/C, -O2 -g) | f7a053b5d8 | NATIVEF8-STRIPPED | N_stripped_binary | src/mathutil.h::checked_ratio | - |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F001 | positive | src/main/kotlin/dev/example/k1/web/OrderController.kt::getOrder | GET /orders/{id} |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F002 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::findOrder | GET /orders/{id}/status |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F003 | positive | src/main/kotlin/dev/example/k1/pricing/Pricing.kt::applyDiscount | GET /pricing/quote |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F004 | positive | src/main/kotlin/dev/example/k1/orders/Formatting.kt::toLine | GET /orders/{id}/line |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F005 | positive | src/main/kotlin/dev/example/k1/billing/Invoice.kt::parse | POST /invoices/parse |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F006 | positive | src/main/kotlin/dev/example/k1/catalog/Catalog.kt::lookup | GET /catalog/{sku} |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F007 | positive | src/main/kotlin/dev/example/k1/shipping/Shipping.kt::rateFor | GET /shipping/rates/{zone} |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F008 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::totals | GET /orders/totals |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F009 | positive | src/main/kotlin/dev/example/k1/orders/Order.kt::dueDate | GET /orders/{id}/due |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F010 | positive | src/main/kotlin/dev/example/k1/pricing/Rules.kt::rateFor | GET /tax/{region} |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F011 | positive | src/main/kotlin/dev/example/k1/inventory/InventoryService.kt::reserve | POST /inventory/{sku}/reserve |
+| sentry/events_kotlin.jsonl | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F012 | positive | src/main/kotlin/dev/example/k1/web/InventoryController.kt::restock | POST /inventory/{sku}/restock |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F001 | positive | Services/OrderService.cs::GetOrder | GET /orders/{id} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F002 | positive | Services/PriceMath.cs::ParseDiscount | GET /quotes/{sku} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F003 | positive | Services/Catalog.cs::Lookup | GET /catalog/{name} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F004 | positive | Services/InventoryService.cs::CheckStockAsync | GET /stock/{sku} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F005 | positive | Services/ReportService.cs::Summarize | GET /reports/{region} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F006 | positive | Services/ShippingService.cs::Quote | GET /shipping/{zone} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F007 | positive | Services/Ledger.Posting.cs::Post | POST /ledger/{account} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F008 | positive | Services/TypedCache.cs::Coerce | GET /cache/{key} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F009 | positive | Text/StringExtensions.cs::ToSlug | POST /slugs |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F010 | positive | none (fail-closed: Models/Money.cs::get_Display) | GET /prices/{amount} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F011 | positive | none (fail-closed: Program.cs::<Main>$ (inline lambda for GET /status/{component})) | GET /status/{component} |
+| sentry/events_dotnet.jsonl | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F012 | positive | Services/OrderService.cs::Cancel | POST /orders/{id}/cancel |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F001 | positive | src/main/kotlin/dev/example/k1/web/OrderController.kt::getOrder | GET /orders/{id} |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F001 | positive | src/main/kotlin/dev/example/k1/web/OrderController.kt::getOrder | GET /orders/{id} |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F002 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::findOrder | GET /orders/{id}/status |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F002 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::findOrder | GET /orders/{id}/status |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F003 | positive | src/main/kotlin/dev/example/k1/pricing/Pricing.kt::applyDiscount | GET /pricing/quote |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F003 | positive | src/main/kotlin/dev/example/k1/pricing/Pricing.kt::applyDiscount | GET /pricing/quote |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F004 | positive | src/main/kotlin/dev/example/k1/orders/Formatting.kt::toLine | GET /orders/{id}/line |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F004 | positive | src/main/kotlin/dev/example/k1/orders/Formatting.kt::toLine | GET /orders/{id}/line |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F005 | positive | src/main/kotlin/dev/example/k1/billing/Invoice.kt::parse | POST /invoices/parse |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F005 | positive | src/main/kotlin/dev/example/k1/billing/Invoice.kt::parse | POST /invoices/parse |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F006 | positive | src/main/kotlin/dev/example/k1/catalog/Catalog.kt::lookup | GET /catalog/{sku} |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F006 | positive | src/main/kotlin/dev/example/k1/catalog/Catalog.kt::lookup | GET /catalog/{sku} |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F007 | positive | src/main/kotlin/dev/example/k1/shipping/Shipping.kt::rateFor | GET /shipping/rates/{zone} |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F007 | positive | src/main/kotlin/dev/example/k1/shipping/Shipping.kt::rateFor | GET /shipping/rates/{zone} |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F008 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::totals | GET /orders/totals |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F008 | positive | src/main/kotlin/dev/example/k1/orders/OrderService.kt::totals | GET /orders/totals |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F009 | positive | src/main/kotlin/dev/example/k1/orders/Order.kt::dueDate | GET /orders/{id}/due |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F009 | positive | src/main/kotlin/dev/example/k1/orders/Order.kt::dueDate | GET /orders/{id}/due |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F010 | positive | src/main/kotlin/dev/example/k1/pricing/Rules.kt::rateFor | GET /tax/{region} |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F010 | positive | src/main/kotlin/dev/example/k1/pricing/Rules.kt::rateFor | GET /tax/{region} |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F011 | positive | src/main/kotlin/dev/example/k1/inventory/InventoryService.kt::reserve | POST /inventory/{sku}/reserve |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F011 | positive | src/main/kotlin/dev/example/k1/inventory/InventoryService.kt::reserve | POST /inventory/{sku}/reserve |
+| otlp/traces_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F012 | positive | src/main/kotlin/dev/example/k1/web/InventoryController.kt::restock | POST /inventory/{sku}/restock |
+| otlp/logs_kotlin.json | kotlin_app (Spring Boot 3.5, Kotlin 2.1) | 58259171dc | K1F012 | positive | src/main/kotlin/dev/example/k1/web/InventoryController.kt::restock | POST /inventory/{sku}/restock |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F001 | positive | Services/OrderService.cs::GetOrder | GET /orders/{id} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F001 | positive | Services/OrderService.cs::GetOrder | GET /orders/{id} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F002 | positive | Services/PriceMath.cs::ParseDiscount | GET /quotes/{sku} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F002 | positive | Services/PriceMath.cs::ParseDiscount | GET /quotes/{sku} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F003 | positive | Services/Catalog.cs::Lookup | GET /catalog/{name} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F003 | positive | Services/Catalog.cs::Lookup | GET /catalog/{name} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F004 | positive | Services/InventoryService.cs::CheckStockAsync | GET /stock/{sku} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F004 | positive | Services/InventoryService.cs::CheckStockAsync | GET /stock/{sku} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F005 | positive | Services/ReportService.cs::Summarize | GET /reports/{region} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F005 | positive | Services/ReportService.cs::Summarize | GET /reports/{region} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F006 | positive | Services/ShippingService.cs::Quote | GET /shipping/{zone} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F006 | positive | Services/ShippingService.cs::Quote | GET /shipping/{zone} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F007 | positive | Services/Ledger.Posting.cs::Post | POST /ledger/{account} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F007 | positive | Services/Ledger.Posting.cs::Post | POST /ledger/{account} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F008 | positive | Services/TypedCache.cs::Coerce | GET /cache/{key} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F008 | positive | Services/TypedCache.cs::Coerce | GET /cache/{key} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F009 | positive | Text/StringExtensions.cs::ToSlug | POST /slugs |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F009 | positive | Text/StringExtensions.cs::ToSlug | POST /slugs |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F010 | positive | none (fail-closed: Models/Money.cs::get_Display) | GET /prices/{amount} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F010 | positive | none (fail-closed: Models/Money.cs::get_Display) | GET /prices/{amount} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F011 | positive | none (fail-closed: Program.cs::<Main>$ (inline lambda for GET /status/{component})) | GET /status/{component} |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F011 | positive | none (fail-closed: Program.cs::<Main>$ (inline lambda for GET /status/{component})) | GET /status/{component} |
+| otlp/traces_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F012 | positive | Services/OrderService.cs::Cancel | POST /orders/{id}/cancel |
+| otlp/logs_dotnet.json | dotnet_app (ASP.NET Core minimal API, .NET 8) | a346188ac4 | D1F012 | positive | Services/OrderService.cs::Cancel | POST /orders/{id}/cancel |
+
+Kotlin and C#: `kotlin_app/` (Spring Boot, Kotlin, sentry-spring-boot-starter-jakarta, OpenTelemetry Java agent)
+and `dotnet_app/` (ASP.NET Core minimal API, .NET 8, Sentry.AspNetCore, OpenTelemetry .NET) are our own apps at
+their fault commits, run on Modal with twelve planted faults each (`RwFault`), the release set to the fault
+commit. Pass `--runtime-root /work/repo` for `dotnet_app` (the PDB paths). `sentry/events_{kotlin,dotnet}.jsonl`
+hold one SDK event per fault, trimmed to the exception, release, transaction and request method, messages
+removed. `otlp/{traces,logs}_{kotlin,dotnet}.json` hold one error span or exception log per fault, the resource
+trimmed to service name, version, revision and environment. `index_symbols_{kotlin,dotnet}.json` are the symbols
+`repowise init` wrote for each app (test input, not captures). In `ground_truth.json`, `symbol_id` is the
+function each fault must name and `frames` every symbol its frames may join, checked against the raw frames.
+D1F010 (a property getter) and D1F011 (a handler inline in top-level statements) place nothing by design.
 
 Native (C, C++): `native_app/` is the app's source at its fault commit (our own small app, built on Modal with
 sentry-native's crashpad backend at `-O2 -g`, run from `/src/native-app`, so pass `--runtime-root /src/native-app`).

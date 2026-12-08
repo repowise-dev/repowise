@@ -358,6 +358,27 @@ a frame with no file in any other module, and every frame Sentry recovered by
 scanning the stack. Sentry marks native frames in-app only through the
 project's stack trace rules. With no rules, each frame's file decides.
 
+C# frames are placed by the file and line the portable PDB gives them (the
+default build), so ship the `.pdb` files with the app and pass the directory
+it was built in as `--runtime-root`. Set `SENTRY_RELEASE` to the commit SHA:
+with none, the .NET SDK reports `<assembly>@<version>`, which places nothing.
+A lambda, local function or async method reads as the method it is written
+in. A handler written inline in top-level statements and a property getter
+place nothing. A Kotlin class declared in a file of another name (`TaxRules`
+in `Rules.kt`) is found by the file its frame names.
+
+These were measured on real apps with planted faults, reported by the real
+SDKs: 0 wrong functions and 0 wrong frames, and no frame placed when the
+release was unset, another commit, or not a SHA.
+
+| Language | Sources measured |
+|---|---|
+| Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
+| Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
+| C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
+| Go (gin) | OpenTelemetry traces |
+| C and C++ | sentry-native |
+
 Counts and the stack are two claims. `count` and `users` are the group's
 totals over the window. The frames, release and route come from the one sample
 event, and only that sample's frames are joined, at that sample's commit:
@@ -373,6 +394,9 @@ event, and only that sample's frames are joined, at that sample's commit:
 - A file that changed between the sample's commit and the indexed commit
   joins nothing.
 - A route joins its handler only as an exact template, as route latency does.
+  In a repository of several services, the handler must also sit in a
+  service the sample's joined frames ran in, so a route two services share
+  never names the other one's handler.
 
 Exception messages, users, request data and URLs are never stored. A window
 with no errors stores an empty run, so "no errors over this window" is a fact.
