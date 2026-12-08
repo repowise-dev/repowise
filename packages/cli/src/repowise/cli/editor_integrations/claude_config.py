@@ -1040,7 +1040,8 @@ def install_claude_code_hooks() -> Path | None:
     Read-intelligence notices, and a shell entry asks for a decision after a
     commit and checks freshness after a commit, pull, merge, rebase or
     cherry-pick; SessionStart injects the live index-freshness
-    context block; PostToolUseFailure carries the wrong-path rescue; Stop
+    context block; SubagentStart gives each subagent the steer;
+    PostToolUseFailure carries the wrong-path rescue; Stop
     carries the opt-in decision ask, silent unless a repository turns on
     ``decisions.stop_prompt``. Existing user hooks are preserved.
     """

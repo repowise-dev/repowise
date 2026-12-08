@@ -112,10 +112,12 @@ you choose.
 
 ## Proactive context (hooks)
 
-The plugin registers two hooks that run `repowise-augment`:
+The main hooks the plugin registers to run `repowise-augment`:
 
 - **`SessionStart`** (`startup|resume|clear`) — emits live index-freshness /
   trust context at session start.
+- **`SubagentStart`** — gives each subagent in an indexed repo the
+  call-repowise-first steer, since subagents never get `SessionStart`.
 - **`PostToolUse`** after
   `Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*` —
   stays silent unless it has something asymmetric to add (rescuing a

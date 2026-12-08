@@ -669,7 +669,7 @@ def _recent_claude_sessions(repo_path: _DoctorPath) -> list[tuple[str, float, fl
     the first timestamp in the file, since an mtime only says when it was
     last written; a transcript without one is skipped, so a session that may
     predate the install never counts against the hooks. ``agent-*`` files are
-    subagent transcripts, which no SessionStart hook sees.
+    subagent transcripts, which get SubagentStart instead of SessionStart.
     """
     import os
 

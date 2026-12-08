@@ -490,11 +490,12 @@ def _claim_emission(event: str, context: str) -> bool:
     error returns True so a dedup glitch can never swallow a real emission.
 
     The session id is part of the key (the caller folds it into *context*).
-    Without it, two genuinely separate sessions — a parent and a subagent,
-    which never share an id — that read the same file at the same point in
-    their own tool sequence produce byte-identical notices, and the second one
-    is silently swallowed. The duplicates this exists to catch are two
-    processes on *one* tool event, which by definition share a session.
+    Without it, two genuinely separate sessions that read the same file at the
+    same point in their own tool sequence produce byte-identical notices, and
+    the second one is silently swallowed. A subagent shares its parent's
+    session id, so ``SubagentStart`` adds the ``agent_id`` to the key. The
+    duplicates this exists to catch are two processes on *one* tool event,
+    which by definition share a session.
     """
     import hashlib
     import os

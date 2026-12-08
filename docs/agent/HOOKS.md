@@ -113,6 +113,13 @@ imports and co-change partners. The top few land under a hard 400-token cap.
 If nothing clears the relevance floor, nothing is injected. Off, a session
 pays nothing for decisions until it edits code one governs.
 
+### SubagentStart: steer for subagents
+
+Subagents never get `SessionStart`, so in an indexed repo this hook gives each
+one the call-repowise-first steer before its first prompt. That is all it
+sends: no freshness, decisions or setup lines, which the parent already has.
+`repowise hook stats` counts its runs like any other hook.
+
 ### PostToolUse: enrichment on tool calls
 
 One hook, matched on `Grep`, `Glob`, `Read`, `Edit`, `Write` and repowise MCP
