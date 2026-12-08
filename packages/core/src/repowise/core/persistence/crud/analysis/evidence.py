@@ -2046,8 +2046,8 @@ async def new_error_groups(
     group is remembered only as far back as retention keeps runs
     (``evidence.history_runs``): a group that recurs less often than that
     reads as new unless its provider says it was first seen before the oldest
-    one still stored. Reads: the runs, their tally, the earlier runs' keys,
-    then one keyed statement per series that has an earlier run.
+    one still stored. Reads: the runs, the earlier runs' keys, the newest
+    runs' groups where an earlier run exists, then their tally.
     """
     from ....evidence.error_groups import new_groups
     from ....evidence.error_payload import error_group, error_run, most_users
@@ -2059,21 +2059,21 @@ async def new_error_groups(
     newest = newest_runs(runs)
     kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
     earlier, since = await _earlier_error_keys(session, [r for r in runs if r.id not in newest])
-    groups: list[dict[str, Any]] = []
-    for run in kept:
-        series = (run.workload_name, run.environment)
-        if series not in earlier:
-            continue  # a first run is the baseline: nothing in it is new
+    # A first run is the baseline: nothing in it is new, so it is not read.
+    series_of = {r.id: (r.workload_name, r.environment) for r in kept}
+    compared = [run_id for run_id, series in series_of.items() if series in earlier]
+    by_run: dict[str, list[dict[str, Any]]] = {run_id: [] for run_id in compared}
+    if compared:
         rows = await session.execute(
-            select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id == run.id)
+            select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id.in_(compared))
         )
-        found = new_groups(
-            [error_group(row) for row in rows.scalars()],
-            earlier[series],
-            remembered_since=since[series],
-            **rule,
-        )
-        groups.extend(cast("list[dict[str, Any]]", found))
+        for row in rows.scalars():
+            by_run[row.run_id].append(error_group(row))
+    groups: list[dict[str, Any]] = []
+    for run_id, found in by_run.items():
+        series = series_of[run_id]
+        fresh = new_groups(found, earlier[series], remembered_since=since[series], **rule)
+        groups.extend(cast("list[dict[str, Any]]", fresh))
     tally = await error_group_tally(session, [r.id for r in kept])
     return {
         "runs": [error_run(r, tally.get(r.id, {})) for r in kept],
