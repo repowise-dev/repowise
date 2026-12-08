@@ -45,6 +45,14 @@ NO_INDEX_LINE = (
     "No index: tell the user to run 'repowise init --yes --no-prose' (no "
     "API key or model calls). Suggest it, do not run it yourself."
 )
+#: The first line for a server known to serve no index. Every tool can only
+#: return the setup notice there, so a "call repowise first" head sent agents
+#: through one notice per tool before they fell back to their own tools.
+NO_INDEX_HEAD = (
+    "repowise has no index here yet. Until the user runs 'repowise init' and "
+    "reconnects this server, every repowise tool returns only that notice: "
+    "use your own tools for this code."
+)
 
 #: Characters the workspace roots line lists before it names only a count, so
 #: a large workspace stays well inside what hosts keep of the instructions.
@@ -80,7 +88,10 @@ def server_instructions(
     tool's own description already says when to call it. *extra* is dropped
     there: a note printed under every tool reads as tool output, and agents
     relay it to the user. *indexed* drops the no-index line when ``True``;
-    ``None`` (not known) keeps it. *root* names the directory reply paths are
+    ``None`` (not known) keeps it. ``False`` (known to have none) sends only
+    :data:`NO_INDEX_HEAD` and the no-index line, as no tool can answer and
+    every line naming one sent agents to collect the same notice per tool;
+    *extra* goes too. *root* names the directory reply paths are
     relative to, for a server started outside the repository it serves.
     *member_roots* does the same per repo of a workspace, as (alias, root).
     *no_checkout* is for a server that answers from a stored index with no
@@ -88,8 +99,11 @@ def server_instructions(
     edit set or uncommitted work are reworded, and the no-index line, whose
     remedy runs in a checkout, is left out.
     """
+    no_index = indexed is False and not no_checkout
     if brief:
-        return _HEAD
+        return NO_INDEX_HEAD if no_index else _HEAD
+    if no_index:
+        return f"{NO_INDEX_HEAD}\n{NO_INDEX_LINE}"
     names = set(served) if served is not None else set(TOOL_LINES) | set(CHECK_CLAUSES)
     tool_lines, check_clauses = TOOL_LINES, CHECK_CLAUSES
     if no_checkout:
