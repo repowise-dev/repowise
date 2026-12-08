@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from repowise.core.persistence.crud.host_authority import DecisionAuthority
+
 # Deferred deliberately: this module is the one submodule the package imports
 # eagerly (every other module reads its globals), and pulling sqlalchemy in for
 # an annotation alone accounted for ~340ms of the ~345ms it used to cost. The
@@ -126,6 +128,7 @@ def serving(
     answer_provider: Any = None,
     on_usage: Callable[[dict[str, Any]], Any] | None = None,
     finding_status: Mapping[str, Mapping[str, str]] | None = None,
+    decision_authority: DecisionAuthority | None = None,
 ) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
@@ -139,8 +142,14 @@ def serving(
     where it names one, else the stored status
     (``repowise.core.persistence.finding_status`` lists the tables and key
     columns; ``current_overlay()`` reads it back). Needs a SQLite store, and
-    ``{}`` reads the stored statuses. For each, ``None`` keeps whatever an
-    enclosing ``serving`` block set.
+    ``{}`` reads the stored statuses. ``decision_authority`` is the host's
+    decision log for the served repository (see
+    :class:`~repowise.core.persistence.crud.host_authority.DecisionAuthority`):
+    the calls read decision authority, pins and status from it instead of the
+    store's own log, so a nested block serving another repository passes its
+    own; its statuses reach the reads through the same overlay as
+    ``finding_status``. For each, ``None`` keeps whatever an enclosing
+    ``serving`` block set.
     """
     token = _request_context.set(ctx)
     telemetry_token = _request_telemetry.set(
@@ -156,6 +165,10 @@ def serving(
                 from repowise.core.persistence.finding_status import status_overlay
 
                 stack.enter_context(status_overlay(finding_status))
+            if decision_authority is not None:
+                from repowise.core.persistence.crud.host_authority import using_authority
+
+                stack.enter_context(using_authority(decision_authority))
             yield ctx
     finally:
         _request_on_usage.reset(usage_token)
