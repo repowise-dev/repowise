@@ -135,6 +135,29 @@ def test_the_chain_ends_at_its_bounds_and_refuses_what_git_cannot_read(history) 
     assert read_commit_chain(root / "missing", shas["head"]) is None
 
 
+def test_an_index_of_a_subdirectory_names_files_as_its_index_does(history) -> None:
+    root, _ = history
+    _commit(root, {"dir/e.py": "2\n", "a.py": "4\n"}, "both")
+    head = _commit(root, {}, "head")
+    chain = read_commit_chain(root / "dir", head)
+    assert chain is not None
+    base = chain.commits[2]
+    assert chain.paths_between(head, base) == {"e.py"}
+    git = _git(root / "dir", "diff", "--name-only", "--relative", base, head)
+    assert set(git.split()) <= chain.paths_between(head, base)
+
+
+def test_a_record_larger_than_the_writer_writes_is_refused() -> None:
+    from repowise.core.evidence.commit_chain import MAX_COMMITS
+
+    shas = [f"{i:040x}" for i in range(MAX_COMMITS + 1)]
+    data = {"version": 1, "commits": shas, "paths": [], "changes": [[] for _ in shas[1:]]}
+    with pytest.raises(ValueError, match="larger"):
+        CommitChain.from_json(data)
+    with pytest.raises(ValueError):
+        CommitChain.from_json({"version": True, "commits": [A], "paths": [], "changes": []})
+
+
 # --- a host with no checkout -------------------------------------------------------
 
 

@@ -93,11 +93,14 @@ class CommitChain:
     @classmethod
     def from_json(cls, data: Any) -> CommitChain:
         """The record :meth:`to_json` wrote. Raises ValueError for any other shape."""
-        if not isinstance(data, Mapping) or data.get("version") != COMMIT_CHAIN_VERSION:
+        version = data.get("version") if isinstance(data, Mapping) else None
+        if type(version) is not int or version != COMMIT_CHAIN_VERSION:
             raise ValueError("not a commit chain record of a version this engine reads")
         commits, names, changes = data.get("commits"), data.get("paths"), data.get("changes")
         if not (_list_of(commits, str) and _list_of(names, str) and _list_of(changes, list)):
             raise ValueError("a commit chain record holds lists of commits, paths and changes")
+        if len(commits) > MAX_COMMITS or sum(map(len, changes)) > MAX_PATHS:
+            raise ValueError("a commit chain record is larger than any the indexer writes")
         files: list[frozenset[str]] = []
         for entry in changes:
             if not all(type(i) is int and 0 <= i < len(names) for i in entry):
@@ -119,7 +122,9 @@ def read_commit_chain(
 ) -> CommitChain | None:
     """The first-parent history of *head* in the clone at *root*, or None when
     git cannot read it (no such commit, a git too old for
-    ``--diff-merges=first-parent``)."""
+    ``--diff-merges=first-parent``). File names are relative to *root* and only
+    those under it are recorded, as ``git diff --relative`` names them for an
+    index of a subdirectory of the repository."""
     from repowise.core.analysis.git_cli import run_git
 
     if not is_full_sha(head) or max_commits < 1:
@@ -132,6 +137,7 @@ def read_commit_chain(
                 "--diff-merges=first-parent",
                 "--name-only",
                 "--no-renames",
+                "--relative",
                 "-z",
                 "--format=%x00%x00%H",
                 f"--max-count={max_commits}",

@@ -1481,7 +1481,7 @@ def _index_edits(
 ) -> frozenset[str] | None:
     """The files the index may have read with uncommitted edits: those that
     differ from HEAD when the checkout is at the indexed commit; None when git
-    cannot say. None with *history*: its host indexed a clean clone."""
+    cannot say. Empty with *history*: its host indexed a clean clone."""
     if root is None or index_commit is None or history is not None:
         return frozenset()
     at_head, uncommitted = _head_state(root, index_commit)
