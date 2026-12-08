@@ -37,7 +37,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +52,7 @@ from repowise.core.analysis.decisions.lifecycle import (
     legacy_status_for_currency,
 )
 
+from ...utc import as_utc
 from ..models import DecisionAcceptance, DecisionRecord
 
 if TYPE_CHECKING:
@@ -124,7 +125,7 @@ class DecisionAuthority:
         from .decision_staleness import _REVIEWING_KINDS, regranted_score
 
         authority = cls(repository_id, acceptances, dismissed)
-        floor = _utc(granted_after) if granted_after is not None else None
+        floor = as_utc(granted_after)
         grants: dict[str, datetime] = {}
         for row in authority.rows:
             at = row["created_at"]
@@ -170,10 +171,7 @@ class DecisionAuthority:
         for key in ("scope_json", "evidence_json"):
             if not isinstance(row[key], str):
                 row[key] = json.dumps(list(row[key] or []))
-        if isinstance(row["created_at"], str):
-            row["created_at"] = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
-        if row["created_at"] is not None:
-            row["created_at"] = _utc(row["created_at"])
+        row["created_at"] = as_utc(row["created_at"])
         return row
 
     @cached_property
@@ -289,10 +287,6 @@ def _project_record(target: DecisionRecord, *_args: Any) -> None:
             # Committed, not set: the record must not read as dirty, since a
             # flush would write the host's projection into the store.
             set_committed_value(target, name, value)
-
-
-def _utc(at: datetime) -> datetime:
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
 
 
 def _literal_cte(name: str, cols: list[Any], rows: list[tuple[Any, ...]]) -> Any:
