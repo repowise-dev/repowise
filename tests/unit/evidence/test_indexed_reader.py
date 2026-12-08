@@ -1,8 +1,8 @@
 """A host with the index and no clone places frames on its own reader of the indexed code.
 
-``read_lines`` on ``store_evidence``, ``ingest_evidence`` and ``ingest_batch``:
-the paths it is asked for are put under the repository root first, and a file
-that differs from the code that ran is never asked for.
+``read_text`` on ``store_evidence``, ``ingest_evidence`` and ``ingest_batch``:
+the paths it is asked for are put under the repository root first, and nothing
+is read when which files differ from the code that ran is unknown.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from repowise.core.evidence.add import (
     store_evidence,
 )
 from repowise.core.evidence.commit_chain import read_commit_chain
-from repowise.core.frame_resolver import checkout_reader
 from repowise.core.persistence import create_session_factory, get_session
 from repowise.core.persistence.database import create_engine
 from repowise.core.persistence.models import (
@@ -44,6 +43,26 @@ from tests.unit.evidence.test_error_native import (  # noqa: F401 (fixture)
 RUNNER = "/home/runner/work/native-app/native-app"
 
 
+def _text(root: Path):
+    """A host's reader of the indexed code, here the checkout's files."""
+
+    def read(rel: str) -> str | None:
+        path = root / rel
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    return read
+
+
+def _recording(root: Path, asked: list[str]):
+    disk = _text(root)
+
+    def read(rel: str) -> str | None:
+        asked.append(rel)
+        return disk(rel)
+
+    return read
+
+
 # --- the guard ---------------------------------------------------------------------
 
 
@@ -62,11 +81,14 @@ RUNNER = "/home/runner/work/native-app/native-app"
         "c:secret.cpp",
         "src\\..\\..\\secret.cpp",
         "src/a\0.cpp",
+        "src/..",
+        "dir/../D:/outside.js",
+        "dir\\..\\d:\\outside.js",
     ],
 )
 def test_a_path_outside_the_root_is_refused_before_the_reader_is_asked(rel: str) -> None:
     asked: list[str] = []
-    read = _indexed_reader(lambda p: asked.append(p) or ["x"], frozenset())
+    read = _indexed_reader(lambda p: asked.append(p) or "x", True)
     assert _repo_relative(rel) is None
     assert read(rel) is None
     assert asked == []
@@ -74,21 +96,19 @@ def test_a_path_outside_the_root_is_refused_before_the_reader_is_asked(rel: str)
 
 def test_a_path_under_the_root_is_asked_for_once_in_its_normal_form() -> None:
     asked: list[str] = []
-    read = _indexed_reader(lambda p: asked.append(p) or ["x"], frozenset())
-    assert read("src/./items.cpp") == ["x"]
-    assert read("src\\items.cpp") == ["x"]
-    assert read("lib/../src/items.cpp") == ["x"]
+    read = _indexed_reader(lambda p: asked.append(p) or "x\fy\r\nz", True)
+    # Split as the checkout's text is: a form feed is no line break.
+    assert read("src/./items.cpp") == ["x\fy", "z"]
+    assert read("src\\items.cpp") == ["x\fy", "z"]
+    assert read("lib/../src/items.cpp") == ["x\fy", "z"]
     assert asked == ["src/items.cpp"]
 
 
-def test_a_changed_file_and_an_unknown_change_set_are_never_asked_for() -> None:
+def test_nothing_is_asked_for_when_what_differs_is_unknown() -> None:
     asked: list[str] = []
-    changed = _indexed_reader(lambda p: asked.append(p) or ["x"], frozenset({"src/items.cpp"}))
-    assert changed("src/items.cpp") is None and changed("src/./items.cpp") is None
-    assert changed("src/main.cpp") == ["x"]
-    unknown = _indexed_reader(lambda p: asked.append(p) or ["x"], None)
-    assert unknown("src/main.cpp") is None
-    assert asked == ["src/main.cpp"]
+    read = _indexed_reader(lambda p: asked.append(p) or "x", False)
+    assert read("src/main.cpp") is None
+    assert asked == []
 
 
 # --- error events ------------------------------------------------------------------
@@ -121,14 +141,14 @@ def _rows(root: Path, data: bytes, **options) -> list[dict]:
     return asyncio.run(run())
 
 
-def _hosted(root: Path, data: bytes, read_lines) -> list[dict]:
+def _hosted(root: Path, data: bytes, read_text) -> list[dict]:
     return _rows(
         root,
         data,
         checkout_root=root / "no-checkout",
         require_checkout=False,
         history=read_commit_chain(root, _head(root)),
-        read_lines=read_lines,
+        read_text=read_text,
     )
 
 
@@ -148,18 +168,18 @@ def test_a_host_reader_places_native_crash_frames_as_the_checkout_does(checkout,
     event = next(e for e in _events() if _tag(e, "fault") == fault)
     data = json.dumps(_at(event, commit)).encode()
     local = _rows(root, data, checkout_root=root)
-    hosted = _hosted(root, data, checkout_reader(root))
+    hosted = _hosted(root, data, _text(root))
     # Each add is its own run (the stores differ in checkout): compare the last group.
     assert hosted[-1] == local[-1]
     assert _joined_ids(hosted[-1]) == JOINED[fault]
 
 
-def test_the_same_reader_through_the_default_path_changes_nothing(checkout) -> None:  # noqa: F811
+def test_a_reader_given_with_a_checkout_places_what_the_checkout_does(checkout) -> None:  # noqa: F811
     root, commit = checkout
     event = next(e for e in _events() if _tag(e, "fault") == "F9")
     data = json.dumps(_at(event, commit)).encode()
     local = _rows(root, data, checkout_root=root)
-    injected = _rows(root, data, checkout_root=root, read_lines=checkout_reader(root))
+    injected = _rows(root, data, checkout_root=root, read_text=_text(root))
     assert injected[-1] == local[-1]
 
 
@@ -167,7 +187,7 @@ def _joined_ids(row: dict) -> list[str]:
     return [f["symbol_id"] for f in json.loads(row["frames_json"]) if f["symbol_id"]]
 
 
-def _convert_hosted(root: Path, index: str, group, read_lines) -> dict:
+def _convert_hosted(root: Path, index: str, group, read_text) -> dict:
     """*group* converted the way a host with the chain and no clone converts it."""
     from repowise.core.evidence.add import _error_commit_code
     from repowise.core.evidence.error_convert import convert_errors
@@ -178,7 +198,7 @@ def _convert_hosted(root: Path, index: str, group, read_lines) -> dict:
 
     def code_for(commit: str):
         return _error_commit_code(
-            None, index, frozenset(), commit, history=chain, read_lines=read_lines
+            None, index, frozenset(), commit, history=chain, read_text=read_text
         )
 
     async def run() -> dict:
@@ -222,11 +242,11 @@ def test_a_host_reader_joins_a_javascript_frame_as_the_checkout_does(indexed) ->
     )
     local = _frames(_convert(root, new, group))
     assert local[0]["function"] == "getUser"
-    assert _frames(_convert_hosted(root, new, group, checkout_reader(root))) == local
+    assert _frames(_convert_hosted(root, new, group, _text(root))) == local
     assert _frames(_convert_hosted(root, new, group, None)) != local
 
 
-def test_a_host_reader_is_never_asked_for_a_file_changed_since_the_release(indexed) -> None:  # noqa: F811
+def test_a_file_changed_since_the_release_joins_no_frame_through_a_host_reader(indexed) -> None:  # noqa: F811
     import git as gitpython
 
     from tests.unit.evidence.test_error_convert import _add_symbol, _frame, _frames, _group
@@ -245,13 +265,6 @@ def test_a_host_reader_is_never_asked_for_a_file_changed_since_the_release(index
     repo.close()
     _add_symbol(root, "app/users.js", "getUser", 2, 4)
     _add_symbol(root, "app/list.js", "listUsers", 1, 3)
-    asked: list[str] = []
-    disk = checkout_reader(root)
-
-    def read(rel: str):
-        asked.append(rel)
-        return disk(rel)
-
     group = _group(
         (
             _frame("getUser", "app/users.js", 2, root=root, platform="node"),
@@ -259,8 +272,7 @@ def test_a_host_reader_is_never_asked_for_a_file_changed_since_the_release(index
         ),
         released,
     )
-    changed, unchanged = _frames(_convert_hosted(root, index, group, read))
-    assert "app/users.js" not in asked and "app/list.js" in asked
+    changed, unchanged = _frames(_convert_hosted(root, index, group, _text(root)))
     assert changed["reason"] == "changed_since_release"
     assert unchanged["function"] == "listUsers"
 
@@ -276,48 +288,56 @@ COLLAPSED = (
 )
 
 
-@pytest.fixture
-def cpp_checkout(tmp_path: Path) -> Path:
-    """test_cpp_collapsed's sources committed and indexed."""
-    import git as gitpython
+#: Second definitions of both methods: with them, each name is ambiguous.
+COPY = b"""namespace eng {
+void Tree::FindPairs(int n) const { (void)n; }
+void Grid::FindPairs(int n) const { (void)n; }
+}
+"""
 
+
+def _cpp_symbols(sources: dict[str, bytes]) -> dict[str, list]:
+    from repowise.core.ingestion.parser import ASTParser
+    from tests.unit.ingestion.parser._helpers import _make_file_info
+
+    return {
+        rel: ASTParser().parse_file(_make_file_info(rel, "cpp"), src).symbols
+        for rel, src in sources.items()
+    }
+
+
+def _commit_all(repo, root: Path, sources: dict[str, bytes], message: str) -> str:
+    for rel, src in sources.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(src)
+    repo.index.add(sorted(sources))
+    return repo.index.commit(message).hexsha
+
+
+def _index_cpp(root: Path, sources: dict[str, bytes], commit: str) -> None:
+    """*sources*' symbols stored as an index of *root* at *commit*."""
     from repowise.core.persistence.database import init_db
     from repowise.core.persistence.models import HealthFileMetric, WikiSymbol
-    from tests.unit.evidence.test_cpp_collapsed import SOURCES, _symbols
-
-    for rel, src in SOURCES.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_bytes(src)
-    repo = gitpython.Repo.init(tmp_path)
-    with repo.config_writer() as cw:
-        cw.set_value("user", "name", "Alice")
-        cw.set_value("user", "email", "alice@example.com")
-        cw.set_value("core", "autocrlf", "false")
-    repo.index.add(sorted(SOURCES))
-    commit = repo.index.commit("engine").hexsha
-    repo.close()
 
     async def build() -> None:
-        (tmp_path / ".repowise").mkdir()
-        engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / '.repowise' / 'wiki.db'}")
+        (root / ".repowise").mkdir(exist_ok=True)
+        engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
         try:
             await init_db(engine)
             async with get_session(create_session_factory(engine)) as session:
                 session.add(
-                    Repository(
-                        id="r1", name="t", local_path=str(tmp_path), url="", head_commit=commit
-                    )
+                    Repository(id="r1", name="t", local_path=str(root), url="", head_commit=commit)
                 )
                 await session.flush()
-                for rel, symbols in _symbols().items():
+                for rel, symbols in _cpp_symbols(sources).items():
                     session.add(HealthFileMetric(repository_id="r1", file_path=rel))
                     # The index keeps one row per id (other.cpp declares sTwice in two namespaces).
-                    for sym in {s.symbol_id: s for s in reversed(symbols)}.values():
+                    for sym in {s.id: s for s in reversed(symbols)}.values():
                         session.add(
                             WikiSymbol(
                                 repository_id="r1",
                                 file_path=rel,
-                                symbol_id=sym.symbol_id,
+                                symbol_id=sym.id,
                                 name=sym.name,
                                 qualified_name=sym.qualified_name,
                                 kind=sym.kind,
@@ -330,16 +350,43 @@ def cpp_checkout(tmp_path: Path) -> Path:
             await engine.dispose()
 
     asyncio.run(build())
+
+
+def _git_repo(root: Path):
+    import git as gitpython
+
+    repo = gitpython.Repo.init(root)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Alice")
+        cw.set_value("user", "email", "alice@example.com")
+        cw.set_value("core", "autocrlf", "false")
+    return repo
+
+
+@pytest.fixture
+def cpp_checkout(tmp_path: Path) -> Path:
+    """test_cpp_collapsed's sources committed and indexed."""
+    from tests.unit.evidence.test_cpp_collapsed import SOURCES
+
+    repo = _git_repo(tmp_path)
+    commit = _commit_all(repo, tmp_path, SOURCES, "engine")
+    repo.close()
+    _index_cpp(tmp_path, SOURCES, commit)
     return tmp_path
 
 
 def _profile(
-    root: Path, checkout_root: Path, repo_path: Path, dirty: bool | None = None, **options
+    root: Path,
+    checkout_root: Path,
+    repo_path: Path,
+    dirty: bool | None = None,
+    commit: str | None = None,
+    **options,
 ) -> tuple[dict, list]:
     prepared = prepare_evidence_files(
         [("stacks.txt", COLLAPSED)],
         checkout_root=checkout_root,
-        commit=_head(root),
+        commit=commit or _head(root),
         dirty=dirty,
         input_format_name="collapsed",
         value_kind="cpu",
@@ -383,13 +430,14 @@ def _profile(
 
 def _hosted_profile(root: Path, **options) -> tuple[dict, list]:
     chain = read_commit_chain(root, _head(root))
+    options.setdefault("commit", _head(root))
     return _profile(root, Path(RUNNER), root / "no-checkout", history=chain, **options)
 
 
 def test_a_host_reader_places_a_collapsed_cpp_stack_as_the_checkout_does(cpp_checkout) -> None:
     root = cpp_checkout
     local_payload, local = _profile(root, root, root)
-    payload, hosted = _hosted_profile(root, read_lines=checkout_reader(root))
+    payload, hosted = _hosted_profile(root, read_text=_text(root))
     assert hosted == local
     assert {row[0] for row in hosted} >= {
         "src/tree.cpp::Tree::FindPairs",
@@ -405,13 +453,72 @@ def test_without_a_reader_a_host_places_no_cpp_frame_by_name(cpp_checkout) -> No
 
 
 def test_a_dirty_profile_reads_nothing_through_a_host_reader(cpp_checkout) -> None:
-    root = cpp_checkout
     asked: list[str] = []
-    disk = checkout_reader(root)
-
-    def read(rel: str):
-        asked.append(rel)
-        return disk(rel)
-
-    _hosted_profile(root, dirty=True, read_lines=read)
+    _hosted_profile(cpp_checkout, dirty=True, read_text=_recording(cpp_checkout, asked))
     assert asked == []
+
+
+def test_a_name_defined_in_a_changed_file_and_its_copy_stays_ambiguous(tmp_path: Path) -> None:
+    """The changed file is read as indexed, so its definition still counts: the
+    frame is placed nowhere, as from the checkout, never on the copy."""
+    from tests.unit.evidence.test_cpp_collapsed import SOURCES
+
+    sources = {**SOURCES, "src/tree_copy.cpp": COPY}
+    repo = _git_repo(tmp_path)
+    ran = _commit_all(repo, tmp_path, sources, "engine")
+    later = {**sources, "src/tree.cpp": SOURCES["src/tree.cpp"] + b"// later\n"}
+    index = _commit_all(repo, tmp_path, later, "later")
+    repo.close()
+    _index_cpp(tmp_path, later, index)
+
+    _, local = _profile(tmp_path, tmp_path, tmp_path, commit=ran)
+    asked: list[str] = []
+    payload, hosted = _hosted_profile(tmp_path, commit=ran, read_text=_recording(tmp_path, asked))
+    assert payload["commit_checked"] is True and "src/tree.cpp" in asked
+    assert hosted == local
+    assert not {row[0] for row in hosted} & {
+        "src/tree_copy.cpp::Tree::FindPairs",
+        "src/tree.cpp::Tree::FindPairs",
+    }
+    # Read as no file, the changed definition would leave the copy looking unique.
+    disk = _text(tmp_path)
+    _, absent = _hosted_profile(
+        tmp_path, commit=ran, read_text=lambda rel: None if rel == "src/tree.cpp" else disk(rel)
+    )
+    assert "src/tree_copy.cpp::Tree::FindPairs" in {row[0] for row in absent}
+
+
+def test_a_batch_hands_the_reader_on(monkeypatch) -> None:
+    from repowise.core.evidence import add
+    from repowise.core.evidence.sources import SourceBatch
+
+    seen: dict = {}
+
+    async def ingest(*args, **kwargs):
+        seen.update(kwargs)
+        return {"stored": True}
+
+    class Session:
+        def begin_nested(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def reader(rel: str) -> str | None:
+        return None
+
+    monkeypatch.setattr(add, "ingest_evidence", ingest)
+    batch = SourceBatch(
+        kind="error_event",
+        workload="sentry:sentry.io/acme/api",
+        workload_class=None,
+        commit=None,
+        data=b"{}",
+        format="sentry-events",
+    )
+    asyncio.run(add.ingest_batch(Session(), object(), batch, repo_path=Path("."), read_text=reader))
+    assert seen["read_text"] is reader

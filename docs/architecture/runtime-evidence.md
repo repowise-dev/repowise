@@ -795,14 +795,20 @@ sample's frames are joined, and only at that sample's commit
   (`changed_since_profile`).
 - **Source for such a host.** With no checkout, frames that need source
   (JavaScript, a Python decorator line, a collapsed C++ stack placed by name)
-  join only when the host also passes `read_lines=` to the same functions: a
-  callable from a repo-relative `/`-separated path to the indexed code's
-  lines, None for no such file. Each path is put under the repository root
-  before the callable sees it; an absolute path, a drive, a NUL or a `..`
-  that climbs out reads as no file and is never asked for. Nor is a file
-  that differs between the indexed commit and the code that ran, and a
-  profile with uncommitted edits, or one whose commit was not compared, asks
-  for nothing. Left out, a checkout's files are read as before.
+  join only when the host also passes `read_text=`: a callable from a
+  repo-relative `/`-separated path to that file's text as git holds it at
+  the indexed commit (looked up by its exact name), None for no such file.
+  A profile goes through `store_evidence`; with no checkout,
+  `ingest_evidence` and `ingest_batch` take error files only. Each path is
+  put under the repository root before the callable sees it: an absolute
+  path, a drive, a NUL or a `..` that climbs out reads as no file and is
+  never asked for. A file that changed between the indexed commit and the
+  code that ran is still read, so a definition in it keeps a name
+  ambiguous, and every frame in it is skipped as the checkout's would be; a
+  bundle or source map that changed refuses the profile. A profile with
+  uncommitted edits, or one whose commit was not compared, reads nothing; a
+  profile that does not say it was dirty is read as clean. Left out, the
+  checkout's files are read as before.
 - **Frames** join by the exact lookup every location kind uses, by `path`,
   `function` and `start_line`, and a `start_line` that names another function
   than the one the name joins reads `line_mismatch`. A library frame (`in_app`
