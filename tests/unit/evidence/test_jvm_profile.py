@@ -114,7 +114,7 @@ def test_every_fixture_frame_joins_by_line_to_the_method_that_ran_it() -> None:
         False,
     )
     # javac's bridge compare(Object, Object) sits on the anonymous class's line.
-    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "generated"
+    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "compiler_made"
     # A lambda folds into the method it is written in.
     assert got[("calc.Calc.lambda$mapAll$0(int)", 63)] == ("Calc::mapAll", True)
     # A field initializer runs in the constructor, on the field's line.
@@ -275,7 +275,7 @@ def test_a_jvm_frame_without_a_line_or_a_unique_name_is_not_joined_by_line_rules
     assert set(res.reasons) == {"no_second_signal"}
 
 
-def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
+def test_synthetic_frames_are_compiler_made_and_static_init_is_the_file() -> None:
     rel = REL
     root = ROOT
     frames = [
@@ -288,10 +288,10 @@ def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
     ]
     res = resolve_frames(frames, root=root, symbols_by_file=_symbols())
     assert res.reasons == (
-        "generated",
+        "compiler_made",
         None,
-        "generated",
-        "generated",
+        "compiler_made",
+        "compiler_made",
         None,
         "second_signal_mismatch",
     )
@@ -447,7 +447,34 @@ def test_javacs_access_constructor_and_local_classes() -> None:
     ]
     res = resolve_frames(frames, root=ROOT, symbols_by_file=_symbols())
     # No overload takes three parameters: nothing to join, not a choice between two.
-    assert res.reasons == ("generated", "no_span")
+    assert res.reasons == ("compiler_made", "no_span")
+
+
+def test_bridge_frame_skips_as_compiler_made_and_charges_caller() -> None:
+    rel = REL
+    root = ROOT
+    symbols = _symbols()
+    frames = [
+        ProfileFrame(f"{root}/{rel}", 123, "java", "calc.Calc.main(String[])"),
+        ProfileFrame(f"{root}/{rel}", 96, "java", "calc.Calc$Box.compareTo(Object)"),
+        ProfileFrame(f"{root}/{rel}", 104, "java", "calc.Calc$Box.compareTo(Calc$Box)"),
+    ]
+    res = resolve_frames(frames, root=root, symbols_by_file=symbols)
+    assert res.reasons == (None, "compiler_made", None)
+
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+
+    run = ProfileRun(
+        frames=tuple(frames),
+        stacks=(Stack(frames=(0, 1, 2), weight=100.0, samples=100),),
+        unit="samples",
+        value_kind="cpu",
+        tool_name="jfr",
+    )
+    conv = convert_profile(run, root=root, symbols_by_file=symbols)
+    assert "compiler_made" in conv.document["skipped"]
+    assert "generated" not in conv.document["skipped"]
+    assert conv.document["repo_self"] == 100
 
 
 def test_a_frame_with_a_path_keeps_its_own_language() -> None:

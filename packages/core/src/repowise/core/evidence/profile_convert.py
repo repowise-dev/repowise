@@ -177,7 +177,7 @@ if TYPE_CHECKING:
 #: The v1 reason for a frame outside the checkout, which the store counts apart.
 _OUTSIDE = "outside_repo"
 #: Frame outcomes that are code nobody here maintains: charged to the repo caller.
-_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated"})
+_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated", "compiler_made"})
 
 #: Frames that block rather than work, by the standard-library file that
 #: defines them (path suffix) and the function's last name segment. Only frames
@@ -494,7 +494,7 @@ def is_library_frame(frame: ProfileFrame, reason: str | None) -> bool:
     the JDK's (:data:`_JDK_NAMES`, ``java/util/HashMap.get``); an application's
     own pathless frames are not known to be library code.
     """
-    if reason in ("vendored", "generated"):
+    if reason in ("vendored", "generated", "compiler_made"):
         return True
     if reason != "outside_root" or is_native_frame(frame) or is_import_frame(frame):
         return False

@@ -1591,3 +1591,8 @@ def test_the_conversion_line_names_unowned_libraries_and_leaves_vendored_files_o
     assert line(skip_rate=0.25, skipped_share_by_reason={"no_span": 0.25}).endswith(
         "libraries 73% of 4,872,021 us; 25% of repo frame time skipped (no_span 25%)."
     )
+    # Compiler-made JVM frames (bridges, accessors) are named apart without saying "files".
+    out = line(skip_rate=0.12, skipped_share_by_reason={"compiler_made": 0.12})
+    assert "compiler-made bridge and accessor methods charged to their callers" in out
+    assert "generated files" not in out
+    assert "files" not in out.split("skipped", 1)[1]
