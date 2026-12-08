@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readPeriodHealth } from "../../src/commits/period-health";
+import { WEEK_CHANGE_COPY } from "../../src/overview/week-change";
 import { readCommitHealth, worseSentence } from "../../src/commits/commit-health-copy";
 import { readHealthDeltaLede } from "../../src/commits/health-delta-lede";
 import { worseInHotspot } from "../../src/commits/commit-columns";
@@ -40,6 +41,16 @@ describe("readPeriodHealth", () => {
   it("leads with progress when most of the window is not analysed yet", () => {
     expect(readPeriodHealth(summary({ total: 650, worsened: 8, improved: 4, unscanned: 638 })).tone).toBe("catchingUp");
     expect(readPeriodHealth(summary({ total: 10, worsened: 3, neutral: 2, unscanned: 5 })).tone).toBe("mixed");
+  });
+
+  it("words improved and worsened findings in the week line, not as resolved and added", () => {
+    const r = readPeriodHealth(
+      summary({ total: 3, improved: 2, worsened: 1, findings_improved: 2, findings_worsened: 1 }),
+    );
+    expect(r).toMatchObject({ findingsBetter: 2, findingsWorse: 1 });
+    expect(WEEK_CHANGE_COPY.findings(r.findingsBetter, r.findingsWorse)).toBe(
+      "2 findings resolved or improved, 1 added or worsened",
+    );
   });
 });
 

@@ -108,7 +108,7 @@ export const WEEK_CHANGE_COPY: WeekChangeCopy = {
   health: (score, delta) => `Health ${score} ${delta ? `(${delta})` : "(no change)"}`,
   hotspots: (score, delta) => `hotspots ${score} ${delta ? `(${delta})` : "(no change)"}`,
   findings: (better, worse) =>
-    `${formatNumber(better)} ${better === 1 ? "finding" : "findings"} resolved, ${formatNumber(worse)} added`,
+    `${formatNumber(better)} ${better === 1 ? "finding" : "findings"} resolved or improved, ${formatNumber(worse)} added or worsened`,
   win: (subject, resolved) =>
     `Biggest single cleanup: ${subject}, ${formatNumber(resolved)} ${resolved === 1 ? "finding" : "findings"} resolved.`,
   nothing: "Nothing changed this week.",
@@ -121,8 +121,9 @@ export function signed(delta: number): string {
 }
 
 /**
- * The one line under the snapshot: the health move, findings resolved before
- * findings added, the hotspot move, and the week's biggest cleanup by name.
+ * The one line under the snapshot: the health move, findings resolved or
+ * improved before findings added or worsened, the hotspot move, and the
+ * week's biggest cleanup by name.
  * Wins and declines share one size and one colour; up and down are signs.
  */
 export function WeekChangeLine({

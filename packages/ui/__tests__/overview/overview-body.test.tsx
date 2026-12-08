@@ -280,11 +280,36 @@ describe("the last 7 days", () => {
     const s = withHistory([["2026-11-20T10:00:00Z", 7.74, 6.76], ["2026-11-30T10:00:00Z", 8.0, 6.7]]);
     render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={period} weekWins={wins} />);
     expect(
-      screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved, 2 added · hotspots 6.6 \(−0\.1\)/),
+      screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved or improved, 2 added or worsened · hotspots 6.6 \(−0\.1\)/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Biggest single cleanup: Drop the legacy parser, 4 findings resolved." }),
     ).toHaveAttribute("href", "/r/commits?commit=abc123");
+  });
+
+  it("words an improved-only week as resolved or improved", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 8.04, 6.66]]);
+    const improvedOnly = {
+      ...period,
+      findings_resolved: 0,
+      findings_improved: 2,
+      findings_introduced: 0,
+      findings_worsened: 0,
+    } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={improvedOnly} />);
+    expect(screen.getByText(/2 findings resolved or improved, 0 added or worsened/)).toBeInTheDocument();
+  });
+
+  it("words a worsened-only week as added or worsened", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 8.04, 6.66]]);
+    const worsenedOnly = {
+      ...period,
+      findings_resolved: 0,
+      findings_introduced: 0,
+      findings_worsened: 1,
+    } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={worsenedOnly} />);
+    expect(screen.getByText(/0 findings resolved or improved, 1 added or worsened/)).toBeInTheDocument();
   });
 
   it("says nothing changed when no score, finding or cleanup moved", () => {
