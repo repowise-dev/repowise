@@ -281,7 +281,7 @@ repowise evidence add statements.csv --workload "prod db" --commit <deployed sha
 
 Every value in the statement text is masked before it is stored. Each statement
 joins the function that issues it, read from the statement sites the index
-stores for SQLAlchemy, Django, PostgREST clients, Prisma, and literal SQL in
+stores for SQLAlchemy, Django, PostgREST clients, Prisma, TypeORM, and literal SQL in
 Python, Go and Java ([statement sites](../architecture/runtime-evidence.md#statement-sites)).
 A statement sent once per item of a loop the code shows gets an N+1 step and
 enters Fix first with its batch as the first step.
