@@ -7,7 +7,7 @@ import { buildErrorGroupPrompt } from "../../src/health/ai-prompts/error-group-p
 import { buildConnectEvidencePrompt } from "../../src/health/ai-prompts/setup-prompt";
 import { errorTestsText, unplacedText } from "../../src/health/performance/errors";
 import { adapter } from "./fixtures/performance";
-import { evidenceAdapter } from "./fixtures/runtime-evidence";
+import { evidenceAdapter, NOTHING_MEASURED } from "./fixtures/runtime-evidence";
 
 configure({ asyncUtilTimeout: 5000 });
 beforeAll(async () => {
@@ -239,6 +239,28 @@ describe("Connecting an error tracker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(buildConnectEvidencePrompt()));
     expect(screen.queryByRole("heading", { name: "Production errors" })).toBeNull();
+  });
+
+  it("shows the line when it is the only runtime evidence to show", async () => {
+    const getErrorGroups = vi.fn(async () => ({ status: "no_error_runs", runs: [], groups: [], total: 0 }) as never);
+    const a = adapter({
+      getMeasured: vi.fn(async () => NOTHING_MEASURED),
+      listEvidenceRuns: vi.fn(async () => ({ runs: [] }) as never),
+      getErrorGroups,
+    });
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    expect(await screen.findByText(LINE)).toBeTruthy();
+  });
+
+  it("says nothing when the errors read fails, so it never claims none is stored", async () => {
+    const getErrorGroups = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const a = adapter({ ...evidenceAdapter(), getErrorGroups });
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    await screen.findByRole("list", { name: "Measured in cli build" });
+    await waitFor(() => expect(getErrorGroups).toHaveBeenCalled());
+    expect(screen.queryByText(LINE)).toBeNull();
   });
 
   it("says nothing once an error run is stored", async () => {

@@ -189,7 +189,7 @@ def test_an_error_run_claims_each_samples_release_not_an_unknown_deploy() -> Non
         return run_status(run, None)["window"]
 
     assert error(None)["claim"] == (
-        "in production over 2026-10-30 to 2026-11-26, each sample checked at its own release"
+        "in production over 2026-10-30 to 2026-11-26, each sample read at the release it names"
     )
     assert error("b" * 40)["claim"].endswith(f"deployed {'b' * 12}")
 

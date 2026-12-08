@@ -1647,7 +1647,8 @@ def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None
     payload = _json(result)
     assert payload["stored"] is True and payload["class"] == "production"
     assert payload["input_format"] == "otlp-json" and payload["environment"] == "production"
-    assert payload["samples"] == {"at_release": 0, "release_unknown": 1}
+    assert payload["samples_checked"] == 0
+    assert payload["unlinked"] == {"release_unknown": 1}
 
 
 def test_an_error_file_naming_one_service_needs_no_workload(indexed) -> None:
@@ -1661,8 +1662,21 @@ def test_an_error_file_naming_one_service_needs_no_workload(indexed) -> None:
     assert run.workload_name == "otel:api"
     out = " ".join((result.stdout + result.stderr).split())
     # A window spans deploys: each sample is checked at its own release, never "unknown".
-    assert "1 sample checked at their own release." in out
+    # This index records no commit, so the sample is refused (index_commit_unknown), not checked.
+    assert "0 samples checked at their own release." in out
     assert "unknown deployed commit" not in out
+
+
+def test_an_error_runs_stored_line_counts_samples_checked_and_with_no_release() -> None:
+    summary = {"samples_checked": 3, "unlinked": {"release_unknown": 2, "no_app_frame": 1}}
+    assert evidence_cmd._stored_at(summary) == (
+        "stored; 3 samples checked at their own release, 2 with none (release_unknown)"
+    )
+    one = {"samples_checked": 1, "unlinked": {}}
+    assert evidence_cmd._stored_at(one) == "stored; 1 sample checked at their own release"
+    # Every other kind keeps its words.
+    assert evidence_cmd._stored_at({"commit_sha": None}) == "stored at an unknown deployed commit"
+    assert evidence_cmd._stored_at({"commit_sha": "a" * 40}) == f"stored at {'a' * 12}"
 
 
 def test_an_error_sample_with_no_release_is_counted_as_release_unknown(indexed) -> None:
@@ -1674,6 +1688,18 @@ def test_an_error_sample_with_no_release_is_counted_as_release_unknown(indexed) 
     assert result.exit_code == 0, (result.output, result.exception)
     out = " ".join((result.stdout + result.stderr).split())
     assert "0 samples checked at their own release, 1 with none (release_unknown)." in out
+
+
+def test_an_error_sample_at_a_release_git_cannot_read_is_never_counted_as_checked(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api", version="f" * 40))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "0 samples checked at their own release." in out
+    assert "git cannot read that commit here" in out
 
 
 def test_an_error_file_naming_several_services_still_needs_a_workload(indexed) -> None:
@@ -1697,16 +1723,6 @@ def test_a_profile_still_needs_a_workload(indexed) -> None:
     assert "Missing option '--workload'." in result.stderr
     assert _stored(root) == ([], [])
 
-
-def test_a_runtime_root_git_bash_rewrote_is_refused(indexed) -> None:
-    root, _ = indexed
-    path = _otlp(root, _otlp_resource("api"))
-
-    result = _add(str(path), "--runtime-root", "C:/Program Files/Git/app")
-
-    assert result.exit_code == 2
-    assert "MSYS_NO_PATHCONV=1" in result.stderr
-    assert _stored(root) == ([], [])
 
 
 def test_an_error_workload_past_the_cap_says_how_to_raise_it(indexed) -> None:

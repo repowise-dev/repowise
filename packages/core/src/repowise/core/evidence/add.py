@@ -660,19 +660,7 @@ def runtime_root_option(value: str | None) -> str | None:
             f"{value!r} is not an absolute path; name the directory the code ran from "
             "as the runtime saw it, such as /app",
         )
-    if _GIT_BASH_REWRITE.match(path):
-        # No app runs from inside Git for Windows' own install, so this cannot refuse a real root.
-        raise _bad_option(
-            "--runtime-root",
-            f"{value!r} is Git Bash's rewrite of a POSIX path such as /app; run the "
-            "command as MSYS_NO_PATHCONV=1 repowise ..., or from PowerShell",
-        )
     return posixpath.normpath(path)
-
-
-#: Where Git Bash (MSYS) puts a POSIX path argument: ``/app`` becomes
-#: ``C:/Program Files/Git/app`` before repowise reads it.
-_GIT_BASH_REWRITE = re.compile(r"[A-Za-z]:/Program Files(?: \(x86\))?/Git/", re.IGNORECASE)
 
 
 def _runtime_fields(prepared: PreparedEvidence) -> dict[str, str]:
@@ -1563,13 +1551,10 @@ def _stack_summary(
     if spec.join != "stack":
         return []
     summary["frames_truncated"] = sum(e["frames_cut"] for e in doc.entries)
-    # A window spans deploys, so each sample is checked at its own release, never the run's.
-    at_release = sum(1 for e in doc.entries if e["sample_commit"] is not None)
-    summary["samples"] = {
-        "at_release": at_release,
-        "release_unknown": len(doc.entries) - at_release,
-    }
-    groups =sum(n for reason, n in joined.unlinked.items() if reason in RELEASE_REASONS)
+    groups = sum(n for reason, n in joined.unlinked.items() if reason in RELEASE_REASONS)
+    # A window spans deploys, so each sample is checked at its own release, never the
+    # run's: every kept group whose release was not refused (RELEASE_REASONS) was.
+    summary["samples_checked"] = len(joined.rows) - groups
     if not groups:
         return []
     return [

@@ -808,16 +808,15 @@ def _report_stored(
 
 def _stored_at(summary: dict[str, Any]) -> str:
     """``stored at <commit>``; for an error run, which spans deploys, how many
-    samples were checked at their own release and how many named none."""
-    samples = summary.get("samples")
-    if samples is None:
+    samples were checked at their own release and how many named none (one
+    whose release git cannot read gets its own warning)."""
+    checked = summary.get("samples_checked")
+    if checked is None:
         commit = summary["commit_sha"]
         return f"stored at {commit[:12] if commit else 'an unknown deployed commit'}"
-    checked = samples["at_release"]
     words = f"stored; {checked} sample{'' if checked == 1 else 's'} checked at their own release"
-    if samples["release_unknown"]:
-        words += f", {samples['release_unknown']} with none (release_unknown)"
-    return words
+    unknown = summary["unlinked"].get("release_unknown")
+    return words + (f", {unknown} with none (release_unknown)" if unknown else "")
 
 
 #: Skip reasons that mean the profiled code had uncommitted edits.

@@ -249,8 +249,8 @@ def window_claim(
     day names its hours (UTC); a commit the source did not name is
     ``deployed commit unknown``, and a window that spans deploys names the
     oldest commit it covered and the newest. An error run (*per_sample*) the
-    source named no commit for is not unknown: each of its samples is checked
-    at its own release."""
+    source named no commit for names none: it reads each sample at the release
+    the sample names, if any."""
     if start is not None and end is not None:
         if start.date() == end.date():
             span = f"{start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC"
@@ -260,7 +260,7 @@ def window_claim(
     else:
         words = "in production, window unknown"
     if commit is None and per_sample:
-        return f"{words}, each sample checked at its own release"
+        return f"{words}, each sample read at the release it names"
     if commit is None:
         if base_commit:
             return f"{words}, deployed from {base_commit[:12]}, newest commit unknown"

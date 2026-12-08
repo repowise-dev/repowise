@@ -1192,6 +1192,7 @@ export function RuntimeEvidenceSection({
     view.statementRuns.length === 0 &&
     view.routeRuns.length === 0 &&
     !view.errors &&
+    !(view.noErrorRuns && errorsTracker) &&
     notices.length === 0
   )
     return null;
@@ -1217,7 +1218,8 @@ export function RuntimeEvidenceSection({
         adapter={adapter}
         onPrompt={onPrompt}
         copy={errorsCopy}
-        tracker={errorsTracker}
+        // Only once the read says none is stored: never while loading or after a failed read.
+        tracker={view.noErrorRuns ? errorsTracker : null}
         connectPrompt={connectPrompt}
       />
       <BenchmarksGroup view={view} adapter={adapter} />
