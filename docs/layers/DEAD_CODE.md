@@ -119,6 +119,32 @@ export with strong evidence".
   unknown to the graph, its import support is not full, none of its call edges
   has a recorded resolution, or more than half of them are name matches.
 
+### Code a run saw
+
+When stored [runtime evidence](RUNTIME_EVIDENCE.md) shows the code running,
+the finding is contradicted: its confidence is multiplied by `0.3` (so every
+such finding sits in the low tier, under the default `min_confidence`), it is
+never deletion-ready, and one evidence line names what saw it, for example
+`Runtime evidence saw this code run in production over 2026-11-01 to
+2026-11-30, deployed 1a2b3c4d5e6f (KeyError on its stack in 'api'): not
+deletion-ready`.
+
+Only runs of the product as it ships count: a profile of a `production`,
+`entry_point` or `load_test` workload that measured the function under the
+same id and with the same body as now, and the function an error in a
+production `error_event` run was raised in, or any repository frame on its
+stack. Unit-test and benchmark runs never count, because tests run dead code
+too. The match is by symbol id through the graph node the finding was raised
+on; a class matches when one of its methods ran, an unreachable file when one
+of its functions did, a zombie package when code under it did. A function
+renamed, moved or deleted since the evidence was stored matches nothing, and
+neither do overloads declared on one line. The rule is checked after every
+profile store and error store and at the end of every `repowise update` or
+index that runs the health pass, so the order of `update` and `evidence add`
+does not matter. Evidence removed later lifts the cut once the dead-code pass
+writes the finding again. `get_dead_code` looked up by `finding_id` returns
+the line as `ran`.
+
 ### Exempt by construction
 
 Some files and symbols are never reported, because static reachability is the

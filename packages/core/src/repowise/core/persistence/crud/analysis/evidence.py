@@ -17,7 +17,7 @@ from datetime import datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import Table, delete, func, insert, or_, select
+from sqlalchemy import Table, delete, false, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....evidence.kinds import STORE_TABLES, evidence_kinds
@@ -1981,6 +1981,77 @@ async def error_group_tally(
     return out
 
 
+async def error_groups(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    symbols: Collection[str] | None = None,
+    files: Collection[str] | None = None,
+    limit: int | None = None,
+) -> dict[str, Any] | None:
+    """Each error workload's newest run and its groups: the one reader every
+    errors surface (REST, ``get_answer``, ``get_context``, ``get_health``)
+    goes through. None when no ``error_event`` run is stored, so a caller
+    adds nothing.
+
+    ``runs`` are the newest run per workload and environment
+    (``hotness.newest_runs``), newest first, each with its group counts
+    (``evidence.error_payload.error_run``). ``groups`` are their rows
+    (``error_payload.error_group``), at most *limit* per run (default: every
+    stored one, ``error_groups.MAX_GROUPS_PER_RUN``), most users then most
+    events first. With *symbols* or *files* (either given, even empty), only
+    groups raised in one of them or whose route's handler is one (a file
+    holds the functions whose ids start with it); ``groups`` may then be
+    empty while ``runs`` are not.
+    Reads: the runs, their tally, then one keyed statement per run.
+    """
+    from ....evidence.error_groups import MAX_GROUPS_PER_RUN
+    from ....evidence.error_payload import error_group, error_run
+    from ....evidence.hotness import newest_runs, run_age_key
+
+    runs = await _production_runs(session, repository_id, "error_event")
+    newest = newest_runs(runs)
+    kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
+    if not kept:
+        return None
+    tally = await error_group_tally(session, [r.id for r in kept])
+    where = _error_group_filter(symbols, files)
+    groups: list[dict[str, Any]] = []
+    # One keyed statement per run, so each run's cut is its own most-users
+    # first; ``evidence.errors.max_workloads`` (20) bounds the runs.
+    for run in kept:
+        query = select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id == run.id)
+        if where is not None:
+            query = query.where(where)
+        result = await session.execute(
+            query.order_by(
+                EvidenceErrorGroup.users.is_(None),
+                EvidenceErrorGroup.users.desc(),
+                EvidenceErrorGroup.count.desc(),
+                EvidenceErrorGroup.group_key,
+            ).limit(MAX_GROUPS_PER_RUN if limit is None else max(limit, 0))
+        )
+        groups.extend(error_group(row) for row in result.scalars())
+    return {"runs": [error_run(r, tally.get(r.id, {})) for r in kept], "groups": groups}
+
+
+def _error_group_filter(symbols: Collection[str] | None, files: Collection[str] | None) -> Any:
+    """Groups raised in or handled by one of *symbols*, or by a function of
+    one of *files*; None (every group) when neither is given, and no group
+    when both are empty."""
+    if symbols is None and files is None:
+        return None
+    columns = (EvidenceErrorGroup.raised_symbol_id, EvidenceErrorGroup.handler_symbol_id)
+    clauses: list[Any] = []
+    if symbols:
+        clauses.extend(c.in_(sorted(set(symbols))) for c in columns)
+    for path in sorted(set(files or ())):
+        # ``_`` and ``%`` are common in paths: escaped so a file matches only itself.
+        escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.extend(c.like(f"{escaped}::%", escape="\\") for c in columns)
+    return or_(*clauses) if clauses else false()
+
+
 def _refuse_repeated_keys(table: Table, rows: list[dict[str, Any]]) -> None:
     key = [column.name for column in table.primary_key.columns]
     seen: set[tuple[Any, ...]] = set()
@@ -2017,6 +2088,7 @@ __all__ = [
     "benchmark_runs",
     "delete_evidence_runs",
     "error_group_tally",
+    "error_groups",
     "evidence_row_table",
     "hotness_for_symbols",
     "hotness_inputs",

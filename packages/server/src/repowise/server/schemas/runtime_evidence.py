@@ -881,3 +881,74 @@ class SuiteCostResponse(_Strict):
     #: Every test of the basis runs, folded at ingest before the row cap; null
     #: when a basis run was stored before the fold existed.
     suite: SuiteSummary | None = None
+
+
+#: ``stored``: at least one production error run is stored; ``no_error_runs``: none is.
+ErrorsStatusToken = Literal["stored", "no_error_runs"]
+
+
+class ErrorWindow(_Strict):
+    """The window an error run's counts cover."""
+
+    start: UTCDateTime | None
+    end: UTCDateTime | None
+
+
+class ErrorRun(_Strict):
+    """One error workload's newest run: ``evidence.error_payload.error_run``."""
+
+    run_id: str
+    workload: str
+    environment: str
+    window: ErrorWindow
+    measured_at: UTCDateTime | None
+    #: Error groups the run stores.
+    groups: int
+    #: Groups that name the function they were raised in.
+    placed: int
+    #: The rest, by why their function is not named (``release_unknown``, ``library``, ...).
+    unplaced: dict[str, int]
+
+
+class ErrorGroup(_Strict):
+    """One error group: ``evidence.error_payload.error_group``.
+
+    ``count`` and ``users`` are the group's totals over its run's window;
+    ``sample_commit``, the route and the frames are one sample event's. No
+    message, user, request or URL is stored.
+    """
+
+    run_id: str
+    group_key: str
+    type: str
+    handled: bool | None
+    level: str | None
+    status: str | None
+    count: int
+    users: int | None
+    first_seen: UTCDateTime | None
+    last_seen: UTCDateTime | None
+    #: What ``first_seen``, ``last_seen`` and ``count`` cover.
+    seen_scope: Literal["window", "lifetime", "events"] | None
+    sample_event: str | None
+    sample_commit: str | None
+    method: str | None
+    route: str | None
+    #: The route's handler, when the route joined one at the sample's commit.
+    handler: str | None
+    #: The function it was raised in; null with ``raised_reason``.
+    raised_in: str | None
+    raised_line: int | None
+    raised_reason: str | None
+    #: Other repository functions on the sample stack, in stack order.
+    on_stack: list[str]
+
+
+class ErrorsResponse(_Strict):
+    """Each error workload's newest run and its groups, most users first."""
+
+    status: ErrorsStatusToken
+    runs: list[ErrorRun]
+    groups: list[ErrorGroup]
+    #: Groups the runs store in all; ``groups`` lists at most ``limit``.
+    total: int

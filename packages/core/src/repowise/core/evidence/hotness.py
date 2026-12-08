@@ -853,6 +853,10 @@ async def refresh_symbol_hotness(
             )
     except Exception as exc:
         structlog.get_logger(__name__).warning("symbol_hotness_skipped", error=str(exc))
+    # A function the rebuilt rows say ran is no dead-code cleanup candidate.
+    from repowise.core.persistence.crud import refresh_ran_findings
+
+    await refresh_ran_findings(session, repository_id)
 
 
 __all__ = [

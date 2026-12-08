@@ -103,7 +103,8 @@ from repowise.server.mcp_server._workspace_routing import (
     run_grouped,
 )
 from repowise.server.mcp_server.tool_context.enrichment import attach_doc_references
-from repowise.server.mcp_server.tool_context.measured import attach_measured
+from repowise.server.mcp_server.tool_context.errors import attach_errors
+from repowise.server.mcp_server.tool_context.measured import MEASURED_TARGET, attach_measured
 from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
 
 _log = logging.getLogger("repowise.mcp.context")
@@ -136,6 +137,7 @@ _INCLUDE_BLOCKS = frozenset(
         "provenance",
         "suspects",
         "files",
+        "errors",
     }
 )
 
@@ -173,7 +175,7 @@ async def get_context(
             "package:<name>".
         include: callers | callees | references | skeleton | files | symbols
             | decisions | full_doc | ownership | last_change | health | doc_drift
-            | changes | suspects (pass symptom=).
+            | changes | suspects (pass symptom=) | errors.
         compact: False adds structure, imports, docstrings.
         symptom: Issue text or stack trace.
         repo: Usually omitted.
@@ -221,8 +223,15 @@ async def get_context(
             if "suspects" in include_set
             else None
         )
-        # Last read in the session: it takes no savepoint (see attach_measured).
+        # The cards attach_measured unmarks are the ones an errors line may sit on.
+        error_targets = {
+            name: card[MEASURED_TARGET] for name, card in cards.items() if MEASURED_TARGET in card
+        }
+        # Reads without a savepoint: each catches its own failure (see attach_measured).
         await attach_measured(session, repository.id, cards)
+        await attach_errors(
+            session, repository.id, cards, error_targets, listed="errors" in include_set
+        )
 
     results = _per_target_results(targets, raw_results)
     # One integer per target: how many dated episodes are bound here. Absent at zero.

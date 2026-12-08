@@ -1034,6 +1034,7 @@ async def store_evidence(
         await refresh_symbol_hotness(
             session, repo.id, head_commit=index_commit, repo_path=repo_path
         )
+    await _refresh_ran_dead_code(session, repo.id, doc.kind)
     await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
     payload = {
         **summary,
@@ -1054,6 +1055,17 @@ async def store_evidence(
 #: measured hotspots from profiles, the ``queries`` facet from query counts, and
 #: the N+1 lead from production statement windows.
 _CAUSE_KINDS = frozenset({"profile", "query_count", "statement_stats"})
+
+
+async def _refresh_ran_dead_code(session: Any, repo_id: str, kind: str) -> None:
+    """A function on a stored production error's stack is no dead-code cleanup
+    candidate (``crud.refresh_ran_findings``). A profile reaches the same rule
+    through the ``symbol_hotness`` rebuild."""
+    if kind != "error_event":
+        return
+    from repowise.core.persistence.crud import refresh_ran_findings
+
+    await refresh_ran_findings(session, repo_id)
 
 
 async def _refresh_causes(

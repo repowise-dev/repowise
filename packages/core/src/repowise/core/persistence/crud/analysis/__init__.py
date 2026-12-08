@@ -12,6 +12,7 @@ from . import (  # noqa: F401
     coverage,
     coverage_map,
     dead_code,
+    dead_code_ran,
     doc_drift,
     evidence,
     function_facts,
@@ -52,6 +53,7 @@ from .dead_code import (
     save_dead_code_findings,
     update_dead_code_status,
 )
+from .dead_code_ran import refresh_ran_findings, withhold_ran_findings
 from .doc_drift import (
     doc_drift_findings_stored,
     doc_drift_last_written,
@@ -74,6 +76,7 @@ from .evidence import (
     benchmark_results,
     delete_evidence_runs,
     error_group_tally,
+    error_groups,
     hotness_for_symbols,
     hotness_inputs,
     list_evidence_runs,
@@ -139,6 +142,7 @@ from .health import (
 from .performance import (
     driven_through,
     finalize_performance_opportunities,
+    function_row_tests,
     gated_performance_counts,
     get_health_finding_by_public_id,
     get_performance_opportunity,
@@ -203,11 +207,13 @@ __all__ = [
     "driven_through",
     "empty_coverage_summary",
     "error_group_tally",
+    "error_groups",
     "file_coverage_from_row",
     "finalize_performance_opportunities",
     "finalize_refactoring_opportunities",
     "finalize_refactoring_suggestions",
     "finding_data_from_row",
+    "function_row_tests",
     "gated_health_counts",
     "gated_performance_counts",
     "get_coverage_summary",
@@ -274,6 +280,7 @@ __all__ = [
     "ranked_by_workload",
     "ranked_refactoring_suggestions",
     "refactoring_facet_counts",
+    "refresh_ran_findings",
     "replace_dead_code_findings",
     "replace_doc_drift_findings",
     "replace_doc_drift_guarded",
@@ -318,5 +325,6 @@ __all__ = [
     "upsert_health_findings",
     "upsert_health_metrics",
     "upsert_refactoring_suggestions",
+    "withhold_ran_findings",
     "write_function_facts",
 ]
