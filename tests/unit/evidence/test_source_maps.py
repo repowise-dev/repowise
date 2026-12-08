@@ -643,3 +643,44 @@ def test_a_frame_mapped_where_no_function_starts_stays_unjoined(tmp_path):
     )
     assert result.document["symbols"] == []
     assert result.document["skipped"].get("not_indexed") == 1
+
+
+def test_an_executing_position_maps_inside_its_function_and_keeps_its_name(tmp_path):
+    # An error thrown inside original(): no function starts at the mapped position.
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame, resolve_frames
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text(
+        "function original() {\n  throw new Error('x');\n}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "function a(){throw new Error('x')}\n//# sourceMappingURL=bundle.js.map\n",
+        encoding="utf-8",
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": ["original", "Error"],
+            "mappings": _mappings([[(0, 0, 0, 0, 0), (13, 0, 1, 2), (23, 0, 1, 12, 1)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="original", column=14)
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    symbols = {"src/app.ts": [_sym("src/app.ts", "original", 1, 3, "function")]}
+    read = checkout_reader(tmp_path)
+
+    profile = remap_profile(run, root=root, read_lines=read)
+    assert profile.frames[0].path.endswith("<unmapped position>")
+
+    mapped = remap_profile(run, root=root, read_lines=read, executing=True)
+    (placed,) = mapped.frames
+    assert (placed.path, placed.line, placed.function) == (f"{root}/src/app.ts", 2, "original")
+    res = resolve_frames(mapped.frames, root=root, symbols_by_file=symbols, read_lines=read,
+                         executing=True)
+    assert [r.symbol.name for r in res.resolved] == ["original"]
+    # A minified name the map does not turn into the function's own never joins.
+    minified = remap_profile(
+        ProfileRun(frames=(ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="a",
+                                        column=14),), stacks=(Stack((0,), 1.0, 1),), unit="samples"),
+        root=root, read_lines=read, executing=True,
+    )
+    assert resolve_frames(minified.frames, root=root, symbols_by_file=symbols, read_lines=read,
+                          executing=True).skipped == {"second_signal_mismatch": 1}

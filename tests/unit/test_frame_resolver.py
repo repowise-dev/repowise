@@ -1193,3 +1193,159 @@ def test_an_in_app_relative_name_is_anchored_only_when_the_index_holds_it() -> N
     res = _resolve(*anchored, root=APP)
     assert [r.symbol for r in res.resolved] == [PY_INIT]
     assert res.skipped == {"outside_root": 1}
+
+
+# -- Executing positions: an error's stack, not a profile's function starts --------
+
+ERR_JS = "lib/users.js"
+ERR_JS_LINES = [
+    "function getUser(id) {",  # 1
+    "  const rows = db.find(id);",  # 2
+    "  return rows.map(r => r.name.trim());",  # 3
+    "}",  # 4
+    "const handler = async (req) => {",  # 5
+    "  throw new Error('x');",  # 6
+    "};",  # 7
+    "function outer() {",  # 8
+    "  function inner() {",  # 9
+    "    throw new Error('y');",  # 10
+    "  }",  # 11
+    "  return inner();",  # 12
+    "}",  # 13
+    "function a(){return 1} function b(){throw new Error()}",  # 14
+]
+ERR_GET = _sym(ERR_JS, "users.getUser", 1, 4)
+ERR_HANDLER = _sym(ERR_JS, "users.handler", 5, 7)
+ERR_OUTER = _sym(ERR_JS, "users.outer", 8, 13)
+ERR_INNER = _sym(ERR_JS, "users.outer.inner", 9, 11)
+ERR_A = _sym(ERR_JS, "users.a", 14, 14)
+ERR_B = _sym(ERR_JS, "users.b", 14, 14)
+ERR_SYMBOLS = {ERR_JS: [ERR_GET, ERR_HANDLER, ERR_OUTER, ERR_INNER, ERR_A, ERR_B]}
+
+
+def _ran(line: int, column: int | None, name: str, *, source: bool = True):
+    frame = ProfileFrame(f"{ROOT}/{ERR_JS}", line, "javascript", function=name, column=column)
+    return resolve_frames(
+        [frame], root=ROOT, symbols_by_file=ERR_SYMBOLS, executing=True,
+        read_lines={ERR_JS: ERR_JS_LINES}.get if source else None,
+    )
+
+
+def _placed(res) -> tuple:
+    assert len(res.resolved) == 1, res.reasons
+    return res.resolved[0].symbol, res.resolved[0].folded
+
+
+@pytest.mark.parametrize(
+    "name", ["getUser", "async getUser", "UserService.getUser", "Object.getUser [as get]"]
+)
+def test_an_error_frame_joins_the_function_its_name_and_line_agree_on(name: str) -> None:
+    assert _placed(_ran(2, 16, name)) == (ERR_GET, False)
+
+
+def test_an_error_frame_whose_name_is_another_functions_is_a_mismatch() -> None:
+    assert _ran(2, 16, "deleteUser").skipped == {"second_signal_mismatch": 1}
+
+
+def test_a_line_in_no_function_is_no_span() -> None:
+    assert _ran(15, 1, "getUser").skipped == {"no_span": 1}
+    assert _ran(15, 1, "<anonymous>").skipped == {"no_span": 1}
+
+
+def test_an_arrow_starting_on_the_throwing_line_is_never_guessed() -> None:
+    # Named for the function that ran the line, the frame is getUser's own.
+    assert _placed(_ran(3, 3, "getUser")) == (ERR_GET, False)
+    # Anonymous, at a column inside the arrow: the arrow ran, not getUser itself.
+    assert _ran(3, 26, "<anonymous>").skipped == {"ambiguous": 1}
+    assert _ran(3, None, "").skipped == {"ambiguous": 1}
+
+
+def test_an_anonymous_frame_folds_into_the_one_function_holding_its_line() -> None:
+    assert _placed(_ran(2, 16, "<anonymous>")) == (ERR_GET, True)
+    assert _placed(_ran(6, 9, "")) == (ERR_HANDLER, True)
+    assert _ran(2, 16, "<anonymous>", source=False).skipped == {"no_source": 1}
+
+
+def test_a_bound_arrow_joins_by_its_binding_name() -> None:
+    assert _placed(_ran(6, 9, "handler")) == (ERR_HANDLER, False)
+
+
+def test_nested_functions_take_their_own_lines() -> None:
+    assert _placed(_ran(10, 11, "inner")) == (ERR_INNER, False)
+    assert _placed(_ran(12, 10, "outer")) == (ERR_OUTER, False)
+    # outer's name on a line inside inner: inner ran it, so the frame is not outer's.
+    assert _ran(10, 11, "outer").skipped == {"second_signal_mismatch": 1}
+    assert _placed(_ran(10, 11, "<anonymous>")) == (ERR_INNER, True)
+    # A Firefox-style made-up nested name reads as anonymous.
+    assert _placed(_ran(10, 11, "outer/inner<")) == (ERR_INNER, True)
+
+
+def test_a_minified_line_joins_only_by_a_name_it_holds() -> None:
+    assert _placed(_ran(14, 37, "b")) == (ERR_B, False)
+    assert _ran(14, 37, "t").skipped == {"second_signal_mismatch": 1}
+    assert _ran(14, 37, "<anonymous>").skipped == {"ambiguous": 1}
+
+
+def test_a_profile_reads_the_same_frame_as_a_function_start() -> None:
+    # Without executing, line:column is where a function starts (V8 profiles).
+    frame = ProfileFrame(f"{ROOT}/{ERR_JS}", 2, "javascript", function="getUser", column=16)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file=ERR_SYMBOLS,
+                         read_lines={ERR_JS: ERR_JS_LINES}.get)
+    assert res.resolved == () or res.resolved[0].folded
+
+
+GO_FUNC = _sym("command.go", "command.Execute", 130, 140, "function")
+GO_SYMBOLS = {"command.go": [GO_FLAGS, GO_PARENT, GO_FUNC]}
+
+
+def _go_ran(line: int, name: str, start: int | None = None):
+    frame = ProfileFrame(f"{ROOT}/command.go", line, "go", function=name, start_line=start)
+    return resolve_frames([frame], root=ROOT, symbols_by_file=GO_SYMBOLS, executing=True)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["github.com/spf13/cobra.(*Command).Flags", "cobra.Command.Flags",
+     "cobra.(*Command[...]).Flags"],
+)
+def test_a_go_error_frame_joins_by_receiver_and_name(name: str) -> None:
+    assert _placed(_go_ran(104, name)) == (GO_FLAGS, False)
+
+
+def test_a_go_function_frame_joins_a_function_never_a_method() -> None:
+    assert _placed(_go_ran(135, "github.com/spf13/cobra.Execute")) == (GO_FUNC, False)
+    assert _go_ran(104, "cobra.Flags").skipped == {"second_signal_mismatch": 1}
+
+
+@pytest.mark.parametrize(
+    "name", ["cobra.(*Command).HasParent", "cobra.(*Other).Flags", "cobra", ""]
+)
+def test_a_go_error_frame_whose_name_disagrees_is_skipped(name: str) -> None:
+    res = _go_ran(104, name)
+    assert res.resolved == ()
+    assert set(res.skipped) <= {"second_signal_mismatch", "no_second_signal"}
+
+
+def test_a_go_closure_folds_into_the_function_that_holds_it() -> None:
+    assert _placed(_go_ran(105, "cobra.(*Command).Flags.func1")) == (GO_FLAGS, True)
+    assert _go_ran(105, "cobra.(*Command).Other.func1").skipped == {"second_signal_mismatch": 1}
+
+
+def test_a_go_error_frame_outside_every_function_is_no_span() -> None:
+    assert _go_ran(115, "cobra.(*Command).Flags").skipped == {"no_span": 1}
+
+
+def test_a_go_frame_with_a_start_line_keeps_the_start_line_check() -> None:
+    assert _placed(_go_ran(104, "cobra.(*Command).Anything", start=100)) == (GO_FLAGS, False)
+    assert _go_ran(104, "cobra.(*Command).Flags", start=101).skipped == {"second_signal_mismatch": 1}
+
+
+def test_a_profile_go_frame_with_no_start_line_still_has_no_second_signal() -> None:
+    frame = ProfileFrame(f"{ROOT}/command.go", 104, "go", function="cobra.(*Command).Flags")
+    res = resolve_frames([frame], root=ROOT, symbols_by_file=GO_SYMBOLS)
+    assert res.skipped == {"no_second_signal": 1}
+
+
+def test_python_error_frames_join_as_profile_frames_do() -> None:
+    frame = _py(5, "__init__")
+    assert _placed(_resolve(frame, executing=True)) == _placed(_resolve(frame))

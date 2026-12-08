@@ -460,6 +460,7 @@ def remap_profile(
     read_lines: Callable[[str], Sequence[str] | None] | None,
     origins: Mapping[str, str] | None = None,
     dirty_paths: Collection[str] = (),
+    executing: bool = False,
 ) -> ProfileRun:
     """Map JavaScript frames without changing stack indices or weights.
 
@@ -467,6 +468,12 @@ def remap_profile(
     otherwise it cannot distinguish functions on that line and is refused.
     A frame at a position the map leaves unmapped is skipped as ``not_indexed``.
     Generated files with a usable map are included; vendored files stay libraries.
+
+    *executing* maps positions that ran (an error's stack) rather than
+    function starts: no function need start at the mapped position, and the
+    frame keeps its own name, which the resolver checks
+    (:func:`~repowise.core.frame_resolver.resolve_frames`); the map's name at
+    a position is the token there, not the function it runs in.
     """
     if read_lines is None:
         return run
@@ -529,6 +536,7 @@ def remap_profile(
             and position.source is not None
             and position.source.lower().endswith(_SCRIPT_SUFFIXES)
             and frame.column is not None
+            and not executing
             and not _starts_function_at(original(position.source), position.line, position.original_column)
         ):
             position = None  # No function starts there: not this frame's function.
@@ -541,5 +549,5 @@ def remap_profile(
             continue
         frames.append(replace(frame, path=base + position.source,
                               line=position.line, column=position.original_column,
-                              function=position.name or frame.function))
+                              function=frame.function if executing else position.name or frame.function))
     return replace(run, frames=tuple(frames))
