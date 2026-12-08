@@ -68,6 +68,7 @@ import {
   truncatedCount,
   type RunHistory,
 } from "./run-signal";
+import { ErrorsGroup, type ErrorsCopy } from "./errors";
 import { EvidenceWordTag } from "./tags";
 import { TestsGroup } from "./test-costs";
 
@@ -1147,8 +1148,8 @@ function RunsGroup({
 /**
  * The runtime evidence block between the lede and the queue: why stored runs
  * rank nothing when they do not, the strip with the workload lens and the
- * run's header, the measured table, each production statement and route window's functions, each
- * benchmark's results, then the unit-test run, the test time and
+ * run's header, the measured table, each production statement and route window's functions,
+ * the production error groups, each benchmark's results, then the unit-test run, the test time and
  * every stored run, closed. With no ranked workload the newest profile's
  * header still shows: its total, its split, and whether it carries enough
  * signal to rank. Renders nothing when there is nothing to say.
@@ -1161,6 +1162,7 @@ export function RuntimeEvidenceSection({
   onPrompt,
   connectPrompt,
   lowSignalPrompt,
+  errorsCopy,
 }: {
   view: RuntimeEvidenceView;
   adapter: PerformanceViewAdapter;
@@ -1172,6 +1174,8 @@ export function RuntimeEvidenceSection({
   connectPrompt?: (() => string) | undefined;
   /** The host's prompt for collecting a profile that ranks; omitted, the built-in one. */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words; omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
 }) {
   const onOpenCause = canOpenCause ? openCause : undefined;
   const notices = runtimeNotices(view);
@@ -1184,6 +1188,7 @@ export function RuntimeEvidenceSection({
     view.benchmarkRuns.length === 0 &&
     view.statementRuns.length === 0 &&
     view.routeRuns.length === 0 &&
+    !view.errors &&
     notices.length === 0
   )
     return null;
@@ -1204,6 +1209,7 @@ export function RuntimeEvidenceSection({
       <LeadRun {...rows} lowSignalPrompt={lowSignalPrompt} />
       <WindowGroup runs={view.statementRuns} kind="statements" adapter={adapter} />
       <WindowGroup runs={view.routeRuns} kind="routes" adapter={adapter} />
+      <ErrorsGroup errors={view.errors} adapter={adapter} onPrompt={onPrompt} copy={errorsCopy} />
       <BenchmarksGroup view={view} adapter={adapter} />
       <div className="border-b border-[var(--color-border-default)]">
         <TestRunGroup {...rows} />
