@@ -35,7 +35,16 @@ from repowise.core.evidence.sources import (
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
 from .api import SCOPES, SentryApi
-from .export import NotDueError, encode_cursor, export_bytes, iso, issue_row, window
+from .export import (
+    NotDueError,
+    budget_bytes,
+    encode_cursor,
+    export_bytes,
+    iso,
+    issue_bytes,
+    issue_row,
+    window,
+)
 
 TOKEN = plugin_setting(
     "sentry",
@@ -167,10 +176,18 @@ def _project_export(
         "collapse": ["lifetime", "unhandled"],
     }
     issues, left_out = api.issues(org, params, cap)
-    rows = [
-        issue_row(issue, api.latest_event(org, str(issue["id"]), environment, iso(start), iso(end)))
-        for issue in issues
-    ]
+    rows: list[dict[str, Any]] = []
+    room = budget_bytes()
+    for n, issue in enumerate(issues):
+        row = issue_row(
+            issue, api.latest_event(org, str(issue["id"]), environment, iso(start), iso(end))
+        )
+        room -= issue_bytes(row)
+        if room < 0:
+            # Most frequent first, so the least frequent are the ones left out.
+            left_out += len(issues) - n
+            break
+        rows.append(row)
     return export_bytes(
         instance=instance,
         org=org,

@@ -3,8 +3,9 @@
 The bytes are the export repowise's own ``sentry-issues`` reader takes, the
 same file ``repowise evidence add`` would read: ``"repowise_sentry_export": 1``
 first, then where the issues came from, the window, and each issue with its
-window counts and the raw JSON of its latest event. Nothing is joined,
-stripped or resolved here; the reader and converter do that.
+window counts and the JSON of its latest event, less what no reader uses
+(breadcrumbs, request details, frame variables and source lines). Nothing is
+joined or resolved here; the reader and converter do that.
 """
 
 from __future__ import annotations
@@ -92,8 +93,92 @@ def issue_row(issue: Mapping[str, Any], sample: Any) -> dict[str, Any]:
         "level": issue.get("level"),
         # The exception type from the list item, so an issue with no sample keeps it.
         "type": _issue_type(issue),
-        "sample": sample if isinstance(sample, Mapping) else None,
+        "sample": slim_sample(sample) if isinstance(sample, Mapping) else None,
     }
+
+
+#: Per frame: local variables and source lines around it. No reader uses them, and they
+#: hold whatever the program had in memory.
+_FRAME_DROPS = frozenset(
+    {"vars", "context", "pre_context", "preContext", "post_context", "postContext"}
+)
+
+
+def slim_sample(event: Mapping[str, Any]) -> dict[str, Any]:
+    """*event* without what no reader uses and what holds personal data.
+
+    Breadcrumbs go, the request keeps only its method (the route comes from
+    the transaction, never the URL), and every frame loses its variables and
+    surrounding source lines. Both the REST ``entries`` shape and the raw
+    store shape (``breadcrumbs``, ``request`` at the top) are slimmed.
+    Everything else is kept as Sentry sent it.
+    """
+    out: dict[str, Any] = {}
+    for key, value in event.items():
+        if key == "breadcrumbs":
+            continue
+        if key == "request" and isinstance(value, Mapping):
+            out[key] = _method_only(value)
+        elif key == "entries" and isinstance(value, list):
+            out[key] = [_slim_entry(e) for e in value if not _is_breadcrumbs(e)]
+        else:
+            out[key] = _without_frame_detail(value)
+    return out
+
+
+def _is_breadcrumbs(entry: Any) -> bool:
+    return isinstance(entry, Mapping) and entry.get("type") == "breadcrumbs"
+
+
+def _slim_entry(entry: Any) -> Any:
+    if not isinstance(entry, Mapping):
+        return entry
+    if entry.get("type") == "request":
+        data = entry.get("data")
+        return {**entry, "data": _method_only(data) if isinstance(data, Mapping) else None}
+    return _without_frame_detail(entry)
+
+
+def _method_only(request: Mapping[str, Any]) -> dict[str, Any]:
+    return {"method": request["method"]} if "method" in request else {}
+
+
+def _without_frame_detail(value: Any) -> Any:
+    """*value* with every frame list's frames stripped of :data:`_FRAME_DROPS`, wherever it sits."""
+    if isinstance(value, list):
+        return [_without_frame_detail(v) for v in value]
+    if not isinstance(value, Mapping):
+        return value
+    out: dict[str, Any] = {}
+    for key, inner in value.items():
+        if key == "frames" and isinstance(inner, list):
+            out[key] = [_frame(f) for f in inner]
+        else:
+            out[key] = _without_frame_detail(inner)
+    return out
+
+
+def _frame(frame: Any) -> Any:
+    if not isinstance(frame, Mapping):
+        return frame
+    return {k: v for k, v in frame.items() if k not in _FRAME_DROPS}
+
+
+def budget_bytes() -> int:
+    """Bytes the issues of one export may take: 80% of repowise's default input cap.
+
+    Ceiling: a repository that lowers ``evidence.max_file_mb`` below its
+    default can still refuse a full export; the plugin has no repository
+    config to read it from. 20% is left for the header and the next issue.
+    """
+    from repowise.core.settings import registry
+
+    return int(registry.get("evidence.max_file_mb").default * 0.8 * 1024 * 1024)
+
+
+def issue_bytes(row: Mapping[str, Any]) -> int:
+    """How many bytes *row* adds to the export, with its separating comma."""
+    return len(json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 1
 
 
 def export_bytes(

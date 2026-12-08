@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from conftest import END, SECRET, FakeSentry, issue, latest_event
 from repowise_sentry import BASE_URL, ENVIRONMENTS, MAX_GROUPS, ORG, PROJECTS, TOKEN, SentrySource
+from repowise_sentry.export import slim_sample
 
 from repowise.core.evidence.sources import (
     SourceNotDue,
@@ -95,8 +96,9 @@ def test_a_window_becomes_one_sentry_issues_export(sentry: FakeSentry) -> None:
         97,
         "window",
     )
-    # The sample is the event as Sentry sent it; release passes through untouched.
-    assert first["sample"] == latest_event()
+    # The sample is the event as Sentry sent it, slimmed; release passes through untouched.
+    assert first["sample"] == slim_sample(latest_event())
+    assert first["sample"]["release"] == latest_event()["release"]
     # No latest event (404): the issue is kept, with no sample.
     assert (second["count"], second["users"], second["sample"]) == (5, None, None)
     # Its type comes from the list item, so it is known without a sample.
