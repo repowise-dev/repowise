@@ -110,7 +110,12 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (row.verify && row.verify_basis === "workload") {
     // A workload check: a rerun for an entry point or load test, the next window for production.
-    lines.push(`   - How to check a fix: ${row.verify}`);
+    const commands = row.verify.split("\n").filter(Boolean);
+    if (commands.length > 1) {
+      lines.push(`   - How to check a fix: ${commands.map((c) => `\`${c}\``).join(" then ")}`);
+    } else {
+      lines.push(`   - How to check a fix: ${row.verify}`);
+    }
   } else if (row.verify) {
     lines.push(`   - Benchmark to run before and after: \`${row.verify}\``);
   }

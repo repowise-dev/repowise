@@ -771,7 +771,9 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
         lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
-        lines.append(f"verify: {row['verify']}")
+        head, *rest = str(row["verify"]).splitlines()
+        lines.append(f"verify: {head}")
+        lines.extend(f"        {line}" for line in rest)
     return lines
 
 

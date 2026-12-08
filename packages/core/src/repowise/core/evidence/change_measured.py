@@ -138,7 +138,11 @@ def measured_block(found: list[MeasuredChange]) -> dict[str, Any] | None:
 
 def measured_line(row: Mapping[str, Any]) -> str:
     """One function of the block as a line: ``fn (what measured it): verify``."""
-    return f"{row['fn']} ({row['measured']}): {row['verify']}"
+    head, *rest = str(row["verify"]).splitlines()
+    first = f"{row['fn']} ({row['measured']}): {head}"
+    if not rest:
+        return first
+    return "\n".join([first, *(f"    {line}" for line in rest)])
 
 
 __all__ = [
