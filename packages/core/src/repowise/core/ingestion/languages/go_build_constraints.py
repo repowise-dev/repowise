@@ -40,7 +40,9 @@ _OS_ALSO = {"android": "linux", "ios": "darwin", "illumos": "solaris"}
 Expr = bool | str | tuple
 
 _TOKEN = re.compile(r"\s*(?:(&&|\|\||[!()])|([A-Za-z0-9_.]+))")
-_GO_VERSION = re.compile(r"go1\.(\d+)$")
+_GO_VERSION = re.compile(r"go1\.(\d{1,6})$")
+# GOOS values whose only GOARCH is wasm, and the reverse.
+_WASM_OS = frozenset(("js", "wasip1"))
 # More free tags than this is not worth 2**n tries; the pair reads as unproven.
 _MAX_FREE_TAGS = 10
 
@@ -101,7 +103,10 @@ def _parse_go_build(text: str) -> Expr:
             raise ConstraintError(text)
         return token
 
-    expr = or_expr()
+    try:
+        expr = or_expr()
+    except RecursionError:
+        raise ConstraintError(text) from None
     if at != len(tokens):
         raise ConstraintError(text)
     return expr
@@ -146,7 +151,9 @@ def lines_expr(lines: tuple[str, ...]) -> Expr:
 
 def file_name_expr(path: str) -> Expr:
     """The constraint a file's ``_GOOS`` / ``_GOARCH`` / ``_test`` name suffix states."""
-    name = PurePosixPath(path).name.split(".", 1)[0]
+    name = PurePosixPath(path).name
+    # go/build reads the name up to its first dot.
+    name = name[: name.find(".")] if "." in name else name
     cut = name.find("_")
     if cut < 0:
         return True
@@ -239,7 +246,10 @@ def satisfiable(expr: Expr) -> bool | None:
     named_os = {t for t in tags if t in KNOWN_OS}
     # Every OS named, every OS that answers to a named one's tag, and one
     # unnamed OS from each side of ``unix``: the rest behave like those.
-    os_domain = [o for o in KNOWN_OS if o in named_os or _OS_ALSO.get(o) in named_os]
+    # The wasm-only systems pair with one arch, so they are always tried.
+    os_domain = [
+        o for o in KNOWN_OS if o in named_os or _OS_ALSO.get(o) in named_os or o in _WASM_OS
+    ]
     for want_unix in (True, False):
         spare = next(
             (o for o in KNOWN_OS
@@ -249,7 +259,7 @@ def satisfiable(expr: Expr) -> bool | None:
         if spare is not None:
             os_domain.append(spare)
     arch_domain = [a for a in KNOWN_ARCH if a in tags]
-    spare_arch = next((a for a in KNOWN_ARCH if a not in tags), None)
+    spare_arch = next((a for a in KNOWN_ARCH if a not in tags and a != "wasm"), None)
     if spare_arch is not None:
         arch_domain.append(spare_arch)
     versions = [(int(m.group(1)), t) for t in free if (m := _GO_VERSION.match(t))]
@@ -258,7 +268,9 @@ def satisfiable(expr: Expr) -> bool | None:
         if versions and not _monotone(on, versions):
             continue
         for goos in os_domain:
-            for goarch in arch_domain:
+            for goarch in arch_domain if goos not in _WASM_OS else ("wasm",):
+                if goarch == "wasm" and goos not in _WASM_OS:
+                    continue
                 if _holds(expr, goos, goarch, on):
                     return True
     return False

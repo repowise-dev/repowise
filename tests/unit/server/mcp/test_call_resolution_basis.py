@@ -234,7 +234,7 @@ async def test_go_build_variant_with_no_callers_says_why(setup_mcp, session, tmp
     assert basis is not None
     assert basis["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 1}]
     assert basis["constraint"] == "windows && !arm64"
-    assert "build variant" in basis["note"]
+    assert "no resolved caller builds together with this copy" in basis["note"]
 
     assert await go_variant_basis(session, repo_id, caller, tmp_path) is None
     assert await go_variant_basis(session, repo_id, _LONELY, tmp_path) is None
@@ -259,3 +259,17 @@ async def test_get_context_serves_the_build_variant_basis(setup_mcp, session):
     assert card["callers"] == []
     variant = card["callers_basis"]["build_variant"]
     assert variant["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 0}]
+    assert "no copy has a resolved caller" in variant["note"]
+
+    # ``init`` repeats per file by design: no variant basis.
+    session.add_all(
+        [
+            _sym("mon/a.go::init", "h_init_a", repo_id, language="go"),
+            _sym("mon/b.go::init", "h_init_b", repo_id, language="go"),
+        ]
+    )
+    await session.flush()
+    card = (await get_context(["mon/a.go::init"], include=["callers"], compact=False))["targets"][
+        "mon/a.go::init"
+    ]
+    assert "build_variant" not in card.get("callers_basis", {})

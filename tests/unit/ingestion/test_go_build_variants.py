@@ -235,3 +235,73 @@ def test_variant_recursion_stays_a_self_edge(tmp_path: Path) -> None:
         "r/r_windows.go": ("go", "package r\n\nfunc walk() { walk() }\n"),
     }
     assert _callees(tmp_path, files, "r/r_linux.go::walk") == {"r/r_linux.go::walk"}
+
+
+def test_a_bare_name_matched_to_a_method_is_not_fanned_out(tmp_path: Path) -> None:
+    """The same-package tier may guess a method for a bare name; the guess proves no copy."""
+    files = {
+        "p/a_linux.go": ("go", "package p\n\nfunc (T) F() {}\n"),
+        "p/b_windows.go": ("go", "package p\n\nfunc (T) F() {}\n"),
+        "p/u.go": ("go", "package p\n\ntype T struct{}\n\nfunc U() { F() }\n"),
+    }
+    assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1
+
+
+def test_external_test_package_keeps_its_own_names(tmp_path: Path) -> None:
+    files = {
+        "p/a_linux.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/b_windows.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/y_test.go": ("go", "package p_test\n\nfunc F() {}\n"),
+        "p/z_test.go": ("go", "package p_test\n\nfunc U() { F() }\n"),
+    }
+    assert _callees(tmp_path, files, "p/z_test.go::U") == {"p/y_test.go::F"}
+
+
+def test_another_packages_test_copy_is_not_reached(tmp_path: Path) -> None:
+    tmp_path.joinpath("go.mod").write_text("module m\n")
+    files = {
+        "p/a_linux.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/b_windows_test.go": ("go", "package p\n\nfunc F() {}\n"),
+        "q/q_test.go": ("go", 'package q\n\nimport "m/p"\n\nfunc U() { p.F() }\n'),
+    }
+    edges = _edges(tmp_path, files, {"q/q_test.go": {"m/p": "p/a_linux.go"}})
+    assert {e[1] for e in edges if e[0] == "q/q_test.go::U"} == {"p/a_linux.go::F"}
+
+
+def test_files_go_build_ignores_are_no_copies(tmp_path: Path) -> None:
+    files = {
+        "p/a.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/_stub.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/u.go": ("go", "package p\n\nfunc U() { F() }\n"),
+    }
+    assert "p/_stub.go::F" not in _callees(tmp_path, files, "p/u.go::U")
+
+
+def test_block_comment_text_is_no_directive(tmp_path: Path) -> None:
+    files = {
+        "p/a_linux.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/b_windows.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/u.go": ("go", "/*\n//go:build linux\n*/\n\npackage p\n\nfunc U() { F() }\n"),
+    }
+    assert _callees(tmp_path, files, "p/u.go::U") == {"p/a_linux.go::F", "p/b_windows.go::F"}
+
+
+def test_wasm_only_systems_pair_with_wasm() -> None:
+    assert compatible("js", "amd64") is False
+    assert compatible("js", "wasm") is True
+    assert compatible(("!", "js"), "wasm") is True  # wasip1
+
+
+def test_deep_nesting_is_unreadable_not_a_crash() -> None:
+    with pytest.raises(ConstraintError):
+        lines_expr(("//go:build " + "(" * 400 + "linux" + ")" * 400,))
+
+
+def test_shadowed_name_gets_no_fan_out(tmp_path: Path) -> None:
+    """A parameter named like the function may be what runs: no copy is proven."""
+    files = {
+        "p/a_linux.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/b_windows.go": ("go", "package p\n\nfunc F() {}\n"),
+        "p/u.go": ("go", "package p\n\nfunc U(F func()) { F() }\n"),
+    }
+    assert len(_callees(tmp_path, files, "p/u.go::U")) <= 1

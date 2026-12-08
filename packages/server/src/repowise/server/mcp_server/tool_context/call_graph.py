@@ -573,7 +573,11 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
                 run.node.language,
                 cache_key=index_state_key(run.repository),
             )
-    if result_data.get("callers") == [] and run.node.language == "go":
+    if (
+        result_data.get("callers") == []
+        and run.node.language == "go"
+        and run.node.kind in ("function", "method")
+    ):
         variant = await go_variant_basis(
             run.session, run.repository.id, run.node.node_id, run.repo_root
         )

@@ -167,7 +167,8 @@ async def go_variant_basis(
     copies and their callers, and this copy's constraint when the file reads.
     """
     path, sep, member = symbol_id.partition(SYMBOL_SEP)
-    if not sep or not path.endswith(".go"):
+    # ``init`` repeats per file by design, and types are never call targets.
+    if not sep or not path.endswith(".go") or member == "init":
         return None
     parent = PurePosixPath(path).parent
     pattern = f"{'' if str(parent) == '.' else f'{parent}/'}%{SYMBOL_SEP}{member}"
@@ -175,6 +176,7 @@ async def go_variant_basis(
         select(GraphNode.node_id).where(
             GraphNode.repository_id == repo_id,
             GraphNode.node_id.like(pattern),
+            GraphNode.kind.in_(("function", "method")),
         )
     )
     siblings = sorted(
@@ -183,6 +185,9 @@ async def go_variant_basis(
         if node_id != symbol_id
         and node_id.partition(SYMBOL_SEP)[2] == member
         and PurePosixPath(node_id.partition(SYMBOL_SEP)[0]).parent == parent
+        # A ``_test.go`` file beside a plain one holding the name is an external
+        # test package, not a copy.
+        and node_id.partition(SYMBOL_SEP)[0].endswith("_test.go") == path.endswith("_test.go")
     )
     if not siblings:
         return None
@@ -207,11 +212,14 @@ async def go_variant_basis(
     constraint = await asyncio.to_thread(_live_constraint, repo_root, path)
     if constraint is not None:
         basis["constraint"] = constraint
+    if any(copy["callers"] for copy in copies):
+        why = "so no resolved caller builds together with this copy."
+    else:
+        why = "and no copy has a resolved caller."
     basis["note"] = (
         "A Go build variant: other files of this package define the same name. A call "
         "binds to each copy its own file's build constraints (//go:build lines, "
-        "_GOOS/_GOARCH file names) can be built with, so no resolved caller builds "
-        "together with this copy."
+        f"_GOOS/_GOARCH file names) can be built with, {why}"
     )
     return basis
 

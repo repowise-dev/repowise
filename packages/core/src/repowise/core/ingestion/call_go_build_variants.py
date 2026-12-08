@@ -15,13 +15,28 @@ name a sibling variant defines, so neither caller proves which copy it means.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
+from functools import cache
+from pathlib import PurePosixPath
 
 from .languages.go_build_constraints import ConstraintError, Expr, compatible, file_expr
 from .resolved_call import ResolvedCall
 from .symbol_identity import SYMBOL_SEP, file_of_symbol
 
 _VARIANT_KINDS = frozenset(("function", "method"))
+
+
+@cache
+def _binds(name: str) -> re.Pattern[str]:
+    """``name :=``, ``a, name :=``, ``var name``, ``name func(`` / ``name T`` as a parameter."""
+    n = re.escape(name)
+    return re.compile(
+        rf"(?<![\w.])(?:\w+[ \t]*,[ \t]*)*{n}[ \t]*(?:,[ \t]*\w+[ \t]*)*:="
+        rf"|\bvar[ \t]+(?:\w+[ \t]*,[ \t]*)*{n}\b"
+        rf"|[(,]\s*{n}[ \t]+[\w*\[(.]"
+        rf"|[(,]\s*{n}[ \t]*,[\w \t,]*\bfunc\("
+    )
 
 
 class GoBuildVariantsMixin:
@@ -94,16 +109,24 @@ class GoBuildVariantsMixin:
         None when any constraint cannot be read or decided, or when no copy
         fits: the caller then keeps the one copy the tiers chose.
         """
-        if not caller_file.endswith(".go"):
+        if not caller_file.endswith(".go") or PurePosixPath(caller_file).name.startswith(
+            ("_", ".")
+        ):
             return None
         caller_expr = self._go_constraint(caller_file, caller=True)
         if caller_expr is None:
             return None
         kept: list[str] = []
+        caller_dir = PurePosixPath(caller_file).parent
         for sym_id in group:
             path = file_of_symbol(sym_id)
-            # A non-test file must build without the package's test files.
-            if path.endswith("_test.go") and not caller_file.endswith("_test.go"):
+            # Test files build only into their own package's tests, and go
+            # build skips a file whose name starts with ``_`` or ``.``.
+            if path.endswith("_test.go") and not (
+                caller_file.endswith("_test.go") and PurePosixPath(path).parent == caller_dir
+            ):
+                continue
+            if PurePosixPath(path).name.startswith(("_", ".")):
                 continue
             expr = self._go_constraint(path, caller=False)
             if expr is None:
@@ -120,9 +143,29 @@ class GoBuildVariantsMixin:
         if not resolved.callee_id.partition(SYMBOL_SEP)[0].endswith(".go"):
             return None
         group = self._go_variant_group(resolved.callee_id)
-        if group is None:
+        if group is None or self._go_caller_binds(resolved):
             return None
         return self._go_buildable_variants(file_of_symbol(resolved.caller_id), group)
+
+    def _go_caller_binds(self, resolved: ResolvedCall) -> bool:
+        """Does the caller bind the callee's name itself (a parameter, a local)?
+
+        Then a bare call may run that binding, not the package function.
+        Deliberately a text check over the caller's lines: it can only keep
+        the single edge, never add one.
+        """
+        callee = self._symbols_by_id.get(resolved.callee_id)  # type: ignore[attr-defined]
+        caller = self._symbols_by_id.get(resolved.caller_id)  # type: ignore[attr-defined]
+        if callee is None or caller is None:
+            return False
+        if callee.kind != "function":
+            # A method found by its bare name (a chain hop the receiver did not
+            # type) is a guess at one copy; it proves no other.
+            return resolved.origin == "same_package"
+        raw = self._raw_source(file_of_symbol(resolved.caller_id))  # type: ignore[attr-defined]
+        lines = raw.decode("utf-8", "replace").splitlines()
+        body = "\n".join(lines[caller.start_line - 1 : caller.end_line])
+        return _binds(callee.name).search(body) is not None
 
     def _go_variant_choice(self, caller_file: str, candidates: set[str]) -> str | None:
         """One copy standing for *candidates* when they are all variants of one name.

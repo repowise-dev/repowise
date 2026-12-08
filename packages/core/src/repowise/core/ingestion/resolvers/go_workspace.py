@@ -119,9 +119,14 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
     has_init = False
     has_main_func = False
     seen_package = False
+    in_block = False
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
+            continue
+        if not seen_package and (in_block or line.startswith("/*")):
+            # Text inside a block comment is no directive.
+            in_block = "*/" not in line[2 if not in_block else 0 :]
             continue
         if not seen_package and line.startswith(_BUILD_TAG_PREFIXES):
             build_lines.append(line)
@@ -222,8 +227,11 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
         main_files: list[str] = []
         heads: dict[str, tuple[str, tuple[str, ...]]] = {}
         for f in files:
-            name, file_main, file_bc, file_init, file_main_func = _scan_go_file(_read_text(ctx, f))
-            heads[f] = (name, file_bc)
+            text = _read_text(ctx, f)
+            name, file_main, file_bc, file_init, file_main_func = _scan_go_file(text)
+            if text:
+                # An unreadable file's constraint is unknown, not absent.
+                heads[f] = (name, file_bc)
             # First non-empty package name wins (sibling files agree by
             # Go rule, except for the ``_test`` external-test package).
             if name and not pkg_name:
