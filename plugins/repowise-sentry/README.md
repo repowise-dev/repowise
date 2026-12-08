@@ -68,7 +68,15 @@ Or set it in code:
 | Ruby | `Sentry.init { \|c\| c.dsn = DSN; c.release = ENV["GIT_SHA"] }` |
 | PHP | `\Sentry\init(['dsn' => $dsn, 'release' => getenv('GIT_SHA')]);` |
 
+| C / C++ (sentry-native) | `sentry_options_set_release(options, GIT_SHA);` (or `SENTRY_RELEASE` in the environment) |
+
 `GIT_SHA` here is the full commit SHA your build or deploy sets.
+
+For C and C++, Sentry needs the build's debug files to name functions and
+lines: upload them with `sentry-cli debug-files upload` for each build. Then
+set `plugins.sentry.runtime_root` to the source root the build compiled from,
+as its debug information records it (`/build/src`), so frames are read
+against your checkout.
 
 ## Settings
 
