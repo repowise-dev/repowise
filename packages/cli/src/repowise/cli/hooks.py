@@ -507,16 +507,24 @@ def heal(repo_path: Path) -> bool:
             _write_hook(hook_path, content)
             block = script
             changed = True
-    # Unasked, a new hook file goes only where nobody else sees it. In a
-    # committed (husky) or shared (global core.hooksPath) directory heal only
-    # upgrades a sibling that already holds the block; status and doctor name
-    # the missing ones, and ``repowise hook install`` adds them.
-    may_add = is_git_private_hooks_dir(repo_path, hook_path.parent)
+    return _mirror_siblings(repo_path, hook_path.parent, block) or changed
+
+
+def _mirror_siblings(repo_path: Path, hooks_dir: Path, block: str) -> bool:
+    """Give the post-merge and post-rewrite hooks *block*. Returns whether one changed.
+
+    Unasked, a new hook file goes only where nobody else sees it. In a
+    committed (husky) or shared (global core.hooksPath) directory only a
+    sibling that already holds the block is upgraded; status and doctor name
+    the missing ones, and ``repowise hook install`` adds them.
+    """
+    may_add = is_git_private_hooks_dir(repo_path, hooks_dir)
+    changed = False
     for name in _SIBLING_HOOK_NAMES:
-        sibling = hook_path.parent / name
+        sibling = hooks_dir / name
+        if not may_add and not _has_sync_block(sibling):
+            continue
         try:
-            if not may_add and not _has_sync_block(sibling):
-                continue
             state = _write_sync_block(sibling, block)
         except (OSError, UnicodeDecodeError):
             continue
