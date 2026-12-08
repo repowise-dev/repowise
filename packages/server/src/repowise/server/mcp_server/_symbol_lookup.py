@@ -386,6 +386,21 @@ def _exact_case_first(rows: list[WikiSymbol], dotted: str) -> list[WikiSymbol]:
     return [r for r in rows if _names_query(dotted, None, r.qualified_name)] or rows
 
 
+def _file_head(base: str) -> tuple[str, bool]:
+    """``(name half, whether a file head was split off)`` for a discriminator-free id.
+
+    The head before the first ``::`` is a file when it has a path separator or
+    an extension dot (``src/a.py::f``, ``main.go::F``, ``pkg.impl.Svc::Find``);
+    otherwise (``Store::Find``) it is a type and the whole id is the name. One
+    rule for both the lookup ladder and ``match_note``, so they never disagree
+    about what a target names.
+    """
+    head, sep, tail = base.partition("::")
+    if any(c in head for c in "/\\") or (sep and "." in head):
+        return (tail if sep else base), True
+    return base, False
+
+
 def _pathless_qualified_name(symbol_id: str) -> str | None:
     """The dotted ``Class.method`` a path-less target names, else None.
 
@@ -393,8 +408,7 @@ def _pathless_qualified_name(symbol_id: str) -> str | None:
     one, so ``Validate::notNull#1`` answers with the whole overload set.
     """
     base = split_symbol_id(symbol_id)[0]
-    head = base.partition("::")[0]
-    if "/" in head or "\\" in head:
+    if _file_head(base)[1]:
         return None
     dotted = name_variants(base)[0] if base else ""
     return dotted if "." in dotted else None
@@ -563,16 +577,8 @@ def _served_by_id(target: str, served: Any) -> bool:
 
 
 def _queried_name(target: str) -> str:
-    """The name half of *target*: after a file head, else the whole target.
-
-    A head with no path separator and no extension (``Store::Find``) is a
-    type, not a file, as in ``resolve_symbol_rows``' path-less rung.
-    """
-    base = split_symbol_id(target.strip())[0]
-    head, sep, tail = base.partition("::")
-    if sep and any(c in head for c in "/\."):
-        return tail
-    return base
+    """The name half of *target*: after a file head (see ``_file_head``), else the whole target."""
+    return _file_head(split_symbol_id(target.strip())[0])[0]
 
 
 def match_note(target: str, served: Any, match_count: int) -> str | None:

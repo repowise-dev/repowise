@@ -191,3 +191,20 @@ async def test_a_definition_link_skips_a_body_of_another_kind(session, repositor
     await session.flush()
     card = await _card(session, repository, "core/Gate.h::Gate::Admit")
     assert card["docs"]["definition"] == "core/Gate.cpp::Gate::Admit"
+
+
+async def test_a_dotted_head_is_a_file_for_lookup_and_note_alike(session, repository) -> None:
+    """``pkg.impl.Store::Find`` names a file head, in the lookup and in ``match_note``.
+
+    Read repo-wide, it served the case-folded ``store.Find``-style rows while
+    the note read the head as a file and stayed silent; both now agree.
+    """
+    assert await _ids(session, repository, "pkg.impl.STORE::Find") == []
+
+    class Row:
+        symbol_id = "svc/service.go::Store::Find"
+        name = "Find"
+        qualified_name = "svc.service.Store.Find"
+
+    assert match_note("pkg.impl.STORE::Find", Row, 1) is None
+    assert "case" in match_note("STORE::Find", Row, 1)
