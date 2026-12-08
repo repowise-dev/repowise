@@ -393,6 +393,7 @@ class PRBlastRadiusAnalyzer:
         # 7. Structural impact heuristic (0-10). The compatibility field is an
         #    exact alias supplied by the shared public semantics contract.
         structural_impact_score = self._compute_overall_risk(direct_risks, transitive_affected)
+        from repowise.core.code_origin import path_origin
 
         result = {
             "direct_risks": direct_risks,
@@ -401,8 +402,10 @@ class PRBlastRadiusAnalyzer:
             "recommended_reviewers": recommended_reviewers,
             "test_gaps": test_gaps,
             "test_impact": test_impact,
+            # Non-test dependents floor the band, as MCP's ``may_break`` total does.
             **structural_impact_contract(
-                structural_impact_score, dependents=len(transitive_affected)
+                structural_impact_score,
+                dependents=sum(path_origin(e["path"]) != "test" for e in transitive_affected),
             ),
         }
         if with_graph:

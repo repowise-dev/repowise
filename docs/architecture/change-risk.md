@@ -79,7 +79,7 @@ score      = min(file_term + reach_term, 10)
 ```
 
 Bands: `localized` below 4, `moderate` 4 to below 7, `broad` 7 and up. The
-reach term saturates at 20 dependents, so the transitive dependent count also
+reach term saturates at 20 dependents, so the non-test dependent count also
 floors the band: over 25 is at least `moderate`, over 200 is `broad` (the counts
 the review verdict calls small and wide).
 Deterministic and uncalibrated. Co-change evidence is reported beside it and

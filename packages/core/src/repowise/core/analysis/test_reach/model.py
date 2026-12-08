@@ -373,22 +373,26 @@ def tests_to_update(
     A path keeps its first reason. Never a changed file.
     """
     changed = set(changed_files)
-    runnable = set(runnable) - changed
-    ordered: list[tuple[str, str]] = []
+    held = set(runnable)
+    runnable = held - changed
+    imported: list[str] = []
     unimported: list[str] = []
     for source in changed_files:
-        tests = sorted(
-            (
-                t
-                for t in importers.get(source, ())
-                if t not in changed and (t in runnable or is_test(t))
-            ),
+        tests = [t for t in importers.get(source, ()) if t in held or is_test(t)]
+        # A test already in the change still answers for its file: no fallback.
+        (imported if tests else unimported).append(source)
+    importing = {t for s in imported for t in importers.get(s, ()) if t not in changed}
+    # Runnable importers lead across every changed file, so a cut list keeps them.
+    ordered: list[tuple[str, str]] = [
+        (t, "imports")
+        for t in sorted(
+            (t for t in importing if t in runnable or is_test(t)),
             key=lambda t: (t not in runnable, t),
         )
-        ordered += [(t, "imports") for t in tests]
-        if not tests:
-            unimported.append(source)
-    named = tests_matching_by_name(unimported, sorted(runnable)) if unimported else {}
+    ]
+    # Every changed file is the matcher's context, so a test owned by one changed
+    # ``index.ts`` is never handed to another as its name pair.
+    named = tests_matching_by_name(changed_files, sorted(runnable)) if unimported else {}
     ordered += [
         (path, "name_pair")
         for source in unimported

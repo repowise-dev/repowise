@@ -542,6 +542,35 @@ def test_tests_to_update_names_a_pair_only_for_a_file_no_test_imports():
     ]
 
 
+def test_tests_to_update_an_importing_test_in_the_change_still_answers_for_its_file():
+    """The test that imports the file is being edited already; a namesake elsewhere
+    is not the fallback for it."""
+    assert (
+        _update_list(
+            ["src/core.py", "tests/test_core.py"],
+            {"tests/test_core.py", "tests/ui/test_core.py"},
+            {},
+            importers={"tests/test_core.py"},
+        )
+        == []
+    )
+
+
+def test_tests_to_update_name_pairs_see_every_changed_file():
+    """``a/index.test.ts`` belongs to the changed ``a/index.ts``, so it is never the
+    name pair of the changed ``b/index.ts``."""
+    from repowise.core.analysis.test_reachability import tests_to_update
+
+    rows = tests_to_update(
+        ["a/index.ts", "b/index.ts"],
+        ["a/index.test.ts", "a/other.test.ts"],
+        {"a/index.ts": {"a/other.test.ts"}},
+        [],
+        lambda _p: False,
+    )
+    assert rows == [{"path": "a/other.test.ts", "reason": "imports"}]
+
+
 def test_tests_to_update_counts_an_importing_test_the_selection_never_held():
     """A runner config can name tests no filename rule knows (jest's
     ``testMatch: ["**/*.jest.ts"]``); the import is the evidence. Test support
@@ -1500,3 +1529,13 @@ async def test_get_risk_since_counts_partners_over_the_window(setup_mcp, tmp_pat
     assert [(p["file_path"], p["support"]) for p in wide["co_change_partners"]] == [
         ("src/db/models.py", 2)
     ]
+
+
+def test_the_expanded_scale_band_agrees_with_reach():
+    """``include=["blast", "scales"]`` rebuilds the band; it reads the same floor."""
+    from repowise.server.mcp_server.tool_risk.directives import _trim_blast_lists
+    from repowise.server.mcp_server.tool_risk.directives_pr import reach_band
+
+    blast = {"structural_impact_score": 0.5, "transitive_affected": []}
+    scaled = _trim_blast_lists(blast, None, None, full_scale=True, dependents=201)
+    assert scaled["structural_impact_band"] == reach_band(0.5, 201) == "broad"

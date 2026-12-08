@@ -24,6 +24,7 @@ from pathlib import PurePosixPath
 from ...changelist import without_changelist_number
 from ...code_origin import path_origin
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
+from ...ingestion.git_indexer.records import _rename_sides
 from ...support_paths import DOC_EXTENSIONS
 from ..changed_lines import untracked_diffs
 
@@ -84,8 +85,9 @@ def revspec_head(revspec: str | None) -> str:
 #: Prose docs, generated files (lockfiles too), vendored copies, docs examples
 #: and data count nothing. The files still count toward ``nf``/``nd``/``ns``, so
 #: a docs-only commit is a scored change of size zero, not "nothing to score".
-#: Every scorer reads this one rule: the live target, the baseline it ranks
-#: against and the stored commit rows, so a rank stays like-with-like.
+#: The live target and the baseline it ranks against read this one rule, so a
+#: rank stays like-with-like. Stored commit rows keep raw sizes (a ceiling: a
+#: stored score still counts every line, until the rows carry counted columns).
 _ORIGIN_LINE_SHARE: dict[str, float] = {
     "production": 1.0,
     "build": 1.0,
@@ -105,6 +107,8 @@ def line_share(path: str) -> tuple[float, str | None]:
     *kind* names why lines were left out (``docs``, ``test``, ``generated``,
     ``vendored``, ``docs_example``, ``data``), ``None`` when all count.
     """
+    # A moved file is judged where it lands: ``{src => tests}/foo.py``.
+    path = _rename_sides(path)[1] or path
     if PurePosixPath(path).suffix.lower() in _PROSE_SUFFIXES:
         return 0.0, "docs"
     origin = path_origin(path)
@@ -113,7 +117,7 @@ def line_share(path: str) -> tuple[float, str | None]:
 
 
 def _accumulate(
-    changes: Iterable[tuple[str, int, int]],
+    changes: Iterable[tuple[str, int, int]], *, by_origin: bool = True
 ) -> tuple[int, int, int, set[str], set[str], list[float], list[tuple[str, int]], dict[str, int]]:
     """Totals over ``(path, additions, deletions)`` rows, lines counted by origin.
 
@@ -132,7 +136,7 @@ def _accumulate(
     for path, additions, deletions in changes:
         a = max(int(additions or 0), 0)
         d = max(int(deletions or 0), 0)
-        share, kind = line_share(path)
+        share, kind = line_share(path) if by_origin else (1.0, None)
         la += a * share
         ld += d * share
         nf += 1
@@ -145,7 +149,10 @@ def _accumulate(
         segs = path.split("/")
         dirs.add("/".join(segs[:-1]))
         subs.add(segs[0])
-    aside = {kind: round(lines) for kind, lines in set_aside.items() if round(lines)}
+    # Floored, so counted and set-aside lines never add up past the diff.
+    # (The epsilon keeps 7.4999... from float sums at 7.5's floor.)
+    floored = {kind: int(lines + 1e-9) for kind, lines in set_aside.items()}
+    aside = {kind: lines for kind, lines in floored.items() if lines}
     return round(la), round(ld), nf, dirs, subs, per_file, files, aside
 
 
@@ -204,6 +211,7 @@ def features_from_file_changes(
     author: str = "",
     subject: str = "",
     ref: str = "",
+    by_origin: bool = False,
 ) -> ChangeFeatures:
     """Build :class:`ChangeFeatures` from a list of ``(path, additions, deletions)``.
 
@@ -212,8 +220,12 @@ def features_from_file_changes(
     walk. *exp* (author experience) cannot be derived from a diff, so the caller
     supplies it; leave it ``None`` when unknown (the scorer then treats it as a
     neutral feature rather than imputing inexperience).
+
+    *by_origin* counts lines by :func:`line_share`, as every live score and its
+    baseline do. Off, every line counts: the stored commit rows keep raw sizes,
+    since their columns are shown as lines and re-scored as they are.
     """
-    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(changes)
+    la, ld, nf, dirs, subs, per_file, files, set_aside = _accumulate(changes, by_origin=by_origin)
     return ChangeFeatures(
         la=la,
         ld=ld,

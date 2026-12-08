@@ -361,8 +361,11 @@ def _trim_blast_lists(
     collector: OmissionCollector | None = None,
     *,
     full_scale: bool = False,
+    dependents: int = 0,
 ) -> dict[str, Any]:
     """Cap the noisy ``pr_blast_radius`` lists, capturing what gets dropped.
+
+    *dependents* floors the band the scale carries, as it floors ``reach``.
 
     ``pr_blast_radius`` is the analyzer's own payload — preserve it for
     callers that want the full picture, but drop excluded paths and truncate
@@ -376,7 +379,9 @@ def _trim_blast_lists(
     # reply carries only its band (``directive.reach``). The number and its
     # scale ride with ``include=["scales"]``; REST and the CLI keep the alias.
     structural_score = trimmed_blast.get("structural_impact_score")
-    contract = structural_impact_contract(float(structural_score or 0.0), full_scale=True)
+    contract = structural_impact_contract(
+        float(structural_score or 0.0), dependents=dependents, full_scale=True
+    )
     for key in contract:
         trimmed_blast.pop(key, None)
     if structural_score is not None and full_scale:
@@ -639,19 +644,20 @@ def _build_pr_directive(
     trim_target_cochanges(response, collector)
     # The blast block mostly repeats the directive, so it ships on request;
     # unrequested, its trimmed rows are not omissions to recover.
+    # "may", not "will": a reverse-import walk over a file list that never sees
+    # the diff, so it cannot know whether the symbol an importer uses changed.
+    affected = blast_paths(pr_blast_radius.get("transitive_affected", []), exclude_spec)
+    all_may_break = [p for p in affected if p not in test_paths]
     trimmed_blast = _trim_blast_lists(
         pr_blast_radius,
         exclude_spec,
         collector if include_blast else None,
         full_scale=full_scale,
+        dependents=len(all_may_break),
     )
     if include_blast:
         response["pr_blast_radius"] = trimmed_blast
 
-    # "may", not "will": a reverse-import walk over a file list that never sees
-    # the diff, so it cannot know whether the symbol an importer uses changed.
-    affected = blast_paths(pr_blast_radius.get("transitive_affected", []), exclude_spec)
-    all_may_break = [p for p in affected if p not in test_paths]
     may_break = all_may_break[:_MAY_BREAK_LIMIT]
     all_missing_cochanges = blast_paths(pr_blast_radius.get("cochange_warnings", []), exclude_spec)
     all_tests_to_update = _tests_to_update(changed_files, tests, pr_blast_radius, exclude_spec)
