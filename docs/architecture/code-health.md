@@ -515,8 +515,9 @@ decided with the performance queue's in `analysis/health/queue/`:
   folder (`libs/reveal.js/6.0.1/`, `lib/jquery-3.6.0/`), a project with its own license
   or package manifest right below a `vendors/` folder, and a file whose
   `SPDX-License-Identifier` names the license a file beside it is named for
-  (`LICENSE.BSD-2-Clause`). A file named for the repository stays production inside a
-  copied release folder.
+  (`LICENSE.BSD-2-Clause`) when the root has no such license and the folder is not a
+  package of its own. The last two read the checkout. A file named for the repository
+  stays production inside a copied release folder when the repository's name is known.
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.

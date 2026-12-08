@@ -242,6 +242,7 @@ _OWN_HEADER = (
         ("lib/schema/1.2/model.py", "production"),
         ("api/1.2.0/handlers.go", "production"),
         ("libs/core/src/version.rs", "production"),
+        ("lib/foo-2.0/x.js", "production"),
         # the Dart SDK headers a Flutter FFI plugin vendors under dart-sdk/
         ("pedometer/src/dart-sdk/include/dart_tools_api.h", "vendored"),
         ("src/dart-sdk/include/internal/dart_api_dl_impl.h", "vendored"),
@@ -743,6 +744,20 @@ def test_spdx_tag_matching_a_named_license_beside_it_is_vendored(tmp_path) -> No
     assert code_origin(path, _SPDX_LIBRARY) == "production"
 
 
+def test_own_package_with_named_licenses_stays_production(tmp_path) -> None:
+    head = "// SPDX-License-Identifier: MIT OR Apache-2.0\n"
+    crate = tmp_path / "crates/foo"
+    crate.mkdir(parents=True)
+    for name in ("LICENSE-MIT", "LICENSE-APACHE", "Cargo.toml"):
+        (crate / name).write_text("")
+    assert code_origin("crates/foo/lib.rs", head, repo_root=tmp_path) == "production"
+    # The root carries the same named licenses: the tags are the repository's.
+    (crate / "Cargo.toml").unlink()
+    (tmp_path / "LICENSE-MIT").write_text("")
+    (tmp_path / "LICENSE-APACHE").write_text("")
+    assert code_origin("crates/foo/lib.rs", head, repo_root=tmp_path) == "production"
+
+
 @pytest.mark.parametrize(
     ("license_path", "path"),
     [
@@ -752,6 +767,8 @@ def test_spdx_tag_matching_a_named_license_beside_it_is_vendored(tmp_path) -> No
         ("LICENSE.BSD-2-Clause", "a.h"),
         # A named license in another folder says nothing about this one.
         ("net/LICENSE.BSD-2-Clause", "net/headers/a.h"),
+        # LICENSE.txt is named for no license.
+        ("net/headers/LICENSE.txt", "net/headers/a.h"),
     ],
 )
 def test_spdx_tag_without_a_named_license_beside_it_stays_production(

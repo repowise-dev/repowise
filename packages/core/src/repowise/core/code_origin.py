@@ -486,9 +486,11 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
 # is as often an API or schema version, so only there does the release decide.
 # A file named for the repository is its own, added into the copy
 # (``libs/reveal.js/6.0.1/plugin/vscode-reveal-languages.js``); that needs
-# *project*, so a path-only caller reads it as part of the copy.
+# *project*, so a path-only caller reads it as part of the copy. Ceiling: a
+# first-party folder under ``lib/`` named for a three-part release
+# (``lib/migrations/1.2.3/``) reads as vendored too.
 _LIBRARY_SHELVES = frozenset({"lib", "libs"})
-_SEMVER_DIR_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
+_SEMVER_DIR_RE = re.compile(r"^(?:[a-z][\w.]*?[-_])?v?\d+\.\d+\.\d+$")
 
 
 def _in_versioned_library(name: str, dirs: list[str], project: str | None = None) -> bool:
@@ -496,7 +498,7 @@ def _in_versioned_library(name: str, dirs: list[str], project: str | None = None
         return False
     return any(
         d in _LIBRARY_SHELVES
-        and any(_SEMVER_DIR_RE.match(s) or _RELEASE_DIR_RE.match(s) for s in dirs[i + 1 :])
+        and any(_SEMVER_DIR_RE.match(s) for s in dirs[i + 1 :])
         for i, d in enumerate(dirs)
     )
 
@@ -585,7 +587,8 @@ def _in_vendored_project(
 ) -> bool:
     if repo_root is None or _VENDORS_DIR not in dirs[:-1]:
         return False
-    parts = normalized.split("/")
+    # The folder names as spelled on disk, aligned with *dirs*.
+    parts = PurePosixPath(normalized).parts
     root = os.fspath(repo_root)
     return any(
         d == _VENDORS_DIR and _is_project_dir(os.path.join(root, *parts[: i + 2]))
@@ -606,9 +609,14 @@ def _is_project_dir(folder: str) -> bool:
 # own SPDX tag must name the license the file beside it is named for: a
 # repository's own code in the same folder carries the repository's tag (the
 # ``update.go`` that fetched them is ``BSD-3-Clause``), and a bare ``LICENSE``
-# names no license. Not at the root, where the license is the repository's.
+# names no license. Not at the root, where the license is the repository's,
+# nor where the root carries the same named license or the folder is a package
+# of its own: a Rust or JS monorepo keeps ``LICENSE-MIT`` beside each crate's
+# ``Cargo.toml``, and its files' ``MIT OR Apache-2.0`` tags are its own.
 _SPDX_RE = re.compile(r"SPDX-License-Identifier:\s*([^\n]*)")
 _SPDX_OPERATORS = frozenset({"or", "and", "with"})
+# ``LICENSE.txt`` and ``LICENSE.md`` are named for no license.
+_LICENSE_FILE_EXTENSIONS = frozenset({"txt", "md"})
 _NAMED_LICENSE_RE = re.compile(r"^(?:licen[cs]e|copying)[-_.](.+?)(?:\.(?:txt|md))?$")
 
 
@@ -625,8 +633,11 @@ def _named_license_beside(
         for t in re.findall(r"[A-Za-z0-9.+-]+", tag.group(1))
         if t.lower() not in _SPDX_OPERATORS
     }
-    folder = os.path.join(os.fspath(repo_root), *normalized.split("/")[:-1])
-    return bool(ids & _named_licenses(folder))
+    root = os.fspath(repo_root)
+    folder = os.path.join(root, *PurePosixPath(normalized).parts[:-1])
+    if any(_PROJECT_MANIFEST_RE.match(n) for n in _entry_names(folder)[0]):
+        return False
+    return bool((ids & _named_licenses(folder)) - _named_licenses(root))
 
 
 @lru_cache(maxsize=4096)
@@ -636,7 +647,9 @@ def _named_licenses(folder: str) -> frozenset[str]:
     return frozenset(
         _squash(m.group(1))
         for n in _entry_names(folder)[0]
-        if not n.endswith(code) and (m := _NAMED_LICENSE_RE.match(n))
+        if not n.endswith(code)
+        and (m := _NAMED_LICENSE_RE.match(n))
+        and m.group(1) not in _LICENSE_FILE_EXTENSIONS
     )
 
 
