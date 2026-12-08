@@ -2561,7 +2561,7 @@ repo); default auto-detect.
 
 ### `repowise hook install`
 
-Install a post-commit hook that runs `repowise update` in the background.
+Install the `post-commit`, `post-merge` and `post-rewrite` hooks that run `repowise update` in the background after a commit, pull, merge or rebase. A repo that has only the `post-commit` hook gains the other two.
 
 ```bash
 repowise hook install --workspace --security
@@ -2573,7 +2573,7 @@ repowise hook install --workspace --security
 
 ### `repowise hook status`
 
-Report whether the post-commit hook and `--security` block are installed.
+Report whether the sync hooks and `--security` block are installed. A `post-commit` hook without its `post-merge` and `post-rewrite` siblings reports `installed` and names the missing ones; `repowise doctor` warns on it.
 
 ```bash
 repowise hook status
@@ -2581,7 +2581,7 @@ repowise hook status
 
 ### `repowise hook uninstall`
 
-Remove the post-commit hook and any `--security` block.
+Remove the sync hooks (`post-commit`, `post-merge`, `post-rewrite`) and any `--security` block.
 
 ```bash
 repowise hook uninstall

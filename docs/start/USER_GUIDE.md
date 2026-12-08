@@ -80,8 +80,8 @@ both reading the same index. Every view and what it answers:
 
 ## Keeping it fresh
 
-`init` installs a post-commit hook that runs `repowise update` after every
-commit. `repowise watch` updates while you edit; webhooks and polling cover
+`init` installs git hooks that run `repowise update` after every commit, pull
+and rebase. `repowise watch` updates while you edit; webhooks and polling cover
 servers: [Auto-Sync](../scale/AUTO_SYNC.md). A new `git worktree` seeds its
 index from the main checkout: [Worktrees](../scale/WORKTREES.md).
 

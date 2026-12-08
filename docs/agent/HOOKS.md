@@ -37,11 +37,13 @@ Each agent hook records what it said and whether the agent acted on it. See
 
 ---
 
-## Git hook: post-commit auto-sync
+## Git hooks: auto-sync on commit, pull and rebase
 
 The wiki, graph and health scores are only as current as your last index. After
-every commit this hook runs `repowise update` in the background, so docs,
+every commit (`post-commit`), pull or merge (`post-merge`), and rebase or amend
+(`post-rewrite`), these hooks run `repowise update` in the background, so docs,
 dependency edges and health follow your code. Your terminal is never blocked.
+A branch switch does not start an update.
 
 ```bash
 repowise hook install              # current repo
@@ -50,8 +52,8 @@ repowise hook status
 repowise hook uninstall
 ```
 
-The hook is marker-delimited, so it coexists with other tools' hooks in the same
-`post-commit` file: repowise only touches the block between its own markers. See
+Each hook is marker-delimited, so it coexists with other tools' hooks in the same
+file: repowise only touches the block between its own markers. See
 [Keeping the index fresh](../scale/AUTO_SYNC.md) for every sync method, and
 [WORKTREES.md](../scale/WORKTREES.md) for how worktrees seed from the base checkout.
 

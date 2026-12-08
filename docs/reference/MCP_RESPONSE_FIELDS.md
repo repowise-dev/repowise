@@ -45,7 +45,8 @@ Debug envelope only (`get_overview`, or `REPOWISE_MCP_DEBUG_META=1`):
 | `block_timing_ms` | `get_change_risk` only: wall ms per block (`score`, `impacted_tests`, `patch_coverage`, `prior_fixes`, `measured`, `cross_repo`, `in_repo_contracts`, `branch_overlap`, `health_delta`). Some blocks overlap, so they need not sum to `timing_ms` |
 | `index_age_days` | Whole days since the index last synced, the same time `repowise status` reports |
 | `indexed_commit`, `live_head` | Short SHAs of the index and of the checkout. A lean reply keeps `indexed_commit` when the index is behind HEAD or more than 7 days old and no `stale_warning` names it |
-| `index_behind` | `true` if HEAD moved, `false` if not; absent if the comparison could not run |
+| `index_behind` | `true` if HEAD moved to a different tree, `false` if not (or if only the commit changed and the files are identical); absent if the comparison could not run |
+| `checkout_borrowed` | `true` when the call came from another checkout (a git worktree) that reads this checkout's index; `index_behind` then compares against that checkout's HEAD |
 | `working_tree_dirty` | Served targets with uncommitted edits no `repowise update --working-tree` has indexed |
 | `embedder_degraded`, `embedder` | The embedder state behind `degraded` |
 | `response_budget` | `limit_chars`, `tier` (`default` or `expanded`), `serialized_chars`; `enforcement_error` when the protected fields could not fit |

@@ -302,7 +302,7 @@ def offer_hook_install(
     if installed:
         undo = "repowise hook uninstall" + (" --workspace" if len(repo_paths) > 1 else "")
         console_obj.print(
-            f"  [dim]Auto-sync is on: repowise update runs after each commit. "
+            f"  [dim]Auto-sync is on: repowise update runs after each commit, pull and rebase. "
             f"Run '{undo}' to turn it off.[/dim]"
         )
 
@@ -314,12 +314,12 @@ def _install_hook(console_obj: Any, repo_path: Path, label: str) -> bool:
     try:
         result = install(repo_path)
     except Exception as exc:  # a hook is not worth failing a finished init over
-        console_obj.print(f"  [{WARN}]{label}: post-commit hook not installed ({exc})[/]")
+        console_obj.print(f"  [{WARN}]{label}: sync hooks not installed ({exc})[/]")
         return False
     if result.startswith("not "):
-        console_obj.print(f"  [dim]{label}: no post-commit hook, {result}.[/dim]")
+        console_obj.print(f"  [dim]{label}: no sync hooks, {result}.[/dim]")
         return False
-    console_obj.print(f"  [{OK}]{glyph('ok')}[/] {label}: post-commit hook {result}")
+    console_obj.print(f"  [{OK}]{glyph('ok')}[/] {label}: sync hooks {result}")
     return True
 
 
@@ -343,15 +343,15 @@ def _offer_hook_install_prompts(
 
     console_obj.print()
     console_obj.print(
-        "[bold]Auto-sync:[/bold] Install a post-commit hook to keep the index "
-        "in sync after every commit?"
+        "[bold]Auto-sync:[/bold] Install git hooks to keep the index "
+        "in sync after every commit, pull and rebase?"
     )
 
     if len(candidates) == 1:
         rp, label = candidates[0]
         from repowise.cli.ui.plan_screen.keys import confirm_or_default
 
-        if confirm_or_default(f"  Install post-commit hook for {label}?", default=True):
+        if confirm_or_default(f"  Install sync hooks for {label}?", default=True):
             _install_hook(console_obj, rp, label)
         else:
             console_obj.print("  [dim]Skipped. Run 'repowise hook install' later to set up.[/dim]")
