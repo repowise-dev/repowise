@@ -935,11 +935,7 @@ async def store_evidence(
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-        indexed = (
-            None
-            if read_text is None
-            else _indexed_reader(read_text, _profile_compared(prepared, index_commit, code, dirty))
-        )
+        indexed = _profile_indexed_reader(read_text, prepared, index_commit, code, dirty)
         conversion, changed, code = await _convert(
             session, repo.id, prepared, root, code, indexed
         )
@@ -1962,7 +1958,6 @@ async def _convert(
     its source from the checkout at *root*, or from *indexed* (a host's
     reader, :func:`_indexed_reader`) when given."""
     from repowise.core.frame_resolver import (
-        checkout_reader,
         frame_paths,
         load_clr_symbols,
         load_cpp_symbols,
@@ -1980,17 +1975,7 @@ async def _convert(
     seen = prepared.runtime_root or str(root)
     changed = code.changed
     from_disk: set[str] = set()
-    if indexed is not None:
-        reader = indexed
-    elif code.ran_at is None:
-        reader = checkout_reader(root)
-    else:
-        reader = _commit_reader(root, code.ran_at, from_disk)
-    # Read at the commit that ran, a bundle and its map place frames as they
-    # ran; the functions they land on are checked like any other. A host's
-    # reader has only the indexed text, so a bundle or map changed since is
-    # refused as at the indexed commit.
-    map_dirty = changed if code.reason is None or indexed is not None else ()
+    reader, map_dirty = _profile_source(root, code, indexed, from_disk)
     run = await _anchor_relative(session, repo_id, run, seen)
     run = _anchor_modules(run, root, seen, prepared.format)
     if any(f.language in ("java", "kotlin") for f in run.frames):
@@ -2046,6 +2031,28 @@ async def _convert(
         return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+
+
+def _profile_source(
+    root: Path,
+    code: _CodeState,
+    indexed: Callable[[str], Sequence[str] | None] | None,
+    from_disk: set[str],
+) -> tuple[Callable[[str], Sequence[str] | None], frozenset[str] | None]:
+    """The ``read_lines`` a profile's frames are placed with, and the files a
+    bundle or map may not be read from (:func:`_convert`)."""
+    from repowise.core.frame_resolver import checkout_reader
+
+    if indexed is not None:
+        # The host's reader has only the indexed text: a bundle or map changed
+        # since is refused as at the indexed commit.
+        return indexed, code.changed
+    # Read at the commit that ran, a bundle and its map place frames as they
+    # ran; the functions they land on are checked like any other.
+    map_dirty = code.changed if code.reason is None else frozenset()
+    if code.ran_at is None:
+        return checkout_reader(root), map_dirty
+    return _commit_reader(root, code.ran_at, from_disk), map_dirty
 
 
 async def _anchor_relative(session: Any, repo_id: str, run: Any, root: str) -> Any:
@@ -2592,17 +2599,26 @@ def _indexed_reader(
     return read
 
 
-def _profile_compared(
-    prepared: PreparedEvidence, index_commit: str | None, code: _CodeState, dirty: bool | None
-) -> bool:
-    """Whether the files a profile ran that differ from the indexed code are
-    known, so a host's reader of the indexed code may be read
-    (:func:`_indexed_reader`). Not for a run with uncommitted edits, an index
-    with no commit, or a run whose commit is unknown or was not compared. A
-    run that does not say it was dirty is read as clean, as the index is."""
-    if dirty or index_commit is None:
-        return False
-    return prepared.commit == index_commit or code.checked is True
+def _profile_indexed_reader(
+    read_text: Callable[[str], str | None] | None,
+    prepared: PreparedEvidence,
+    index_commit: str | None,
+    code: _CodeState,
+    dirty: bool | None,
+) -> Callable[[str], Sequence[str] | None] | None:
+    """A profile's reader over the host's *read_text* (None without one).
+
+    It reads only when the files the run had that differ from the indexed
+    code are known (:func:`_indexed_reader`): not for a run with uncommitted
+    edits, an index with no commit, or a run whose commit is unknown or was
+    not compared. A run that does not say it was dirty is read as clean, as
+    the index is."""
+    if read_text is None:
+        return None
+    compared = not dirty and index_commit is not None and (
+        prepared.commit == index_commit or code.checked is True
+    )
+    return _indexed_reader(read_text, compared)
 
 
 def _maps_from_disk(code: _CodeState, from_disk: set[str], remapped: bool) -> _CodeState:
