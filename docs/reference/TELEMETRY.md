@@ -58,7 +58,7 @@ agent such as `opencode` (`unknown` when nothing matches).
 | `properties.command` | `init`, `update`, `health` | Which command ran |
 | `properties.subcommand` | `decision.add`, `telemetry.status` | A known subcommand name only |
 | `properties.flags` | `["--resume", "--provider"]` | Option **names only**, never values, and only names the command declares; nothing after a bare `--` (the command `perf measure` or `perf profile` runs) |
-| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings) |
+| `properties.status` | `ok` / `error` / `usage_error` / `interrupted` / `degraded` / `check_failed` | Success, failure, a mis-invocation (bad/unknown flag), user-cancelled (Ctrl-C), finished with gaps (`init` exit 2), or a check failed (`doctor` exit 1, a `perf measure` Slower or Behaviour changed verdict, a `perf check` regression, `workspace check` findings, a failed gate in `risk`, `doc-drift --check`, `security check` or `coverage check`) |
 | `properties.error_type` | `LLMProviderError` | Exception **class name only** |
 | `properties.duration_ms` | `71840` | Performance in the wild |
 | `properties.failure_reason` | `no_sync_base` | A fixed reason code for a known failure, never the message; one of the codes listed below |
@@ -130,6 +130,9 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
 | `update_running` | An update is running on this repo, so init waits for it. |
+| `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
+| `structural_page` | --page names a page built from code, which generate does not write. |
+| `all_pages_failed` | Every page generate planned failed, so none was written. |
 | `bad_host` | --host names an address this machine cannot bind. |
 | `bind_failed` | The API server could not bind its host and port. |
 | `port_in_use` | The port was taken before the API server could bind it. |
@@ -146,6 +149,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `no_system_graph` | The workspace has no cross-repo graph yet. |
 | `unknown_alias` | No repo in the workspace has the alias named. |
 | `alias_exists` | A repo in the workspace already has that alias. |
+| `no_default_repo` | The workspace names no default repo and no --repo was given. |
 | `decision_not_found` | No decision has the id named. |
 | `ambiguous_id` | The id prefix matches more than one decision. |
 | `already_accepted` | The decision is already in force. |
@@ -178,6 +182,11 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `diff_failed` | git could not produce the diff. |
 | `git_failed` | A git command failed. |
 | `internal_error` | The evaluation failed unexpectedly. |
+| `index_predates_doc_drift` | The index was written before drift findings were stored. |
+| `no_report` | No coverage report was found or named. |
+| `report_misaligned` | Every mapped coverage file was dropped as not matching the code. |
+| `strict_unmapped` | --strict: some report files did not map to the repo tree. |
+| `no_per_test_map` | There is no per-test coverage map to export. |
 | `unknown_seam` | No plugin seam has the name given. |
 | `bad_name` | The plugin name is not a valid package name. |
 | `dir_not_empty` | The target folder is not empty. |

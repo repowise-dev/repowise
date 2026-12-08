@@ -248,16 +248,8 @@ def search_command(
         assert target.ws_root is not None and target.ws_config is not None
         if search_all:
             repo_paths = [(target.ws_root / e.path).resolve() for e in target.ws_config.repos]
-        elif target.repo_filter is not None:
-            picked = target.resolve_repo_alias(target.repo_filter)
-            if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {target.repo_filter}")
-            repo_paths = [picked]
         else:
-            primary = target.primary_path()
-            if primary is None:
-                raise click.ClickException("Workspace has no primary repo configured.")
-            repo_paths = [primary]
+            repo_paths = [target.single_repo_path()]
     else:
         assert target.repo_path is not None
         repo_paths = [target.repo_path]

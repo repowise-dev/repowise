@@ -26,7 +26,6 @@ _PKG = _CLI_SRC / "repowise" / "cli"
 #: Raw failures per file, relative to ``repowise/cli``. Lower a count when you
 #: migrate a site; never raise one. A file not listed may have none.
 _RAW_FAILURES: dict[str, int] = {
-    "_helpers/target.py": 2,
     "_instrumented_group.py": 1,
     "commands/attribution_cmd.py": 1,
     "commands/bot_cmd.py": 3,
@@ -34,14 +33,10 @@ _RAW_FAILURES: dict[str, int] = {
     "commands/check_cmd.py": 1,
     "commands/claude_md_cmd.py": 4,
     "commands/components_cmd.py": 1,
-    "commands/coverage_check_cmd.py": 1,
-    "commands/coverage_cmd.py": 3,
     "commands/delete_cmd.py": 4,
     "commands/distill_cmd.py": 2,
-    "commands/doc_drift_cmd.py": 2,
     "commands/events_cmd.py": 1,
     "commands/export_cmd.py": 1,
-    "commands/generate_cmd/command.py": 2,
     "commands/grammars_cmd.py": 1,
     "commands/health_cmd/codegen.py": 5,
     "commands/health_cmd/live_score.py": 1,
@@ -60,9 +55,6 @@ _RAW_FAILURES: dict[str, int] = {
     "commands/report_estate_cmd.py": 1,
     "commands/report_first_look_cmd.py": 2,
     "commands/restyle_cmd.py": 2,
-    "commands/risk_cmd/command.py": 1,
-    "commands/search_cmd.py": 2,
-    "commands/security_cmd.py": 2,
     "commands/sources_cmd.py": 1,
     "commands/suspects_cmd.py": 1,
     "commands/uninstall_cmd.py": 4,
@@ -227,7 +219,7 @@ def test_every_mcp_reason_is_a_failure_reason() -> None:
     """
     from repowise.server.mcp_server._savings.interaction import ERROR_REASONS
 
-    assert ERROR_REASONS <= FAILURE_REASONS.keys(), ERROR_REASONS - FAILURE_REASONS.keys()
+    assert FAILURE_REASONS.keys() >= ERROR_REASONS, ERROR_REASONS - FAILURE_REASONS.keys()
 
 
 def test_the_telemetry_reference_lists_every_code() -> None:

@@ -102,20 +102,30 @@ class CommandTarget:
         every ``--repo`` call it advertises. A command that also prints its
         scope calls :meth:`narrow` instead.
 
-        Raises ``click.ClickException`` when the alias is unknown or the
-        workspace declares no primary.
+        Raises a reasoned ``click.ClickException`` when the alias is unknown or
+        the workspace declares no primary.
         """
         if not self.is_workspace:
             assert self.repo_path is not None
             return self.repo_path
+        from repowise.cli.errors import reasoned_error
+
         if self.repo_filter is not None:
             picked = self.resolve_repo_alias(self.repo_filter)
             if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {self.repo_filter}")
+                raise reasoned_error(
+                    f"No repo in this workspace has the alias '{self.repo_filter}'.",
+                    reason="unknown_alias",
+                    next_step="repowise workspace list",
+                )
             return picked
         primary = self.primary_path()
         if primary is None:
-            raise click.ClickException("Workspace has no primary repo configured.")
+            raise reasoned_error(
+                "This workspace has no default repo to read, so name one with --repo.",
+                reason="no_default_repo",
+                next_step="repowise workspace set-default <alias>",
+            )
         return primary
 
     def narrow(self, console_obj: Console, *, command: str, repo_option: bool = True) -> Path:
