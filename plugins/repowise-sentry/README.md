@@ -11,6 +11,10 @@ It is the `evidence-source` named `sentry`. It only reads: the unresolved
 issues seen since the last sync and each one's latest event. It never
 changes anything in Sentry.
 
+The same settings also make it an `issue-source`: a commit Sentry records as
+resolving an error counts as a fix in repowise's bug history
+([Fixes from Sentry](#fixes-from-sentry)).
+
 ## Get started
 
 ```bash
@@ -85,7 +89,7 @@ against your checkout.
 | `plugins.sentry.org` | required | Organization slug |
 | `plugins.sentry.projects` | required | Project slugs whose errors this repository raises |
 | `plugins.sentry.environments` | `[production]` | Environments to read |
-| `REPOWISE_PLUGIN_SENTRY_BASE_URL` | `https://sentry.io` | Where the token is sent: `https://de.sentry.io` for an EU organization, or your self-hosted URL. Environment only |
+| `REPOWISE_PLUGIN_SENTRY_BASE_URL` | `https://sentry.io` | Where the token is sent: `https://de.sentry.io` for an EU organization, or your self-hosted URL, with no user or password in it. Environment only |
 | `plugins.sentry.runtime_root` | the checkout | The directory the code ran from in production (`/app`), when stack paths are absolute |
 | `plugins.sentry.max_groups` | `500` | Most issues a sync reads per project and environment, most frequent first |
 
@@ -123,6 +127,52 @@ that, the least frequent issues are counted as left out. repowise's reader
 then keeps only the exception type, whether it was handled, the level, the
 frames, the release and the route. Messages, request data, user ids and
 breadcrumbs are never stored.
+
+## Fixes from Sentry
+
+When a commit message says `Fixes API-4F2` and a release ships that commit,
+Sentry resolves the issue and records the commit that resolved it. With this
+plugin configured, repowise counts that commit as a bug fix: in each file's
+prior defects, change risk, health, `get_context`'s fix history and change
+cards. Nothing else to set up: the same org, projects and token.
+
+A commit counts only when Sentry itself records that it resolved the issue:
+the issue's activity names the commit (resolved in a release that shipped it,
+or resolved in that commit), or the issue is resolved and its resolution is
+the commit. These never count:
+
+- a commit message naming an issue Sentry did not resolve;
+- an issue resolved with no commit, in the next release, or in a release
+  picked by hand (a release's commit list is everything it shipped, not what
+  fixed the issue);
+- an issue resolved in a pull request, since Sentry names no commit;
+- anything but an error: only unhandled errors, or errors at level `error` or
+  `fatal`, count. A handled warning, info messages, performance and cron
+  issues do not;
+- a revert, and a commit naming five issues or more (a release-notes rollup);
+- a commit that is not in this repository's history, such as one from another
+  repository that reports to the same project. It is skipped and counted.
+
+Each sync reads the commits repowise's bug history covers, finds the short ids
+of the configured projects after fix words (`Fixes`, `Closes`, `Resolves`, as
+Sentry reads them), and asks Sentry about each issue: two requests per issue,
+none when no message names one, at most the newest 200 issues per sync. An
+issue resolved in a commit whose message never names it is not found.
+
+A sync only adds fixes. Sentry deletes an issue once its events age past
+retention, but the commit that resolved it stays a fix, so a fix repowise
+stored is kept.
+
+```
+$ repowise sources sync --source sentry
+issue-source sentry: stored 2 issue links (2 to a bug or incident). 2 commits count as fixes: Sentry resolved API-4F2, API-4F3. Next: repowise update
+```
+
+The fix is quoted as `sentry:API-4F2 (bug): KeyError in app.db in load`, with
+a link to the issue on your Sentry instance where a page lists links. The
+`sentry:` prefix keeps a Sentry issue apart from a Jira issue with the same
+key. The quote holds the exception type and where it was raised, never the
+error's message.
 
 ## Develop
 

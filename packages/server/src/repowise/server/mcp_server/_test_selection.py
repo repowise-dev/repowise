@@ -217,13 +217,21 @@ async def _flight_for(key: str, change: Any, deadline: float, start: Any) -> _Fl
     while flight is not None and (flight.change != change or flight.cancel.is_set()):
         done, _ = await asyncio.wait({flight.task}, timeout=deadline - loop.time())
         if not done:
-            which = "another change" if flight.change != change else "this change, still stopping,"
-            raise SelectionUnavailableError(
-                "busy",
-                f"A test selection for {which} in this repository ran past "
-                f"this call's {SELECTION_TIMEOUT_SECONDS:.0f} s budget; run "
-                "`repowise impacted-tests` for this change.",
-            )
+            # One whole sentence per case: the reason must read as the answer to
+            # "why is there no test selection?", so the clause is not spliced
+            # into the middle of a shared frame.
+            budget = f"this call's {SELECTION_TIMEOUT_SECONDS:.0f} s budget"
+            if flight.change != change:
+                reason = (
+                    "A test selection for another change in this repository ran past "
+                    f"{budget}; run `repowise impacted-tests` for this change."
+                )
+            else:
+                reason = (
+                    "An earlier test selection for this change is still stopping and ran past "
+                    f"{budget}; run `repowise impacted-tests` for this change."
+                )
+            raise SelectionUnavailableError("busy", reason)
         flight = _running(key)
     if flight is None:
         cancel = threading.Event()

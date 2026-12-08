@@ -133,9 +133,11 @@ describe("PerformanceView runtime evidence", () => {
     expect(within(rows[0]!).getByText("explore_repos")).toBeTruthy();
     expect(within(rows[0]!).getByText("33.0%")).toBeTruthy();
     expect(within(rows[0]!).getByText("6 calls · mean 102 ms")).toBeTruthy();
-    expect(
-      within(rows[0]!).getByText("Check a fix: compare this row in the next postgres:hosted window"),
-    ).toBeTruthy();
+    const checkText = within(rows[0]!).getByText(
+      "Check a fix: compare this row in the next postgres:hosted window",
+    );
+    expect(checkText).toBeTruthy();
+    expect(checkText.className).toContain("whitespace-pre-line");
     expect(within(rows[1]!).getByText("346 calls · mean 0.9 ms")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Production statements" })).toBeTruthy();
     expect(screen.getByText("postgres:hosted · 42 statements · 1,854 ms stored")).toBeTruthy();
@@ -661,7 +663,7 @@ describe("buildMeasuredFunctionsPrompt", () => {
             callee: "is_file",
             share: 0.9,
           },
-          verify: "repowise perf measure --save before -- cli build before the change",
+          verify: "repowise perf measure --save before -- cli build\nrepowise perf measure --against before -- cli build",
           verify_basis: "workload",
         }),
       ],
@@ -669,7 +671,7 @@ describe("buildMeasuredFunctionsPrompt", () => {
     expect(prompt).toContain("Next step: walk with os.scandir");
     expect(prompt).toContain("Why: 90% of it is stat calls");
     expect(prompt).toContain(
-      "How to check a fix: repowise perf measure --save before -- cli build before the change",
+      "How to check a fix: `repowise perf measure --save before -- cli build` then `repowise perf measure --against before -- cli build`",
     );
     expect(prompt).not.toContain("Benchmark to run");
     const production = buildMeasuredFunctionsPrompt({

@@ -200,7 +200,7 @@ own and tested against every change to repowise:
 |--------|------|--------------|
 | [repowise-linear](../../plugins/repowise-linear/) | `issue-source` | Links commits to Linear issues, by the identifier in the message or the pull request Linear's GitHub or GitLab integration attached, so a commit tied to a Linear bug counts as a fix in prior defects, change risk and health. Labels decide which issues are bugs ([README](../../plugins/repowise-linear/README.md)) |
 | [repowise-postgres](../../plugins/repowise-postgres/) | `evidence-source` | Reads `pg_stat_statements` through a read-only role and stores each window since the last sync as a production `statement_stats` run |
-| [repowise-sentry](../../plugins/repowise-sentry/) | `evidence-source` | Reads a Sentry project's unresolved issues and each one's latest event, and stores each window since the last sync as a production `error_event` run: the function that raises each error, the route it breaks, the tests that cover it ([README](../../plugins/repowise-sentry/README.md)) |
+| [repowise-sentry](../../plugins/repowise-sentry/) | `evidence-source`, `issue-source` | Reads a Sentry project's unresolved issues and each one's latest event, and stores each window since the last sync as a production `error_event` run: the function that raises each error, the route it breaks, the tests that cover it. With the same settings, a commit Sentry records as resolving an error counts as a fix in prior defects, change risk and health ([README](../../plugins/repowise-sentry/README.md)) |
 
 ## Community plugins
 

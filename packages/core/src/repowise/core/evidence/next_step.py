@@ -807,23 +807,24 @@ def verify_command(
     check: str | None = None,
     command: str | None = None,
 ) -> str | None:
-    """How to check a change against *workload_name*: ``perf measure`` for an
-    entry point (:func:`workload_command`, *command* being the run's stored
-    command line), the load run again for a load test, the next window for
-    production.
+    """How to check a change against *workload_name*: two ``perf measure``
+    commands (``--save before`` then ``--against before``) for an entry point
+    (:func:`workload_command`, *command* being the run's stored command line),
+    the load run again for a load test, the next window for production.
 
     *check* is the command running the function's tests: ``perf measure``
     runs it on each side as its ``--check``, so a fix that changes behaviour
-    gets no speed verdict. Without one the text is as it always was.
+    gets no speed verdict; it appears only on the ``--save`` line since
+    ``--against`` reruns the check the baseline stored.
     """
     if not workload_name:
         return None
     if workload_class == "entry_point":
+        cmd = workload_command(workload_name, command)
         flag = f' --check "{check}"' if check else ""
         return (
-            f"repowise perf measure --save before{flag} -- "
-            f"{workload_command(workload_name, command)} "
-            "before the change, then --against before after it"
+            f"repowise perf measure --save before{flag} -- {cmd}\n"
+            f"repowise perf measure --against before -- {cmd}"
         )
     if workload_class == "load_test":
         return (

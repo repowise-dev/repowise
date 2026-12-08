@@ -141,6 +141,22 @@ class SentryApi:
             return None
         return body if isinstance(body, Mapping) else None
 
+    def short_id(self, org: str, short_id: str) -> Mapping[str, Any] | None:
+        """Sentry's answer for the issue *short_id* names (``API-4F2``), or None when it names none."""
+        return self._found("shortid", f"organizations/{org}/shortids/{short_id}/")
+
+    def issue(self, org: str, issue_id: str) -> Mapping[str, Any] | None:
+        """The issue with its activity, or None when Sentry no longer has it."""
+        return self._found("issue", f"organizations/{org}/issues/{issue_id}/")
+
+    def _found(self, endpoint: str, url: str) -> Mapping[str, Any] | None:
+        """A JSON object at *url*, None for a 404; any other failure stops the fetch."""
+        response = self._get(endpoint, url, {})
+        if response.status_code == 404:
+            return None
+        body = _json(self._checked(response))
+        return body if isinstance(body, Mapping) else None
+
     def _get(self, endpoint: str, url: str, params: Mapping[str, Any] | None) -> httpx.Response:
         self._check_deadline()
         spent = self._spent.get(endpoint)
