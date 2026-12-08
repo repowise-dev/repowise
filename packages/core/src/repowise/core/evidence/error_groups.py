@@ -30,16 +30,24 @@ or one git cannot read here, joins no frame.
 exception (``chain`` 0) that is under the root and not library, vendored or
 generated code. When that frame does not join, the group names no function and
 says why; the next frame up is never taken in its place.
+
+:func:`new_groups` names the groups of a workload's newest run that its
+earlier runs never held, past the alert precision rule; a first run, and the
+first run at a new :data:`ERROR_FINGERPRINT_VERSION`, is a baseline.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from typing import Any, get_args
+
+from repowise.core.utc import as_utc
 
 #: Hashed into every :func:`fingerprint`, so a bump starts new ``fp:`` groups;
 #: stored runs keep theirs until a newer run of their workload replaces them.
@@ -121,6 +129,28 @@ def fingerprint(exc_type: str, frames: Sequence[Mapping[str, Any]]) -> str:
     return digest.hexdigest()
 
 
+#: A key :func:`fingerprint_key` made: ``fp`` and its version past 1, then a
+#: whole fingerprint, so a provider id shaped like ``fp2:payments`` is not one.
+_FP_KEY_RE = re.compile(r"fp([0-9]*):[0-9a-f]{64}")
+
+
+def fingerprint_key(fingerprint_hex: str) -> str:
+    """The ``fp:`` group key of a fingerprint. Past version 1 the key names its
+    :data:`ERROR_FINGERPRINT_VERSION` (``fp2:<hex>``), so a reader can tell a
+    version bump from a burst of new groups (:func:`new_groups`)."""
+    version = ERROR_FINGERPRINT_VERSION
+    return f"fp:{fingerprint_hex}" if version == 1 else f"fp{version}:{fingerprint_hex}"
+
+
+def fingerprint_version(key: str) -> int | None:
+    """The fingerprint version an ``fp`` group key was made at
+    (:func:`fingerprint_key`); None for any other key."""
+    found = _FP_KEY_RE.fullmatch(key)
+    if found is None:
+        return None
+    return int(found[1]) if found[1] else 1
+
+
 def group_key(
     provider_key: str | None,
     fingerprint_hex: str,
@@ -132,7 +162,7 @@ def group_key(
     if provider_key:
         return provider_key
     if has_app_frame:
-        return f"fp:{fingerprint_hex}"
+        return fingerprint_key(fingerprint_hex)
     return f"event:{sample_event}" if sample_event else None
 
 
@@ -266,20 +296,118 @@ def join_stack(
     return joined, raised_id, raised_reason
 
 
+#: The "new error group" rule's floors (:func:`new_groups`): a group that
+#: reached users or kept firing, at a level an on-call reader acts on.
+NEW_GROUP_LEVELS = frozenset({"error", "fatal"})
+NEW_GROUP_MIN_COUNT = 5
+NEW_GROUP_MIN_USERS = 2
+
+
+def new_groups(
+    groups: Iterable[Mapping[str, Any]],
+    earlier_keys: Collection[str] | None,
+    *,
+    remembered_since: datetime | None = None,
+    cut_since: datetime | None = None,
+    unhandled_only: bool = True,
+    levels: Collection[str] | None = NEW_GROUP_LEVELS,
+    min_count: int = NEW_GROUP_MIN_COUNT,
+    min_users: int = NEW_GROUP_MIN_USERS,
+    placed_only: bool = True,
+) -> list[Mapping[str, Any]]:
+    """The *groups* of one workload and environment's newest error run that
+    are new since its earlier runs, and worth saying so.
+
+    *groups* are shaped as ``error_payload.error_group`` gives them;
+    *earlier_keys* are the ``group_key`` of every group in the series' earlier
+    stored runs, or None when it has no earlier run: a first run is the
+    baseline, so nothing in it is new. A group is new when its key is not
+    among *earlier_keys* and:
+
+    * its key was not made at a fingerprint version the earlier runs never
+      used while they used another (:func:`fingerprint_version`): a version
+      bump re-keys every ``fp`` group, so its first run is a baseline too;
+    * the provider does not say it was first seen (``seen_scope`` lifetime)
+      before *remembered_since*, where the oldest earlier run still stored
+      starts: pruned runs may have held it. On purpose this also holds back a
+      group that went quiet and came back, an old group and not a new one;
+    * when an earlier run dropped groups at a cap, so *earlier_keys* may miss
+      it, the provider says it was first seen at or after *cut_since*, where
+      the newest such run starts;
+    * it passes the precision rule: unhandled (``handled`` false, so unknown
+      is left out), a level in *levels* (None: any), at least *min_count*
+      events or *min_users* users, and raised in a function (``raised_in``).
+    """
+    if earlier_keys is None:
+        return []
+    seen = set(earlier_keys)
+    versions = {v for v in map(fingerprint_version, seen) if v is not None}
+    rule = (unhandled_only, levels, min_count, min_users, placed_only)
+    return [
+        g
+        for g in groups
+        if g["group_key"] not in seen
+        and not _rekeyed(g["group_key"], versions)
+        and not _seen_before(g, remembered_since, cut_since)
+        and _worth_saying(g, *rule)
+    ]
+
+
+def _rekeyed(key: str, versions: set[int]) -> bool:
+    """*key* was made at a fingerprint version none of *versions* (the earlier
+    runs' ``fp`` key versions, when they have any) is."""
+    version = fingerprint_version(key)
+    return version is not None and bool(versions) and version not in versions
+
+
+def _seen_before(group: Mapping[str, Any], since: datetime | None, cut: datetime | None) -> bool:
+    """The provider says *group* was first seen before *since*, or, with
+    *cut*, does not say it was first seen at or after *cut*."""
+    first = as_utc(group.get("first_seen")) if group.get("seen_scope") == "lifetime" else None
+    if cut is not None and (first is None or first < as_utc(cut)):
+        return True
+    return since is not None and first is not None and first < as_utc(since)
+
+
+def _worth_saying(
+    group: Mapping[str, Any],
+    unhandled_only: bool,
+    levels: Collection[str] | None,
+    min_count: int,
+    min_users: int,
+    placed_only: bool,
+) -> bool:
+    """*group* passes the precision rule :func:`new_groups` names."""
+    if unhandled_only and group["handled"] is not False:
+        return False
+    if levels is not None and group["level"] not in levels:
+        return False
+    if placed_only and not group["raised_in"]:
+        return False
+    users = group["users"]
+    return group["count"] >= min_count or (users is not None and users >= min_users)
+
+
 __all__ = [
     "ERROR_FINGERPRINT_VERSION",
     "INDEX_COMMIT_UNKNOWN",
     "MAX_FRAMES",
     "MAX_GROUPS_PER_RUN",
+    "NEW_GROUP_LEVELS",
+    "NEW_GROUP_MIN_COUNT",
+    "NEW_GROUP_MIN_USERS",
     "OUTSIDE_REPO",
     "RELEASE_REASONS",
     "RELEASE_UNKNOWN",
     "RELEASE_UNREADABLE",
     "SampleCode",
     "fingerprint",
+    "fingerprint_key",
+    "fingerprint_version",
     "frame_reasons",
     "group_key",
     "join_stack",
+    "new_groups",
     "provider_group_key",
     "raised_frame",
 ]
