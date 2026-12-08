@@ -252,7 +252,7 @@ def _run_augment(*, client: str | None = None, coverage_only: bool = False) -> N
         session_id, agent_id = bound_ids()
         result = _handle_claude_subagent_start(cwd)
         if result:
-            _emit_response(event, result, f"{session_id}/{agent_id}" if agent_id else session_id)
+            _emit_response(event, result, f"{session_id}/{agent_id}")
         _count_run(cwd, session_id, event, "", emitted=bool(result))
         return
 
