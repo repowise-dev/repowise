@@ -162,10 +162,9 @@ def _served_anchor(payload: dict[str, Any]) -> Anchor | None:
 
 
 def _openable(row: Any) -> bool:
-    """Whether a cited row names a path an agent can open: ``decision:<id>``
-    and a repository's overview page (``myrepo``) are ids, not paths."""
+    """Whether a cited row may name a file: ``decision:<id>`` is an id, not a path."""
     path = _path_of(row)
-    return bool(path) and ":" not in path and _is_readable_path(path)
+    return bool(path) and ":" not in path
 
 
 def _first_named(rows: list[Any], answer: str) -> Any:
@@ -179,7 +178,9 @@ def _first_named(rows: list[Any], answer: str) -> Any:
     path under it.
     """
     at: dict[int, Any] = {}
-    for row in rows:
+    # Path-shaped rows only: a bare word (a repository's overview page,
+    # ``myrepo``) is written by any prose naming the project.
+    for row in (r for r in rows if _is_readable_path(_path_of(r))):
         found = re.search(rf"(?<![\w/.-]){re.escape(_path_of(row))}(?![\w/-]|\.\w)", answer)
         if found:
             at.setdefault(found.start(), row)
@@ -207,10 +208,12 @@ def _lead(payload: dict[str, Any]) -> tuple[str | None, str | None]:
 
 # An answer that opens by saying the evidence holds nothing for the question.
 # Anchored at the start: "`X` was not found in the evidence" is a gap in an
-# answer that goes on to answer, not a not-found.
+# answer that goes on to answer, not a not-found; so is a first sentence that
+# writes a path ("Not found: it is in `a.py`").
 _NOT_FOUND_RE = re.compile(
     r"^(?:(?:this|that|it) (?:was|is) )?not found\b|^none of the (?:retrieved|provided)\b"
 )
+_PATH_SHAPED_RE = re.compile(r"\w/\w|\w\.[a-z][a-z0-9]{0,5}\b")
 
 #: The next step for a not-found answer: no cited file supports it, so naming
 #: one sends the agent to read something unrelated.
@@ -223,7 +226,8 @@ NOT_FOUND_STEP = (
 def is_not_found(answer: str) -> bool:
     """Whether *answer* opens by saying nothing retrieved answers the question."""
     first = re.split(r"(?<=[.!?])\s+|\n+", (answer or "").strip(), maxsplit=1)[0]
-    return bool(_NOT_FOUND_RE.search(first.lower().replace("`", "")))
+    first = first.lower().replace("`", "")
+    return bool(_NOT_FOUND_RE.search(first)) and not _PATH_SHAPED_RE.search(first)
 
 
 def answer_anchor(payload: dict[str, Any], question: str) -> Anchor | None:

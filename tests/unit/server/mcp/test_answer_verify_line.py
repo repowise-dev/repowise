@@ -211,3 +211,17 @@ def test_a_gap_in_an_answer_that_goes_on_is_not_a_not_found():
         "citations": ["src/mode.cpp"],
     }
     assert answer_anchor(raw, "where does the mode start") == Anchor("src/mode.cpp")
+
+
+def test_a_not_found_opener_that_names_a_file_still_answers():
+    for answer in (
+        "Not found: the function is in `src/a.py`.",
+        "None of the retrieved files define it, however src/a.py does.",
+    ):
+        raw = {"answer": answer, "citations": ["src/b.py", "src/a.py"]}
+        assert answer_anchor(raw, "where is it") == Anchor("src/a.py")
+
+
+def test_an_extensionless_cited_file_still_anchors():
+    raw = {"answer": "The targets are in the Makefile.", "citations": ["decision:12", "Makefile"]}
+    assert answer_anchor(raw, "which targets build it") == Anchor("Makefile")

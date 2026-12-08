@@ -54,12 +54,20 @@ async def test_a_role_named_word_with_one_definition_joins() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_sentence_opening_capital_still_names_the_symbol() -> None:
+    q = "Main function of the agentd daemon: what does it start?"
+    assert await role_named_symbols(_Session(_MAINS), "r", q, set()) == {"main"}
+
+
+@pytest.mark.asyncio
 async def test_no_role_noun_or_a_known_name_asks_nothing() -> None:
     class _NoQuery:
         async def execute(self, _stmt):  # pragma: no cover - must not run
             raise AssertionError("queried")
 
     assert await role_named_symbols(_NoQuery(), "r", "How does tailscaled start up?", set()) == set()
+    # A word after the noun is a verb, never a name.
+    assert await role_named_symbols(_NoQuery(), "r", "Which class handles retries? How does the function validate input?", set()) == set()
     assert (
         await role_named_symbols(_NoQuery(), "r", "How does the parse_args function work?", {"parse_args"})
         == set()

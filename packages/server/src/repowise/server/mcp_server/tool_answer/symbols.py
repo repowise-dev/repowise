@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from repowise.core.code_origin import path_origin
 from repowise.core.persistence.database import get_session
@@ -127,15 +127,16 @@ def _named_file_stems(question: str) -> set[str]:
 # method", "function main". The word alone is not identifier-shaped, so
 # :func:`_extract_question_identifiers` never sees it.
 _ROLE_NOUNS = r"(?:function|func|fn|method|procedure|routine|class|struct|interface|trait|enum)"
+# Only a word between a determiner (or the question's start) and the noun: in
+# "which class handles retries" or "the function validates input" the word
+# after the noun is a verb, so that order is never read as a name.
 _ROLE_NAMED_RE = re.compile(
-    rf"\b([A-Za-z_][A-Za-z0-9_]*)\s+{_ROLE_NOUNS}\b|\b{_ROLE_NOUNS}\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    rf"(?:^|\b(?:the|a|an|its|this|that)\s+)([A-Za-z_][A-Za-z0-9_]*)\s+{_ROLE_NOUNS}\b",
     re.IGNORECASE,
 )
 
 
-async def role_named_symbols(
-    session, repo_id: str, question: str, known: set[str]
-) -> set[str]:
+async def role_named_symbols(session, repo_id: str, question: str, known: set[str]) -> set[str]:
     """Plain words the question types as code that resolve to exactly one file.
 
     "Where is the main function of the tailscaled daemon" names ``main``, which
@@ -154,10 +155,11 @@ async def role_named_symbols(
     }
     if not words:
         return set()
+    # Case-folded: "Main function ..." opens a sentence and still names ``main``.
     res = await session.execute(
         select(WikiSymbol.name, WikiSymbol.file_path).where(
             WikiSymbol.repository_id == repo_id,
-            WikiSymbol.name.in_(sorted(words)),
+            func.lower(WikiSymbol.name).in_(sorted({w.lower() for w in words})),
             WikiSymbol.kind.in_(list(_ANCHOR_KINDS)),
         )
     )
@@ -168,7 +170,8 @@ async def role_named_symbols(
     named: set[str] = set()
     for name, paths in files.items():
         ordered = sorted(paths)
-        if len(ordered) == 1 or len(paths_the_question_names(name, ordered, question, best_only=True)) == 1:
+        pinned = paths_the_question_names(name, ordered, question, best_only=True)
+        if len(ordered) == 1 or len(pinned) == 1:
             named.add(name)
     return named
 
