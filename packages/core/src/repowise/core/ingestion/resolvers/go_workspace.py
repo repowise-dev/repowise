@@ -17,6 +17,7 @@ mirroring the ``DotNetProjectIndex`` / ``CargoWorkspaceIndex`` pattern.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
@@ -114,39 +115,47 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
     ``func init()`` / ``func main()`` is declared. Cheap line scan — no
     tree-sitter.
     """
-    pkg_name = ""
-    build_lines: list[str] = []
+    lines = iter(text.removeprefix("﻿").splitlines())
+    pkg_name, build_lines = _scan_go_header(lines)
     has_init = False
     has_main_func = False
-    seen_package = False
-    in_block = False
-    for raw in text.removeprefix("\ufeff").splitlines():
+    for raw in lines:
         line = raw.strip()
-        if not line:
-            continue
-        if not seen_package and line.startswith("//") and line[2:].lstrip().startswith("+build"):
-            # go/build trims the space after ``//``: ``//  +build`` counts.
-            line = "// " + line[2:].lstrip()
-        if not seen_package and (in_block or line.startswith("/*")):
-            # Text inside a block comment is no directive.
-            in_block = "*/" not in line[2 if not in_block else 0 :]
-            continue
-        if not seen_package and line.startswith(_BUILD_TAG_PREFIXES):
-            build_lines.append(line)
-            continue
-        if not seen_package and line.split(None, 1)[0] == "package" and len(line.split()) > 1:
-            pkg_name = line.split(None, 1)[1].split()[0].strip()
-            seen_package = True
-            continue
         # Top-level ``func init()`` — no receiver, exact name.
-        if seen_package and line.startswith("func init(") and "init()" in line.replace(" ", ""):
+        if line.startswith("func init(") and "init()" in line.replace(" ", ""):
             has_init = True
         # Top-level ``func main()`` — the program entry when the file is
         # ``package main``. Filename is irrelevant to Go (cmd/task/task.go
         # is as much an entry as cmd/release/main.go).
-        if seen_package and line.startswith("func main(") and "main()" in line.replace(" ", ""):
+        if line.startswith("func main(") and "main()" in line.replace(" ", ""):
             has_main_func = True
     return pkg_name, pkg_name == "main", tuple(build_lines), has_init, has_main_func
+
+
+def _scan_go_header(lines: Iterator[str]) -> tuple[str, tuple[str, ...]]:
+    """Read *lines* up to the ``package`` clause: its name and the build-constraint lines.
+
+    Text inside a block comment is no directive, and go/build trims the
+    space after ``//``, so ``//  +build`` counts.
+    """
+    build_lines: list[str] = []
+    in_block = False
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if in_block or line.startswith("/*"):
+            in_block = "*/" not in line[0 if in_block else 2 :]
+            continue
+        if line.startswith("//") and line[2:].lstrip().startswith("+build"):
+            line = "// " + line[2:].lstrip()
+        if line.startswith(_BUILD_TAG_PREFIXES):
+            build_lines.append(line)
+            continue
+        words = line.split()
+        if words[0] == "package" and len(words) > 1:
+            return words[1], tuple(build_lines)
+    return "", tuple(build_lines)
 
 
 def _read_text(ctx: ResolverContext, rel_path: str) -> str:
