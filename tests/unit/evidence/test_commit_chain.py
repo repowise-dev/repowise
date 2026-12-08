@@ -293,3 +293,53 @@ def test_a_name_no_index_holds_ends_the_chain_or_refuses_the_record() -> None:
     for name in ("", "a\rb.py", "a\0b"):
         with pytest.raises(ValueError):
             CommitChain.from_json({**data, "paths": [name]})
+
+
+def test_a_converted_profile_read_against_a_checkout_the_host_lacks(indexed) -> None:  # noqa: F811
+    """A CI upload names the runner's checkout, which is not on the host."""
+    from repowise.core.evidence.add import evidence_caps, prepare_evidence_files, store_evidence
+
+    root, old, new = indexed
+    runner = "/home/runner/work/app/app"
+    frames = [
+        {"name": "get_user", "file": f"{runner}/app/users.py", "line": 1},
+        {"name": "load", "file": f"{runner}/app/db.py", "line": 1},
+    ]
+    data = json.dumps(
+        {
+            "$schema": "https://www.speedscope.app/file-format-schema.json",
+            "exporter": "pyinstrument@5.1.3",
+            "shared": {"frames": frames},
+            "profiles": [
+                {"type": "sampled", "unit": "seconds", "samples": [[0, 1]], "weights": [2.0]}
+            ],
+        }
+    ).encode()
+    prepared = prepare_evidence_files(
+        [("profile.json", data)], checkout_root=Path(runner), commit=old
+    )
+
+    async def run() -> dict:
+        engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await session.get(Repository, "r1")
+                stored = await store_evidence(
+                    session,
+                    repo,
+                    prepared,
+                    repo_path=root / "no-checkout",
+                    workload="app",
+                    workload_class="entry_point",
+                    caps=evidence_caps(None)[1],
+                    allow_partial=True,
+                    history=read_commit_chain(root, new),
+                )
+                return stored.payload
+        finally:
+            await engine.dispose()
+
+    payload = asyncio.run(run())
+    assert payload["commit_checked"] is True
+    assert payload["stored"] is True
+    assert payload["skipped"].get("changed_since_profile") == 1
