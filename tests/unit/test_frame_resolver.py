@@ -498,6 +498,18 @@ WRAPPED = [
     "const names = users.map((u) => u.name);",  # 25
     "const timer = setTimeout(() => tick(), 10);",  # 26
     "const viaMember = api.wrap(async (req) => req);",  # 27
+    "export const PUT = withAxiomBodyLog(async (",  # 28
+    "  req: Request,",
+    "  ctx: Context,",
+    ") => {",
+    "  return 1;",
+    "});",
+    "const multiFn = catchAsync(async function (",  # 34
+    "  req: Request,",
+    "  res: Response,",
+    ") {",
+    "  return 1;",
+    "});",
 ]
 WRAPPED_SYMBOLS = [
     _sym("src/c.js", "c.catchAsync", 1, 3),
@@ -514,6 +526,8 @@ WRAPPED_SYMBOLS = [
     _sym("src/c.js", "c.names", 25, 25, "constant"),
     _sym("src/c.js", "c.timer", 26, 26, "constant"),
     _sym("src/c.js", "c.viaMember", 27, 27, "constant"),
+    _sym("src/c.js", "c.PUT", 28, 33, "constant"),
+    _sym("src/c.js", "c.multiFn", 34, 39, "variable"),
 ]
 
 
@@ -541,6 +555,8 @@ def test_javascript_wrapped_handler_joins_the_const_it_is_bound_to() -> None:
     assert _wrapped(13, "(", nth=1) == ("getUser", False)  # function expression: its parameter list
     assert _wrapped(17, "req") == ("nested", False)  # first argument of nested wrappers
     assert _wrapped(24, "async") == ("typed", False)
+    assert _wrapped(28, "async") == ("PUT", False)  # multi-line parameter list
+    assert _wrapped(34, "(", nth=1) == ("multiFn", False)  # multi-line function expression
 
 
 def test_javascript_curried_arrow_folds_into_its_function() -> None:
@@ -568,6 +584,7 @@ def test_javascript_wrapped_shapes_that_do_not_single_out_the_handler_stay_skipp
     assert _wrapped(25, "(u)") == "no_span"  # a method's callback, not the binding's function
     assert _wrapped(26, "()") == "no_span"  # a timer's callback
     assert _wrapped(27, "async") == "no_span"  # ceiling: a wrapper reached through a member
+    assert _wrapped(29, "req") == "no_span"  # a column inside a multi-line parameter list
 
 
 def test_javascript_wrapped_const_inside_a_function_folds_into_that_function() -> None:
