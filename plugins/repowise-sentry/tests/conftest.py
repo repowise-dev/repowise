@@ -89,16 +89,8 @@ class FakeSentry:
             return httpx.Response(200, headers=extra, json={"id": PROJECT_IDS[slug], "slug": slug})
         if path == "/api/0/organizations/acme/issues/":
             return self._issues(request, extra)
-        if path.startswith("/api/0/organizations/acme/shortids/"):
-            short = path.rstrip("/").rsplit("/", 1)[-1].upper()
-            if short not in self.short_ids:
-                return httpx.Response(404, headers=extra, json={"detail": "Short ID not found"})
-            return httpx.Response(200, headers=extra, json=self.short_ids[short])
-        if path.startswith("/api/0/organizations/acme/issues/") and path.count("/") == 7:
-            answer = self.details.get(path.split("/")[6], 404)
-            if isinstance(answer, int):
-                return httpx.Response(answer, headers=extra, json={"detail": "nope"})
-            return httpx.Response(200, headers=extra, json=answer)
+        if (issue := self._issue(path, extra)) is not None:
+            return issue
         if path.endswith("/events/latest/"):
             issue_id = path.split("/")[-4]
             answer = self.events.get((issue_id, request.url.params["environment"]), 404)
@@ -106,6 +98,20 @@ class FakeSentry:
                 return httpx.Response(answer, headers=extra, json={"detail": "nope"})
             return httpx.Response(200, headers=extra, json=answer)
         raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    def _issue(self, path: str, extra: dict[str, str]) -> httpx.Response | None:
+        """A short id lookup or one issue's details; None for any other path."""
+        if path.startswith("/api/0/organizations/acme/shortids/"):
+            short = path.rstrip("/").rsplit("/", 1)[-1].upper()
+            if short not in self.short_ids:
+                return httpx.Response(404, headers=extra, json={"detail": "Short ID not found"})
+            return httpx.Response(200, headers=extra, json=self.short_ids[short])
+        if not (path.startswith("/api/0/organizations/acme/issues/") and path.count("/") == 7):
+            return None
+        answer = self.details.get(path.split("/")[6], 404)
+        if isinstance(answer, int):
+            return httpx.Response(answer, headers=extra, json={"detail": "nope"})
+        return httpx.Response(200, headers=extra, json=answer)
 
     def _issues(self, request: httpx.Request, extra: dict[str, str]) -> httpx.Response:
         params = request.url.params

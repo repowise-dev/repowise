@@ -125,21 +125,27 @@ def resolved_links(
     fixed: dict[str, list[str]] = {}
     outside: set[str] = set()
     for short in named[:MAX_ISSUES]:
-        found = _issue(api, org, short, projects)
-        if found is None:
-            continue
-        issue_id, issue = found
-        shown = str(issue.get("shortId") or short)
-        for sha in resolving_commits(issue):
-            if sha not in asked:
-                outside.add(sha)
-            elif sha not in ignored:
-                link = _link(sha, shown, issue_id, issue, issue_url)
-                if link is not None and shown not in fixed.get(sha, ()):
-                    fixed.setdefault(sha, []).append(shown)
-                    yield link
+        for link in _issue_links(api, org, short, projects, issue_url):
+            if link.sha not in asked:
+                outside.add(link.sha)
+            elif link.sha not in ignored and link.key not in fixed.get(link.sha, ()):
+                fixed.setdefault(link.sha, []).append(link.key)
+                yield link
     if text := _note(fixed, len(outside), max(0, len(named) - MAX_ISSUES)):
         yield IssueNote(text)
+
+
+def _issue_links(
+    api: SentryApi, org: str, short: str, projects: Sequence[str], issue_url: str
+) -> list[IssueLink]:
+    """A link for each commit Sentry records as resolving *short*, asked about or not."""
+    found = _issue(api, org, short, projects)
+    if found is None:
+        return []
+    issue_id, issue = found
+    shown = str(issue.get("shortId") or short)
+    links = (_link(sha, shown, issue_id, issue, issue_url) for sha in resolving_commits(issue))
+    return [link for link in links if link is not None]
 
 
 def _named(commit: IssueCommit, projects: Sequence[str]) -> list[str]:
@@ -207,7 +213,8 @@ def _note(fixed: Mapping[str, list[str]], outside: int, unread: int) -> str:
     """What the sync found, in plain words; empty when it found nothing to say."""
     parts = []
     if fixed:
-        shorts = list(dict.fromkeys(s for found in fixed.values() for s in found))
+        keys = (k for found in fixed.values() for k in found)
+        shorts = list(dict.fromkeys(k.removeprefix(KEY_PREFIX) for k in keys))
         listed = ", ".join(shorts[:3]) + (f" and {len(shorts) - 3} more" if len(shorts) > 3 else "")
         verb = "counts" if len(fixed) == 1 else "count"
         parts.append(f"{_plural(len(fixed), 'commit')} {verb} as fixes: Sentry resolved {listed}.")
