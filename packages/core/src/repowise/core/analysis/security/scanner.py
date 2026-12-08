@@ -25,11 +25,11 @@ from .credentials import (
 from .masking import mask_comments_and_strings, mask_dialect, source_lines
 from .paths import (
     _PROSE_EXTENSIONS,
+    PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
     _is_low_for_path,
     _is_low_severity_path,
     _is_native_source,
-    PUBLIC_CLIENT_CONTEXT_LINES,
     is_public_client_key,
 )
 from .patterns import (
