@@ -448,7 +448,26 @@ def test_a_refused_source_stores_nothing_and_says_why(double, indexed) -> None:
 
     assert (outcome.status, outcome.cursor, outcome.stored) == ("refused", "0", [])
     assert "refused the login" in outcome.error
+    assert outcome.reauth is False
     assert _stored(root) == ([], [])
+
+
+def test_a_rejected_credential_says_it_needs_replacing() -> None:
+    import asyncio
+
+    from repowise.core.evidence.sources import SourceRefused, run_fetch
+
+    class Rejected:
+        name, kinds = "rejected", ("statement_stats",)
+
+        def fetch(self, request):
+            raise SourceRefused("the token was revoked", reauth=True)
+
+    async def store(batch):
+        raise AssertionError("nothing to store")
+
+    outcome = asyncio.run(run_fetch(Rejected(), _request(cursor="0"), store))
+    assert (outcome.status, outcome.reauth, outcome.cursor) == ("refused", True, "0")
 
 
 def test_any_other_error_fails_the_fetch_after_the_batches_already_stored(double, indexed) -> None:

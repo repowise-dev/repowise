@@ -202,6 +202,8 @@ def test_a_token_sentry_refuses_is_refused_with_the_scope(
     outcome, stored = _sync(sentry, _request())
     assert (outcome.status, stored, outcome.cursor) == ("refused", [], START.isoformat())
     assert said in outcome.error and SECRET not in outcome.error
+    # A rejected token needs a new one; a token without a scope needs its scope.
+    assert outcome.reauth is (status == 401)
 
 
 def test_an_organization_auth_token_is_refused_before_any_request(sentry: FakeSentry) -> None:

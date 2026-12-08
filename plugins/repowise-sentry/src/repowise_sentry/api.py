@@ -178,7 +178,8 @@ class SentryApi:
         if status == 401:
             raise SourceRefused(
                 f"Sentry rejected {self._token_name} (401): it is missing, expired or revoked. "
-                f"Create one with {SCOPES}."
+                f"Create one with {SCOPES}.",
+                reauth=True,
             )
         if status == 403:
             raise SourceRefused(

@@ -82,7 +82,16 @@ class SourceNotDue(SourceUnavailable):
 
 
 class SourceRefused(Exception):  # noqa: N818 - the seam contract names it
-    """The far side refused the credentials or settings; the message is for the user."""
+    """The far side refused the credentials or settings; the message is for the user.
+
+    *reauth* says the credential itself was rejected (expired, revoked or
+    wrong), so the user has to give a new one; a host shows that as a
+    connection to reconnect rather than a setting to change.
+    """
+
+    def __init__(self, message: str = "", *, reauth: bool = False) -> None:
+        super().__init__(message)
+        self.reauth = reauth
 
 
 @dataclass(frozen=True)
@@ -189,6 +198,8 @@ class FetchOutcome:
     notes: list[str] = field(default_factory=list)
     #: With ``not_due``: when the next window is due, if the source said.
     due_at: datetime | None = None
+    #: With ``refused``: the credential was rejected and needs replacing.
+    reauth: bool = False
 
 
 def batch_v1(batch: SourceBatch) -> bytes:
@@ -277,6 +288,7 @@ def _stopped(outcome: FetchOutcome, exc: Exception) -> None:
         outcome.status, outcome.error = "unavailable", str(exc) or "the source is unavailable"
     elif isinstance(exc, SourceRefused):
         outcome.status, outcome.error = "refused", str(exc) or "the source refused the request"
+        outcome.reauth = exc.reauth
     else:
         outcome.status, outcome.error = "failed", f"{type(exc).__name__}: {exc}"
 
