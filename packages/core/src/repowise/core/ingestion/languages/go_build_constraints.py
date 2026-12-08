@@ -15,6 +15,7 @@ The constraint lines themselves are found by
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from functools import cache
 from itertools import product
 from pathlib import PurePosixPath
@@ -300,18 +301,21 @@ def satisfiable(expr: Expr) -> bool | None:
         for goos in KNOWN_OS
         for goarch in _arch_domain(goos, [a for a in KNOWN_ARCH if a in tags])
     ]
+    return any(
+        _holds(expr, goos, goarch, on)
+        for on in _tag_settings(free)
+        for goos, goarch in targets
+        if goos in _CGO_OS or "cgo" not in on
+    )
+
+
+def _tag_settings(free: list[str]) -> Iterator[frozenset[str]]:
+    """Every set of *free* tags a build can turn on, ``go1.N`` kept cumulative."""
     versions = [(int(m.group(1)), t) for t in free if (m := _GO_VERSION.match(t))]
     for bits in product((False, True), repeat=len(free)):
         on = frozenset(t for t, bit in zip(free, bits, strict=True) if bit)
-        if versions and not _monotone(on, versions):
-            continue
-        if any(
-            _holds(expr, goos, goarch, on)
-            for goos, goarch in targets
-            if goos in _CGO_OS or "cgo" not in on
-        ):
-            return True
-    return False
+        if not versions or _monotone(on, versions):
+            yield on
 
 
 def _arch_domain(goos: str, named: list[str]) -> list[str]:
