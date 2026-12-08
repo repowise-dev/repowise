@@ -18,7 +18,9 @@ Ceilings: a shadowed table reads through a view, so its ``status`` indexes go
 unused while the overlay is on; and only SQLite engines (``create_engine``,
 which ``open_store`` uses) lay it, so a Postgres store serves its stored
 statuses under one. Writes to a shadowed table fail, so the overlay is for
-reads only.
+reads only. It assumes a connection per checkout (``NullPool``, what file
+stores use): on a ``StaticPool`` engine every task shares one connection, so
+concurrent blocks with different overlays would see each other's views.
 """
 
 from __future__ import annotations
@@ -67,7 +69,8 @@ def _freeze(overlay: FindingStatusOverlay | None) -> _Frozen | None:
             raise ValueError(
                 f"no finding status overlay for {table!r}; tables: {', '.join(sorted(STATUS_KEYS))}"
             )
-        rows = tuple(sorted((str(key), str(status)) for key, status in statuses.items()))
+        # Through a dict, so keys equal as text (``1`` and ``"1"``) keep one row.
+        rows = tuple(sorted({str(key): str(status) for key, status in statuses.items()}.items()))
         if rows:
             frozen.append((table, rows))
     return tuple(sorted(frozen)) or None
@@ -121,7 +124,7 @@ def _create(cursor: Any, frozen: _Frozen) -> None:
         cursor.execute(f"PRAGMA main.table_info({table})")
         columns = [row[1] for row in cursor.fetchall()]
         if "status" not in columns:
-            raise LookupError(f"store table {table} has no status column")
+            continue  # a store without the table holds no rows to judge
         shadow = _shadow(table)
         cursor.execute(f"CREATE TEMP TABLE {shadow} (key TEXT PRIMARY KEY, status TEXT NOT NULL)")
         cursor.executemany(f"INSERT INTO temp.{shadow} VALUES (?, ?)", list(rows))

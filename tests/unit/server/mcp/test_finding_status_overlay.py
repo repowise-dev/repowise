@@ -210,3 +210,24 @@ def test_an_unknown_table_is_refused() -> None:
         status_overlay({"file_metrics": {"a": "x"}}),
     ):
         pass
+
+
+async def test_a_table_the_store_lacks_is_skipped(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE dead_code_findings (id TEXT PRIMARY KEY, status TEXT)")
+        conn.execute("INSERT INTO dead_code_findings VALUES ('a', 'open')")
+    engine = create_engine(read_only_url(path))
+    try:
+        overlay = {
+            "dead_code_findings": {"a": "resolved"},
+            "refactoring_suggestions": {"p": "resolved"},
+        }
+        with status_overlay(overlay):
+            async with engine.connect() as conn:
+                rows = await conn.execute(text("SELECT status FROM dead_code_findings"))
+                assert rows.scalar() == "resolved"
+    finally:
+        await engine.dispose()
