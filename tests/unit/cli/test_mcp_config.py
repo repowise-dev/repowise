@@ -1046,6 +1046,9 @@ def test_migrate_backfills_the_failure_hook_for_older_installs(
     assert _repowise_entries(saved, "PostToolUseFailure") == [
         (claude_config._FAILURE_MATCHER, claude_config._augment_hook_command())
     ]
+    assert _repowise_entries(saved, "SubagentStart") == [
+        (claude_config._SUBAGENT_START_MATCHER, claude_config._augment_hook_command())
+    ]
     assert claude_config.migrate_claude_code_hooks() is False
 
 
@@ -1089,45 +1092,6 @@ def test_the_stop_command_is_recognised_pinned_or_bare() -> None:
     want = claude_config._stop_hook_command()
     assert claude_config._current_command(claude_config._STOP_HOOK_COMMAND) == want
     assert claude_config._current_command(want) == want
-
-
-def test_migrate_backfills_the_subagent_start_hook_for_older_installs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An install predating SubagentStart gains it on self-heal."""
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    settings_path = tmp_path / ".claude" / "settings.json"
-    settings_path.parent.mkdir(parents=True)
-
-    settings_path.write_text(
-        json.dumps(
-            {
-                "hooks": {
-                    "PostToolUse": [
-                        {
-                            "matcher": claude_config._AUGMENT_MATCHER,
-                            "hooks": [
-                                {
-                                    "type": "command",
-                                    "command": claude_config._augment_hook_command(),
-                                }
-                            ],
-                        }
-                    ],
-                    "SessionStart": [claude_config._session_start_entry()],
-                    "PostToolUseFailure": [claude_config._failure_entry()],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    assert claude_config.migrate_claude_code_hooks() is True
-    saved = json.loads(settings_path.read_text(encoding="utf-8"))
-    assert _repowise_entries(saved, "SubagentStart") == [
-        (claude_config._SUBAGENT_START_MATCHER, claude_config._augment_hook_command())
-    ]
-    assert claude_config.migrate_claude_code_hooks() is False
 
 
 def test_migrate_preserves_a_user_failure_hook(
