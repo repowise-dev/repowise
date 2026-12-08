@@ -130,8 +130,16 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatNumber(n)} ${n === 1 ? one : many}`;
 }
 
+/**
+ * Tests a function lists at most (core's `_MEASURED_TESTS`).
+ * A list this long may have more, so it reads "3+".
+ * Ceiling: a mirrored constant; the upgrade is the server sending a flag.
+ */
+export const ROW_TESTS_CAP = 3;
+
 /** Null when the function was never mapped to tests: unknown, not none. */
 export function testsText(tests: readonly string[] | null): string {
   if (tests == null) return "tests unknown";
+  if (tests.length >= ROW_TESTS_CAP) return `${formatNumber(tests.length)}+ tests`;
   return tests.length === 0 ? "no tests found" : plural(tests.length, "test");
 }
