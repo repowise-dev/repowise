@@ -449,7 +449,7 @@ _STOPWORDS = STOPWORDS
 # Line cap on a real signature recovered from disk; get_symbol has the rest.
 _MAX_RICH_SIG_LINES = 4
 
-# Synthesis sampling. Answers target 150-400 words, so for a non-reasoning model
+# Synthesis sampling. Answers target 80-200 words, so for a non-reasoning model
 # the token cap is headroom. A thinking model spends hidden reasoning from the
 # same cap before the first answer token, so the cap leaves room for both.
 # Providers bill the tokens produced, not the cap. Low temperature: the answer
@@ -493,7 +493,7 @@ _SYSTEM_PROMPT = (
     "and line numbers when you have them. Prefer a structured answer "
     "(headings / bullets / short code block citing the symbol) over a "
     "paragraph when the question asks about mechanism or architecture. "
-    "Aim for 150–400 words — enough to cover the asked aspects without "
+    "Aim for 80–200 words — enough to cover the asked aspects without "
     "padding. If a [question-match] symbol's source body or an "
     "implementation body is provided, you have enough material to answer "
     "— ground in that body. Only "
@@ -519,7 +519,7 @@ Project wiki excerpts (top {n} retrieval hits):
 
 {context}
 
-Answer thoroughly (150–400 words). Cite file paths inline and line
+Answer thoroughly (80–200 words). Cite file paths inline and line
 numbers when the excerpt provides them; when it does not, say nothing
 about line numbers. Mention a gap in the excerpts only when it limits
 the answer to this question. Prefer a structured layout
