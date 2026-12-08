@@ -26,9 +26,10 @@ class TestWorkspaceErrors:
         result = await get_why(repo="all")
 
         assert result["error"] == (
-            "repo='all' is not supported for get_why (health dashboard). "
-            "Specify a repo alias instead. Available: ['backend', 'frontend'] "
-            "To search all repositories, pass a query."
+            "get_why (health dashboard) reads one repo at a time, not repo='all'."
+        )
+        assert result["remedy"] == (
+            "Pass one of backend, frontend as repo, or pass a query to search them all."
         )
 
     async def test_why_all_still_accepts_a_query(self):
@@ -40,17 +41,17 @@ class TestWorkspaceErrors:
         result = await get_why(id="decision_x", repo="all")
 
         assert result["error"] == (
-            "repo='all' is not supported for get_why (reference lookup). "
-            "Specify a repo alias instead. Available: ['backend', 'frontend']"
+            "get_why (reference lookup) reads one repo at a time, not repo='all'."
         )
 
     @pytest.mark.parametrize("include", [None, ["evidence"]])
     async def test_answer_error_has_no_fallback_or_evidence_hint(self, include):
         result = await get_answer("how does routing work", repo="all", include=include)
 
-        assert result["error"] == (
-            "repo='all' is not supported for get_answer. "
-            "Specify a repo alias instead. Available: ['backend', 'frontend']"
+        assert result["error"] == "get_answer reads one repo at a time, not repo='all'."
+        assert result["remedy"] == (
+            "Pass one of backend, frontend as repo, or search every repo with "
+            "search_codebase(query=..., repo='all')."
         )
         assert "answer" not in result
         assert "next_action_hint" not in result
