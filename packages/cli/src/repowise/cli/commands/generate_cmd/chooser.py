@@ -103,7 +103,7 @@ def choose_cascade(
 
         raise reasoned_error(
             "generate asked which summary pages to rewrite and there is no terminal "
-            "to answer, so nothing was generated. Name the pages to skip the question.",
+            "to answer, so nothing was generated. --unwritten skips the question.",
             reason="prompt_no_tty",
             next_step="repowise generate --unwritten",
         ) from None

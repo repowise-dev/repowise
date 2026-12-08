@@ -293,6 +293,11 @@ def search_command(
     _fan_out(repo_paths, query, limit, mode, tool_mode, fmt, full, notices)
 
 
+def _first_reason(raw: dict, failures: list[str]) -> str | None:
+    """The reason the first failed repo's tool gave, for a fan-out where all failed."""
+    return next((getattr(raw[name], "error_reason", None) for name in failures), None)
+
+
 def _run_search(repo_path, query: str, limit: int, tool_mode: str) -> dict:
     """One ``search_codebase`` call against one repo."""
 
@@ -409,7 +414,7 @@ def _fan_out(
         out: dict = {"repos": raw}
         if not payloads:
             out["error"] = f"search failed in every repo: {', '.join(failures)}"
-        _ta.emit_full(out)
+        _ta.emit_full(out, reason=_first_reason(raw, failures))
         return
 
     merged.sort(key=lambda pair: 1.0 / (pair[0] + _WORKSPACE_RRF_K), reverse=True)
@@ -445,6 +450,7 @@ def _fan_out(
             {"error": f"search failed in every repo: {', '.join(failures)}"},
             fmt,
             extra={"query": query, "mode": tool_mode},
+            reason=_first_reason(raw, failures),
         )
     projected = project(fused, query, multi=True)
     if fmt == "json":

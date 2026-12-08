@@ -70,7 +70,8 @@ from the catalog in `packages/cli/src/repowise/cli/errors.py`
 shared with the MCP `error_reason` (every MCP code is also a CLI code) mean the
 same condition on both. The commands that run an MCP tool in process (`ask`,
 `context`, `symbol`, `why`, `search`, `risk` on files) report the reason the tool
-gave, the same one the MCP call would report, and `tool_error` when it gave none. Some codes are built at run time from a fixed part: a
+gave, the same one the MCP call would report, and `tool_error` when it gave none.
+Some codes are built at run time from a fixed part: a
 refused or missing option reports `invalid_<option>` or `missing_<option>`, named
 by the option as the command declares it (`invalid_runs`, `missing_workload`),
 never by what was typed, and an unknown option reports no reason; a decision

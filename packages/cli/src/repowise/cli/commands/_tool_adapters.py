@@ -129,7 +129,7 @@ def _exit_tool_error(payload: Mapping[str, Any], reason: str | None = None) -> N
     raise failed_exit(reason or getattr(payload, "error_reason", None) or "tool_error")
 
 
-def emit_full(payload: dict) -> None:
+def emit_full(payload: dict, *, reason: str | None = None) -> None:
     """``--full``: the raw tool dict, and a non-zero exit if it is an error.
 
     Same rule as :func:`emit_error` — the document is always emitted, and the
@@ -139,7 +139,7 @@ def emit_full(payload: dict) -> None:
     """
     emit_json(payload)
     if payload.get("error"):
-        _exit_tool_error(payload)
+        _exit_tool_error(payload, reason)
 
 
 def run(
