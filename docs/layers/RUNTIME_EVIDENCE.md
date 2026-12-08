@@ -309,6 +309,44 @@ Each later sync (by hand, from cron, or at the end of `repowise update`) stores
 what ran since the one before. Its README has the role to create and every
 setting.
 
+### Production errors
+
+Each error group your error tracker holds for a window is one entry of an
+`error_event` document: its type, how many events and users it had in the
+window, and the stack of one sample event with that event's release and route.
+`evidence add` stores the run and names, for each group, the function the error
+was raised in, the route's handler and every repository frame on the stack.
+
+```bash
+repowise evidence add errors.json --workload "sentry:sentry.io/acme/api" --environment production
+repowise evidence status
+# sentry:sentry.io/acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
+```
+
+Counts and the stack are two claims. `count` and `users` are the group's
+totals over the window. The frames, release and route come from the one sample
+event, and only that sample's frames are joined, at that sample's commit:
+
+- The function an error was raised in is the innermost repository frame of
+  the exception that was reported. Library, vendored and generated frames are
+  passed over. When that frame does not join, the group names no function and
+  says why. The frame above it is never taken instead.
+- Each frame joins only when the sample's release is the full commit SHA and
+  git can read that commit here. Set the SDK's `release` to the deployed
+  commit (`release=$(git rev-parse HEAD)`). A sample with no commit, or one
+  this checkout has not fetched, places no frame.
+- A file that changed between the sample's commit and the indexed commit
+  joins nothing.
+- A route joins its handler only as an exact template, as route latency does.
+
+Exception messages, users, request data and URLs are never stored. A window
+with no errors stores an empty run, so "no errors over this window" is a fact.
+A run states the window it covers. At most 30 frames per stack (repository
+frames first) and 500 groups per run (most users, then most events, first) are
+joined. Cut frames are counted as `frames_truncated` and cut groups as
+truncated. A file whose every group was refused (a message where the type
+belongs, a malformed stack) is not stored, so it never reads as a quiet window.
+
 ### Other services
 
 A service that already holds measurements (a database's statement statistics,
@@ -328,6 +366,7 @@ The `evidence:` block of `.repowise/config.yaml`:
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
+| `errors.max_workloads` | `20` | Production error workloads (a project or service, per environment) stored. A run of one more is not stored |
 | `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
 | `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked. A run that counts no samples ranks by order alone |
 | `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |

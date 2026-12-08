@@ -34,7 +34,13 @@ from .format_v1 import (
     EvidenceDocument,
     template_row_id,
 )
-from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, WORKLOAD_CLASSES, evidence_kinds
+from .kinds import (
+    FLAG_WORKLOAD_CLASSES,
+    LOCATION_JOINS,
+    ROUTE_JOINS,
+    WORKLOAD_CLASSES,
+    evidence_kinds,
+)
 from .route_join import RouteIndex, match_route, route_index
 from .statement_join import StatementSite, batched_statement, match_statement, statement_shape
 from .suite_cost import timing_summary
@@ -58,6 +64,9 @@ class EvidenceCaps:
     max_rows_per_run: int
     history_runs: int
     max_runs: int
+    #: ``evidence.errors.max_workloads``: error workloads (name and
+    #: environment) a repository keeps; a run of another one is not stored.
+    max_error_workloads: int = 20
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,7 @@ def join_entries(
     changed: frozenset[str],
     sites: Sequence[StatementSite] = (),
     routes: Iterable[Any] = (),
+    samples: Mapping[str | None, Any] | None = None,
 ) -> Joined:
     """Every entry of *doc* as a row of its kind's table, or a counted skip.
 
@@ -218,13 +228,17 @@ def join_entries(
     statement sites (``crud.list_statement_sites``), which a statement entry
     and a query count with no call site join through, *routes* the
     repository's stored routes (``crud.list_http_routes``), which a route
-    entry joins through (:mod:`.route_join`).
+    entry and an error sample join through (:mod:`.route_join`), *samples*
+    the :class:`~.error_groups.SampleCode` of each sample commit of an error
+    document (``add._sample_code``; a commit missing from it joins no frame).
     """
     joined = Joined(rows=[], matched=0)
     seen: set[Any] = set()
-    index = route_index(routes) if evidence_kinds[doc.kind].join == "route" else {}
+    index = route_index(routes) if evidence_kinds[doc.kind].join in ROUTE_JOINS else {}
     for entry in doc.entries:
-        row, reason, path = _join(doc.kind, entry, by_file, origins, changed, sites, index)
+        row, reason, path = _join(
+            doc.kind, entry, by_file, origins, changed, sites, index, samples or {}
+        )
         if row is not None and reason is not None:
             # Kept without its function: a benchmark or test is a series anyway.
             joined.unlinked[reason] += 1
@@ -255,6 +269,7 @@ def _join(
     changed: frozenset[str],
     sites: Sequence[StatementSite] = (),
     routes: RouteIndex | None = None,
+    samples: Mapping[str | None, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """(row, reason, path) for one entry.
 
@@ -268,10 +283,17 @@ def _join(
     stored route it matches (:func:`.route_join.match_route`), else none,
     with *reason* saying why. A test entry whose function is the file's module
     (``__module__``: a JavaScript case, ``profile_formats.junit``) links to
-    its test file (:func:`_test_file_case`).
+    its test file (:func:`_test_file_case`). An error group's row is kept and
+    names the function it was raised in, else none with *reason*
+    (:func:`.error_groups.join_stack`).
     """
     spec = evidence_kinds[kind]
     optional = spec.keeps_unlinked
+    if spec.join == "stack":
+        from .error_groups import join_stack
+
+        joined_entry, raised, reason = join_stack(entry, by_file, origins, samples or {}, routes)
+        return spec.row(joined_entry, raised), reason, None
     if spec.join == "statement" or (kind == "query_count" and entry.get("path") is None):
         return _join_by_statement(spec, entry, sites, changed)
     if spec.join == "route":
@@ -503,6 +525,16 @@ def cap_rows(
     return rows[:limit], max(len(rows) - limit, 0)
 
 
+def cap_entries(doc: EvidenceDocument) -> tuple[EvidenceDocument, int]:
+    """*doc* with the entries its kind joins (``join_cap``, ``cap_order``
+    first), and how many were cut before the join; *doc* itself when uncapped."""
+    spec = evidence_kinds[doc.kind]
+    if spec.join_cap is None or len(doc.entries) <= spec.join_cap:
+        return doc, 0
+    kept = sorted(doc.entries, key=spec.cap_order) if spec.cap_order else list(doc.entries)
+    return replace(doc, entries=tuple(kept[: spec.join_cap])), len(doc.entries) - spec.join_cap
+
+
 #: How entries join the index. Bump it with any change that makes the same file,
 #: joined against the same index, store other rows (a join fix), so re-adding a
 #: run rebuilds its rows instead of restamping the old ones (``save_evidence_run``).
@@ -618,7 +650,8 @@ def unlisted_count(rows: Iterable[Mapping[str, Any]], origins: Mapping[str, str]
 
 
 def entry_paths(doc: EvidenceDocument) -> set[str]:
-    """Every file the document's entries name, a profile entry's drivers included."""
+    """Every file the document's entries name, a profile entry's drivers and
+    an error sample's frames included."""
     out: set[str] = set()
     spec = evidence_kinds[doc.kind]
     for entry in doc.entries:
@@ -626,6 +659,7 @@ def entry_paths(doc: EvidenceDocument) -> set[str]:
         if location is not None and location["path"] is not None:
             out.add(location["path"])
         out.update(d["path"] for d in entry.get("drivers") or () if d.get("path"))
+        out.update(f["path"] for f in entry.get("frames") or () if f.get("path"))
     return out
 
 
@@ -752,6 +786,7 @@ __all__ = [
     "IndexedSymbol",
     "Joined",
     "RunProvenance",
+    "cap_entries",
     "cap_rows",
     "entry_paths",
     "join_entries",
