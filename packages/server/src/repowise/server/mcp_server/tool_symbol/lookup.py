@@ -54,12 +54,19 @@ async def _symbols_named(
         return [], True
     bare = _bare_name(name) if qualified else name
     res = await session.execute(
-        select(WikiSymbol)
+        select(
+            WikiSymbol.symbol_id,
+            WikiSymbol.file_path,
+            WikiSymbol.name,
+            WikiSymbol.qualified_name,
+            WikiSymbol.kind,
+            WikiSymbol.language,
+        )
         .where(WikiSymbol.repository_id == repo_id, WikiSymbol.name == bare)
         .order_by(WikiSymbol.symbol_id)
         .limit(_NAME_SCAN_CAP)
     )
-    rows = list(res.scalars().all())
+    rows = res.all()
     # Best first, so the suggestions an agent retries lead with production code.
     ranked = sorted(
         rows,

@@ -224,8 +224,9 @@ def order_candidates(
       3. deterministic tiebreak on the (id) primary key (ascending)
 
     Ambiguous lookups (len > 1) are NOT collapsed here — the caller decides
-    whether to serve every candidate or just the head. The remainder is
-    ordered by source position for readability.
+    whether to serve every candidate or just the head. With *query* the whole
+    list is in rank order; without, the remainder is ordered by source
+    position for readability.
     """
     if len(rows) <= 1:
         return rows
@@ -244,8 +245,12 @@ def order_candidates(
             if query
             else ()
         )
-        return (file_match, rank, r.id or "")
+        return (file_match, rank, r.start_line or 0, r.id or "")
 
+    if query:
+        # Ranked throughout, so a head dropped later (an excluded file) leaves
+        # the next best, not the next path, in front.
+        return sorted(rows, key=_head_key)
     head = min(rows, key=_head_key)
     rest = sorted(
         (r for r in rows if r is not head),
@@ -368,6 +373,8 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         rows = list(res.scalars().all())
         # SQL LIKE folds ASCII case on SQLite, so ``Service.Search`` also
         # reads ``service.Search``; an exact-case hit is the one asked for.
+        # Ceiling: exclusion runs after this, so an excluded exact-case row
+        # still hides a visible case-folded one; passing the spec in is the fix.
         exact = [r for r in rows if _names_query(dotted, None, r.qualified_name)]
         return order_candidates(exact or rows, None, dotted)
 
@@ -541,21 +548,49 @@ async def spotlight_owners(
     return owners
 
 
+def _served_by_id(target: str, served: Any) -> bool:
+    """True when *target* is *served*'s own id in any separator or overload form."""
+    sid = getattr(served, "symbol_id", None)
+    if not sid or "::" not in target:
+        return False
+    forms = {sid, base_symbol_id(sid), untyped_symbol_id(sid)}
+    return any(v in forms for v in symbol_id_variants(target.strip()))
+
+
+def _queried_name(target: str) -> str:
+    """The name half of *target*: after a file head, else the whole target.
+
+    A head with no path separator and no extension (``Store::Find``) is a
+    type, not a file, as in ``resolve_symbol_rows``' path-less rung.
+    """
+    base = split_symbol_id(target.strip())[0]
+    head, sep, tail = base.partition("::")
+    if sep and any(c in head for c in "/\."):
+        return tail
+    return base
+
+
 def match_note(target: str, served: Any, match_count: int) -> str | None:
     """One line saying the served symbol is not the one exact, unique match.
 
-    None when *served* is exactly what *target* names and nothing else does;
-    otherwise names the case difference, a different name, or how many
-    symbols matched, so a substitution is never silent.
+    None when *served* is exactly what *target* names (its own id, or its
+    name in the exact case) and nothing else matches; otherwise names the
+    case difference, a different name, or how many symbols matched, so a
+    substitution is never silent.
     """
-    query = parse_symbol_id(target)[1] or target
     parts: list[str] = []
-    named = _names_query(query, served.name, served.qualified_name)
+    named = True if _served_by_id(target, served) else None
     if named is None:
-        parts.append(f"No symbol is named {query!r}; this is the closest name, {served.name!r}.")
+        query = _queried_name(target)
+        named = _names_query(query, served.name, served.qualified_name)
+    if named is None:
+        parts.append(
+            f"No symbol is named {query!r}; this is the closest name, {served.name!r}."
+            + (" Other partial matches are in candidates." if match_count > 1 else "")
+        )
     elif named is False:
         parts.append(f"No symbol matches {query!r} in its exact case; this one differs in case.")
-    if match_count > 1:
+    if named is not None and match_count > 1:
         parts.append(
             f"{match_count} symbols match; the best ranked (production code first) is "
             "served, others are in candidates."

@@ -547,11 +547,13 @@ async def _source_definition(card: CardState, sym: Any) -> str | None:
     found = [
         symbol_id
         for symbol_id, path, kind, language in res.all()
-        if not is_header_declaration(path, kind, language)
+        if kind == sym.kind
+        and not is_header_declaration(path, kind, language)
         and not is_excluded(path, card.query.exclude_spec)
     ]
-    # Several bodies (platform variants, same-named statics) are not one
-    # definition; the candidates list already serves those.
+    # Several bodies (platform variants, same-named statics, overloads) are
+    # not one definition; the candidates list already serves those. Ceiling:
+    # a lone body of another overload links too; parameter types would tell.
     return symbol_identity(found[0]) if len(found) == 1 else None
 
 

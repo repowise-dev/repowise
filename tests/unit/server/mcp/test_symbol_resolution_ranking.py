@@ -122,3 +122,46 @@ async def test_get_context_exact_unique_match_carries_no_note(session, repositor
 async def test_a_header_declaration_links_its_definition(session, repository) -> None:
     card = await _card(session, repository, "core/Gate.h::Gate::Admit")
     assert card["docs"]["definition"] == "core/Gate.cpp::Gate::Admit"
+
+
+def test_match_note_is_silent_for_the_served_symbols_own_id() -> None:
+    """An overload or typed id names its row exactly, whatever its display name."""
+
+    class Row:
+        symbol_id = "src/V.java::V::put#1(String)"
+        name = "put"
+        qualified_name = "src.V.V.put"
+
+    for target in ("src/V.java::V::put#1(String)", "src/V.java::V::put#1", "src/V.java::V.put"):
+        assert match_note(target, Row, 1) is None
+
+
+def test_match_note_reads_a_pathless_type_head_as_part_of_the_name() -> None:
+    class Row:
+        symbol_id = "svc/service.go::Store::Find"
+        name = "Find"
+        qualified_name = "svc.service.Store.Find"
+
+    assert "case" in match_note("store::Find", Row, 1)
+    assert match_note("Store::Find", Row, 1) is None
+
+
+async def test_a_definition_link_skips_a_body_of_another_kind(session, repository) -> None:
+    session.add(
+        WikiSymbol(
+            repository_id=repository.id,
+            file_path="core/Gate_impl.h",
+            symbol_id="core/Gate_impl.h::Gate::Admit",
+            name="Admit",
+            qualified_name="core.Gate_impl.Gate.Admit",
+            kind="variable",
+            signature="Admit",
+            start_line=1,
+            end_line=2,
+            language="cpp",
+            parent_name="Gate",
+        )
+    )
+    await session.flush()
+    card = await _card(session, repository, "core/Gate.h::Gate::Admit")
+    assert card["docs"]["definition"] == "core/Gate.cpp::Gate::Admit"
