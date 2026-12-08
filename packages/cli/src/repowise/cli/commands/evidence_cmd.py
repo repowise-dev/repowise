@@ -523,7 +523,8 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
-    _report_uncommitted(notices, payload["skipped"])
+    # A refusal before the join (the error workload cap) carries no counts.
+    _report_uncommitted(notices, payload.get("skipped", {}))
     if payload["stored"]:
         _report_stored(
             notices,
@@ -548,7 +549,7 @@ async def _store(
             "function as the qualified name repowise indexed",
             out=notices,
         )
-    else:
+    elif payload["reason"] != "max_workloads":
         notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
     if not payload["stored"] and payload.get("remedy"):
         notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")

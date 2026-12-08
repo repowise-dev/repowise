@@ -1636,3 +1636,26 @@ def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None
     payload = _json(result)
     assert payload["stored"] is True and payload["class"] == "production"
     assert payload["input_format"] == "otlp-json" and payload["environment"] == "production"
+
+
+def test_an_error_workload_past_the_cap_says_how_to_raise_it(indexed) -> None:
+    root, _ = indexed
+    (root / ".repowise" / "config.yaml").write_text("evidence:\n  errors:\n    max_workloads: 1\n")
+    window = {"start": "2026-12-05T00:00:00+00:00", "end": "2026-12-06T00:00:00+00:00"}
+    path = root / "errors.json"
+    path.write_text(
+        json.dumps(
+            {"format": "repowise-evidence-v1", "kind": "error_event", "window": window, "errors": []}
+        )
+    )
+    assert _add(str(path), "--workload", "a").exit_code == 0
+
+    refused = _add(str(path), "--workload", "b")
+    assert refused.exit_code == 1, refused.output
+    assert "max_workloads" in refused.output
+    assert "No entry matched" not in refused.output
+    json_result = _add(str(path), "--workload", "b", "--format", "json")
+    assert json_result.exit_code == 1
+    as_json = _json(json_result)
+    assert (as_json["stored"], as_json["reason"]) == (False, "max_workloads")
+    assert set(as_json) == {"kind", "workload", "environment", "stored", "reason", "remedy"}
