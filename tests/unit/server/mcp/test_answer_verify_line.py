@@ -243,3 +243,24 @@ def test_a_not_found_naming_only_a_symbol_or_in_markdown_is_still_not_found():
 def test_an_extensionless_cited_file_still_anchors():
     raw = {"answer": "The targets are in the Makefile.", "citations": ["decision:12", "Makefile"]}
     assert answer_anchor(raw, "which targets build it") == Anchor("Makefile")
+
+
+def test_none_of_the_retrieved_files_is_a_not_found_unless_it_names_one():
+    miss = {
+        "answer": "None of the retrieved files contain the retry policy.",
+        "citations": ["src/report.py"],
+    }
+    assert answer_anchor(miss, "where is the retry policy") is None
+    told = {
+        "answer": "None of the retrieved workers retry by default. See `src/solver.py`.",
+        "citations": ["src/solver.py"],
+    }
+    assert answer_anchor(told, "do workers retry") == Anchor("src/solver.py")
+
+
+def test_two_rows_of_one_file_keep_its_name_unique():
+    raw = {
+        "answer": "Start in solver.py, check src/report.py, then return to src/solver.py.",
+        "citations": ["src/report.py", "src/solver.py::solve", "src/solver.py::retry"],
+    }
+    assert answer_anchor(raw, "how is it solved").path == "src/solver.py"

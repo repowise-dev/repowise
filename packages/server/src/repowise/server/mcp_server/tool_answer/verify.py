@@ -169,16 +169,17 @@ def _openable(row: Any) -> bool:
 
 def _written_at(path: str, rows: list[Any], answer: str) -> int | None:
     """Where *answer* first writes *path*: whole, or by a file name no other row shares."""
-    found = re.search(rf"(?<![\w/.-]){re.escape(path)}(?![\w/-]|\.\w)", answer)
-    if found:
-        return found.start()
+    spellings = [path]
     name = path.rsplit("/", 1)[-1]
-    if name == path or "." not in name:
-        return None
-    if sum(_path_of(r).rsplit("/", 1)[-1] == name for r in rows) != 1:
-        return None
-    found = re.search(rf"(?<![\w/.-]){re.escape(name)}(?![\w/-]|\.\w)", answer)
-    return found.start() if found else None
+    files = {_path_of(r) for r in rows}
+    if name != path and "." in name and sum(f.rsplit("/", 1)[-1] == name for f in files) == 1:
+        spellings.append(name)
+    found = [
+        m.start()
+        for spelled in spellings
+        if (m := re.search(rf"(?<![\w/.-]){re.escape(spelled)}(?![\w/-]|\.\w)", answer))
+    ]
+    return min(found, default=None)
 
 
 def _first_named(rows: list[Any], answer: str) -> Any:
@@ -225,7 +226,10 @@ def _lead(payload: dict[str, Any]) -> tuple[str | None, str | None]:
 # Anchored at the start: "`X` was not found in the evidence" is a gap in an
 # answer that goes on to answer, not a not-found; so is a first sentence that
 # writes a cited file ("Not found: it is in `a.py`").
-_NOT_FOUND_RE = re.compile(r"^(?:(?:this|that|it) (?:was|is) )?not found\b")
+_NOT_FOUND_RE = re.compile(
+    r"^(?:(?:this|that|it) (?:was|is) )?not found\b"
+    r"|^none of the (?:retrieved|provided) (?:files|contexts|pages|sources|excerpts)\b"
+)
 
 #: The next step for a not-found answer: no cited file supports it, so naming
 #: one sends the agent to read something unrelated.
