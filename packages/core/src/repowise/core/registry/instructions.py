@@ -99,11 +99,10 @@ def server_instructions(
     edit set or uncommitted work are reworded, and the no-index line, whose
     remedy runs in a checkout, is left out.
     """
-    no_index = indexed is False and not no_checkout
+    if indexed is False and not no_checkout:
+        return NO_INDEX_HEAD if brief else f"{NO_INDEX_HEAD}\n{NO_INDEX_LINE}"
     if brief:
-        return NO_INDEX_HEAD if no_index else _HEAD
-    if no_index:
-        return f"{NO_INDEX_HEAD}\n{NO_INDEX_LINE}"
+        return _HEAD
     names = set(served) if served is not None else set(TOOL_LINES) | set(CHECK_CLAUSES)
     tool_lines, check_clauses = TOOL_LINES, CHECK_CLAUSES
     if no_checkout:
