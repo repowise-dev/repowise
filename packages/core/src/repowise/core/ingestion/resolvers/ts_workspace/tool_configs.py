@@ -6,6 +6,7 @@ they reach would read as unreachable.
 
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from collections.abc import Iterable, Iterator
@@ -288,7 +289,7 @@ def _executing_script_tokens(script: str) -> list[str]:
             tokens.extend(words)
             continue
         tokens.extend(
-            value for flag, value in zip(words, words[1:]) if flag in _LOADED_FILE_FLAGS
+            value for flag, value in itertools.pairwise(words) if flag in _LOADED_FILE_FLAGS
         )
     return tokens
 

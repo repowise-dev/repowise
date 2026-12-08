@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 from ....code_origin import code_origin
 from ....ingestion.languages.registry import REGISTRY
-from ..cpp_reachability import is_cpp_source_path
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
     _NON_CODE_LANGUAGES,
     _is_fixture_path,
 )
+from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import is_file_reachable
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
 from ..models import DeadCodeFindingData, DeadCodeKind
