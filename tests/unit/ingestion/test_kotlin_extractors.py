@@ -365,6 +365,50 @@ class Job {
         assert edge["edge_type"] == "calls"
         assert edge["confidence"] == 0.95
 
+    @pytest.mark.parametrize(
+        "kw", ["open", "final", "abstract", "override", "private", "public", "inline", "lateinit"]
+    )
+    def test_lambda_parameter_named_like_modifier(self, parser: ASTParser, kw: str) -> None:
+        src = f'''\
+object Matcher {{
+    fun stripBracket(input: String): List<String> {{
+        var text = input
+        text.indexOf("(").takeIf {{ it >= 0 }}?.let {{ {kw} ->
+            text = text.substring(0, {kw})
+        }}
+        text = text.replace(DASH, " ")
+        return text.split(" ")
+            .map {{ it.trim() }}
+            .filter {{ it.isNotEmpty() }}
+    }}
+
+    private fun containsCjk(text: String): Boolean = text.any {{
+        Character.UnicodeBlock.of(it) in CJK_BLOCKS
+    }}
+
+    private val DASH = Regex("""\\s+[-|]+\\s+""")
+}}
+'''.encode()
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        names = {s.name for s in result.symbols}
+        assert names == {"Matcher", "stripBracket", "containsCjk", "DASH", "INSTANCE"}
+
+    @pytest.mark.parametrize("params", ["open", "open, end", "open: Int"])
+    def test_lambda_first_parameter_named_open_in_expression_body(
+        self, parser: ASTParser, params: str
+    ) -> None:
+        src = f"""\
+package a
+class Range {{
+    fun first(xs: List<Int>) = xs.map {{ {params} -> listOf(open) }}
+    fun last() = 1
+}}
+""".encode()
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        assert {s.name for s in result.symbols} == {"Range", "first", "last"}
+
     def test_annotated_accessor_of_an_untyped_property(self, parser: ASTParser) -> None:
         src = b"""\
 package a
