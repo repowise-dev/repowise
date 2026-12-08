@@ -272,6 +272,57 @@ function ErrorRowItem({
 }
 
 /**
+ * Null for a single run; else the workloads listed more than once (once per
+ * environment), so a row names its environment too.
+ */
+function sharedWorkloads(runs: ErrorRun[]): Set<string> | null {
+  if (runs.length < 2) return null;
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const r of runs) (seen.has(r.workload) ? shared : seen).add(r.workload);
+  return shared;
+}
+
+/** Whether a listed group names no function for want of a readable release. */
+const wantsRelease = (groups: ErrorGroup[]) =>
+  groups.some((g) => !g.raised_in && RELEASE_REASONS.has(g.raised_reason ?? ""));
+
+/** One group handed to the agent: the question, its file, and the prompt. */
+function errorPromptRequest(group: ErrorGroup, run: ErrorRun | undefined, copy: ErrorsCopy): AiPromptRequest {
+  return {
+    title: "Prompt for your agent",
+    description: errorGroupQuestion(group, run).replaceAll("`", ""),
+    filePath: group.raised_in ? (group.raised_in.split("::")[0] ?? null) : null,
+    getPrompt: (flavor) =>
+      buildErrorGroupPrompt({ group, run, reason: unplacedText(group, copy), flavor }),
+  };
+}
+
+/** What the list leaves out, "Show all" past the preview, and the release note. */
+function ErrorsFooter({
+  caption,
+  showAll,
+  releaseNote,
+}: {
+  caption: string | null;
+  showAll: { label: string; onClick: () => void } | null;
+  releaseNote: string | null;
+}) {
+  if (!caption && !releaseNote) return null;
+  return (
+    <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">
+      {caption}{" "}
+      {showAll ? (
+        <button type="button" onClick={showAll.onClick} className={QUIET_LINK_CLS}>
+          {showAll.label}
+        </button>
+      ) : null}
+      {releaseNote ? <span className="mt-1 block">{releaseNote}</span> : null}
+    </p>
+  );
+}
+
+/**
  * The Errors section: each newest run's line, then one list of groups across
  * them in the server's order (most users, then most events), with "Show all"
  * past the preview. Renders nothing without a stored error run.
@@ -290,28 +341,9 @@ export function ErrorsGroup({
   const [all, setAll] = useState(false);
   if (!errors || errors.runs.length === 0) return null;
   const runs = new Map(errors.runs.map((r) => [r.run_id, r]));
-  const counted = new Map<string, number>();
-  for (const r of errors.runs) counted.set(r.workload, (counted.get(r.workload) ?? 0) + 1);
-  const several =
-    errors.runs.length > 1
-      ? new Set([...counted].filter(([, n]) => n > 1).map(([w]) => w))
-      : null;
+  const several = sharedWorkloads(errors.runs);
   const listed = errors.groups;
   const shown = all ? listed : listed.slice(0, ERRORS_PREVIEW);
-  const releaseNote = listed.some(
-    (g) => !g.raised_in && g.raised_reason != null && RELEASE_REASONS.has(g.raised_reason),
-  );
-  const promptFor = (group: ErrorGroup): AiPromptRequest => {
-    const run = runs.get(group.run_id);
-    return {
-      title: "Prompt for your agent",
-      description: errorGroupQuestion(group, run).replaceAll("`", ""),
-      filePath: group.raised_in ? (group.raised_in.split("::")[0] ?? null) : null,
-      getPrompt: (flavor) =>
-        buildErrorGroupPrompt({ group, run, reason: unplacedText(group, copy), flavor }),
-    };
-  };
-  const caption = errors.total > shown.length ? copy.showing(shown.length, errors.total) : null;
   return (
     <div>
       <h3 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.title}</h3>
@@ -342,21 +374,19 @@ export function ErrorsGroup({
                 several={several}
                 adapter={adapter}
                 copy={copy}
-                onPrompt={() => onPrompt(promptFor(group))}
+                onPrompt={() => onPrompt(errorPromptRequest(group, runs.get(group.run_id), copy))}
               />
             ))}
           </ul>
-          {caption || releaseNote ? (
-            <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">
-              {caption}{" "}
-              {!all && listed.length > shown.length ? (
-                <button type="button" onClick={() => setAll(true)} className={QUIET_LINK_CLS}>
-                  {copy.showAll(listed.length)}
-                </button>
-              ) : null}
-              {releaseNote ? <span className="mt-1 block">{copy.releaseNote}</span> : null}
-            </p>
-          ) : null}
+          <ErrorsFooter
+            caption={errors.total > shown.length ? copy.showing(shown.length, errors.total) : null}
+            showAll={
+              listed.length > shown.length
+                ? { label: copy.showAll(listed.length), onClick: () => setAll(true) }
+                : null
+            }
+            releaseNote={wantsRelease(listed) ? copy.releaseNote : null}
+          />
         </>
       )}
     </div>

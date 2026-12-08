@@ -62,6 +62,14 @@ function testsLine(group: ErrorGroup): string | null {
   return `${label}: ${group.tests.map((t) => `\`${t}\``).join(", ")}`;
 }
 
+function raisedLine(group: ErrorGroup, reason: string | null | undefined): string {
+  if (!group.raised_in) {
+    return `Raised in: no function named (${reason ?? group.raised_reason ?? "unknown"}). Find it from the type and the route.`;
+  }
+  const line = group.raised_line ? `, line ${group.raised_line} at the sample's release` : "";
+  return `Raised in: \`${group.raised_in}\`${line}.`;
+}
+
 export interface BuildErrorGroupPromptOptions {
   group: ErrorGroup;
   /** The run the group was read from, for its workload, environment and window. */
@@ -94,9 +102,6 @@ export function buildErrorGroupPrompt({
   repoName,
 }: BuildErrorGroupPromptOptions): string {
   const route = errorRoute(group);
-  const raised = group.raised_in
-    ? `Raised in: \`${group.raised_in}\`${group.raised_line ? `, line ${group.raised_line} at the sample's release` : ""}.`
-    : `Raised in: no function named (${reason ?? group.raised_reason ?? "unknown"}). Find it from the type and the route.`;
   const handler =
     group.handler && group.handler !== group.raised_in
       ? `Route handler: \`${group.handler}\`.`
@@ -109,7 +114,7 @@ export function buildErrorGroupPrompt({
     bulletList([
       `Error: \`${group.type}\`${group.handled === false ? ", unhandled" : ""}; ${counts(group, run)}.`,
       run ? `Workload: \`${run.workload}\`.` : null,
-      raised,
+      raisedLine(group, reason),
       route ? `Route: \`${route}\` (the sample's).` : null,
       handler,
       group.on_stack.length > 0
