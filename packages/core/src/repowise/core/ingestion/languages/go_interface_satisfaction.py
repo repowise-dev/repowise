@@ -61,6 +61,14 @@ log = structlog.get_logger(__name__)
 
 _IMPLEMENTS_CONFIDENCE = 0.6
 
+#: ``hint_source`` on a ``method_implements`` edge whose interface's method set
+#: is fully known in the repo and which the type answers method for method with
+#: the same parameter and result types, between packages that import one
+#: another (or one package). Override dispatch reads only these: a name-only
+#: match is enough to keep an interface out of the dead-code list, not to say
+#: which code a call through it runs.
+GO_METHOD_SET_HINT = "go_method_set"
+
 # Cap on embedded-interface expansion depth — guards against pathological
 # embedding chains. Real Go embedding nests only a level or two. (Cycles are
 # the walk's own business, not this constant's.)
@@ -103,10 +111,90 @@ def _receiver_type_name(method_node: Node, src: bytes) -> str | None:
     return None
 
 
-def _interface_facts(iface_node: Node, src: bytes) -> tuple[set[str], list[str]]:
-    """Return (explicit method names, embedded interface bare names)."""
-    methods: set[str] = set()
-    embedded: list[str] = []
+Shape = tuple[tuple[str, ...], tuple[str, ...]]
+
+
+def _type_text(node: Node, src: bytes) -> str:
+    """A parameter type as both sides of a match can spell it.
+
+    The package qualifier goes (an interface in ``listhistory`` writes ``*Ref``
+    where an implementation elsewhere writes ``*listhistory.Ref``), and so do
+    space and the names inside a ``func(..)`` type; ``any`` is ``interface{}``.
+    """
+    if node.type == "qualified_type":
+        name = node.child_by_field_name("name")
+        return _type_text(name, src) if name is not None else ""
+    if node.type == "function_type":
+        params = _param_types(node.child_by_field_name("parameters"), src)
+        results = _param_types(node.child_by_field_name("result"), src)
+        return f"func({','.join(params)})({','.join(results)})"
+    if not node.children:
+        text = src[node.start_byte : node.end_byte].decode("utf-8", "ignore")
+        return "interface{}" if text == "any" else text
+    return "".join(_type_text(child, src) for child in node.children)
+
+
+def _param_types(node: Node | None, src: bytes) -> tuple[str, ...]:
+    """Each value's type, in order: ``(a, b int, c ...string)`` is int, int, ...string.
+
+    A bare result type is one value and an absent result none.
+    """
+    if node is None:
+        return ()
+    if node.type != "parameter_list":
+        return (_type_text(node, src),)
+    types: list[str] = []
+    for decl in node.children:
+        if decl.type not in ("parameter_declaration", "variadic_parameter_declaration"):
+            continue
+        type_node = decl.child_by_field_name("type")
+        text = _type_text(type_node, src) if type_node is not None else "?"
+        if decl.type == "variadic_parameter_declaration":
+            text = "..." + text
+        names = sum(1 for c in decl.children if c.type == "identifier")
+        types.extend([text] * max(names, 1))
+    return tuple(types)
+
+
+def _shape(node: Node, src: bytes) -> Shape:
+    """Parameter and result types of a method declaration or method_elem."""
+    return (
+        _param_types(node.child_by_field_name("parameters"), src),
+        _param_types(node.child_by_field_name("result"), src),
+    )
+
+
+def _generic_receiver(method_node: Node) -> bool:
+    """``func (v *Box[T]) M(..)``: whether *T* fits an interface depends on the instantiation."""
+    recv = method_node.child_by_field_name("receiver")
+    return recv is not None and any(
+        n.type == "generic_type" for n in _descendants(recv)
+    )
+
+
+def _descendants(node: Node):
+    for child in node.children:
+        yield child
+        yield from _descendants(child)
+
+
+class _InterfaceFacts:
+    __slots__ = ("embedded", "methods", "open", "qualified_embeds", "shapes")
+
+    def __init__(self) -> None:
+        self.methods: set[str] = set()
+        # Embedded interface bare names.
+        self.embedded: list[str] = []
+        # Method name -> parameter and result types.
+        self.shapes: dict[str, Shape] = {}
+        # An embed written ``pkg.Name``: its methods are not read here.
+        self.qualified_embeds = False
+        # A type-set element (``~int | string``): a generic constraint.
+        self.open = False
+
+
+def _interface_facts(iface_node: Node, src: bytes) -> _InterfaceFacts:
+    facts = _InterfaceFacts()
     for elem in iface_node.children:
         if elem.type == "method_elem":
             name_node = elem.child_by_field_name("name")
@@ -116,32 +204,37 @@ def _interface_facts(iface_node: Node, src: bytes) -> tuple[set[str], list[str]]
                     (c for c in elem.children if c.type == "field_identifier"), None
                 )
             if name_node is not None:
-                methods.add(
-                    src[name_node.start_byte : name_node.end_byte].decode(
-                        "utf-8", "ignore"
-                    )
-                )
+                name = src[name_node.start_byte : name_node.end_byte].decode("utf-8", "ignore")
+                facts.methods.add(name)
+                facts.shapes[name] = _shape(elem, src)
         elif elem.type == "type_elem":
             text = src[elem.start_byte : elem.end_byte].decode("utf-8", "ignore").strip()
             # Embedded interface: ``io.Reader`` / ``Reader``. Skip type-set
             # constraints (``~int | string``) — those are generic bounds, not
             # method-bearing embeds.
             if "|" in text or "~" in text:
+                facts.open = True
                 continue
+            if type_qualifier(text):
+                facts.qualified_embeds = True
             bare = bare_type_name(text)
             if bare and bare[0].isalpha():
-                embedded.append(bare)
-    return methods, embedded
+                facts.embedded.append(bare)
+            else:
+                facts.open = True
+    return facts
 
 
 class _FileFacts:
-    __slots__ = ("concrete_methods", "interfaces", "type_kind")
+    __slots__ = ("concrete_methods", "concrete_shapes", "interfaces", "type_kind")
 
     def __init__(self) -> None:
-        # name -> (explicit methods, embedded bare names)
-        self.interfaces: dict[str, tuple[set[str], list[str]]] = {}
+        self.interfaces: dict[str, _InterfaceFacts] = {}
         # receiver type name -> method names declared in this file
         self.concrete_methods: dict[str, set[str]] = {}
+        # receiver type name -> method name -> shapes its declarations write;
+        # a generic receiver's methods are left out.
+        self.concrete_shapes: dict[str, dict[str, set[Shape]]] = {}
         # type name -> "interface" | "concrete"
         self.type_kind: dict[str, str] = {}
 
@@ -170,6 +263,10 @@ def _extract_file_facts(root: Node, src: bytes) -> _FileFacts:
                     "utf-8", "ignore"
                 )
                 facts.concrete_methods.setdefault(recv, set()).add(mname)
+                if not _generic_receiver(node):
+                    facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(
+                        _shape(node, src)
+                    )
         for child in node.children:
             walk(child)
 
@@ -230,6 +327,39 @@ def go_embedded_interfaces(type_source: str) -> list[tuple[str | None, str]]:
     return found
 
 
+def _package_imports(graph: nx.DiGraph, go_files: dict[str, Any]) -> set[tuple[str, str]]:
+    """``(importer dir, imported dir)`` for every Go package that imports another."""
+    imports: set[tuple[str, str]] = set()
+    for path in go_files:
+        if not graph.has_node(path):
+            continue
+        here = posixpath.dirname(path)
+        for _, target, data in graph.out_edges(path, data=True):
+            if data.get("edge_type") != "imports" or target not in go_files:
+                continue
+            there = posixpath.dirname(target)
+            if there != here:
+                imports.add((here, there))
+    return imports
+
+
+def _reaches(ipkg: str, cpkg: str, iface: str, iface_file: str, imports: set) -> bool:
+    """Whether a value of a type in *cpkg* can reach interface *iface* of *ipkg*.
+
+    Code that sees both is nearly always one package importing the other. An
+    unexported interface is named only inside its package, so that package
+    must import the type's; one declared in a ``_test.go`` file is seen only
+    by its own package's tests.
+    """
+    if cpkg == ipkg:
+        return True
+    if iface_file.endswith("_test.go"):
+        return False
+    if not iface[:1].isupper():
+        return (ipkg, cpkg) in imports
+    return (ipkg, cpkg) in imports or (cpkg, ipkg) in imports
+
+
 def resolve_go_interface_satisfaction(
     graph: nx.DiGraph, parsed_files: dict[str, Any]
 ) -> int:
@@ -253,6 +383,10 @@ def resolve_go_interface_satisfaction(
     concrete_methods: dict[tuple[str, str], set[str]] = {}
     interface_methods: dict[tuple[str, str], set[str]] = {}
     interface_embeds: dict[tuple[str, str], list[str]] = {}
+    # For the strict relation override dispatch reads (``GO_METHOD_SET_HINT``).
+    concrete_shapes: dict[tuple[str, str], dict[str, set[Shape]]] = {}
+    interface_shapes: dict[tuple[str, str], dict[str, Shape]] = {}
+    unknown_methods: set[tuple[str, str]] = set()
 
     for path, parsed in go_files.items():
         try:
@@ -270,11 +404,18 @@ def resolve_go_interface_satisfaction(
         for tname, kind in facts.type_kind.items():
             type_def_file[(pkg, tname)] = path
             if kind == "interface":
-                methods, embeds = facts.interfaces[tname]
-                interface_methods.setdefault((pkg, tname), set()).update(methods)
-                interface_embeds.setdefault((pkg, tname), []).extend(embeds)
+                iface = facts.interfaces[tname]
+                interface_methods.setdefault((pkg, tname), set()).update(iface.methods)
+                interface_embeds.setdefault((pkg, tname), []).extend(iface.embedded)
+                interface_shapes.setdefault((pkg, tname), {}).update(iface.shapes)
+                if iface.open or iface.qualified_embeds:
+                    unknown_methods.add((pkg, tname))
         for recv, mnames in facts.concrete_methods.items():
             concrete_methods.setdefault((pkg, recv), set()).update(mnames)
+        for recv, shapes in facts.concrete_shapes.items():
+            held = concrete_shapes.setdefault((pkg, recv), {})
+            for mname, found in shapes.items():
+                held.setdefault(mname, set()).update(found)
 
     if not interface_methods:
         return 0
@@ -306,14 +447,34 @@ def resolve_go_interface_satisfaction(
     # Anchor is (package dir, name), so same-named interfaces in different
     # packages stay separate.
     expanded_iface: dict[tuple[str, str], frozenset[str]] = {}
+    # The interfaces whose whole method set the repo spells out, with each
+    # method's shape: every embed is an unqualified interface of the same
+    # package whose own set is known, to any depth. ``io.Reader``, ``any``,
+    # ``comparable``, a type set, or a ``pkg.Name`` embed leave it out.
+    # Deliberate ceiling: a ``pkg.Name`` embed of a repo interface could be
+    # followed through the file's imports; it is refused instead.
+    known_shapes: dict[tuple[str, str], dict[str, Shape]] = {}
     for key in interface_methods:
         methods: set[str] = set()
+        shapes: dict[str, Shape] | None = {}
         for reached in heritage_ancestors(
             key, _embedded, max_expand_depth=_MAX_EMBED_DEPTH
         ):
             methods |= interface_methods.get(reached, set())
+            if shapes is not None:
+                if reached in unknown_methods or reached[0] != key[0] or any(
+                    (reached[0], bare) not in interface_methods
+                    for bare in interface_embeds.get(reached, ())
+                ):
+                    shapes = None
+                else:
+                    shapes.update(interface_shapes.get(reached, {}))
         if methods:
             expanded_iface[key] = frozenset(methods)
+            if shapes:
+                known_shapes[key] = shapes
+
+    imports = _package_imports(graph, go_files)
 
     # --- Pass 3: index concrete types by method name, then match ----------
     method_to_concrete: dict[str, list[tuple[str, str]]] = {}
@@ -346,12 +507,37 @@ def resolve_go_interface_satisfaction(
                 continue
             if graph.has_edge(concrete_id, iface_id):
                 continue
+            attrs: dict[str, Any] = {}
+            shapes = known_shapes.get(ikey)
+            if (
+                shapes is not None
+                and (
+                    ckey[0] == ikey[0]
+                    or (
+                        _reaches(ikey[0], ckey[0], ikey[1], iface_file, imports)
+                        # An unexported method name is the package's own: no
+                        # type of another package can declare it.
+                        and all(m[:1].isupper() for m in shapes)
+                        # One method (``Close() error``, ``String() string``)
+                        # is met by chance by types that never reach the
+                        # interface; across packages it takes two to show
+                        # the type was written to it.
+                        and len(shapes) >= 2
+                    )
+                )
+                and all(
+                    shape in concrete_shapes.get(ckey, {}).get(name, ())
+                    for name, shape in shapes.items()
+                )
+            ):
+                attrs["hint_source"] = GO_METHOD_SET_HINT
             graph.add_edge(
                 concrete_id,
                 iface_id,
                 edge_type="method_implements",
                 confidence=_IMPLEMENTS_CONFIDENCE,
                 imported_names=[],
+                **attrs,
             )
             count += 1
 
