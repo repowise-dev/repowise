@@ -195,11 +195,10 @@ def _convert_hosted(root: Path, index: str, group, read_text) -> dict:
     from tests.unit.evidence.test_error_convert import WINDOW
 
     chain = read_commit_chain(root, index)
+    reader = None if read_text is None else _indexed_reader(read_text, True)
 
     def code_for(commit: str):
-        return _error_commit_code(
-            None, index, frozenset(), commit, history=chain, read_text=read_text
-        )
+        return _error_commit_code(None, index, frozenset(), commit, history=chain, indexed=reader)
 
     async def run() -> dict:
         engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
@@ -531,3 +530,53 @@ def test_a_batch_hands_the_reader_on(monkeypatch) -> None:
     )
     asyncio.run(add.ingest_batch(Session(), object(), batch, repo_path=Path("."), read_text=reader))
     assert seen["read_text"] is reader
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_an_error_file_said_to_be_dirty_reads_nothing(indexed, monkeypatch, dirty) -> None:  # noqa: F811
+    from repowise.core.evidence import add
+    from tests.unit.evidence.test_error_convert import _export
+
+    root, _, new = indexed
+    seen: dict = {}
+    convert = add._convert_errors
+
+    async def spy(*args):
+        seen["indexed"] = args[-1]
+        return await convert(*args)
+
+    monkeypatch.setattr(add, "_convert_errors", spy)
+    asked: list[str] = []
+    _rows(
+        root,
+        _export(new, root),
+        checkout_root=root / "no-checkout",
+        require_checkout=False,
+        history=read_commit_chain(root, new),
+        dirty=dirty,
+        read_text=_recording(root, asked),
+    )
+    assert (seen["indexed"]("app/db.py") is None) is dirty
+    assert asked == ([] if dirty else ["app/db.py"])
+
+
+def test_a_checkout_git_could_not_check_for_edits_reads_nothing(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.evidence.add import _CodeState, _profile_indexed_reader
+
+    sha = "a" * 40
+    unknown = _CodeState(None)
+    asked: list[str] = []
+
+    def read(rel: str) -> str:
+        asked.append(rel)
+        return "x"
+
+    def reader(root: Path):
+        prepared = SimpleNamespace(commit=sha, checkout_root=root)
+        return _profile_indexed_reader(read, prepared, sha, unknown, None)
+
+    # A checkout is there, so "no edits known" is git failing, not a clean clone.
+    assert reader(tmp_path)("a.py") is None and asked == []
+    assert reader(tmp_path / "no-checkout")("a.py") == ["x"]

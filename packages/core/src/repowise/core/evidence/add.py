@@ -944,7 +944,14 @@ async def store_evidence(
         doc = parse_evidence(text)
     elif prepared.errors is not None:
         text, environment = await _convert_errors(
-            session, repo.id, prepared, index_commit, workload, environment, history, read_text
+            session,
+            repo.id,
+            prepared,
+            index_commit,
+            workload,
+            environment,
+            history,
+            None if read_text is None else _indexed_reader(read_text, not dirty),
         )
         doc = parse_evidence(text)
 
@@ -2132,14 +2139,14 @@ async def _convert_errors(
     workload: str,
     environment: str,
     history: CommitChain | None = None,
-    read_text: Callable[[str], str | None] | None = None,
+    indexed: Callable[[str], Sequence[str] | None] | None = None,
 ) -> tuple[str, str]:
     """*prepared*'s error run joined to the index as v1 ``error_event`` text
     under its runtime root, each sample checked at its own commit
     (:func:`_error_commit_code`), and the run's environment (the file's one, else
     *environment*). With no checkout (a host), each sample is checked through
     *history*, or refused when there is none, and source is read only
-    through the host's *read_text* (:func:`_indexed_reader`)."""
+    through *indexed*, a host's reader (:func:`_indexed_reader`)."""
     from .error_convert import convert_errors
 
     root = prepared.checkout_root
@@ -2160,7 +2167,7 @@ async def _convert_errors(
                     index_commit,
                     edits,
                     history=history,
-                    read_text=read_text,
+                    indexed=indexed,
                 )
             ),
             workload=workload,
@@ -2181,13 +2188,14 @@ def _error_commit_code(
     edits: frozenset[str] | None,
     commit: str,
     history: CommitChain | None = None,
-    read_text: Callable[[str], str | None] | None = None,
+    indexed: Callable[[str], Sequence[str] | None] | None = None,
 ) -> Any:
     """How the code an error sample ran at *commit* compares with the indexed
     code (:func:`_one_sample`, the rule ingest re-applies), with a reader of
     that commit's lines (a file git does not hold there, a build's map, from
-    disk), or a host's reader of the indexed code (*read_text*) in place of
-    the checkout, which reads only when no file differs; no reader with neither."""
+    disk), or *indexed*, a host's reader of the indexed code
+    (:func:`_indexed_reader`), in place of the checkout when no file differs;
+    no reader with neither."""
     from repowise.core.analysis.health.coverage import live_head_commit
 
     from .error_convert import CommitCode
@@ -2195,8 +2203,8 @@ def _error_commit_code(
     sample = _one_sample(root, commit, index_commit, edits, history)
     if sample.refused is not None:
         return CommitCode(sample)
-    if read_text is not None:
-        return CommitCode(sample, _indexed_reader(read_text, not sample.changed))
+    if indexed is not None:
+        return CommitCode(sample, indexed if not sample.changed else _read_nothing)
     if root is None:
         return CommitCode(sample)
     from_disk: set[str] = set()
@@ -2598,6 +2606,11 @@ def _indexed_reader(
     return read
 
 
+def _read_nothing(rel: str) -> None:
+    """A ``read_lines`` with no file: frames that need source do not join."""
+    return None
+
+
 def _profile_indexed_reader(
     read_text: Callable[[str], str | None] | None,
     prepared: PreparedEvidence,
@@ -2612,13 +2625,16 @@ def _profile_indexed_reader(
     commit compared with it that no file differs from. Never for a run with
     uncommitted edits, an index with no commit, or a run whose commit is
     unknown or was not compared. A run that does not say it was dirty is
-    read as clean, as the index is."""
+    read as clean, as the index is, unless a checkout is there and git could
+    not say what it changed."""
     if read_text is None:
         return None
+    root = prepared.checkout_root
     same = (
         not dirty
         and index_commit is not None
         and not code.changed
+        and (code.changed is not None or root is None or not root.is_dir())
         and (prepared.commit == index_commit or code.checked is True)
     )
     return _indexed_reader(read_text, same)
