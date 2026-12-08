@@ -1041,6 +1041,8 @@ def _go_name_agrees(name: str, symbol: IndexedSymbol) -> bool:
     if not dot or not member:
         return False
     member = re.sub(r"^\(\*?([^()]+)\)", r"\1", member)
+    # A user ``func init()`` runs as ``init.0``, ``init.1``, ... in its file.
+    member = re.sub(r"^init\.\d+$", "init", member)
     owner, _, own = member.rpartition(".")
     if own != symbol.name:
         return False
@@ -2704,6 +2706,8 @@ def _javascript(
 
 #: Names an engine gives a function it has no name for.
 _JS_ANONYMOUS = frozenset({"", "?", "anonymous", "<anonymous>"})
+#: A binding's value that is itself a function: ``async``, then ``function`` or an arrow's parameters.
+_JS_FUNCTION_VALUE = r"(?:async\s+)?(?:function\b|(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*?)?=>)"
 #: What opens a function on a line: an arrow, or the ``function`` keyword.
 _JS_OPENS_FUNCTION_RE = re.compile(r"=>|\bfunction\b")
 
@@ -2726,7 +2730,27 @@ def _javascript_executing(
     if not named:
         # A function bound to a name (``const h = async () => ...``), only when no function holds it.
         named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
-    return _js_named_executing(frame.line, named, holding)
+    outcome = _js_named_executing(frame.line, named, holding)
+    if isinstance(outcome, tuple) and _js_opens_before(frame, outcome[0], lines):
+        return "ambiguous"  # a function the index lacks opens on the line before the column
+    return outcome
+
+
+def _js_opens_before(
+    frame: ProfileFrame, symbol: IndexedSymbol | None, lines: Callable[[], list[str] | None]
+) -> bool:
+    """Whether a function other than *symbol* opens on the frame's line before
+    its column (the whole line without one): an unindexed callback, perhaps of
+    the same name, may be what ran. Unreadable source reads as one."""
+    text = lines()
+    if text is None or frame.line > len(text):
+        return True
+    # V8 counts columns in UTF-16 code units.
+    units = text[frame.line - 1].encode("utf-16-le")
+    known = frame.column is not None and frame.column >= 1
+    before = (units[: (frame.column - 1) * 2] if known else units).decode("utf-16-le", errors="replace")
+    own = 1 if symbol is not None and symbol.start_line == frame.line else 0
+    return len(_JS_OPENS_FUNCTION_RE.findall(before)) > own
 
 
 def _js_names(function: str, name: str, symbol: IndexedSymbol) -> bool:
@@ -2774,11 +2798,7 @@ def _js_anonymous_executing(
         return "no_source"
     if not _in_body(frame.line, enclosing, text):
         return "second_signal_mismatch"  # a signature or closing line: a callback may start there
-    units = text[frame.line - 1].encode("utf-16-le")
-    # V8 counts columns in UTF-16 code units; without a column the whole line is read.
-    known = frame.column is not None and frame.column >= 1
-    before = units[: (frame.column - 1) * 2] if known else units
-    if _JS_OPENS_FUNCTION_RE.search(before.decode("utf-16-le", errors="replace")):
+    if _js_opens_before(frame, None, lines):
         return "ambiguous"
     return (enclosing, True)
 
@@ -2811,8 +2831,10 @@ def _js_bindings_at(
     if text is None:
         return []
     return [
-        s for s in bindings
-        if s.start_line <= len(text) and _JS_OPENS_FUNCTION_RE.search(text[s.start_line - 1])
+        s
+        for s in bindings
+        if s.start_line <= len(text)
+        and re.match(_JS_BINDING.format(name=re.escape(s.name)) + _JS_FUNCTION_VALUE, text[s.start_line - 1])
     ]
 
 

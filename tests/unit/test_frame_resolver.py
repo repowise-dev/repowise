@@ -1280,8 +1280,9 @@ def test_nested_functions_take_their_own_lines() -> None:
     assert _placed(_ran(10, 11, "outer/inner<")) == (ERR_INNER, True)
 
 
-def test_a_minified_line_joins_only_by_a_name_it_holds() -> None:
-    assert _placed(_ran(14, 37, "b")) == (ERR_B, False)
+def test_a_minified_line_without_a_map_never_joins() -> None:
+    # Several functions open before the column: even the right name is not enough.
+    assert _ran(14, 37, "b").skipped == {"ambiguous": 1}
     assert _ran(14, 37, "t").skipped == {"second_signal_mismatch": 1}
     assert _ran(14, 37, "<anonymous>").skipped == {"ambiguous": 1}
 
@@ -1406,3 +1407,24 @@ def test_a_profile_go_frame_with_no_start_line_still_has_no_second_signal() -> N
 def test_python_error_frames_join_as_profile_frames_do() -> None:
     frame = _py(5, "__init__")
     assert _placed(_resolve(frame, executing=True)) == _placed(_resolve(frame))
+
+
+def test_a_named_frame_in_an_unindexed_callback_on_the_line_is_not_guessed() -> None:
+    # The callback's ``a`` threw; the index holds only the declaration on the line.
+    lines = ["function a() {} [0].map(function a(){ throw Error(); });"]
+    decl = _sym("lib/x.js", "x.a", 1, 1)
+    assert _ran_in(lines, [decl], 1, 40, "a").skipped == {"ambiguous": 1}
+    assert _ran_in(lines, [decl], 1, None, "a").skipped == {"ambiguous": 1}
+
+
+def test_a_binding_holding_a_calls_result_is_not_the_function_that_ran() -> None:
+    lines = ["const result = [0].map(function result() {", "  throw Error();", "});"]
+    result = _sym("lib/x.js", "x.result", 1, 3, "variable")
+    assert _ran_in(lines, [result], 2, 3, "result").skipped == {"no_span": 1}
+
+
+def test_a_go_init_function_joins_by_its_runtime_name() -> None:
+    init = _sym("command.go", "command.init", 150, 155, "function")
+    frame = ProfileFrame(f"{ROOT}/command.go", 152, "go", function="main.init.0")
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"command.go": [init]}, executing=True)
+    assert _placed(res) == (init, False)

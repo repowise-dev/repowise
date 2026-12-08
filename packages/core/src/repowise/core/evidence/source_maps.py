@@ -346,9 +346,13 @@ _NAMED_HEAD_RE = re.compile(
 _NAMED_TAIL_RE = re.compile(r"[\w$]+\s*(?:<[^()]*>\s*)?\(")
 
 
-def _anywhere(lines: Sequence[str] | None, line: int, column: int) -> bool:
-    """Any position: an error's frame ran there, whatever starts on it."""
-    return True
+def _in_source(lines: Sequence[str] | None, line: int, column: int) -> bool:
+    """Whether 1-based *line* and *column* (UTF-16 units, as maps count) lie in
+    the original source: a position an error's frame ran at, whatever starts
+    there. A stale map points past a line's end."""
+    if lines is None or not 1 <= line <= len(lines):
+        return False
+    return column >= 1 and (column - 1) * 2 <= len(lines[line - 1].encode("utf-16-le"))
 
 
 def _mapped_name(frame: ProfileFrame, mapped: str | None, executing: bool) -> str:
@@ -521,8 +525,8 @@ def remap_profile(
             sources[source] = None if vendored else read_lines(source)
         return sources[source]
 
-    # A position that ran need not be where a function starts.
-    starts_at = _anywhere if executing else _starts_function_at
+    # A position that ran need not be where a function starts, but it must exist.
+    starts_at = _in_source if executing else _starts_function_at
     frames: list[ProfileFrame] = []
     for frame in run.frames:
         paths = frame_paths([frame], root=root) if frame.language == "javascript" else set()
@@ -543,7 +547,9 @@ def remap_profile(
         try:
             position = _position(frame.line, frame.column, lines)
         except EvidenceFormatError as exc:
-            raise _named(exc, rel) from None
+            if not executing:
+                raise _named(exc, rel) from None
+            position = None  # one error frame the map cannot place: skipped, the rest still map
         if position is not None:
             position = _follow(position, load_chained)
         if (

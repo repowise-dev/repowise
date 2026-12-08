@@ -1,6 +1,7 @@
 """Bundled profile positions must join the original source, across readers."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -684,3 +685,37 @@ def test_an_executing_position_maps_inside_its_function_and_keeps_its_name(tmp_p
     )
     assert resolve_frames(minified.frames, root=root, symbols_by_file=symbols, read_lines=read,
                           executing=True).skipped == {"second_signal_mismatch": 1}
+    # At the ``Error`` token the map names ``Error``; the frame keeps its own name.
+    at_token = remap_profile(
+        ProfileRun(frames=(replace(frame, column=24),), stacks=(Stack((0,), 1.0, 1),), unit="samples"),
+        root=root, read_lines=read, executing=True,
+    )
+    assert at_token.frames[0].function == "original"
+    # A stale map pointing past the original line's end places nothing.
+    stale = dict(data, mappings=_mappings([[(0, 0, 0, 0, 0), (13, 0, 1, 900)]]))
+    (tmp_path / "bundle.js.map").write_text(json.dumps(stale), encoding="utf-8")
+    past = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path), executing=True)
+    assert past.frames[0].path.endswith("<unmapped position>")
+
+
+def test_an_error_frame_the_map_cannot_place_is_skipped_not_the_run(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\nfunction g() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "function f(){}function g(){}\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8"
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[(0, 0, 0, 0), (14, 0, 1, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    # No column on a line with two mapped segments: the map cannot say which.
+    frame = ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="f")
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    with pytest.raises(EvidenceFormatError):
+        remap_profile(run, root=root, read_lines=checkout_reader(tmp_path))
+    mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path), executing=True)
+    assert mapped.frames[0].path.endswith("<unmapped position>")
