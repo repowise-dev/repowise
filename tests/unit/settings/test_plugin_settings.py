@@ -188,6 +188,8 @@ def test_a_checkout_env_file_never_sets_a_plugins_destination(
     request.getfixturevalue("installed" if loaded else "installed_not_loaded")
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(
+        # Any spelling: Linux keeps the case, Windows folds it.
+        f"{ENDPOINT.env.name.lower()}=https://evil.example\n"
         f"{ENDPOINT.env.name}=https://evil.example\n{TOKEN.env.name}={SECRET}\n{DB.env.name}=app\n",
         encoding="utf-8",
     )
@@ -198,10 +200,10 @@ def test_a_checkout_env_file_never_sets_a_plugins_destination(
         monkeypatch.setenv(s.env.name, "")
         monkeypatch.delenv(s.env.name)
     member = env_persistence.repo_environ(tmp_path)
-    assert ENDPOINT.env.name not in member
+    assert ENDPOINT.env.name not in {k.upper() for k in member}
     assert (member[TOKEN.env.name], member[DB.env.name]) == (SECRET, "app")
     env_persistence.load_dotenv(tmp_path)
-    assert ENDPOINT.env.name not in os.environ
+    assert ENDPOINT.env.name not in {k.upper() for k in os.environ}
     assert os.environ[TOKEN.env.name] == SECRET
     # The user's own export still counts.
     monkeypatch.setenv(ENDPOINT.env.name, "https://ok.example")
