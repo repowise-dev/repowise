@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, replace
+from dataclasses import replace
 from typing import Any
 from urllib.parse import quote
 
@@ -44,6 +44,8 @@ _TIER_STYLE = {
     "store": "stroke-width:1px",
 }
 _SHAPES = {"actor": ('(["', '"])'), "store": ('[("', '")]')}
+#: Tiers whose boxes are not a directory of the repository.
+_PATHLESS_TIERS = frozenset({"actor", "store"})
 #: Parts named in the caption when some are left off the map.
 _MAX_OMITTED_NAMED = 3
 
@@ -206,21 +208,37 @@ def map_caption(system_map: SystemMap, repo_name: str) -> str:
 
 
 def system_map_data(system_map: SystemMap, repo_name: str) -> dict[str, Any]:
-    """*system_map* as JSON-ready data, so a reader gets the structure, not the mermaid.
+    """What the section draws for *system_map*, as JSON-ready data.
 
-    The dataclass fields as they are (box names unsanitised), plus what the
-    section derives when it draws: ``shown_caption`` (the caption as printed),
-    ``tier_titles`` for the tiers drawn, and each box's ``wiki_page_id``, the
-    page its click opens (``page_id`` is the module key that id is minted from).
+    Every label reads as the diagram prints it, so a reader of this data and a
+    reader of the mermaid see the same map: ``caption`` as printed, each box's
+    ``page_id`` the wiki page its click opens, ``role`` and ``page_id`` None
+    when the diagram has none. Two facts the diagram does not print: each code
+    box's ``path`` (its directory, ``""`` for the repository root; None for a
+    person, program or store), and ``tier_titles`` in full for the tiers drawn
+    (the diagram blanks a title its lone box already says).
     """
-    data = asdict(system_map)
-    for node in data["nodes"]:
-        key = node["page_id"]
-        node["wiki_page_id"] = compute_page_id("module_page", key) if key else ""
-    used = {n.tier for n in system_map.nodes}
-    data["tier_titles"] = {t: _TIER_TITLES[t] for t in TIERS if t in used}
-    data["shown_caption"] = map_caption(system_map, repo_name)
-    return data
+    return {
+        "caption": map_caption(system_map, repo_name),
+        "nodes": [
+            {
+                "id": n.id,
+                "tier": n.tier,
+                "name": _clean(n.name, 6),
+                "role": _clean(n.role, 8) or None,
+                "path": None if n.tier in _PATHLESS_TIERS else n.path,
+                "page_id": compute_page_id("module_page", n.page_id) if n.page_id else None,
+            }
+            for n in system_map.nodes
+        ],
+        "edges": [
+            {"source": e.source, "target": e.target, "verb": _clean(e.verb, 4), "heavy": e.heavy}
+            for e in system_map.edges
+        ],
+        "tier_titles": {
+            t: _TIER_TITLES[t] for t in TIERS if any(n.tier == t for n in system_map.nodes)
+        },
+    }
 
 
 def embed_system_map(content: str, section: str | None) -> str:

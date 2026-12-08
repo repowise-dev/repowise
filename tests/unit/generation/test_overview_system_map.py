@@ -10,12 +10,19 @@ structure drew, through a JSON block that never reaches the page.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
-from urllib.parse import quote
+from urllib.parse import unquote
 
 import pytest
 
-from repowise.core.generation.architecture_map import SystemMap, build_system_map
+from repowise.core.generation.architecture_map import (
+    MapEdge,
+    MapNode,
+    SystemMap,
+    build_system_map,
+)
+from repowise.core.generation.architecture_mermaid import system_map_data, system_map_section
 from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.models import GeneratedPage
 from repowise.core.generation.page_generator import PageGenerator, PriorPage
@@ -27,7 +34,10 @@ from repowise.core.providers.llm.mock import MockProvider
 def _map() -> SystemMap:
     return build_system_map(
         {"cli/main.py": "python", "core/engine.py": "python", "core/store.py": "python"},
-        [("cli/main.py", "core/engine.py", "imports"), ("core/engine.py", "core/store.py", "calls")],
+        [
+            ("cli/main.py", "core/engine.py", "imports"),
+            ("core/engine.py", "core/store.py", "calls"),
+        ],
         repo_name="demo",
         manifests=["cli/pyproject.toml", "core/pyproject.toml"],
         entry_points=["cli/main.py"],
@@ -130,20 +140,93 @@ async def test_no_map_available_leaves_the_page_alone(model_gen, sample_repo_str
     assert page.content.strip()
 
 
+def _parse_drawn(content: str) -> dict:
+    """The map read back out of the drawn section, the way a mermaid reader reads it."""
+    section = content[content.index("## System map") :]
+    head, body = section.split("```mermaid\n", 1)
+    body = body.split("\n```", 1)[0]
+    nodes, edges, pages, titles = [], [], {}, {}
+    for line in (raw.strip() for raw in body.splitlines()):
+        if sub := re.match(r'^subgraph tier_(\w+)\["(.*)"\]$', line):
+            titles[sub.group(1)] = sub.group(2)
+        elif node := re.match(
+            r'^(n_\w+)\W+"<b>(.*?)</b>(?:<br/><small>(.*?)</small>)?"\W+:::(\w+)$', line
+        ):
+            nodes.append({"id": node[1], "tier": node[4], "name": node[2], "role": node[3]})
+        elif edge := re.match(r'^(n_\w+) (-->|==>)\|"(.*)"\| (n_\w+)$', line):
+            edges.append(
+                {"source": edge[1], "target": edge[4], "verb": edge[3], "heavy": edge[2] == "==>"}
+            )
+        elif click := re.match(r'^click (n_\w+) "\?page=([^"]*)"', line):
+            pages[click[1]] = unquote(click[2])
+    for n in nodes:
+        n["page_id"] = pages.get(n["id"])
+    return {
+        "caption": " ".join(head.split("\n", 1)[1].split()),
+        "nodes": nodes,
+        "edges": edges,
+        "titles": titles,
+    }
+
+
+def _drawn_fields(data: dict) -> dict:
+    nodes = [{k: v for k, v in n.items() if k != "path"} for n in data["nodes"]]
+    return {"caption": data["caption"], "nodes": nodes, "edges": data["edges"]}
+
+
+_EDGY_MAP = SystemMap(
+    nodes=(
+        MapNode(id="n_actor_user", tier="actor", name="Developer", role="runs commands"),
+        MapNode(
+            id="n_cli",
+            tier="surface",
+            name="Tools & Scripts: Development and Production Commands",
+            role="12 Python files",
+            path="cli",
+            page_id="cli",
+        ),
+        MapNode(id="n_core", tier="engine", name="Engine", role="", path="", page_id="core"),
+        MapNode(id="n_store", tier="store", name="PostgreSQL", role="data"),
+    ),
+    edges=(
+        MapEdge("n_actor_user", "n_cli", "runs"),
+        MapEdge("n_cli", "n_core", "drives | calls", heavy=True),
+        MapEdge("n_core", "n_store", "reads and writes"),
+    ),
+    omitted=("tools", "docs"),
+    arrows_cut=True,
+)
+
+
+def test_stored_data_reads_as_the_diagram_draws_it():
+    """Identity with the drawn section: the same map whichever one a reader takes."""
+    data = json.loads(json.dumps(system_map_data(_EDGY_MAP, "demo")))
+    drawn = _parse_drawn(system_map_section(_EDGY_MAP, "demo"))
+    assert _drawn_fields(data) == {k: drawn[k] for k in ("caption", "nodes", "edges")}
+    assert "Not drawn here: tools, docs." in data["caption"]
+    assert [e["heavy"] for e in data["edges"]] == [False, True, False]
+    assert {n["id"]: n["path"] for n in data["nodes"]} == {
+        "n_actor_user": None,
+        "n_cli": "cli",
+        "n_core": "",
+        "n_store": None,
+    }
+    # The lone "Engine" box blanks its tier title in the diagram; the data keeps it.
+    assert drawn["titles"]["engine"] == " "
+    assert data["tier_titles"] == {
+        "actor": "Who uses it",
+        "surface": "Ways in",
+        "engine": "Engine",
+        "store": "Data store",
+    }
+
+
 @pytest.mark.parametrize("gen_name", ["naming_gen", "deterministic_gen", "outage_gen"])
-async def test_the_page_stores_the_drawn_map_as_data(gen_name, request, sample_repo_structure):
-    """Every path stores the map it drew, so a reader never parses the mermaid back."""
+async def test_every_overview_path_stores_the_map_it_drew(gen_name, request, sample_repo_structure):
     page = await _overview(request.getfixturevalue(gen_name), sample_repo_structure, _map())
-    data = json.loads(json.dumps(page.metadata[SYSTEM_MAP]))
-    for node in data["nodes"]:
-        assert f"  {node['id']}" in page.content and f":::{node['tier']}" in page.content
-        if node["wiki_page_id"]:
-            assert f'"?page={quote(node["wiki_page_id"], safe="")}"' in page.content
-    for edge in data["edges"]:
-        assert f'{edge["source"]} -->|"{edge["verb"]}"| {edge["target"]}' in page.content
-    for tier, title in data["tier_titles"].items():
-        assert f'subgraph tier_{tier}["{title}"]' in page.content
-    assert f"\n\n{data['shown_caption']}\n\n```mermaid" in page.content
+    data = page.metadata[SYSTEM_MAP]
+    drawn = _parse_drawn(page.content)
+    assert _drawn_fields(data) == {k: drawn[k] for k in ("caption", "nodes", "edges")}
 
 
 async def test_the_stored_map_carries_the_model_names(naming_gen, sample_repo_structure):
