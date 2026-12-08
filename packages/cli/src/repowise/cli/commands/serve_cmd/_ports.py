@@ -46,7 +46,10 @@ def _bind(sock: socket.socket, host: str, port: int) -> None:
 
 
 def _is_port_free(host: str, port: int) -> bool:
-    """Return True if *port* can be bound on *host* right now."""
+    """Return True if *port* can be bound on *host* right now.
+
+    Raises a ``ClickException`` when *host* itself cannot be bound (see ``_bind``).
+    """
     with socket.socket(_family(host), socket.SOCK_STREAM) as sock:
         if os.name != "nt":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

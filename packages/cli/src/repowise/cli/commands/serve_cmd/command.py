@@ -76,9 +76,9 @@ def _configure_host_env(host: str) -> None:
     )
 
 
-#: Bind errors that mean another process holds the port (Windows reports a port
-#: in a reserved range as access denied).
-_PORT_TAKEN_ERRNOS = frozenset({errno.EADDRINUSE, errno.EACCES, 10013})
+#: Bind errors that mean the port is held: in use, or (Windows WSAEACCES) in a
+#: reserved range. POSIX EACCES is a privileged port, so it stays a bind error.
+_PORT_TAKEN_ERRNOS = frozenset({errno.EADDRINUSE, 10013})
 
 
 def _startup_error(exc: SystemExit, *, host: str, port: int) -> click.ClickException:
