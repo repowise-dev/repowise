@@ -1,0 +1,1010 @@
+[
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F001",
+  "file": "sentry/event_python_flask.json",
+  "handled": false,
+  "method": "GET",
+  "note": "raise in target",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F002",
+  "file": "sentry/event_python_flask_stdlib_leaf.json",
+  "handled": false,
+  "method": "GET",
+  "note": "json.loads raises inside the stdlib; raised_in is the in-app caller",
+  "raised_in": {
+   "def_line": 291,
+   "file": "anitya/api.py",
+   "function": "api_distro_names"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/api/distro/names"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F003",
+  "file": "sentry/event_python_fastapi_chained.json",
+  "handled": false,
+  "method": "GET",
+  "note": "chained: KeyError -> OSError, both raised in the target",
+  "raised_in": {
+   "def_line": 149,
+   "file": "apps/api/app/routers/public.py",
+   "function": "_snapshot_or_404"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/products"
+ },
+ {
+  "app": "s-django",
+  "case": "positive",
+  "commit": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "expect": "join",
+  "fault": "SDJANGOF001",
+  "file": "sentry/event_python_django.json",
+  "handled": false,
+  "method": "GET",
+  "note": "Django + DRF",
+  "raised_in": {
+   "def_line": 28,
+   "file": "backend/django/movie_search/project/urls.py",
+   "function": "trigger_error"
+  },
+  "release_sent": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "route": "/sentry-debug/"
+ },
+ {
+  "app": "s-django",
+  "case": "positive",
+  "commit": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "expect": "join",
+  "fault": "SDJANGOB01",
+  "file": "sentry/event_python_django_demo_error.json",
+  "handled": false,
+  "method": "GET",
+  "note": "the demo's own ZeroDivisionError",
+  "raised_in": {
+   "def_line": null,
+   "file": "backend/django/movie_search/show/views.py",
+   "function": "index"
+  },
+  "release_sent": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "route": "/show/"
+ },
+ {
+  "app": "s-flask",
+  "case": "positive",
+  "commit": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "expect": "join",
+  "fault": "SFLASKB03",
+  "file": "sentry/event_python_flask_handled.json",
+  "handled": true,
+  "method": "GET",
+  "note": "handled: capture_exception in the view",
+  "raised_in": {
+   "def_line": null,
+   "file": "flask/src/main.py",
+   "function": "handled_exception"
+  },
+  "release_sent": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "route": "/handled"
+ },
+ {
+  "app": "s-flask",
+  "case": "positive",
+  "commit": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "expect": "join",
+  "fault": "SFLASKB01",
+  "file": "sentry/event_python_flask_chained_demo.json",
+  "handled": false,
+  "method": "POST",
+  "note": "the demo's own chained error (cause UnboundLocalError)",
+  "raised_in": {
+   "def_line": null,
+   "file": "flask/src/main.py",
+   "function": "checkout"
+  },
+  "release_sent": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "route": "/checkout"
+ },
+ {
+  "app": "g1",
+  "case": "positive",
+  "commit": "a7457220ccaf641d372a8df0c105669142306529",
+  "expect": "join",
+  "fault": "G1F003",
+  "file": "sentry/event_go.json",
+  "handled": false,
+  "method": "GET",
+  "note": "runtime panic (index out of range); exception as a list; gin frames carry in_app true",
+  "raised_in": {
+   "def_line": 198,
+   "file": "articles/models.go",
+   "function": "articles.FindManyArticle"
+  },
+  "release_sent": "a7457220ccaf641d372a8df0c105669142306529",
+  "route": "/api/articles"
+ },
+ {
+  "app": "g1",
+  "case": "positive",
+  "commit": "a7457220ccaf641d372a8df0c105669142306529",
+  "expect": "join",
+  "fault": "G1F011",
+  "file": "sentry/event_go_string_panic.json",
+  "handled": false,
+  "method": "GET",
+  "note": "panic with a string: message event with a thread stack, no exception",
+  "raised_in": {
+   "def_line": 127,
+   "file": "users/models.go",
+   "function": "users.UserModel.isFollowing"
+  },
+  "release_sent": "a7457220ccaf641d372a8df0c105669142306529",
+  "route": "/api/profiles/:username"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F012",
+  "file": "sentry/event_java_chained.json",
+  "handled": false,
+  "method": "GET",
+  "note": "IllegalStateException with cause",
+  "raised_in": {
+   "def_line": 77,
+   "file": "src/main/java/org/springframework/samples/petclinic/vet/VetController.java",
+   "function": "org.springframework.samples.petclinic.vet.VetController.showResourcesVetList"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/vets"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F002",
+  "file": "sentry/event_java_jdk_leaf.json",
+  "handled": false,
+  "method": "GET",
+  "note": "NumberFormatException raised inside the JDK",
+  "raised_in": {
+   "def_line": 130,
+   "file": "src/main/java/org/springframework/samples/petclinic/owner/Owner.java",
+   "function": "org.springframework.samples.petclinic.owner.Owner.getPet"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/owners/{ownerId}/pets/{petId}/visits/new"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF003",
+  "file": "sentry/event_node_chained.json",
+  "handled": false,
+  "method": "GET",
+  "note": "Error with cause (SyntaxError from JSON.parse)",
+  "raised_in": {
+   "def_line": 86,
+   "file": "express/server.js",
+   "function": "fetchProducts"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/products"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF005",
+  "file": "sentry/event_node_anonymous_handler.json",
+  "handled": false,
+  "method": "POST",
+  "note": "raised in an anonymous route handler (function '?')",
+  "raised_in": {
+   "def_line": 181,
+   "file": "express/server.js",
+   "function": "<anonymous> (app.post /checkout handler)"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/checkout"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F001",
+  "file": "sentry/event_latest_python.json",
+  "handled": false,
+  "method": "GET",
+  "note": "API shape of event_python_flask.json's fault",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/"
+ },
+ {
+  "app": "g1",
+  "case": "positive",
+  "commit": "a7457220ccaf641d372a8df0c105669142306529",
+  "expect": "join",
+  "fault": "G1F001",
+  "file": "sentry/event_latest_go.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 158,
+   "file": "articles/models.go",
+   "function": "articles.FindOneArticle"
+  },
+  "release_sent": "a7457220ccaf641d372a8df0c105669142306529",
+  "route": "/api/articles/:slug"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F001",
+  "file": "sentry/event_latest_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 186,
+   "file": "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+   "function": "org.springframework.samples.petclinic.owner.OwnerController.showOwner"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/owners/{ownerId}"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF007",
+  "file": "sentry/event_latest_node.json",
+  "handled": true,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 10,
+   "file": "express/db.js",
+   "function": "getProducts"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/products"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F004",
+  "file": "sentry/events_array.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 478,
+   "file": "anitya/api.py",
+   "function": "api_get_project_distro"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/api/project/<distro>/<path:package_name>"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F005",
+  "file": "sentry/events_array.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 544,
+   "file": "anitya/api.py",
+   "function": "api_get_project_ecosystem"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/api/by_ecosystem/<ecosystem>/<project_name>"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F006",
+  "file": "sentry/events_array.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 75,
+   "file": "anitya/api.py",
+   "function": "api_projects"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/api/projects"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F001",
+  "file": "sentry/events.jsonl",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 41,
+   "file": "apps/api/app/database.py",
+   "function": "get_db"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/snapshot"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F002",
+  "file": "sentry/events.jsonl",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 161,
+   "file": "apps/api/app/routers/public.py",
+   "function": "_offer_filters"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/products"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F004",
+  "file": "sentry/events.jsonl",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 359,
+   "file": "apps/api/app/routers/public.py",
+   "function": "catalog_activity"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/catalog/activity"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F001",
+  "file": "sentry/issues_export_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": " issue 4101",
+  "raised_in": {
+   "def_line": 41,
+   "file": "apps/api/app/database.py",
+   "function": "get_db"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/snapshot"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F002",
+  "file": "sentry/issues_export_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": " issue 4102",
+  "raised_in": {
+   "def_line": 161,
+   "file": "apps/api/app/routers/public.py",
+   "function": "_offer_filters"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/products"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F003",
+  "file": "sentry/issues_export_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": " issue 4103",
+  "raised_in": {
+   "def_line": 149,
+   "file": "apps/api/app/routers/public.py",
+   "function": "_snapshot_or_404"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/products"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F005",
+  "file": "sentry/issues_export_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": " issue 4105",
+  "raised_in": {
+   "def_line": 764,
+   "file": "apps/api/app/routers/public.py",
+   "function": "meta"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/meta"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSB02",
+  "file": "sentry/issues_export_express.json",
+  "handled": true,
+  "method": "GET",
+  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5052",
+  "raised_in": {
+   "def_line": 86,
+   "file": "express/server.js",
+   "function": "fetchProducts"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/products"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF001",
+  "file": "sentry/issues_export_express.json",
+  "handled": false,
+  "method": "GET",
+  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5001",
+  "raised_in": {
+   "def_line": 48,
+   "file": "express/server.js",
+   "function": "sentryEventContext"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/success"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF007",
+  "file": "sentry/issues_export_express.json",
+  "handled": true,
+  "method": "GET",
+  "note": "SEXPRESSB02 fires on several requests: count 12 issue 5007",
+  "raised_in": {
+   "def_line": 10,
+   "file": "express/db.js",
+   "function": "getProducts"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/products"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F001",
+  "file": "otlp/traces_python_flask.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/"
+ },
+ {
+  "app": "r6",
+  "case": "positive",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "join",
+  "fault": "R6F003",
+  "file": "otlp/traces_python_flask.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 418,
+   "file": "anitya/api.py",
+   "function": "api_get_project"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/api/project/<int:project_id>"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F002",
+  "file": "otlp/traces_python_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 161,
+   "file": "apps/api/app/routers/public.py",
+   "function": "_offer_filters"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/products"
+ },
+ {
+  "app": "r1",
+  "case": "positive",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "join",
+  "fault": "R1F004",
+  "file": "otlp/traces_python_fastapi.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 359,
+   "file": "apps/api/app/routers/public.py",
+   "function": "catalog_activity"
+  },
+  "release_sent": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "route": "/api/v1/catalog/activity"
+ },
+ {
+  "app": "s-django",
+  "case": "positive",
+  "commit": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "expect": "join",
+  "fault": "SDJANGOF001",
+  "file": "otlp/traces_python_django.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 28,
+   "file": "backend/django/movie_search/project/urls.py",
+   "function": "trigger_error"
+  },
+  "release_sent": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "route": "/sentry-debug/"
+ },
+ {
+  "app": "g1",
+  "case": "positive",
+  "commit": "a7457220ccaf641d372a8df0c105669142306529",
+  "expect": "join",
+  "fault": "G1F001",
+  "file": "otlp/traces_go.json",
+  "handled": false,
+  "method": "GET",
+  "note": "exception events from a user recovery middleware (RecordError with stack); otelgin adds stackless twins",
+  "raised_in": {
+   "def_line": 158,
+   "file": "articles/models.go",
+   "function": "articles.FindOneArticle"
+  },
+  "release_sent": "a7457220ccaf641d372a8df0c105669142306529",
+  "route": "/api/articles/:slug"
+ },
+ {
+  "app": "g1",
+  "case": "positive",
+  "commit": "a7457220ccaf641d372a8df0c105669142306529",
+  "expect": "join",
+  "fault": "G1F004",
+  "file": "otlp/traces_go.json",
+  "handled": false,
+  "method": "GET",
+  "note": "exception events from a user recovery middleware (RecordError with stack); otelgin adds stackless twins",
+  "raised_in": {
+   "def_line": 152,
+   "file": "users/models.go",
+   "function": "users.UserModel.GetFollowings"
+  },
+  "release_sent": "a7457220ccaf641d372a8df0c105669142306529",
+  "route": "/api/articles/feed"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F001",
+  "file": "otlp/traces_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 186,
+   "file": "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+   "function": "org.springframework.samples.petclinic.owner.OwnerController.showOwner"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/owners/{ownerId}"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F012",
+  "file": "otlp/traces_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 77,
+   "file": "src/main/java/org/springframework/samples/petclinic/vet/VetController.java",
+   "function": "org.springframework.samples.petclinic.vet.VetController.showResourcesVetList"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/vets"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF001",
+  "file": "otlp/traces_node.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 48,
+   "file": "express/server.js",
+   "function": "sentryEventContext"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/success"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSF007",
+  "file": "otlp/traces_node.json",
+  "handled": true,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 10,
+   "file": "express/db.js",
+   "function": "getProducts"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/products"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F001",
+  "file": "otlp/logs_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 186,
+   "file": "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+   "function": "org.springframework.samples.petclinic.owner.OwnerController.showOwner"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/owners/{ownerId}"
+ },
+ {
+  "app": "j1",
+  "case": "positive",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "join",
+  "fault": "J1F012",
+  "file": "otlp/logs_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 77,
+   "file": "src/main/java/org/springframework/samples/petclinic/vet/VetController.java",
+   "function": "org.springframework.samples.petclinic.vet.VetController.showResourcesVetList"
+  },
+  "release_sent": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "route": "/vets"
+ },
+ {
+  "app": "s-django",
+  "case": "positive",
+  "commit": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "expect": "join",
+  "fault": "SDJANGOF002",
+  "file": "otlp/logs_python_django.json",
+  "handled": false,
+  "method": "GET",
+  "note": "opentelemetry-instrumentation-logging: Django's request logger with exception.* attributes",
+  "raised_in": {
+   "def_line": 6,
+   "file": "backend/django/movie_search/project/views.py",
+   "function": "root"
+  },
+  "release_sent": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "route": "/"
+ },
+ {
+  "app": "s-django",
+  "case": "positive",
+  "commit": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "expect": "join",
+  "fault": "SDJANGOF003",
+  "file": "otlp/logs_python_django.json",
+  "handled": false,
+  "method": "GET",
+  "note": "opentelemetry-instrumentation-logging: Django's request logger with exception.* attributes",
+  "raised_in": {
+   "def_line": 13,
+   "file": "backend/django/movie_search/project/views.py",
+   "function": "server_side"
+  },
+  "release_sent": "59791a7ee9a4b1b2bf9cb22f79a3475f754b7e95",
+  "route": "/server_side/app/"
+ },
+ {
+  "app": "r6",
+  "case": "N1_release_unset",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "silent (release_unknown)",
+  "fault": "R6F001",
+  "file": "negative/n1_release_unset.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": null,
+  "route": "/"
+ },
+ {
+  "app": "r6",
+  "case": "N1_release_unset",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "silent (release_unknown)",
+  "fault": "R6F001",
+  "file": "negative/n1_release_unset_otlp_traces.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": null,
+  "route": "/"
+ },
+ {
+  "app": "r6",
+  "case": "N2_wrong_release",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "raised_in not joined (changed_since)",
+  "fault": "R6F001",
+  "file": "negative/n2_wrong_release.json",
+  "handled": false,
+  "method": "GET",
+  "note": "release = the upstream pin, which lacks the planted lines",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": "314fc8d1d7e8c4cbfc67b80e5cf39590fc430f57",
+  "route": "/"
+ },
+ {
+  "app": "j1",
+  "case": "N2_stale_build_release",
+  "commit": "76c688fb24b38fa8b7412fdfa7f6a1104cb065a4",
+  "expect": "raised_in not joined (changed_since)",
+  "fault": "J1F001",
+  "file": "negative/n2_stale_build_release_java.json",
+  "handled": false,
+  "method": "GET",
+  "note": "release from a git.properties baked in before the fault commit",
+  "raised_in": {
+   "def_line": 186,
+   "file": "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+   "function": "org.springframework.samples.petclinic.owner.OwnerController.showOwner"
+  },
+  "release_sent": "1a87d2987d2cb7bd4247859db286b068cad1c40c",
+  "route": "/owners/{ownerId}"
+ },
+ {
+  "app": "r1",
+  "case": "N3_unreadable_sha",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "silent (release_unreadable)",
+  "fault": "R1F001",
+  "file": "negative/n3_unreadable_sha.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 41,
+   "file": "apps/api/app/database.py",
+   "function": "get_db"
+  },
+  "release_sent": "0000000000000000000000000000000000000001",
+  "route": "/api/v1/snapshot"
+ },
+ {
+  "app": "r1",
+  "case": "N3_non_sha_release",
+  "commit": "0c55d53b28aa7ce623de4ef527527c404cbdd99d",
+  "expect": "silent (release_unknown)",
+  "fault": "R1F001",
+  "file": "negative/n3_non_sha_release.json",
+  "handled": false,
+  "method": "GET",
+  "note": "",
+  "raised_in": {
+   "def_line": 41,
+   "file": "apps/api/app/database.py",
+   "function": "get_db"
+  },
+  "release_sent": "r1@1.2.3",
+  "route": "/api/v1/snapshot"
+ },
+ {
+  "app": "r6",
+  "case": "N4_installed_copy",
+  "commit": "941548f9641c43446bd8af88989badbdeaae085d",
+  "expect": "silent (frames outside the root)",
+  "fault": "R6F001",
+  "file": "negative/n4_installed_copy.json",
+  "handled": false,
+  "method": "GET",
+  "note": "app imported from a non-editable install under site-packages",
+  "raised_in": {
+   "def_line": 22,
+   "file": "anitya/admin.py",
+   "function": "is_admin"
+  },
+  "release_sent": "941548f9641c43446bd8af88989badbdeaae085d",
+  "route": "/"
+ },
+ {
+  "app": "s-express",
+  "case": "N5_minified_no_map",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "silent (no map)",
+  "fault": "SEXPRESSF001",
+  "file": "negative/n5_minified_no_map.json",
+  "handled": false,
+  "method": "GET",
+  "note": "esbuild --minify bundle, no map",
+  "raised_in": {
+   "def_line": 48,
+   "file": "express/server.js",
+   "function": "sentryEventContext"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/success"
+ },
+ {
+  "app": "s-express",
+  "case": "positive_minified_with_map",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join_via_map",
+  "fault": "SEXPRESSF001",
+  "file": "negative/n5_minified_with_map.json",
+  "handled": false,
+  "method": "GET",
+  "note": "positive twin: same bundle, map in n5_bundle/",
+  "raised_in": {
+   "def_line": 48,
+   "file": "express/server.js",
+   "function": "sentryEventContext"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/success"
+ },
+ {
+  "app": "s-flask",
+  "case": "positive",
+  "commit": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "expect": "join",
+  "fault": "SFLASKB01",
+  "file": "negative/n6_shared_route_flask.json",
+  "handled": false,
+  "method": "POST",
+  "note": "POST /checkout on the Flask service",
+  "raised_in": {
+   "def_line": null,
+   "file": "flask/src/main.py",
+   "function": "checkout"
+  },
+  "release_sent": "9b73ed2c87209e4119a46bf9204df2b26d51cfdc",
+  "route": "/checkout"
+ },
+ {
+  "app": "s-express",
+  "case": "positive",
+  "commit": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "expect": "join",
+  "fault": "SEXPRESSB01",
+  "file": "negative/n6_shared_route_express.json",
+  "handled": true,
+  "method": "POST",
+  "note": "POST /checkout on the Express service: must not join the Flask repo",
+  "raised_in": {
+   "def_line": 181,
+   "file": "express/server.js",
+   "function": "<anonymous> (app.post /checkout handler)"
+  },
+  "release_sent": "2aa383ee481ce1a3240dba886bb96c3046f64e7c",
+  "route": "/checkout"
+ }
+]
