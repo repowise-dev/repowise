@@ -55,6 +55,22 @@ def _as_list(value: str) -> Any:
     return value if isinstance(parsed, list) else [value]
 
 
+#: A value :func:`_coerce` drops, so the argument takes its default.
+_DEFAULT = object()
+
+
+def _coerce(value: Any, info: Any) -> Any:
+    """*value* in the shape *info*'s annotation takes, or :data:`_DEFAULT`."""
+    optional = not info.is_required()
+    if value is None and optional and not _takes_none(info.annotation):
+        return _DEFAULT
+    if isinstance(value, str) and _takes_list(info.annotation):
+        if optional and not value.strip():
+            return _DEFAULT
+        return _as_list(value)
+    return value
+
+
 def normalize(arguments: dict[str, Any], arg_model: Any, advertised: list[str]) -> dict[str, Any]:
     """*arguments* with the shapes above coerced. Records unknown keys for the call.
 
@@ -72,14 +88,8 @@ def normalize(arguments: dict[str, Any], arg_model: Any, advertised: list[str]) 
         if info is None:
             unknown.append(key)
             out[key] = value
-            continue
-        if value is None and not info.is_required() and not _takes_none(info.annotation):
-            continue  # null for an optional argument: its default
-        if isinstance(value, str) and _takes_list(info.annotation):
-            if not value.strip() and not info.is_required():
-                continue  # "" for an optional list: its default
-            value = _as_list(value)
-        out[key] = value
+        elif (coerced := _coerce(value, info)) is not _DEFAULT:
+            out[key] = coerced
     _UNRECOGNIZED.set((unknown, advertised) if unknown else None)
     return out
 
