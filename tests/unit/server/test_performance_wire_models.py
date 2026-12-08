@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, TypeAdapter
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from repowise.core.analysis import finding_registry
 from repowise.core.analysis.finding_registry import LanguageGate
@@ -28,7 +28,7 @@ from repowise.core.analysis.health.perf.opportunities import (
     link_performance_findings,
 )
 from repowise.core.persistence import crud
-from repowise.core.persistence.models import PerformanceSummary
+from repowise.core.persistence.models import PerformanceOpportunity, PerformanceSummary
 from repowise.server.schemas import performance as wire
 from tests.unit.persistence.helpers import insert_repo
 from tests.unit.persistence.test_measured_costs import (
@@ -97,6 +97,10 @@ def _static_findings() -> list[HealthFindingData]:
         _finding("tests/test_db.py", 30, ["tests/test_db.py::run", "src/db.py::fetch"]),
         _finding("src/Billing.java", 10, ["src/Billing.java::run", "src/db.py::fetch"]),
         _finding("src/Ledger.cs", 10, ["src/Ledger.cs::Run", "src/db.py::fetch"]),
+        # A detector's raw details: a hop it could not name and no resolution basis.
+        _finding(
+            "src/raw.py", 7, ["src/raw.py::run", None, "src/db.py::fetch"], resolution_basis=None
+        ),
         # More observations than a queue row carries inline, so its evidence pages.
         *(
             _finding(
@@ -162,10 +166,34 @@ async def _seed(app) -> dict[str, str]:
             .where(PerformanceSummary.repository_id == stale.id)
             .values(performance_model_version=PERFORMANCE_MODEL_VERSION - 1)
         )
+        # A cause an older model wrote and a later run resolved: still served by
+        # id, from a details blob with none of today's keys, and a stored
+        # strategy whose safety was never written.
+        resolved = (
+            (
+                await session.execute(
+                    select(PerformanceOpportunity).where(
+                        PerformanceOpportunity.repository_id == stale.id
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        resolved.status = "resolved"
+        resolved.performance_model_version = PERFORMANCE_MODEL_VERSION - 1
+        resolved.details_json = "{}"
+        resolved.fix_strategy = resolved.fix_strategy or "batch_or_prefetch_io"
+        resolved.fix_safety = None
 
         empty = await insert_repo(session, name="empty", local_path="/tmp/empty")
         await session.commit()
-    return {"full": full.id, "stale": stale.id, "empty": empty.id}
+    return {
+        "full": full.id,
+        "stale": stale.id,
+        "empty": empty.id,
+        "resolved": resolved.opportunity_id,
+    }
 
 
 def _untyped_twin(app: FastAPI) -> FastAPI:
@@ -208,6 +236,8 @@ async def _requests(client: AsyncClient, repos: dict[str, str]) -> list[tuple[st
         (f"{full}/not-an-id", {}),
         (f"{full}/not-an-id/findings", {}),
     ]
+    resolved = f"{_PREFIX.format(repo_id=repos['stale'])}/{repos['resolved']}"
+    out += [(resolved, {}), (f"{resolved}/findings", {})]
     for name in ("stale", "empty"):
         page = _PREFIX.format(repo_id=repos[name])
         out += [(page, {}), (page, _EVERYTHING)]

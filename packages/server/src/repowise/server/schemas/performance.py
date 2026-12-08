@@ -31,7 +31,8 @@ class PerformanceFix(_Wire):
     """The supported intervention, when one is provable."""
 
     strategy: str
-    safety: str
+    #: Null on a stored row that has a strategy and no safety.
+    safety: str | None
     rationale: str
     #: The concrete construct the edit uses, when the detector named one.
     api: str | None = None
@@ -88,15 +89,17 @@ class PerformanceOpportunityEvidence(_Wire):
     """One raw observation behind a cause (``serving.evidence_payload``)."""
 
     #: Empty on a measured hotspot's row, which no static finding backs.
-    finding_id: str | None
+    finding_id: str
     file_path: str
     biomarker_type: str
     function_name: str | None
     line_start: int | None
     line_end: int | None
     reason: str | None
-    path: list[str]
-    provenance: str
+    #: The stored call path, as the detector wrote it.
+    path: list[str | None]
+    #: The stored ``resolution_basis``; ``direct`` when the finding has none.
+    provenance: str | None
     #: The measurement note on a preview language cell; absent otherwise.
     preview: str | None = None
 

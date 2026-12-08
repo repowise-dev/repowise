@@ -4201,7 +4201,7 @@ export interface PerformanceFacetCount {
 /** The supported intervention, when one is provable. */
 export interface PerformanceFix {
   strategy: string;
-  safety: string;
+  safety: string | null;
   rationale: string;
   api?: string | null;
 }
@@ -4329,15 +4329,15 @@ export interface PerformanceOpportunityDetail {
 
 /** One raw observation behind a cause (``serving.evidence_payload``). */
 export interface PerformanceOpportunityEvidence {
-  finding_id: string | null;
+  finding_id: string;
   file_path: string;
   biomarker_type: string;
   function_name: string | null;
   line_start: number | null;
   line_end: number | null;
   reason: string | null;
-  path: string[];
-  provenance: string;
+  path: (string | null)[];
+  provenance: string | null;
   preview?: string | null;
 }
 
