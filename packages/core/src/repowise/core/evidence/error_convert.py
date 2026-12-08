@@ -609,13 +609,18 @@ def _recovery_frames(frames: Sequence[RawFrame], runtime_root: str) -> list[tupl
     """The reported exception's frames above Go's ``panic`` frame, with why they
     are not where it was raised: the recovery that recorded it, or, with two
     panics on the stack, a raising frame that cannot be told."""
-    panics = [
-        i for i, raw in enumerate(frames) if raw.chain == 0 and _is_go_panic(raw, runtime_root)
+    # Any frame named like a panic counts toward "two panics" (fail closed);
+    # only the runtime's own one marks where a single panic's recovery ends.
+    named = [
+        i
+        for i, raw in enumerate(frames)
+        if raw.chain == 0 and _is_go(raw) and raw.function in _GO_PANIC_FUNCTIONS
     ]
+    if len(named) > 1:
+        return [(i, _NESTED_PANIC) for i in range(named[-1]) if frames[i].chain == 0]
+    panics = [i for i in named if _is_go_panic(frames[i], runtime_root)]
     if not panics:
         return _capture_site(frames, runtime_root)
-    if len(panics) > 1:
-        return [(i, _NESTED_PANIC) for i in range(panics[-1]) if frames[i].chain == 0]
     # The panic frame itself is passed over too: a -trimpath build names it with
     # no directory, which would otherwise stop the search short of the raiser.
     return [(i, _PANIC_HANDLER) for i in range(panics[0] + 1) if frames[i].chain == 0]
