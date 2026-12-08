@@ -2221,3 +2221,56 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
         ).dependents
 
     assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
+
+
+_PACKAGE_CALLER = {
+    "cli.py": "import requests\n\n\ndef main():\n    return requests.get('x')\n",
+    "util.py": "def f():\n    return 1\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("before", "edit", "scope"),
+    [
+        pytest.param(
+            {"requests/README.md": "# r\n"},
+            _remove("requests/README.md"),
+            ("cli.py",),
+            id="top-level-name-removed",
+        ),
+        pytest.param(
+            {},
+            _add("requests/README.md", "# r\n"),
+            ("cli.py", "requests/README.md"),
+            id="top-level-name-added",
+        ),
+        pytest.param(
+            {"requests/README.md": "# r\n", "requests/NOTES.md": "# n\n"},
+            _remove("requests/README.md"),
+            (),
+            id="top-level-name-kept",
+        ),
+    ],
+)
+def test_a_changed_top_level_name_re_resolves_the_package_calls_into_it(
+    tmp_path: Path, before: dict[str, str], edit: Any, scope: tuple[str, ...]
+) -> None:
+    """A package call is refused while its first segment names a repo directory."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_PACKAGE_CALLER, **before})
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == scope
+    full = _full(tree, tmp_path / "full")
+    # The stored rows after the patch: the scope's files replaced, the rest kept.
+    stored = {p: s for p, s in first.external_call_sites.items() if p not in scope}
+    stored.update(patched.external_call_sites)
+    assert stored == full.external_call_sites
+    assert ("cli.py" in stored) == (not any(p.startswith("requests/") for p in full._parsed_files))
+    assert _nodes(patched) == _nodes(full)
+    assert _edges(patched) == _edges(full)

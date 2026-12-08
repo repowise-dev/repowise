@@ -82,7 +82,9 @@ class PatchPlan:
     its own imports touched, which reach other files only if one imports it.
     ``site_names`` are C/C++
     namespaces an edit opened or closed, which reach only a C/C++ file whose
-    parsed sites name them.
+    parsed sites name them. ``roots_changed`` are the repo's top-level names
+    an added or removed path created or retired; a package call into one of
+    them is judged afresh (:func:`~.affected.files_calling_roots`).
     """
 
     eligible: bool
@@ -98,6 +100,7 @@ class PatchPlan:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    roots_changed: frozenset[str] = frozenset()
 
 
 def is_inert(parsed: Any) -> bool:
@@ -464,8 +467,11 @@ def plan_patch(
     if reason is not None:
         return PatchPlan(False, reason=reason)
     scope = tuple(sorted(changed))
+    from repowise.core.ingestion.call_external import repo_roots
+
+    roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
-        return PatchPlan(True, scope=scope, removed=tuple(removed))
+        return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
     from .surface_names import path_set_reason, surface_keys
 
     reason = path_set_reason(previous_paths, parsed_files, surface_edits)
@@ -485,4 +491,5 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        roots_changed=roots_changed,
     )

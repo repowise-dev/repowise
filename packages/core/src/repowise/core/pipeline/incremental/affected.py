@@ -564,3 +564,49 @@ def expand_scope(
     if reason is not None:
         return PatchPlan(False, reason=reason)
     return replace(plan, scope=tuple(sorted(scope)))
+
+
+def files_calling_roots(
+    parsed_files: dict[str, Any], resolutions: dict[str, tuple], roots: Collection[str], skip: Collection[str]
+) -> set[str]:
+    """Files outside *skip* with calls and a package import rooted in one of *roots*.
+
+    Their package calls are refused or kept by whether the package's first
+    segment is a repo top-level name (``ExternalCallsMixin._names_repo_code``),
+    so they resolve differently once *roots* appear or vanish. Read from the
+    saved resolutions, which hold every binding's ``external:`` source.
+    """
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
+        if ecosystem is None or path in skip or not parsed.calls:
+            continue
+        sources = (s for _, bindings, _ in resolutions[path][1] for s in bindings)
+        if any(
+            s and s.startswith(_EXTERNAL_PREFIX) and module_root(ecosystem, s[len(_EXTERNAL_PREFIX) :]) in roots
+            for s in sources
+        ):
+            found.add(path)
+    return found
+
+
+def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+    """*plan* widened to the files whose package calls a top-level name change reaches."""
+    from .surface import PatchPlan
+
+    if not plan.eligible or not plan.roots_changed:
+        return plan
+    parsed_files = graph_builder._parsed_files
+    widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    if not widen:
+        return plan
+    scope = set(plan.scope) | widen
+    reason = _scope_refusal(scope, parsed_files)
+    logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
+    if reason is not None:
+        return PatchPlan(False, reason=reason)
+    return replace(plan, scope=tuple(sorted(scope)))
