@@ -108,7 +108,7 @@ _request_answer_provider: ContextVar[Any] = ContextVar(
 )
 # Called with each synthesis call's token usage in place of the local cost
 # ledger write, for a host that bills the call itself. ``None`` writes the ledger.
-_request_on_usage: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
+_request_on_usage: ContextVar[Callable[[dict[str, Any]], Any] | None] = ContextVar(
     "repowise_mcp_request_on_usage", default=None
 )
 
@@ -124,16 +124,17 @@ def serving(
     *,
     telemetry: bool | None = None,
     answer_provider: Any = None,
-    on_usage: Callable[[dict[str, Any]], None] | None = None,
+    on_usage: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
     ``telemetry=False`` stops those calls sending the anonymous usage event.
     ``answer_provider`` is the LLM provider get_answer synthesises with, in
-    place of the one the repo's config resolves. ``on_usage`` receives
-    ``{input_tokens, output_tokens, cached_tokens, model, provider}`` once per
-    synthesis call that reported usage, and the local cost ledger is not
-    written. For each, ``None`` keeps whatever an enclosing ``serving`` block set.
+    place of the one the repo's config resolves. ``on_usage``, sync or async,
+    receives ``{input_tokens, output_tokens, cached_tokens, model, provider}``
+    once per synthesis call that reported usage, and the local cost ledger is
+    not written. For each, ``None`` keeps whatever an enclosing ``serving``
+    block set.
     """
     token = _request_context.set(ctx)
     telemetry_token = _request_telemetry.set(
@@ -157,7 +158,7 @@ def answer_provider() -> Any:
     return _request_answer_provider.get()
 
 
-def usage_hook() -> Callable[[dict[str, Any]], None] | None:
+def usage_hook() -> Callable[[dict[str, Any]], Any] | None:
     """The host's synthesis usage callback for this request, or ``None``."""
     return _request_on_usage.get()
 

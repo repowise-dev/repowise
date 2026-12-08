@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import inspect
 import json as _json
 import logging
 import math
@@ -396,7 +397,7 @@ async def _record_synthesis_cost(
     on_usage = _state.usage_hook()
     if on_usage is not None:
         try:
-            on_usage(
+            billed = on_usage(
                 {
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
@@ -405,6 +406,8 @@ async def _record_synthesis_cost(
                     "provider": name,
                 }
             )
+            if inspect.isawaitable(billed):
+                await billed
         except Exception:
             _log.warning(
                 "get_answer synthesis usage hook failed (provider=%s, model=%s)",

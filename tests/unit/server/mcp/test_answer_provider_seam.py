@@ -130,6 +130,19 @@ async def test_a_retry_past_the_token_cap_reports_each_call(factory):
     assert await _ledger(factory) == []
 
 
+async def test_an_async_hook_is_awaited(factory):
+    seen: list[dict] = []
+
+    async def _bill(usage):
+        await asyncio.sleep(0)
+        seen.append(usage)
+
+    with embed.serving(_CTX, on_usage=_bill):
+        await synthesize(_Provider(_reply()), "s", "u", session_factory=factory, repo_id="repo1")
+    assert [u["output_tokens"] for u in seen] == [90]
+    assert await _ledger(factory) == []
+
+
 async def test_a_call_with_no_usage_does_not_reach_the_hook(factory):
     seen: list[dict] = []
     with embed.serving(_CTX, on_usage=seen.append):
