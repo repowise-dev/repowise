@@ -232,6 +232,16 @@ _OWN_HEADER = (
         ("src/app/_vendors/client.py", "production"),
         ("src/app/my_vendor/client.py", "production"),
         ("src/app/_vendor.py", "production"),
+        # A library copied in under its release below a lib/ or libs/ shelf
+        ("libs/reveal.js/6.0.1/plugin/notes/notes.js", "vendored"),
+        ("media/libs/highlight.js/11.3.1/highlight.js", "vendored"),
+        ("lib/jquery-3.6.0/jquery.js", "vendored"),
+        ("app/lib/chartjs/v4.4.1/chart.mjs", "vendored"),
+        # ...not an API or schema version, nor a release folder off the shelf
+        ("lib/api/v2/client.ts", "production"),
+        ("lib/schema/1.2/model.py", "production"),
+        ("api/1.2.0/handlers.go", "production"),
+        ("libs/core/src/version.rs", "production"),
         # the Dart SDK headers a Flutter FFI plugin vendors under dart-sdk/
         ("pedometer/src/dart-sdk/include/dart_tools_api.h", "vendored"),
         ("src/dart-sdk/include/internal/dart_api_dl_impl.h", "vendored"),
@@ -708,6 +718,90 @@ def test_licensed_library_under_an_external_shelf_is_vendored(
     assert code_origin(path, repo_root=tmp_path) == "vendored"
     # The path alone cannot see the license, so it keeps the path rules' answer.
     assert code_origin(path) == "production"
+
+
+def test_own_file_added_into_a_versioned_library_stays_production() -> None:
+    path = "libs/reveal.js/6.0.1/plugin/slides-kit-languages.js"
+    assert code_origin(path, project="slides-kit") == "production"
+    assert code_origin("libs/reveal.js/6.0.1/plugin/notes.js", project="slides-kit") == "vendored"
+    # Without the project, the path alone reads it as part of the copy.
+    assert is_vendored_or_generated_path(path)
+
+
+_SPDX_LIBRARY = "/* SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause) */\n#ifndef X\n"
+
+
+def test_spdx_tag_matching_a_named_license_beside_it_is_vendored(tmp_path) -> None:
+    (tmp_path / "net/xdp/headers").mkdir(parents=True)
+    (tmp_path / "net/xdp/headers/LICENSE.BSD-2-Clause").write_text("")
+    path = "net/xdp/headers/bpf_helpers.h"
+    assert code_origin(path, _SPDX_LIBRARY, repo_root=tmp_path) == "vendored"
+    # The tool that fetched them carries the repository's own tag.
+    own = "// Copyright (c) Acme\n// SPDX-License-Identifier: BSD-3-Clause\npackage headers\n"
+    assert code_origin("net/xdp/headers/update.go", own, repo_root=tmp_path) == "production"
+    # Without the checkout the license file cannot be seen.
+    assert code_origin(path, _SPDX_LIBRARY) == "production"
+
+
+@pytest.mark.parametrize(
+    ("license_path", "path"),
+    [
+        # A bare LICENSE names no license.
+        ("net/headers/LICENSE", "net/headers/a.h"),
+        # The repository's root license is its own.
+        ("LICENSE.BSD-2-Clause", "a.h"),
+        # A named license in another folder says nothing about this one.
+        ("net/LICENSE.BSD-2-Clause", "net/headers/a.h"),
+    ],
+)
+def test_spdx_tag_without_a_named_license_beside_it_stays_production(
+    tmp_path, license_path: str, path: str
+) -> None:
+    (tmp_path / license_path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / license_path).write_text("")
+    assert code_origin(path, _SPDX_LIBRARY, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        ("vendors/System.Device.Location/GeoCoordinate.cs", "System.Device.Location.csproj"),
+        ("vendors/Acme.Shared/Models/Order.cs", "Acme.Shared.csproj"),
+        ("web/vendors/chartist/src/core.js", "package.json"),
+        ("third/vendors/zlib/inflate.c", "LICENSE"),
+    ],
+)
+def test_project_under_a_vendors_shelf_is_vendored(tmp_path, path: str, marker: str) -> None:
+    lib = tmp_path / "/".join(path.split("/")[: path.split("/").index("vendors") + 2])
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("x")
+    (lib / marker).write_text("")
+    assert code_origin(path, repo_root=tmp_path) == "vendored"
+    assert is_vendored_or_generated_path(path, repo_root=tmp_path)
+    # The path alone cannot see the project, so a plural vendors/ stays production.
+    assert code_origin(path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        # A first-party module about vendors carries no project of its own.
+        ("vendors/api/views.py", None),
+        ("sdk/llms/src/providers/vendors/openai/client.ts", None),
+        # A file directly in vendors/ is the repository's own.
+        ("vendors/models.py", "vendors/package.json"),
+        # The repository's own manifest sits above the shelf, not in a project below it.
+        ("app/vendors/billing/invoice.ts", "app/package.json"),
+    ],
+)
+def test_vendors_without_a_project_below_stays_production(
+    tmp_path, path: str, marker: str | None
+) -> None:
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("x")
+    if marker:
+        (tmp_path / marker).write_text("")
+    assert code_origin(path, repo_root=tmp_path) == "production"
 
 
 @pytest.mark.parametrize(

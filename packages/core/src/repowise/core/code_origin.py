@@ -415,7 +415,8 @@ def _licenses_extracted(name: str, header: str) -> bool:
 # --------------------------------------------------------------------------
 
 # No plural ``vendors``: that is as often first-party code about vendors
-# (``llms/src/providers/vendors/openai.ts``) as a copied library.
+# (``llms/src/providers/vendors/openai.ts``) as a copied library. It counts
+# only with a project of its own below it (:func:`_in_vendored_project`).
 _VENDORED_DIR_TOKENS = frozenset(
     {
         "vendor",
@@ -477,6 +478,27 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
     ):
         return True
     return lowered_name.endswith(_MINIFIED_SUFFIXES) or _in_static_release_dir(dirs)
+
+
+# A library copied in under its release below a ``lib/`` or ``libs/`` shelf:
+# ``libs/reveal.js/6.0.1/``, ``lib/jquery-3.6.0/``. A team does not file its own
+# code under a three-part release, and outside such a shelf a versioned folder
+# is as often an API or schema version, so only there does the release decide.
+# A file named for the repository is its own, added into the copy
+# (``libs/reveal.js/6.0.1/plugin/vscode-reveal-languages.js``); that needs
+# *project*, so a path-only caller reads it as part of the copy.
+_LIBRARY_SHELVES = frozenset({"lib", "libs"})
+_SEMVER_DIR_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
+
+
+def _in_versioned_library(name: str, dirs: list[str], project: str | None = None) -> bool:
+    if project and len(_squash(project)) >= _MIN_SELF_NAME and _squash(project) in _squash(name):
+        return False
+    return any(
+        d in _LIBRARY_SHELVES
+        and any(_SEMVER_DIR_RE.match(s) or _RELEASE_DIR_RE.match(s) for s in dirs[i + 1 :])
+        for i, d in enumerate(dirs)
+    )
 
 
 # C and C++ trees shelve hand-copied libraries in a capitalised ``External/``,
@@ -541,6 +563,80 @@ def _in_licensed_library(
     return bool(shelves) and any(
         _has_license_file(os.path.join(root, *parts[: j + 1]))
         for j in range(shelves[-1] + 1, len(dirs))
+    )
+
+
+# A plural ``vendors/`` is as often first-party code about vendors
+# (``providers/vendors/openai.ts``) as a shelf of copies, so it counts only
+# where the folder right below it is a project of its own, carrying a license
+# file or a package manifest (``vendors/System.Device.Location/*.csproj``). A
+# first-party ``vendors/api/`` module has neither. Needs the checkout, like the
+# license rule above.
+_VENDORS_DIR = "vendors"
+_PROJECT_MANIFEST_RE = re.compile(
+    r"^(?:package\.json|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|composer\.json"
+    r"|pom\.xml|build\.gradle(?:\.kts)?|cmakelists\.txt|meson\.build|package\.swift"
+    r"|.+\.(?:csproj|fsproj|vbproj|vcxproj|gemspec|podspec|nuspec|cabal))$"
+)
+
+
+def _in_vendored_project(
+    normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if repo_root is None or _VENDORS_DIR not in dirs[:-1]:
+        return False
+    parts = normalized.split("/")
+    root = os.fspath(repo_root)
+    return any(
+        d == _VENDORS_DIR and _is_project_dir(os.path.join(root, *parts[: i + 2]))
+        for i, d in enumerate(dirs[:-1])
+    )
+
+
+@lru_cache(maxsize=4096)
+def _is_project_dir(folder: str) -> bool:
+    return _has_license_file(folder) or any(
+        _PROJECT_MANIFEST_RE.match(n) for n in _entry_names(folder)[0]
+    )
+
+
+# A copy fetched into the tree with its license beside it, named for that
+# license (``derp/xdp/headers/LICENSE.BSD-2-Clause`` beside libbpf headers
+# tagged ``SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)``). The file's
+# own SPDX tag must name the license the file beside it is named for: a
+# repository's own code in the same folder carries the repository's tag (the
+# ``update.go`` that fetched them is ``BSD-3-Clause``), and a bare ``LICENSE``
+# names no license. Not at the root, where the license is the repository's.
+_SPDX_RE = re.compile(r"SPDX-License-Identifier:\s*([^\n]*)")
+_SPDX_OPERATORS = frozenset({"or", "and", "with"})
+_NAMED_LICENSE_RE = re.compile(r"^(?:licen[cs]e|copying)[-_.](.+?)(?:\.(?:txt|md))?$")
+
+
+def _named_license_beside(
+    normalized: str, header: str, repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if repo_root is None or "/" not in normalized:
+        return False
+    tag = _SPDX_RE.search("\n".join(_comment_lines(header)))
+    if tag is None:
+        return False
+    ids = {
+        _squash(t)
+        for t in re.findall(r"[A-Za-z0-9.+-]+", tag.group(1))
+        if t.lower() not in _SPDX_OPERATORS
+    }
+    folder = os.path.join(os.fspath(repo_root), *normalized.split("/")[:-1])
+    return bool(ids & _named_licenses(folder))
+
+
+@lru_cache(maxsize=4096)
+def _named_licenses(folder: str) -> frozenset[str]:
+    """The licenses *folder*'s license files are named for, squashed."""
+    code = _code_suffixes()
+    return frozenset(
+        _squash(m.group(1))
+        for n in _entry_names(folder)[0]
+        if not n.endswith(code) and (m := _NAMED_LICENSE_RE.match(n))
     )
 
 
@@ -1216,8 +1312,10 @@ def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | No
         vendored is None
         and (
             _is_vendored_path(name.lower(), dirs)
+            or _in_versioned_library(name, dirs)
             or _on_native_library_shelf(normalized, name.lower())
             or _in_licensed_library(normalized, name, dirs, repo_root)
+            or _in_vendored_project(normalized, dirs, repo_root)
         )
     )
 
@@ -1411,9 +1509,12 @@ def code_origin(
         return "generated"
     if vendored is None and (
         _is_vendored_path(name.lower(), dirs)
+        or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
+        or _in_vendored_project(normalized, dirs, repo_root)
+        or (header and _named_license_beside(normalized, header, repo_root))
     ):
         return "vendored"
     return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
