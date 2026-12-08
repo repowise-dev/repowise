@@ -280,28 +280,41 @@ def finding_origin(f: Any, origins: Mapping[str, str | None]) -> str:
 
 
 def finding_origins_from(
-    findings: Iterable[Any], stored: Mapping[str, str | None]
+    findings: Iterable[Any],
+    stored: Mapping[str, str | None],
+    *,
+    held: Mapping[str, Iterable[str | None]] | None = None,
 ) -> dict[str, str]:
     """The ``code_origin`` of each finding's path, for :func:`split_production`,
-    over *stored* (``health_file_metrics.code_origin`` by path, holding every
-    stored file under a zombie package's folder).
+    over *stored* (``health_file_metrics.code_origin`` by path).
 
     A file reads its stored origin, else its path's. A zombie package's path is
-    its folder, which has no row: it is production when any file stored under
-    it is, else the origin most of its files share (tokio's ``stress-test``
-    holds one docs example), else its path's.
+    its folder, which has no row: :func:`folder_origin` over the stored origins
+    of the files under it. *held* gives those by folder when the caller read
+    them per folder; without it they are read off *stored* by path prefix, so
+    *stored* must then hold every stored file.
     """
     findings = list(findings)
     files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
     origins = origins_of(files, stored)
     for folder in {field(f, "file_path") for f in findings} - files:
-        prefix = folder.rstrip("/") + "/"
-        held = Counter(o for path, o in stored.items() if o and path.startswith(prefix))
-        if "production" in held or not held:
-            origins[folder] = "production" if held else path_origin(folder)
+        if held is not None:
+            under = held.get(folder, ())
         else:
-            origins[folder] = held.most_common(1)[0][0]
+            prefix = folder.rstrip("/") + "/"
+            under = (o for path, o in stored.items() if path.startswith(prefix))
+        origins[folder] = folder_origin(folder, under)
     return origins
+
+
+def folder_origin(folder: str, under: Iterable[str | None]) -> str:
+    """A folder's ``code_origin`` from the stored origins of the files under it:
+    production when any is, else the origin most share (tokio's ``stress-test``
+    holds one docs example), else the folder path's."""
+    counts = Counter(origin for origin in under if origin)
+    if "production" in counts or not counts:
+        return "production" if counts else path_origin(folder)
+    return counts.most_common(1)[0][0]
 
 
 def split_production(

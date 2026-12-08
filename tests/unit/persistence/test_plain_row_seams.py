@@ -61,6 +61,26 @@ async def test_finding_origins_over_plain_rows_match_the_session_reader(async_se
     assert finding_origins_from(findings, await _stored_rows(async_session)) == expected
 
 
+async def test_a_zombie_package_reads_the_rows_its_folder_query_returned(async_session):
+    """The session reader votes over what its folder read returned, so a file
+    finding under the folder does not reorder the vote."""
+    from repowise.core.analysis.dead_code.serving import folder_origin
+    from repowise.core.persistence.crud.analysis.dead_code import finding_origins
+
+    repo_id = await _seed(async_session)
+    package = {"file_path": "stress-test", "kind": "zombie_package"}
+    alone = await finding_origins(async_session, repo_id, [package])
+    beside = await finding_origins(
+        async_session,
+        repo_id,
+        [{"file_path": "stress-test/src/main.rs", "kind": "unreachable_file"}, package],
+    )
+    assert alone["stress-test"] == beside["stress-test"] == "docs_example"
+    assert folder_origin("lib", ["test", None, "production"]) == "production"
+    assert folder_origin("lib", ["generated", "test", "generated"]) == "generated"
+    assert folder_origin("lib", [None]) == folder_origin("lib", [])
+
+
 async def test_origins_of_reads_the_stored_origin_else_the_path(async_session):
     from repowise.core.code_origin import origins_of
     from repowise.core.evidence.ingest import load_origins

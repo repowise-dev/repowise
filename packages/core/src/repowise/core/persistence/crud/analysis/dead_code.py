@@ -326,16 +326,17 @@ async def finding_origins(
 
     files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
     stored = await stored_origins(session, repository_id, list(files)) if files else {}
+    held: dict[str, list[str | None]] = {}
     # One read per zombie package; a repository has a handful at most.
     for folder in {field(f, "file_path") for f in findings} - files:
         rows = await session.execute(
-            select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+            select(HealthFileMetric.code_origin).where(
                 HealthFileMetric.repository_id == repository_id,
                 HealthFileMetric.file_path.startswith(folder.rstrip("/") + "/", autoescape=True),
             )
         )
-        stored.update(rows.tuples().all())
-    return finding_origins_from(findings, stored)
+        held[folder] = list(rows.scalars())
+    return finding_origins_from(findings, stored, held=held)
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:
