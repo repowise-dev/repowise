@@ -33,10 +33,11 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "Args:\n"
         "revspec: an indexed commit or `base..head`.\n"
         "per_commit: one row per commit of a range (up to 30).\n"
-        "include: findings|diagnostics|scales|tests.\n"
+        "include: findings (changed symbols)|diagnostics|scales|tests (why each runs).\n"
         "finding_id: expand one `health_delta` finding.\n"
         "extensions: file suffixes to count.\n"
-        "exclude_patterns, include_paths: gitignore-style paths to omit, keep.\n"
+        "exclude_patterns: gitignore-style paths to omit.\n"
+        "include_paths: gitignore-style paths to keep (a list or one comma-separated string).\n"
         "baseline: commits sampled for the percentile; 0 disables it.\n"
         "repo: usually omitted."
     ),
@@ -49,8 +50,9 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_dead_code": (
         "Unused exports, unreachable files, zombie packages, tiered by confidence; for a "
-        "cleanup sweep, not a targeted fix. Production code only. "
-        "summary.call_resolution_basis names languages with 10%+ guessed call edges.\n"
+        "cleanup sweep, not a targeted fix. Production code only. Unbound call sites are "
+        "not counted; summary.call_resolution_basis names languages with 10%+ guessed "
+        "call edges.\n"
         "Args:\n"
         "kind: unreachable_file|unused_export|unused_internal|zombie_package.\n"
         "min_confidence: 0-1 (0.7 = cleanup-ready) or a tier.\n"
@@ -67,7 +69,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_health": (
         "Code-health scores and findings from stored analysis. No targets: a dashboard "
-        "led by `fix_first`.\n"
+        "led by `fix_first`. Never recomputes; a re-index does.\n"
         "Args:\n"
         "targets: file paths or `module:<name>`.\n"
         "include: biomarkers|refactoring|trend|coverage|accuracy|signals|churn_complexity|"
@@ -75,7 +77,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "changes to read), or a dimension (performance adds measured costs).\n"
         "only: keys to keep; biomarkers/accuracy/refactoring alias their block, "
         "performance/defect/maintainability do not.\n"
-        "limit: rows per ranked list (0: none).\n"
+        "limit: rows per ranked list (default 20, 0: none).\n"
         "cursor: offset.\n"
         "fix_id/finding_id/plan_id/opportunity_id: open one item.\n"
         "refactoring_*/performance_*: queue filters.\n"
@@ -85,10 +87,11 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_overview": (
         "Orientation for an unfamiliar repo: packages, entry points, riskiest files, top "
-        "actions. Once per session. Compact; `more` names other blocks.\n"
+        "actions. Once per session; then get_context or get_answer. Compact; `more` names "
+        "other blocks.\n"
         "Args:\n"
         'repo: alias, path or ID; "all" for cross-repo links.\n'
-        "include: content|outline|tour|decisions|graph|ownership|components|changes|tools|"
+        "include: content (full essay)|outline|tour|decisions|graph|ownership|components|changes|tools|"
         "actions|scope."
     ),
     "get_risk": (
@@ -106,7 +109,8 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_symbol": (
         "Follow-up read of one symbol by an id another response gave you; not an entry "
-        "point, and never walk a file symbol by symbol (Read it in your checkout). From "
+        "point: get_answer ships `symbol_bodies`, and for a whole file Read your checkout, "
+        "never symbol by symbol. From "
         "the index, unverified; pass a truncated result's `continuation` back as symbol_id."
     ),
     "get_why": (
@@ -118,33 +122,19 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "Find code by concept, symbol or path, or resolve an identifier to a symbol_id; "
         "for a how/where/why question call get_answer. Identifier, literal, `a|b|c` or "
         "regex queries return `lines` (path, line, kind, text; `in` names the enclosing "
-        "symbol) from the index, never every match: grep your checkout before editing "
+        "symbol until it changes) from the index, never every match: grep your checkout before editing "
         "each use. `candidates` lists files to Read, best first."
     ),
 }
 
 #: Tool name -> (property, old, new): a phrase in an input property's description.
 NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "get_answer": (
-        (
-            "scope",
-            "Repository-relative path prefix; several, comma-separated, search their union.",
-            "Path prefix; several, comma-separated.",
-        ),
-    ),
     "get_context": (
         (
             "targets",
             'Paths, "path::Symbol", "component:<name>", "change:<pr-123 or sha>", '
             '"package:<name>".',
             "Paths, path::Symbol, component:<name>, change:<pr-123 or sha>, package:<name>.",
-        ),
-    ),
-    "get_why": (
-        (
-            "query",
-            "A question, a file or module path, or omit for the decision dashboard.",
-            "A question or path; omit for the decision dashboard.",
         ),
     ),
     "get_symbol": (
@@ -184,6 +174,7 @@ def without_checkout(definition: dict[str, Any]) -> dict[str, Any]:
 
 
 _ARG_NAMES = re.compile(r"[\w*]+(?:(?:, |/)[\w*]+)*")
+_ARG_SEPARATOR = re.compile(r", |/")
 
 
 def without_arguments(definition: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
@@ -198,6 +189,7 @@ def without_arguments(definition: dict[str, Any], names: Iterable[str]) -> dict[
     """
     schema = definition.get("inputSchema", {})
     properties = schema.get("properties", {})
+    known = set(properties)
     for name in names:
         properties.pop(name, None)
     if schema.get("required"):
@@ -205,21 +197,28 @@ def without_arguments(definition: dict[str, Any], names: Iterable[str]) -> dict[
 
     head, heading, args = definition.get("description", "").partition("\nArgs:\n")
     if heading:
-        lines = [kept for line in args.split("\n") if (kept := _args_line(line, properties))]
+        lines = [kept for line in args.split("\n") if (kept := _args_line(line, known, properties))]
         definition["description"] = head + (heading + "\n".join(lines) if lines else "")
     return definition
 
 
-def _args_line(line: str, properties: dict[str, Any]) -> str:
-    """*line* naming only the arguments left in *properties*; empty when none is."""
+def _matches(name: str, properties: Iterable[str]) -> bool:
+    if name.endswith("*"):
+        return any(p.startswith(name[:-1]) for p in properties)
+    return name in properties
+
+
+def _args_line(line: str, known: set[str], properties: dict[str, Any]) -> str:
+    """*line* naming only the arguments left in *properties*; empty when none is.
+
+    A line whose names are not all arguments (*known*) is prose and stays.
+    """
     listed, colon, rest = line.partition(": ")
     if not colon or not _ARG_NAMES.fullmatch(listed):
         return line
-    joiner = "/" if "/" in listed else ", "
-    left = [
-        name
-        for name in listed.split(joiner)
-        if name in properties
-        or (name.endswith("*") and any(p.startswith(name[:-1]) for p in properties))
-    ]
+    listed_names = _ARG_SEPARATOR.split(listed)
+    if not all(_matches(name, known) for name in listed_names):
+        return line
+    joiner = "/" if "/" in listed and ", " not in listed else ", "
+    left = [name for name in listed_names if _matches(name, properties)]
     return f"{joiner.join(left)}: {rest}" if left else ""

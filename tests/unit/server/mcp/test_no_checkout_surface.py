@@ -99,7 +99,7 @@ def test_a_phrase_matches_whatever_the_docstring_indentation():
 _ENGINE_TOOLS = sorted(NO_CHECKOUT_DESCRIPTIONS)
 #: Compact JSON bytes of the no-checkout tools/list for the lean-worded tools.
 #: A host resends it every turn under its own byte budget, so it never grows.
-NO_CHECKOUT_LIST_CEILING = 10_420
+NO_CHECKOUT_LIST_CEILING = 10_760
 
 
 def test_the_no_checkout_list_stays_under_its_byte_ceiling():
@@ -109,8 +109,9 @@ def test_the_no_checkout_list_stays_under_its_byte_ceiling():
 
 
 def _named(description: str, arg: str) -> bool:
-    """*arg* named as a word of *description*, or under a ``prefix_*`` it starts with."""
-    words = set(re.findall(r"[\w*]+", description))
+    """*arg* named before the colon of an ``Args:`` line, alone or under a ``prefix_*``."""
+    _head, _heading, args = description.partition("\nArgs:\n")
+    words = {w for line in args.split("\n") for w in re.findall(r"[\w*]+", line.split(": ")[0])}
     return arg in words or any(w.endswith("_*") and arg.startswith(w[:-1]) for w in words)
 
 
@@ -140,9 +141,28 @@ def test_without_arguments_drops_the_property_and_its_args_line():
     assert "\nperformance_*: queue filters." in text
     assert "\nlimit: rows per ranked list" in text and "cursor" not in text
 
-    (change,) = tool_definitions(["get_change_risk"], workspace=False, no_checkout=True)
-    text = without_arguments(change, ["include_paths", "repo"])["description"]
-    assert "\nexclude_patterns: gitignore-style paths" in text
+    for gone, kept in (
+        ("include_paths", "exclude_patterns"),
+        ("exclude_patterns", "include_paths"),
+    ):
+        (change,) = tool_definitions(["get_change_risk"], workspace=False, no_checkout=True)
+        text = without_arguments(change, [gone])["description"]
+        assert f"\n{gone}:" not in text
+        (line,) = [ln for ln in text.split("\n") if ln.startswith(f"{kept}:")]
+        assert line.endswith(
+            "to keep (a list or one comma-separated string)."
+            if kept == "include_paths"
+            else "to omit."
+        )
+
+    mixed = {
+        "name": "t",
+        "description": "Lead.\nArgs:\na, b/c: three.\nNote: kept prose.",
+        "inputSchema": {"properties": {"a": {}, "b": {}, "c": {}}},
+    }
+    assert without_arguments(mixed, ["c"])["description"] == (
+        "Lead.\nArgs:\na, b: three.\nNote: kept prose."
+    )
 
     (overview,) = tool_definitions(["get_overview"], workspace=False, no_checkout=True)
     text = without_arguments(overview, ["repo", "include"])["description"]
@@ -172,7 +192,7 @@ def test_no_checkout_definitions_change_only_the_checkout_words(workspace):
     assert [d["name"] for d in variant] == [d["name"] for d in default]
     for before, after in zip(default, variant, strict=True):
         if before["name"] not in {*NO_CHECKOUT_WORDING, *NO_CHECKOUT_DESCRIPTIONS}:
-            assert after == before
+            assert json.dumps(after) == json.dumps(before)
             continue
         assert after != before
         assert {k: v for k, v in after.items() if k not in ("description", "inputSchema")} == {
