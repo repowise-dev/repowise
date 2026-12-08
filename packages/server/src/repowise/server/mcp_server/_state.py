@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -125,6 +125,7 @@ def serving(
     telemetry: bool | None = None,
     answer_provider: Any = None,
     on_usage: Callable[[dict[str, Any]], Any] | None = None,
+    finding_status: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
@@ -133,8 +134,13 @@ def serving(
     place of the one the repo's config resolves. ``on_usage``, sync or async,
     receives ``{input_tokens, output_tokens, cached_tokens, model, provider}``
     once per synthesis call that reported usage, and the local cost ledger is
-    not written. For each, ``None`` keeps whatever an enclosing ``serving``
-    block set.
+    not written. ``finding_status`` is the host's triage, ``{table: {key:
+    status}}``: every read in the block judges a finding by the host's status
+    where it names one, else the stored status
+    (``repowise.core.persistence.finding_status`` lists the tables and key
+    columns; ``current_overlay()`` reads it back). Needs a SQLite store, and
+    ``{}`` reads the stored statuses. For each, ``None`` keeps whatever an
+    enclosing ``serving`` block set.
     """
     token = _request_context.set(ctx)
     telemetry_token = _request_telemetry.set(
@@ -145,7 +151,12 @@ def serving(
     )
     usage_token = _request_on_usage.set(_request_on_usage.get() if on_usage is None else on_usage)
     try:
-        yield ctx
+        with ExitStack() as stack:
+            if finding_status is not None:
+                from repowise.core.persistence.finding_status import status_overlay
+
+                stack.enter_context(status_overlay(finding_status))
+            yield ctx
     finally:
         _request_on_usage.reset(usage_token)
         _request_answer_provider.reset(provider_token)
