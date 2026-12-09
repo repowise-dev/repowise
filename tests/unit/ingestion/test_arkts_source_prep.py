@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 import tree_sitter_typescript as tsts
 from tree_sitter import Language, Parser
@@ -125,3 +127,12 @@ function read(cfg: Config): string {
     )
     def test_edge_cases_parse_cleanly(self, source: str) -> None:
         _assert_clean_and_offset_preserved(source)
+
+    def test_many_bare_struct_words_stay_linear(self) -> None:
+        # Each ``struct`` scans ahead for its body brace. Unbounded, this input
+        # took close to two minutes; the header token budget keeps it linear.
+        source = b"struct a " * 20000
+        start = time.perf_counter()
+        prepared = prepare_arkts_source(source)
+        assert time.perf_counter() - start < 10
+        assert prepared == source

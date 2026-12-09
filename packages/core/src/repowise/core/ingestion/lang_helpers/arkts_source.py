@@ -369,10 +369,17 @@ def _skip_balanced_parens(tokens: list[_Token], open_idx: int) -> int:
     return j
 
 
+# Ceiling: a struct header (generics plus heritage) longer than this many
+# tokens is left as ``struct`` and fails to parse. Real headers are a handful of
+# tokens; the cap keeps a file full of bare ``struct x`` words linear instead of
+# quadratic. Raise it if a real header ever needs more.
+_STRUCT_HEADER_TOKEN_BUDGET = 256
+
+
 def _has_struct_body_brace(tokens: list[_Token], start_idx: int) -> bool:
     """True when a ``{`` follows a struct's name/generics/heritage before any delimiter."""
     angle = 0
-    for tok in tokens[start_idx:]:
+    for tok in tokens[start_idx : start_idx + _STRUCT_HEADER_TOKEN_BUDGET]:
         if tok.text == b"<":
             angle += 1
         elif tok.text == b">" and angle > 0:
