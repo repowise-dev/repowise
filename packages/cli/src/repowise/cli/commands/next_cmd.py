@@ -214,11 +214,7 @@ def lead_step(
         return step
     actions = view["horizons"][horizon]["actions"]
     return next(
-        (
-            a
-            for a in actions
-            if a["tier"] == "improve_signal" and a.get("rung") != RUNGS["depth"]
-        ),
+        (a for a in actions if a["tier"] == "improve_signal" and a.get("rung") != RUNGS["depth"]),
         None,
     )
 
