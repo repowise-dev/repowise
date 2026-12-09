@@ -95,16 +95,8 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   );
 
   return (
-    <div className="relative flex h-full bg-[var(--color-bg-root)]">
-      <TreePanel
-        open={treePanelOpen}
-        pages={pages}
-        error={data.listError}
-        selectedPageId={data.selectedPageId}
-        onSelectPage={selectPageFromTree}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] bg-[var(--color-bg-root)] lg:grid-cols-[auto_minmax(0,1fr)]">
+      <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2>
         <DocsHeader
           tabs={TABS}
           LinkComponent={LinkComponent}
@@ -131,7 +123,18 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
             })}
           />
         </DocsHeader>
-        {present.error && (
+        </div>
+            <TreePanel
+        open={treePanelOpen}
+        pages={pages}
+        error={data.listError}
+        selectedPageId={data.selectedPageId}
+        onSelectPage={selectPageFromTree}
+      />
+
+  
+        <div className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col lg:col-start-2">
+            {present.error && (
           <p role="alert" className="mx-3 mt-2 text-xs text-[var(--color-text-secondary)] sm:mx-6">
             Couldn&apos;t open Present: {present.error}
           </p>
@@ -237,8 +240,8 @@ function TreePanel({
     <div
       id="docs-pages-tree"
       className={cn(
-        "shrink-0 overflow-y-auto bg-[var(--color-bg-surface)] transition-all duration-200",
-        open ? "absolute inset-y-0 left-0 z-30 w-full lg:static lg:w-[288px]" : "w-0 overflow-hidden",
+        "z-30 col-start-1 row-start-2 min-h-0 overflow-y-auto bg-[var(--color-bg-surface)] lg:row-span-2 lg:row-start-1 lg:w-[288px]",
+        open ? "block" : "hidden",
       )}
     >
       {content}
