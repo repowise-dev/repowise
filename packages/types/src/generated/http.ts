@@ -5626,6 +5626,14 @@ export interface SetupOnboardingStep {
   command?: string | null;
 }
 
+/** A plugin a setup step connects, as the first-party catalog words it. */
+export interface SetupPluginEntry {
+  title: string;
+  unlocks: string;
+  mark: string;
+  docs: string;
+}
+
 /**
  * Whether each Read/search hook surface is on for this repo (``hooks.*`` flags).
  *
@@ -5695,6 +5703,7 @@ export interface SetupSteps {
   synced_commits: number | null;
   unlocks: SetupUnlocks;
   actions?: NextAction[];
+  plugins?: Record<string, SetupPluginEntry>;
   onboarding_step?: SetupOnboardingStep | null;
   thresholds: SetupThresholds;
 }
@@ -6814,11 +6823,13 @@ export interface WorkspaceSetupRepo {
   agent_calls?: number | null;
   first_call_at?: string | null;
   sync?: boolean | null;
-  coverage?: "on" | "found" | "none" | null;
-  evidence?: "on" | "found" | "none" | null;
+  coverage?: "on" | "stale" | "found" | "none" | null;
+  evidence?: "on" | "stale" | "found" | "none" | null;
   open?: number;
   offer?: "finish_setup" | null;
   essentials_done?: boolean;
+  rungs_done?: number[];
+  rungs_open?: number[];
 }
 
 export interface WorkspaceSetupResponse {

@@ -3,7 +3,7 @@
 import useSWR from "swr";
 import type { ActionRule, ActionsResponse, NextAction } from "@repowise-dev/types/actions";
 import { getActionPrompt, getActions } from "@/lib/api/actions";
-import { useEvidenceConnected } from "./use-setup";
+import { useEvidenceConnected, useSetupData } from "./use-setup";
 
 /** The same key the overview's Do next seeds, so one read serves both. */
 export const actionsKey = (repoId: string) => `actions:${repoId}`;
@@ -29,33 +29,41 @@ export function findAction(
   return null;
 }
 
-/** Core's title for the `evidence_found` step that names an error tracker and no files. */
-const ERRORS_STEP = /^Connect production errors from (.+)$/;
-
-/** The error tracker an `evidence_found` step asks to connect; null for any other step. */
-export function errorsTrackerOf(step: Pick<NextAction, "title"> | null): string | null {
-  return ERRORS_STEP.exec(step?.title ?? "")?.[1] ?? null;
+/**
+ * The plugin id of the error tracker a `plugin_suggested` step asks to
+ * connect (its row lands on the Production page's performance surface);
+ * null when no step asks for one.
+ */
+export function errorsTrackerOf(view: Pick<ActionsResponse, "horizons"> | null | undefined): string | null {
+  for (const horizon of Object.values(view?.horizons ?? {})) {
+    const hit = horizon.actions.find((a) => a.rule === "plugin_suggested" && a.surface === "performance" && a.plugin);
+    if (hit) return hit.plugin ?? null;
+  }
+  return null;
 }
 
 /**
  * Whether runtime evidence is stored for the repo, the profile or benchmark
- * files the `evidence_found` step names, and the error tracker it names when
- * the code reports to one and no error run is stored. Null until both reads
- * settle, or when the evidence status cannot be read, so a view stays silent
- * instead of guessing.
+ * files the `evidence_found` step names, and the error tracker a plugin step
+ * asks to connect when the code reports to one and no error run is stored,
+ * by the catalog's name for it. Null until both reads settle, or when the
+ * evidence status cannot be read, so a view stays silent instead of guessing.
  */
 export function useRuntimeEvidence(
   repoId: string,
 ): { connected: boolean; found: string[]; errorsTracker: string | null } | null {
   const connected = useEvidenceConnected(repoId);
   const { data: actions, error } = useRepoActions(repoId);
+  const tracker = errorsTrackerOf(actions);
+  // The catalog's words ride on the Setup payload; read only when a tracker is asked for.
+  const { data: setup } = useSetupData(tracker ? repoId : null);
   if (connected === null) return null;
   if (!actions && !error) return null;
   const step = findAction(actions, "evidence_found");
   return {
     connected,
     found: step?.details.map((d) => d.path) ?? [],
-    errorsTracker: errorsTrackerOf(step),
+    errorsTracker: tracker ? (setup?.setup?.plugins?.[tracker]?.title ?? null) : null,
   };
 }
 

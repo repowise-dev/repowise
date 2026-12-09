@@ -861,6 +861,25 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     assert "always_load_suggested" in {a["rule"] for a in steps["actions"]}
 
 
+def test_each_plugin_step_carries_its_catalog_entry() -> None:
+    """Title, payoff and mark come from the catalog by the step's `plugin` id, so no surface keeps a copy."""
+    from repowise.core.plugins.catalog import entry
+
+    sentry = entry("sentry")
+    assert sentry is not None
+    entries = setup_status._plugin_entries(
+        [{"rule": "plugin_suggested", "plugin": "sentry"}, {"rule": "coverage_found"}, {"plugin": "nope"}]
+    )
+    assert entries == {
+        "sentry": {
+            "title": sentry.title,
+            "unlocks": sentry.unlocks,
+            "mark": sentry.mark,
+            "docs": sentry.docs,
+        }
+    }
+
+
 @pytest.mark.anyio
 async def test_setup_steps_are_the_actions_views_week_setup_rows(
     app, local: AsyncClient, repo: dict, cli: FakeCli

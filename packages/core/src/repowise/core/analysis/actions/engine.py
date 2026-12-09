@@ -221,11 +221,14 @@ def rank_actions(
     *,
     now: datetime,
     setup: SetupFacts | None = None,
+    keep_setup: bool = False,
 ) -> dict[str, Any]:
     """The view: :func:`rule_actions`' output per horizon, answered and ranked.
 
     With *setup*, the live setup steps join the list (:func:`with_setup`) and
-    the view carries a ``setup`` block (:func:`.setup.setup_block`).
+    the view carries a ``setup`` block (:func:`.setup.setup_block`). With
+    *keep_setup*, a horizon's list also keeps every setup step ranked past
+    :data:`KEEP_PER_HORIZON`, for the Setup page, which lists them all.
     """
     if setup is not None:
         ruled = with_setup(ruled, setup)
@@ -248,29 +251,7 @@ def rank_actions(
     horizons: dict[str, Any] = {}
     for horizon in HORIZONS:
         pool = [r for r in actions if horizon in r.action["horizons"]]
-        # A folder action speaks for the fragile files inside it, in the time
-        # frame it appears in; listing both there tells one story twice. The
-        # week's regression roll-up names files too, but only as a starting
-        # point, so it absorbs nothing.
-        absorbed = {
-            p for r in pool if r.action["rule"] == "fix_concentration" for p in r.action["includes"]
-        }
-        pool = [
-            r
-            for r in pool
-            if not (r.action["rule"] == "fragile_file" and r.action["target"]["path"] in absorbed)
-        ]
-        visible = [r for r in pool if not _hidden(r.action, states.get(r.action["id"]), now)]
-        ordered = _order(visible)
-        by_tier: dict[str, int] = {}
-        for r in ordered:
-            by_tier[r.action["tier"]] = by_tier.get(r.action["tier"], 0) + 1
-        horizons[horizon] = {
-            "actions": [r.action for r in ordered[:KEEP_PER_HORIZON]],
-            "total": len(ordered),
-            "hidden": len(pool) - len(visible),
-            "by_tier": by_tier,
-        }
+        horizons[horizon] = _horizon(pool, states, now, keep_setup)
 
     view = {
         "status": "available",
@@ -296,6 +277,40 @@ def rank_actions(
             },
         )
     return view
+
+
+def _horizon(
+    pool: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime, keep_setup: bool
+) -> dict[str, Any]:
+    """One horizon of the view: its visible actions ranked, capped, and counted."""
+    # A folder action speaks for the fragile files inside it, in the time
+    # frame it appears in; listing both there tells one story twice. The
+    # week's regression roll-up names files too, but only as a starting
+    # point, so it absorbs nothing.
+    absorbed = {
+        p for r in pool if r.action["rule"] == "fix_concentration" for p in r.action["includes"]
+    }
+    pool = [
+        r
+        for r in pool
+        if not (r.action["rule"] == "fragile_file" and r.action["target"]["path"] in absorbed)
+    ]
+    visible = [r for r in pool if not _hidden(r.action, states.get(r.action["id"]), now)]
+    ordered = _order(visible)
+    by_tier: dict[str, int] = {}
+    for r in ordered:
+        by_tier[r.action["tier"]] = by_tier.get(r.action["tier"], 0) + 1
+    kept = ordered[:KEEP_PER_HORIZON]
+    if keep_setup:
+        # Setup steps rank last, so on a busy repo the cap would drop the very
+        # rows ``setup.open`` still counts.
+        kept += [r for r in ordered[KEEP_PER_HORIZON:] if r.action["tier"] == "improve_signal"]
+    return {
+        "actions": [r.action for r in kept],
+        "total": len(ordered),
+        "hidden": len(pool) - len(visible),
+        "by_tier": by_tier,
+    }
 
 
 def _pending_rungs(

@@ -2732,7 +2732,8 @@
       "agentWaitingAction": "Agent setup",
       "syncTitle": "Keep this index current",
       "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
-      "syncAction": "Turn on sync"
+      "syncAction": "Turn on sync",
+      "progress": "{done} of {total} setup steps done"
     },
     "snapshot": {
       "label": "Where the codebase stands",
@@ -3409,7 +3410,7 @@
   "setup": {
     "title": "Setup",
     "doneTitle": "You're set up",
-    "progress": "{done} of 3 essentials done. Each row also shows its terminal command.",
+    "progress": "{done} of {total} setup steps done. Each row also shows its terminal command.",
     "doneLede": "{agent} made its first call {when}. The index updates after each commit.",
     "yourAgent": "Your agent",
     "askOne": "Ask it:",
@@ -3421,11 +3422,8 @@
     "writesOff": "Changes from the browser are off on this server, because it uses an API key or isn't on this machine. Copy the command or the prompt and run it in a terminal.",
     "writesOffShort": "Changes from the browser are off on this server. Run the command in a terminal.",
     "writeFailed": "That didn't work",
-    "attention": "Needs attention",
-    "essentials": "Essentials",
-    "optional": "Optional",
     "tour": "Take the tour",
-    "copyPrompt": "Copy prompt",
+    "copyPrompt": "Copy prompt for your agent",
     "promptDescription": "Hand this to your coding agent. It names the command and how to check the result.",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
@@ -3447,8 +3445,8 @@
     },
     "hosted": {
       "eyebrow": "Hosted repowise",
-      "title": "All of this, run for you and your team",
-      "lede": "Take a look whenever you need it.",
+      "title": "Team",
+      "lede": "On repowise.dev the index updates on every push, reviews pull requests and gives your team one dashboard.",
       "items": {
         "push": "Indexed on every push",
         "reviews": "Pull request reviews",
@@ -3460,14 +3458,13 @@
       "hide": "Hide on this machine"
     },
     "pill": {
-      "essentials": "{done} of {total} essentials done",
-      "moreLong": "Essentials done. {count, plural, one {# more step} other {# more steps}} to finish, the ones repowise next --prompt setup lists",
+      "ladder": "{done} of {total} setup steps done",
       "done": "Set up"
     },
     "settings": {
       "openSetup": "Open Setup",
       "openSetupFor": "Open Setup for {repo}",
-      "globalLead": "Setup is per repository: its index, its coding agent and keeping it in sync.",
+      "globalLead": "Setup is per repository. Each one climbs the same steps, from mapping the code to connecting the running system.",
       "noRepos": "Add a repository to set it up.",
       "telemetryTitle": "Anonymous usage telemetry",
       "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
@@ -3499,10 +3496,11 @@
         "detailCalledAnon": "An agent made its first call {when}.",
         "detailWaiting": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} Restart {count, plural, one {it} other {one}}, then ask it one question about this repo. This ticks on its first call.",
         "detailWaitingOther": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} This ticks on its first call. {other} is installed, not connected.",
-        "detailInstalled": "{agent} is installed. Connecting writes its MCP config.",
+        "detailInstalled": "{agent} is installed. Connected, it reads this index before it edits, so it knows who calls a function and what a change risks.",
         "detailNone": "No coding agent found on this machine. Install one, then connect it here.",
         "coreTools": "{count, plural, one {{agents} lists} other {{agents} list}} the core repowise tools by default. Agents & editors in Settings turns on more.",
-        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there."
+        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there.",
+        "detailCalledSome": "An agent has called this index."
       },
       "sync": {
         "title": "Keep the index in sync",
@@ -3530,7 +3528,8 @@
         "statusOff": "Not found",
         "detailOn": "Coverage stored {when}.",
         "detailFound": "Found {path}, {age, plural, =0 {from today} one {# day old} other {# days old}}.",
-        "detailNone": "No coverage report found. Run your tests with coverage, then add the report."
+        "detailNone": "No coverage report found. Run your tests with coverage, then add the report.",
+        "statusStale": "Needs a refresh"
       },
       "rewrite": {
         "title": "Shorter command output",
@@ -3565,25 +3564,31 @@
         "detail": "Couldn't read this here. Run {command} in a terminal to check."
       },
       "evidence": {
-        "title": "Performance evidence",
+        "title": "Running system",
         "statusFound": "Found",
         "statusOn": "On",
         "statusOff": "Not connected",
-        "detailFound": "Profiles or benchmark results are on disk. Connecting them lets Repowise rank slow paths by measured time, not only by code shape.",
-        "detailOn": "Runtime evidence is stored, so slow paths are ranked by measured time.",
-        "detailNone": "No profile of a real run is stored. With one, slow paths are ranked by measured time and speed answers lead with it."
+        "statusStale": "Needs a refresh",
+        "detailFound": "Profiles or benchmark results are on disk. Connected, slow paths rank by measured time, not only by code shape.",
+        "detailOn": "Production data is stored, so errors, slow routes and slow queries rank by what happens when the code runs.",
+        "detailNone": "Nothing from the running system yet. Connected, errors, slow routes and slow queries show beside the code that causes them.",
+        "detailStale": "Runs are stored, but they were measured at another commit, so nothing is ranked from them. Refresh them to rank errors, slow routes and slow queries again."
       },
       "depth": {
         "statusSuggested": "Suggested"
+      },
+      "plugin": {
+        "status": "Suggested for this repository",
+        "found": "Found {found}.",
+        "secret": "{key} is set in your terminal on purpose, so the value never passes through the browser or your agent."
       }
     },
     "changeIn": "Change in {group}",
-    "depth": "Suggested from your usage",
     "hero": {
       "eyebrow": "{agent} made its first call {when}",
       "eyebrowNoCall": "Your agent has called this index",
       "title": "Finish setup with your agent",
-      "body": "It turns on what this repo is missing, adds the coverage reports and benchmark results it finds, and asks you one thing at most.",
+      "body": "It turns on what this repo is missing, adds the coverage reports it finds, connects the errors, slow routes and slow queries of the running system it can reach, and asks you one thing at most.",
       "copy": "Copy prompt for your agent",
       "copied": "Copied. Paste it into your agent.",
       "copyFailed": "Couldn't copy. Select the preview and copy it by hand.",
@@ -3597,7 +3602,7 @@
     "workspace": {
       "title": "Setup",
       "description": "What is set up in each repo of this workspace.",
-      "progress": "{done} of {total, plural, one {# repo has} other {# repos have}} every essential done.",
+      "progress": "{done} of {total, plural, one {# repo has} other {# repos have}} every setup step done.",
       "loading": "Reading each repo's setup",
       "loadFailedLabel": "Couldn't load setup",
       "loadFailed": "The workspace setup could not be read. Check that the server is running, then try again.",
@@ -3615,7 +3620,8 @@
         "agent": "Agent",
         "sync": "Sync",
         "coverage": "Coverage",
-        "evidence": "Evidence"
+        "evidence": "Evidence",
+        "steps": "Steps"
       },
       "cell": {
         "upToDate": "Up to date",
@@ -3629,7 +3635,8 @@
         "off": "Off",
         "found": "Found",
         "none": "None found",
-        "na": "n/a"
+        "na": "n/a",
+        "stale": "Needs a refresh"
       }
     },
     "step": {
@@ -3646,6 +3653,18 @@
       "hosted": {
         "docs": "Or use repowise.dev, model included"
       }
+    },
+    "maintenance": "Index maintenance",
+    "rungDone": "Done",
+    "allPlugins": "See every plugin",
+    "rung": {
+      "map": "Map the code",
+      "agent": "Connect your agent",
+      "answers": "Written answers",
+      "coverage": "Test coverage",
+      "running_system": "Connect the running system",
+      "team": "Team",
+      "depth": "Tune"
     }
   }
 }

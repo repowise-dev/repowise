@@ -107,8 +107,17 @@ def test_the_view_list_matches_the_web_nav() -> None:
         *(f"global.{k}" for k in _nav_keys(source, g, w)),
         *(f"workspace.{k}" for k in _nav_keys(source, w, r)),
         *(f"repo.{k}" for k in _nav_keys(source, r, flat)),
+        *(f"repo.{k}" for k in _sub_view_keys(source)),
     }
     assert nav == telemetry.VIEWS
+
+
+def _sub_view_keys(source: str) -> set[str]:
+    """``labelKey`` of every repo settings tab with a view of its own (``REPO_SUB_VIEWS``)."""
+    section = source.split("export const REPO_SUB_VIEWS", 1)[1].split("];", 1)[0]
+    keys = set(re.findall(r'labelKey: "([^"]+)"', section))
+    assert keys and len(keys) == section.count("labelKey: \"")
+    return keys
 
 
 def test_every_setup_step_view_is_a_view_id() -> None:

@@ -352,9 +352,19 @@ context window.
 
 **Answers:** what is connected, and what could I add next?
 
-One row each for agents, sync, coverage and a model, with what is on now.
-Every row has a "copy prompt" that hands the step to your agent, and anything
-that needs attention rises to the top. Setup also reopens the welcome tour.
+The steps in the order `repowise next` takes them: map the code (the index and
+the sync hook), connect your agent, written answers, test coverage, and connect
+the running system, where each plugin this repo gives a reason for (an error
+tracker in its dependencies, a Postgres driver) has its own row with what it
+unlocks, its command and "See every plugin". Tuning rows and index maintenance
+(doctor's checks on the index itself) sit below the steps. Every row has a "Copy
+prompt for your agent" that hands the step to your agent, a step that needs a
+look is marked on its own rung, and data measured at another commit reads as
+needing a refresh. The header counts the steps done, the same count as the
+sidebar, Overview and the workspace Setup. A plugin's secret is set in your
+terminal with `repowise config set-secret`, so it never passes through the
+browser. Setup also reopens the welcome tour. With one repository,
+`/settings/setup` opens its Setup; with several, it lists each one's count.
 
 ## Settings
 

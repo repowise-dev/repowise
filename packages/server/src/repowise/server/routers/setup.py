@@ -168,11 +168,25 @@ class SetupOnboardingStep(BaseModel):
     command: str | None = None
 
 
+class SetupPluginEntry(BaseModel):
+    """A plugin a setup step connects, as the first-party catalog words it."""
+
+    title: str
+    #: What connecting it gives, in one sentence.
+    unlocks: str
+    #: Its brand mark, an icon slug (``sentry``, ``postgresql``); never a URL.
+    mark: str
+    docs: str
+
+
 class SetupSteps(ActionsSetup):
     """Setup steps left (the same rows Do next shows) and the agent-pass offer."""
 
-    #: The visible ``improve_signal`` actions, in Do next's order.
+    #: The visible ``improve_signal`` actions, in Do next's order, every one
+    #: of them (Do next's list stops at its cap).
     actions: list[NextAction] = Field(default_factory=list)
+    #: The catalog entry of each plugin a step in ``actions`` connects, by id.
+    plugins: dict[str, SetupPluginEntry] = Field(default_factory=dict)
     #: The step ``repowise next`` leads with (connect an agent, then the docs);
     #: ``None`` once past it.
     onboarding_step: SetupOnboardingStep | None = None
