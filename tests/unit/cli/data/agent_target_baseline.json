@@ -13,7 +13,7 @@
       "newlines": "lf"
     },
     ".mcp.json": {
-      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: codebase intelligence \\u2014 docs, graph, git signals, dead code, decisions\"\n    }\n  }\n}\n",
+      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"
     },
     ".repowise/config.yaml": {
@@ -21,7 +21,7 @@
       "newlines": "platform"
     },
     ".repowise/mcp.json": {
-      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: codebase intelligence \\u2014 docs, graph, git signals, dead code, decisions\"\n    }\n  }\n}\n",
+      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"
     },
     ".vscode/extensions.json": {
@@ -29,7 +29,7 @@
       "newlines": "platform"
     },
     ".vscode/mcp.json": {
-      "content": "{\n  \"servers\": {\n    \"repowise\": {\n      \"type\": \"stdio\",\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: codebase intelligence \\u2014 docs, graph, git signals, dead code, decisions\"\n    }\n  }\n}\n",
+      "content": "{\n  \"servers\": {\n    \"repowise\": {\n      \"type\": \"stdio\",\n      \"command\": \"repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"
     },
     "AGENTS.md": {
@@ -39,7 +39,7 @@
   },
   "user": {
     ".claude.json": {
-      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"/pinned/bin/repowise\",\n      \"args\": [\n        \"mcp\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: codebase intelligence \\u2014 docs, graph, git signals, dead code, decisions\"\n    }\n  }\n}\n",
+      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"/pinned/bin/repowise\",\n      \"args\": [\n        \"mcp\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"
     },
     ".claude/settings.json": {
@@ -51,7 +51,7 @@
       "newlines": "platform"
     },
     "AppData/Roaming/Claude/claude_desktop_config.json": {
-      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"/pinned/bin/repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: codebase intelligence \\u2014 docs, graph, git signals, dead code, decisions\"\n    }\n  }\n}\n",
+      "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"/pinned/bin/repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"
     }
   }
