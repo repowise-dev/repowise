@@ -333,3 +333,95 @@ def test_a_directive_that_names_no_class_roots_nothing(tmp_path: Path) -> None:
     markup = '<%@ Application Language="C#" %>\n'
     roots = _roots(tmp_path, {"Global.asax": markup, "Global.asax.cs": GLOBAL_ASAX_CS})
     assert "Global.asax.cs" not in roots
+
+
+# ---------------------------------------------------------------------------
+# Harmony patch classes, applied by ``harmony.PatchAll()``
+# ---------------------------------------------------------------------------
+
+HARMONY_PROGRAM = (
+    "using HarmonyLib;\nnamespace App;\n"
+    "public static class Program\n{\n"
+    '    public static void Main() { new Harmony("demo.app").PatchAll(); }\n}\n'
+)
+HARMONY_PATCH = (
+    "using HarmonyLib;\nnamespace App.Patches;\n"
+    '[HarmonyPatch(typeof(System.Console), "WriteLine")]\n'
+    "public static class WindowShowPatch\n{\n"
+    "    public static bool Prefix() { return true; }\n}\n"
+)
+ORPHAN = "namespace App.Patches;\npublic class UnusedFormatter { }\n"
+
+
+def _tree(tmp_path: Path, files: dict[str, str]) -> set[str]:
+    """Like ``_roots``, for files in subfolders (a project per folder)."""
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    return _roots(tmp_path, files)
+
+
+def test_harmony_patch_class_is_a_root_when_the_project_calls_patch_all(tmp_path: Path) -> None:
+    roots = _tree(
+        tmp_path,
+        {
+            "App/App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+            "App/Program.cs": HARMONY_PROGRAM,
+            "App/Patches/WindowShowPatch.cs": HARMONY_PATCH,
+            "App/Patches/UnusedFormatter.cs": ORPHAN,
+        },
+    )
+    assert "App/Patches/WindowShowPatch.cs" in roots
+    assert "App/Patches/UnusedFormatter.cs" not in roots
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "[HarmonyPatch]",
+        "[HarmonyPatchAttribute(typeof(System.Console))]",
+        '[HarmonyLib.HarmonyPatch(typeof(System.Console), "WriteLine")]',
+        "[HarmonyLib.HarmonyPatchAttribute]",
+    ],
+    ids=["bare", "attribute-suffix", "qualified", "qualified-attribute-suffix"],
+)
+def test_harmony_patch_attribute_spellings(tmp_path: Path, attribute: str) -> None:
+    patch = f"namespace App;\n{attribute}\npublic static class P {{ static void Prefix() {{ }} }}\n"
+    assert _roots(tmp_path, {"Program.cs": HARMONY_PROGRAM, "P.cs": patch}) == {"P.cs"}
+
+
+def test_harmony_patch_class_without_a_patch_all_call_is_not_a_root(tmp_path: Path) -> None:
+    program = "namespace App;\npublic static class Program { public static void Main() { } }\n"
+    assert _roots(tmp_path, {"Program.cs": program, "P.cs": HARMONY_PATCH}) == set()
+
+
+def test_patch_all_in_another_project_does_not_root_the_patch_class(tmp_path: Path) -> None:
+    roots = _tree(
+        tmp_path,
+        {
+            "Host/Host.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+            "Host/Program.cs": HARMONY_PROGRAM,
+            "Mod/Mod.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+            "Mod/WindowShowPatch.cs": HARMONY_PATCH,
+        },
+    )
+    assert "Mod/WindowShowPatch.cs" not in roots
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "namespace App;\npublic static class Program\n{\n"
+        "    // harmony.PatchAll();\n    public static void Main() { }\n}\n",
+        "namespace App;\npublic static class Program\n{\n"
+        '    public static string Hint = "call PatchAll() first";\n}\n',
+    ],
+    ids=["comment", "string"],
+)
+def test_patch_all_in_a_comment_or_string_roots_nothing(tmp_path: Path, program: str) -> None:
+    assert _roots(tmp_path, {"Program.cs": program, "P.cs": HARMONY_PATCH}) == set()
+
+
+def test_harmony_patch_next_to_an_unused_class_keeps_the_file_judged(tmp_path: Path) -> None:
+    both = HARMONY_PATCH + "public class Leftover { }\n"
+    assert _roots(tmp_path, {"Program.cs": HARMONY_PROGRAM, "P.cs": both}) == set()
+
