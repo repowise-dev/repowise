@@ -536,20 +536,14 @@ def save_repo_env_key(
     found = False
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            # Match both `KEY=` and `export KEY=` forms for the target var.
-            bare = (
-                stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
-            )
-            if "=" in bare and _same_env_key(bare.partition("=")[0].strip(), env_var):
-                # The first line takes the value and a repeat is dropped: the
-                # readers disagree on which of two lines wins.
-                if value is not None and not found:
-                    existing_lines.append(f"{env_var}={value}")
-                found = True
-                # value is None: drop the line (removal).
-            else:
+            if not _sets_env_key(line, env_var):
                 existing_lines.append(line)
+                continue
+            # The first line takes the value and a repeat is dropped: the
+            # readers disagree on which of two lines wins. value is None drops it.
+            if value is not None and not found:
+                existing_lines.append(f"{env_var}={value}")
+            found = True
 
     if value is None:
         if not found:
@@ -567,9 +561,17 @@ def save_repo_env_key(
     return found
 
 
-def _same_env_key(a: str, b: str) -> bool:
-    """One variable: the readers strip ``KEY = value``, and Windows folds names to upper case."""
-    return a.upper() == b.upper() if os.name == "nt" else a == b
+def _sets_env_key(line: str, env_var: str) -> bool:
+    """Whether a ``.env`` *line* sets *env_var*, in the ``KEY=`` or ``export KEY=`` form.
+
+    The readers strip ``KEY = value``, and Windows folds names to upper case.
+    """
+    stripped = line.strip()
+    bare = stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
+    if "=" not in bare:
+        return False
+    key = bare.partition("=")[0].strip()
+    return key.upper() == env_var.upper() if os.name == "nt" else key == env_var
 
 
 def write_private_file(
