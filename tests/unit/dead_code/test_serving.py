@@ -12,6 +12,7 @@ from repowise.core.analysis.dead_code.risk_factors import (
 )
 from repowise.core.analysis.dead_code.serving import (
     DEFAULT_EXCLUDED_KINDS,
+    DETAIL_FIELDS,
     SUMMARY_SCOPE,
     TIER_FLOORS,
     FindingFilters,
@@ -173,8 +174,11 @@ def test_serialization_is_the_same_for_rows_and_mappings() -> None:
 
 def test_serialization_adds_the_last_meaningful_change() -> None:
     gm = SimpleNamespace(significant_commits_json=json.dumps([{"date": "2026-03-01"}]))
-    out = serialize_finding(_ROWS[0], {"src/a/one.py": gm})
+    out = serialize_finding(_ROWS[0], {"src/a/one.py": gm}, detail=True)
     assert out["last_meaningful_change"] == "2026-03-01"
+    lean = serialize_finding(_ROWS[0], {"src/a/one.py": gm})
+    assert not set(DETAIL_FIELDS) & set(lean)
+    assert lean.items() <= out.items()
     assert last_meaningful_change(SimpleNamespace(significant_commits_json="not json")) is None
     assert last_meaningful_change(None) is None
 
@@ -222,6 +226,11 @@ def test_rollups_group_and_order_by_lines() -> None:
     assert owners == {"Ada": 3, "Grace": 1, "unowned": 1}
 
 
+def test_a_root_level_file_groups_under_the_root_directory() -> None:
+    rows = [{"file_path": "deploy.py", "lines": 3}, {"file_path": "src/a.py", "lines": 2}]
+    assert [g["directory"] for g in rollup_by_directory(rows)] == [".", "src"]
+
+
 def test_compute_impact_counts_safe_lines_shown() -> None:
     tiers = build_tiers([serialize_finding(r) for r in _ROWS], 25, None)
     impact = compute_impact(tiers)
@@ -262,12 +271,36 @@ def test_only_a_contract_link_lowers_confidence() -> None:
     assert not any(f["safe_to_delete"] for f in by_path.values())
 
 
-def test_package_dependents_are_named_only_where_their_link_reaches() -> None:
-    # Outside every link: nobody is named, yet safety is withdrawn.
+def test_an_export_outside_every_package_link_keeps_its_safety() -> None:
+    # A dependent repo cannot import a file its package link does not reach.
     lone = _served([_row("src/c/six.py", 0.9)])
-    assert "mobile" not in lone[0]["cross_repo_note"]
+    assert "cross_repo_note" not in lone[0]
     assert lone[0]["confidence"] == 0.9
-    assert not lone[0]["safe_to_delete"]
+    assert lone[0]["safe_to_delete"]
+
+
+class _ReachedLookup(_Lookup):
+    """A package link that recorded which files the dependent's imports reach."""
+
+    def get_package_consumers(self, repo_alias: str) -> list[dict]:
+        return [
+            {
+                "source_repo": "mobile",
+                "target_manifest": "src/b/package.json",
+                "reached_files": frozenset({"src/b/index.ts", "src/b/five.py"}),
+            }
+        ]
+
+
+def test_a_recorded_reach_decides_which_exports_lose_safety() -> None:
+    reached, inside_but_unreached = _served(
+        [_row("src/b/five.py", 0.9), _row("src/b/internal.py", 0.9)], _ReachedLookup()
+    )
+    assert "mobile may consume this export." in reached["cross_repo_note"]
+    assert not reached["safe_to_delete"]
+    # Inside the package directory, but no import of the dependent reaches it.
+    assert "cross_repo_note" not in inside_but_unreached
+    assert inside_but_unreached["safe_to_delete"]
 
 
 class _ContractOnlyLookup(_Lookup):
@@ -368,3 +401,36 @@ def test_the_cut_never_makes_a_finding_safe() -> None:
     for served in serve_findings(rows, _Lookup(), "api"):
         assert served.confidence <= served.row["confidence"]
         assert not is_safe(served) or is_safe(served.row)
+
+
+def test_coverage_line_names_what_no_pass_judges() -> None:
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    line = coverage_line(["rust"], private_listed=False, private_opt_in="--include-internals")
+    assert line == (
+        "Judged for rust: unreachable files, unused exports, zombie packages. "
+        "Not judged: methods, fields and constants; "
+        "other private symbols unless --include-internals (never rust)."
+    )
+    # A surface that never lists private symbols offers no switch for them.
+    withheld = coverage_line(["rust"], private_listed=False, private_opt_in=None)
+    assert withheld is not None
+    assert withheld.endswith("; other private symbols are withheld.")
+    # TS/JS judge top-level constants as exports; the qualifier names the rest.
+    mixed = coverage_line(
+        ["typescript", "python"], private_listed=True, private_opt_in="--include-internals"
+    )
+    assert mixed is not None
+    assert "Not judged: methods, fields and constants (python)." in mixed
+    assert "private" not in mixed
+
+
+def test_coverage_line_skips_languages_no_pass_judges() -> None:
+    from repowise.core.analysis.dead_code.serving import coverage_line
+
+    assert coverage_line(["yaml", "cobol", "shell", "vue", "razor"], private_listed=False, private_opt_in=None) is None
+    many = coverage_line(
+        ["python", "go", "java", "ruby", "php", "toml"], private_listed=True, private_opt_in=None
+    )
+    assert many is not None
+    assert many.startswith("Judged for python, go, java, ruby and 1 more:")

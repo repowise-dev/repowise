@@ -119,6 +119,7 @@ async def _compute_index(run: PipelineRun) -> None:
             follow_renames=run.follow_renames,
             tier=run.git_tier,
             exclude_patterns=run.exclude_patterns,
+            issue_links=run.issue_links,
             progress=run.progress,
         ),
     )

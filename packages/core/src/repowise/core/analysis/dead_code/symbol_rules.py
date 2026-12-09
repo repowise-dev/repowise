@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
-from .constants import _FRAMEWORK_INNER_CLASS_NAMES
+from repowise.core.ingestion.symbol_identity import is_type_forward_declaration
+
+from .constants import _FRAMEWORK_INNER_CLASS_NAMES, _IMPORT_GATED_INNER_CLASS_NAMES
 
 # Kinds no language imports by name: always reached through an enclosing
 # class or namespace (C# auto-properties land in the graph as ``variable``).
@@ -60,7 +64,7 @@ def _non_importable_kinds(language: str) -> frozenset[str]:
 
     extra = _LANGUAGE_NON_IMPORTABLE.get(language)
     if extra is None:
-        if language in ("typescript", "javascript"):
+        if language in ("typescript", "javascript", "arkts"):
             return _UNIVERSAL_NON_IMPORTABLE - _TS_JS_IMPORTABLE_KINDS
         return _UNIVERSAL_NON_IMPORTABLE
     return _UNIVERSAL_NON_IMPORTABLE | extra
@@ -86,15 +90,6 @@ _UNCALLABLE_TYPE_KINDS: frozenset[str] = frozenset(
 #: namespace without an import.
 _TYPE_DECLARATION_KINDS: frozenset[str] = frozenset(
     {"class", "interface", "struct", "enum", "record", "trait", "object"}
-)
-
-#: C/C++ kinds a type forward declaration (``class Env;``) can carry.
-_CPP_TYPE_DECLARATION_KINDS: frozenset[str] = frozenset(
-    {
-        "class",
-        "struct",
-        "enum",
-    }
 )
 
 # Symbol names that are language-runtime entry points or compiler-implicit
@@ -234,11 +229,56 @@ _CPP_BUILTIN_MACROS: frozenset[str] = frozenset(
 )
 
 
+_CPP_OPERATOR_NAME_RE = re.compile(r"(?:\w+::)*operator(?![\w])")
+
+
+def _is_cpp_copy_or_move_constructor(sym_name: str, signature: str) -> bool:
+    """``T(const T&)`` / ``T(T&&)``: its one parameter is a reference to its own class."""
+    own_name = sym_name.rsplit("::", 1)[-1]
+    head = f"{own_name}("
+    start = signature.find(head)
+    if start == -1:
+        return False
+    start += len(head)
+    depth, end = 1, start
+    while end < len(signature) and depth:
+        depth += {"(": 1, ")": -1}.get(signature[end], 0)
+        end += 1
+    if depth:
+        return False
+    param = signature[start : end - 1]
+    own = re.escape(own_name)
+    return bool(
+        re.fullmatch(
+            rf"\s*(?:const\s+)?(?:volatile\s+)?(?:\w+::)*{own}\s*(?:<.*>)?\s*(?:const\s*)?&&?\s*\w*\s*",
+            param,
+        )
+    )
+
+
+def _is_implicit_cpp_callee(sym: dict, sym_name: str) -> bool:
+    """A C/C++ member the language calls with no name written at the call site.
+
+    Destructors run at ``delete`` and scope exit, operators at an expression or
+    inside a library algorithm (``std::sort`` reaches ``operator<``), conversion
+    operators at an implicit conversion, and copy/move constructors when a
+    value is passed or returned. A virtual override of any of these is reached
+    through its base. None of them leaves a name use for the graph to see.
+    """
+    if sym.get("language") not in ("cpp", "c"):
+        return False
+    if sym_name.startswith("~") or _CPP_OPERATOR_NAME_RE.match(sym_name):
+        return True
+    return _is_cpp_copy_or_move_constructor(sym_name, sym.get("signature") or "")
+
+
 def _is_compiler_invoked(sym: dict, sym_name: str) -> bool:
     """Symbols the compiler or linker calls, which no graph edge can show."""
     # Fallback definitions of compiler intrinsics (``__has_include``) are only
     # ever used from preprocessor directives.
     if sym.get("language") in ("cpp", "c") and sym_name in _CPP_BUILTIN_MACROS:
+        return True
+    if _is_implicit_cpp_callee(sym, sym_name):
         return True
     # Rust proc-macro entry points are invoked by the compiler.
     if sym.get("language") == "rust":
@@ -258,11 +298,7 @@ def _is_declaration_only(sym: dict) -> bool:
         return True
     # A type forward declaration (``class Env;``) exists so its own file can
     # name the type, which makes that file its user.
-    return bool(
-        sym.get("is_declaration")
-        and sym.get("language") in ("cpp", "c")
-        and sym.get("kind") in _CPP_TYPE_DECLARATION_KINDS
-    )
+    return is_type_forward_declaration(sym)
 
 
 def _is_public_top_level(sym: dict, kinds: AbstractSet[str] | None) -> bool:
@@ -271,17 +307,27 @@ def _is_public_top_level(sym: dict, kinds: AbstractSet[str] | None) -> bool:
     return kinds is None or sym.get("kind") in kinds
 
 
-def _nested_class_used(node_data: dict, sym: dict) -> bool:
+def _nested_class_used(
+    node_data: dict,
+    sym: dict,
+    imported_packages: Callable[[], AbstractSet[str]] = frozenset,
+) -> bool:
     """Whether a nested class is one a framework reads or its module names.
 
     ``ingestion/python_local_refs.py`` records a nested class its module reaches
     (``Outer.Inner``, or ``Inner`` inside ``Outer``) under its ``Outer.Inner``
     name, since a bare inner name like ``ErrorModel`` repeats across classes.
+    *imported_packages* returns the top-level packages the declaring file
+    imports; it is only called for a name a framework gates on its import.
     """
     parent = sym.get("parent_name")
     if not parent:
         return False
     name = sym.get("name", "")
-    if name in _FRAMEWORK_INNER_CLASS_NAMES.get(sym.get("language", ""), ()):
+    language = sym.get("language", "")
+    if name in _FRAMEWORK_INNER_CLASS_NAMES.get(language, ()):
+        return True
+    gate = _IMPORT_GATED_INNER_CLASS_NAMES.get(language, {}).get(name)
+    if gate and not gate.isdisjoint(imported_packages()):
         return True
     return f"{parent}.{name}" in (node_data.get("local_refs") or ())

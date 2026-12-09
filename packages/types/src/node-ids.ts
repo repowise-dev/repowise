@@ -104,3 +104,16 @@ export function isExternal(raw: string): boolean {
   const kind = nodeKind(raw);
   return kind === "external" || kind === "framework";
 }
+
+/**
+ * The languages the graph stores on a node the index never read: a third-party
+ * package, or a path an import names that traversal never parsed (often a
+ * directory). The server's `IMPORT_TARGET_LANGUAGES`; a "files" count leaves
+ * them out.
+ */
+export const IMPORT_TARGET_LANGUAGES: readonly string[] = ["external", "unknown"];
+
+/** True for a graph node that is a file the index read, what a "files" count counts. */
+export function isIndexedFile(node: { language?: string | null | undefined }): boolean {
+  return !IMPORT_TARGET_LANGUAGES.includes(node.language ?? "");
+}

@@ -42,6 +42,7 @@ const ROUTES: Readonly<Record<string, RouteDefinition>> = {
   health: { kind: "health" },
   coverage: { kind: "health" },
   refactoring: { kind: "refactoring" },
+  production: { kind: "health" },
   "refactoring-targets": { kind: "refactoring" },
   files: { kind: "file", targetKind: "path" },
   symbols: { kind: "symbol", targetKind: "symbol" },
@@ -79,6 +80,7 @@ function decodeSegment(segment: string): string {
 const ARCHITECTURE_VIEW_LABELS: Readonly<Record<string, string>> = {
   communities: "Map",
   files: "Files",
+  tree: "Tree",
   coupling: "Coupling",
   packages: "Third-party",
   symbols: "Symbols",
@@ -110,6 +112,70 @@ function joinedTargets(searchParams: SearchParamsReader | undefined, key: string
   return queryTargets(searchParams, key).slice(0, 8).join(", ").slice(0, 1800);
 }
 
+function resolveEarlyRoute(route: string, subRoute?: string): ChatContext | null {
+  if (route === "docs" && subRoute === "coverage") {
+    return { kind: "health", label: "Tests" };
+  }
+  if (
+    (route === "code-health" || route === "health") &&
+    subRoute === "refactoring-targets"
+  ) {
+    return { kind: "refactoring", label: "Refactoring Targets" };
+  }
+  return null;
+}
+
+function resolveArchitectureTarget(
+  definition: RouteDefinition,
+  searchParams?: SearchParamsReader,
+): { target: string; targetKind?: ChatContextTargetKind } {
+  const isArchitecture =
+    definition.kind === "architecture" || definition.kind === "graph";
+  if (!isArchitecture) {
+    return { target: "", targetKind: undefined };
+  }
+  const architectureNode = joinedTargets(searchParams, "node");
+  const architectureView = searchParams?.get("view") ?? "";
+  const architecturePackage =
+    architectureView === "packages" ? joinedTargets(searchParams, "package") : "";
+  const architectureFocus =
+    definition.kind === "graph" || architectureView === "coupling"
+      ? joinedTargets(searchParams, "focus")
+      : "";
+  const architectureModule = joinedTargets(searchParams, "module");
+  const target =
+    architecturePackage || architectureNode || architectureFocus || architectureModule;
+  const targetKind: ChatContextTargetKind | undefined = architecturePackage
+    ? "dependency"
+    : architectureModule && !architectureNode && !architectureFocus
+      ? "module"
+      : target
+        ? "path"
+        : undefined;
+  return { target, targetKind };
+}
+
+function routeLabel(
+  definition: RouteDefinition,
+  route: string,
+  target: string,
+  searchParams?: SearchParamsReader,
+): string {
+  let label = getRepoBreadcrumbSegmentLabel(route);
+  if (!target && definition.kind === "architecture") {
+    const view = searchParams?.get("view") ?? "";
+    const viewLabel = ARCHITECTURE_VIEW_LABELS[view];
+    if (viewLabel) label = `${label} · ${viewLabel}`;
+  }
+  if (!target && definition.kind === "health") {
+    const tab = searchParams?.get("tab") ?? "";
+    const lens = searchParams?.get("lens") ?? "";
+    const detailLabel = HEALTH_TAB_LABELS[tab] ?? HEALTH_LENS_LABELS[lens];
+    if (detailLabel) label = `${label} · ${detailLabel}`;
+  }
+  return label;
+}
+
 /** Convert the OSS repository router into the portable shared chat contract. */
 export function getRepositoryChatContext(
   pathname: string,
@@ -124,15 +190,8 @@ export function getRepositoryChatContext(
 
   if (!route) return { kind: "repository", label: "Repository" };
 
-  if (route === "docs" && segments[1] === "coverage") {
-    return { kind: "health", label: "Tests" };
-  }
-  if (
-    (route === "code-health" || route === "health") &&
-    segments[1] === "refactoring-targets"
-  ) {
-    return { kind: "refactoring", label: "Refactoring Targets" };
-  }
+  const early = resolveEarlyRoute(route, segments[1]);
+  if (early) return early;
 
   const definition = ROUTES[route] ?? { kind: "repository" as const };
   const routeTarget = segments.slice(1).join("/");
@@ -141,35 +200,13 @@ export function getRepositoryChatContext(
   const selectedFiles =
     route === "code-health" ||
     route === "health" ||
+    route === "production" ||
     RISK_FILE_TARGET_KINDS.has(definition.kind)
       ? joinedTargets(searchParams, "file")
       : "";
-  const isArchitecture =
-    definition.kind === "architecture" || definition.kind === "graph";
-  const architectureNode = isArchitecture ? joinedTargets(searchParams, "node") : "";
-  const architectureView = isArchitecture ? searchParams?.get("view") ?? "" : "";
-  const architecturePackage =
-    isArchitecture && architectureView === "packages"
-      ? joinedTargets(searchParams, "package")
-      : "";
-  const architectureFocus =
-    isArchitecture &&
-    (definition.kind === "graph" || architectureView === "coupling")
-      ? joinedTargets(searchParams, "focus")
-      : "";
-  const architectureModule = isArchitecture ? joinedTargets(searchParams, "module") : "";
-  const architectureTarget =
-    architecturePackage || architectureNode || architectureFocus || architectureModule;
-  const architectureTargetKind: ChatContextTargetKind | undefined =
-    architecturePackage
-      ? "dependency"
-      : architectureModule && !architectureNode && !architectureFocus
-      ? "module"
-      : architectureTarget
-        ? "path"
-        : undefined;
+  const arch = resolveArchitectureTarget(definition, searchParams);
   const target =
-    docsTarget || commitTarget || selectedFiles || architectureTarget || routeTarget;
+    docsTarget || commitTarget || selectedFiles || arch.target || routeTarget;
   const targetKind: ChatContextTargetKind | undefined =
     docsTarget
       ? "documentation"
@@ -177,20 +214,9 @@ export function getRepositoryChatContext(
         ? "commit"
         : selectedFiles
           ? "path"
-          : architectureTargetKind ?? (target ? definition.targetKind : undefined);
+          : arch.targetKind ?? (target ? definition.targetKind : undefined);
 
-  let label = getRepoBreadcrumbSegmentLabel(route);
-  if (!target && definition.kind === "architecture") {
-    const view = searchParams?.get("view") ?? "";
-    const viewLabel = ARCHITECTURE_VIEW_LABELS[view];
-    if (viewLabel) label = `${label} · ${viewLabel}`;
-  }
-  if (!target && definition.kind === "health") {
-    const tab = searchParams?.get("tab") ?? "";
-    const lens = searchParams?.get("lens") ?? "";
-    const detailLabel = HEALTH_TAB_LABELS[tab] ?? HEALTH_LENS_LABELS[lens];
-    if (detailLabel) label = `${label} · ${detailLabel}`;
-  }
+  const label = routeLabel(definition, route, target, searchParams);
 
   return {
     kind: definition.kind,

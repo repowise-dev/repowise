@@ -282,7 +282,9 @@ async def test_context_used_by_and_relations_recover_in_one_bounded_query_shape(
     # and the one layer read behind the scope hint. Both are cached per repo per
     # index commit, so the second call pays neither. The seeded caller is a
     # two-line forwarder, so the wrapper hop adds its fixed three reads.
-    assert relation_statements <= 25 and used_by_statements <= 20
+    # The relation call also pays the measured line's one keyed hotness read
+    # and the errors line's one read of the stored error runs, constant per call.
+    assert relation_statements <= 27 and used_by_statements <= 20
 
 
 @pytest.mark.asyncio
@@ -416,7 +418,12 @@ async def test_risk_real_adversarial_wire_recovers_each_directive_lane(
     async def sealed_tests(*_a: Any) -> ChangeTests:
         return ChangeTests(selection=selection)
 
+    async def no_unknown_paths(*_a: Any) -> list[str]:
+        return []
+
     monkeypatch.setattr(get_risk_mod, "_change_tests", sealed_tests)
+    # The changed paths are synthetic; the sealed selection stands for their tests.
+    monkeypatch.setattr(get_risk_mod, "_unknown_paths", no_unknown_paths)
     changed = [f"src/gap_{i}.py" for i in range(6)]
     result = await tool_middleware(get_risk)(
         ["src/auth/service.py"], changed_files=changed, include=["tests", "blast"]
@@ -592,17 +599,21 @@ async def _seed_why_decisions(session: Any, rid: str, count: int) -> None:
                 created_at=_NOW,
                 updated_at=_NOW,
                 ),
-                DecisionEdge(
-                    id=f"sealed-lineage-{index}",
-                    repository_id=rid,
-                    src_decision_id=f"sealed-why-{index}",
-                    dst_decision_id=f"sealed-why-ancestor-{index}",
-                    kind="supersedes",
-                    confidence=1.0,
-                    created_at=_NOW,
-                ),
             ]
         )
+    await session.flush()  # the lineage edges reference both records
+    session.add_all(
+        DecisionEdge(
+            id=f"sealed-lineage-{index}",
+            repository_id=rid,
+            src_decision_id=f"sealed-why-{index}",
+            dst_decision_id=f"sealed-why-ancestor-{index}",
+            kind="supersedes",
+            confidence=1.0,
+            created_at=_NOW,
+        )
+        for index in range(count)
+    )
     await session.flush()
 
 
@@ -638,7 +649,7 @@ async def test_why_real_adversarial_wire_recovers_decisions_docs_and_episodes(
     semantic_docs = [
         SimpleNamespace(
             page_id=f"file_page:docs/sealed_{i}.md",
-            title=f"Sealed documentation {i}",
+            title=f"Sealed response contract documentation {i}",
             page_type="file_page",
             snippet=f"DOC_SENTINEL_{i}_" + "d" * 400,
             score=0.9 - i / 100,
@@ -816,7 +827,8 @@ async def test_why_health_and_targets_only_modes_are_bounded_and_recoverable(
     # Nobody accepted the seeded records, so the card's populated lane is the
     # candidate one and the rules lane is empty.
     assert context["candidate_decisions_total"] >= 9
-    assert context["candidate_decisions_emitted"] == 8
+    # Without include=["history"] a card serves two background records.
+    assert context["candidate_decisions_emitted"] == 2
     recovered = await _recover_one(targets_only, "sealed-why-8")
     assert "sealed-why-8" in recovered
     assert '"evidence_refs"' in recovered
@@ -907,7 +919,7 @@ async def test_why_fallback_archaeology_and_rationale_wire_recover_annotated_tai
         ],
     )
 
-    result = await tool_middleware(get_why)("src/sealed/fallback.py")
+    result = await tool_middleware(get_why)("src/sealed/fallback.py", include=["history"])
     _assert_wire(result, "mode", DEFAULT_RESPONSE_CHARS)
     assert result["git_archaeology"]["file_commits_total"] == 13
     assert result["git_archaeology"]["cross_references_total"] == 13

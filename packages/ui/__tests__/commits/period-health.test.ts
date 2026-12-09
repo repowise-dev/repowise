@@ -1,5 +1,8 @@
+import * as React from "react";
 import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
 import { readPeriodHealth } from "../../src/commits/period-health";
+import { PeriodHealthHeadline } from "../../src/commits/period-health-headline";
 import { readCommitHealth, worseSentence } from "../../src/commits/commit-health-copy";
 import { readHealthDeltaLede } from "../../src/commits/health-delta-lede";
 import { worseInHotspot } from "../../src/commits/commit-columns";
@@ -40,6 +43,18 @@ describe("readPeriodHealth", () => {
   it("leads with progress when most of the window is not analysed yet", () => {
     expect(readPeriodHealth(summary({ total: 650, worsened: 8, improved: 4, unscanned: 638 })).tone).toBe("catchingUp");
     expect(readPeriodHealth(summary({ total: 10, worsened: 3, neutral: 2, unscanned: 5 })).tone).toBe("mixed");
+  });
+
+  it("words improved-only good headlines as resolving or improving", () => {
+    render(
+      React.createElement(PeriodHealthHeadline, {
+        period: "Past week",
+        summary: summary({ total: 2, improved: 2, findings_resolved: 0, findings_improved: 2 }),
+      }),
+    );
+    expect(
+      screen.getByText("Nothing made health worse. 2 commits made it better, resolving or improving 2 findings."),
+    ).toBeInTheDocument();
   });
 });
 

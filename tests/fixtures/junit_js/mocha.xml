@@ -1,0 +1,3 @@
+<testsuite name="Mocha Tests" tests="1" failures="0" errors="0" skipped="0" timestamp="Sat, 05 Dec 2026 17:42:17 GMT" time="0.002">
+<testcase classname="cart" name="sums" file="test/cart.test.js" time="0"/>
+</testsuite>

@@ -103,9 +103,10 @@ describe("attentionSentence", () => {
   it("reports the lowest score and which repo holds it", () => {
     const text = attentionSentence([
       repo({ name: "good", average_health: 9 }),
-      repo({ name: "worst", average_health: 4.62 }),
+      repo({ name: "worst", average_health: 4.67 }),
     ]);
 
+    // Floored as every surface prints a score: 4.67 is 4.6, never 4.7.
     expect(text).toContain("Lowest health score is 4.6 out of 10, in worst.");
   });
 

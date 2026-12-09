@@ -9,12 +9,11 @@ import {
   X,
 } from "lucide-react";
 import { Spinner } from "../ui/spinner";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { cn } from "../lib/cn";
 import { ModelCombobox, type ModelChoice } from "./model-combobox";
+import { SaveIndicator, useSaveState } from "./settings-primitives";
 
 /** One provider row for the settings surface. Structurally a subset of the
  *  api-client `ProviderInfo`, redeclared here so the shared component stays
@@ -60,6 +59,9 @@ export interface ProviderSettingsLabels {
   testConnection: string;
   connected: (count: number) => string;
   save: string;
+  /** Why Save is disabled while the form matches what is saved. Optional so
+   *  hosts that pass their own labels keep working; defaults to English. */
+  noChanges?: string;
   useProvider: (name: string) => string;
   cancel: string;
   /** Shown before a save that changes the model. */
@@ -67,6 +69,7 @@ export interface ProviderSettingsLabels {
   /** The repo's config.yaml URL is not confirmed on this machine. */
   unconfirmedUrl: (url: string) => string;
   trustUrl: string;
+  /** The provider in use, shown as a dot plus this word. */
   active: string;
   noKeyRequired: string;
   keySet: string;
@@ -111,6 +114,7 @@ export const DEFAULT_PROVIDER_SETTINGS_LABELS: ProviderSettingsLabels = {
   connected: (count) =>
     `Connected. ${count} ${count === 1 ? "model" : "models"} listed.`,
   save: "Save",
+  noChanges: "No changes to save",
   useProvider: (name) => `Use ${name}`,
   cancel: "Cancel",
   regenerateNotice:
@@ -118,8 +122,8 @@ export const DEFAULT_PROVIDER_SETTINGS_LABELS: ProviderSettingsLabels = {
   unconfirmedUrl: (url) =>
     `This repository's .repowise/config.yaml sends requests to ${url}, which has not been confirmed on this machine, so your API key is not sent there. Trust it only if you set it or know the host.`,
   trustUrl: "Trust this URL",
-  active: "Active",
-  noKeyRequired: "No key required",
+  active: "In use",
+  noKeyRequired: "No key needed",
   keySet: "Key set",
   noKey: "No key",
   use: "Use",
@@ -206,8 +210,10 @@ export function ProviderSettings({
     );
   }
 
+  // One hairline row per provider, like every other settings row: a card per
+  // provider made fourteen boxes of equal weight around one choice.
   return (
-    <div className="space-y-2.5">
+    <div className="flex flex-col border-y border-[var(--color-border-default)]">
       {providers.map((provider) => (
         <ProviderRow
           key={provider.id}
@@ -245,20 +251,17 @@ function ProviderRow({ provider, isActive, labels, validation, ...props }: RowPr
   const [settingUp, setSettingUp] = useState(false);
   const keys = useKeyEditor(provider.id, props.onAddKey, props.onRemoveKey);
   const keyless = provider.requires_key === false;
+  // Lives on the row, not the form: saving a new provider closes its form
+  // and reopens it as the active one, and "Saved" must survive that.
+  const save = useSaveState();
 
   return (
-    <div
-      className={cn(
-        "rounded-md border p-3 transition-colors",
-        isActive
-          ? "border-[var(--color-border-active)] bg-[var(--color-accent-muted)]"
-          : "border-[var(--color-border-default)]",
-      )}
-    >
+    <div className="border-b border-[var(--color-border-default)] py-3 last:border-b-0">
       <div className="flex items-center gap-3">
         <ProviderHeading provider={provider} isActive={isActive} labels={labels} />
+        {save.state !== "error" && <SaveIndicator state={save.state} />}
         <div className="flex shrink-0 items-center gap-1.5">
-          {!isActive && !settingUp && (
+          {!isActive && !settingUp && isUsable(provider) && (
             <UseButton
               provider={provider}
               disabled={keys.busy !== null}
@@ -290,6 +293,7 @@ function ProviderRow({ provider, isActive, labels, validation, ...props }: RowPr
           onSetActive={props.onSetActive}
           onLoadModels={props.onLoadModels}
           onDone={() => setSettingUp(false)}
+          track={save.track}
           labels={labels}
         />
       )}
@@ -310,38 +314,53 @@ function ProviderHeading({
 }) {
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
         <span className="text-sm font-medium text-[var(--color-text-primary)]">
           {provider.name}
         </span>
-        {isActive && (
-          <Badge variant="accent" className="text-[10px]">
-            {labels.active}
-          </Badge>
-        )}
-        <KeyStatus provider={provider} labels={labels} />
+        <ProviderState provider={provider} isActive={isActive} labels={labels} />
       </div>
     </div>
   );
 }
 
-function KeyStatus({ provider, labels }: { provider: ProviderOption; labels: ProviderSettingsLabels }) {
-  if (provider.requires_key === false) {
+/** One state per row, as plain words: the provider in use gets a dot and
+ *  "In use"; the rest say whether a key is on file. None of these is a
+ *  warning, so none takes a semantic colour. */
+function ProviderState({
+  provider,
+  isActive,
+  labels,
+}: {
+  provider: ProviderOption;
+  isActive: boolean;
+  labels: ProviderSettingsLabels;
+}) {
+  if (isActive) {
+    // The selection can outlive its key (removed after it was picked): say so,
+    // since a provider in use with no key cannot write anything.
+    const keyMissing = provider.requires_key !== false && !provider.configured;
     return (
-      <Badge variant="outline" className="text-[10px]">
-        {labels.noKeyRequired}
-      </Badge>
-    );
-  }
-  if (provider.configured) {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-success)]">
-        <Check className="h-3 w-3" />
-        {labels.keySet}
+      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-primary)]">
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent-primary)]" />
+        {labels.active}
+        {keyMissing && <span className="text-[var(--color-text-secondary)]">· {labels.noKey}</span>}
       </span>
     );
   }
-  return <span className="text-[11px] text-[var(--color-text-tertiary)]">{labels.noKey}</span>;
+  const word =
+    provider.requires_key === false
+      ? labels.noKeyRequired
+      : provider.configured
+        ? labels.keySet
+        : labels.noKey;
+  return <span className="text-xs text-[var(--color-text-secondary)]">{word}</span>;
+}
+
+/** A provider can be picked once it has a key, needs none, or can point at a
+ *  local server. Otherwise its row offers "Add key" and no Use at all. */
+function isUsable(provider: ProviderOption): boolean {
+  return provider.requires_key === false || provider.configured || provider.local_server === true;
 }
 
 function UseButton({
@@ -355,15 +374,13 @@ function UseButton({
   onUse: () => void;
   labels: ProviderSettingsLabels;
 }) {
-  const usable =
-    provider.requires_key === false || provider.configured || provider.local_server === true;
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
       className="h-7 text-xs"
-      disabled={disabled || !usable}
+      disabled={disabled}
       onClick={onUse}
       aria-label={labels.useAria(provider.name)}
     >
@@ -540,6 +557,22 @@ function KeyEditor({
   );
 }
 
+/** One provider's key field on its own, for a surface that offers a key
+ *  without the full provider list. Escape and the close button clear it. */
+export function ProviderKeyEntry({
+  provider,
+  onAddKey,
+  labels: labelOverrides,
+}: {
+  provider: ProviderOption;
+  onAddKey: ProviderSettingsProps["onAddKey"];
+  labels?: Partial<ProviderSettingsLabels>;
+}) {
+  const keys = useKeyEditor(provider.id, onAddKey, () => undefined);
+  const labels = { ...DEFAULT_PROVIDER_SETTINGS_LABELS, ...labelOverrides };
+  return <KeyEditor provider={provider} keys={keys} labels={labels} />;
+}
+
 function ValidationLine({
   validation,
   labels,
@@ -574,13 +607,15 @@ interface FormProps {
   onSetActive: ProviderSettingsProps["onSetActive"];
   onLoadModels: ProviderSettingsProps["onLoadModels"];
   onDone: () => void;
+  /** The row's save lifecycle, so "Saved" shows after the form closes. */
+  track: ReturnType<typeof useSaveState>["track"];
   labels: ProviderSettingsLabels;
 }
 
 type FormState = ReturnType<typeof useProviderFormState>;
 
 /** Drafts for model and base URL, and the save that writes them. */
-function useProviderFormState({ provider, isActive, active, onSetActive, onDone }: FormProps) {
+function useProviderFormState({ provider, isActive, active, onSetActive, onDone, track }: FormProps) {
   const savedModel = isActive ? (active.model ?? "") : provider.default_model;
   const savedUrl = isActive ? (active.base_url ?? "") : "";
   const [model, setModel] = useState(savedModel);
@@ -598,24 +633,24 @@ function useProviderFormState({ provider, isActive, active, onSetActive, onDone 
   async function save(trust = false) {
     setSaving(true);
     setSaveFailed(false);
-    try {
-      await onSetActive(
-        provider.id,
-        // Trusting re-saves the URL only; a model that came from elsewhere
-        // must not get pinned into config.yaml on the way.
-        trust && active.provenance?.model !== "config.yaml"
-          ? undefined
-          : model.trim() || undefined,
-        url !== savedUrl || trust ? { baseUrl: url } : undefined,
-      );
-      onDone();
-    } catch {
-      // The consumer reports why; the drafts stay and the form says it was
-      // not saved, so the user can retry without retyping.
-      setSaveFailed(true);
-    } finally {
-      setSaving(false);
-    }
+    const outcome = await track(() =>
+      Promise.resolve(
+        onSetActive(
+          provider.id,
+          // Trusting re-saves the URL only; a model that came from elsewhere
+          // must not get pinned into config.yaml on the way.
+          trust && active.provenance?.model !== "config.yaml"
+            ? undefined
+            : model.trim() || undefined,
+          url !== savedUrl || trust ? { baseUrl: url } : undefined,
+        ),
+      ),
+    );
+    setSaving(false);
+    // The consumer reports why; the drafts stay and the form says it was
+    // not saved, so the user can retry without retyping.
+    if (outcome === "failed") setSaveFailed(true);
+    else if (outcome === "saved") onDone();
   }
 
   return {
@@ -705,7 +740,7 @@ function ProviderForm(props: FormProps) {
   };
 
   return (
-    <div className="mt-3 space-y-3 border-t border-[var(--color-border-default)] pt-3">
+    <div className="mt-3 space-y-3">
       <ModelSection
         id={`${formId}-model`}
         provider={provider}
@@ -834,7 +869,7 @@ function LocalServerPresets({
         <button
           key={preset.url}
           type="button"
-          className="text-[var(--color-accent-primary)] hover:underline"
+          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
           onClick={() => onPick(preset.url)}
         >
           {preset.name}
@@ -908,6 +943,10 @@ function SaveBar({
   labels: ProviderSettingsLabels;
 }) {
   const idleLabel = isActive ? labels.save : labels.useProvider(provider.name);
+  const reasonId = useId();
+  // Clean form: Save is quiet and says why it is off. Ink only once there is
+  // something to save, so a disabled Save never reads as a grey block.
+  const clean = !form.dirty;
   return (
     <>
       {form.dirty && form.modelChanged && <Muted>{labels.regenerateNotice}</Muted>}
@@ -916,18 +955,25 @@ function SaveBar({
           {labels.saveFailed}
         </p>
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
           size="sm"
+          variant={clean ? "outline" : "default"}
           className="h-8 text-xs"
-          disabled={!form.dirty || !form.urlValid || form.saving}
+          disabled={clean || !form.urlValid || form.saving}
+          aria-describedby={clean ? reasonId : undefined}
           onClick={() => void form.save()}
         >
           {form.saving ? <Spinner size="sm" /> : idleLabel}
         </Button>
+        {clean && (
+          <span id={reasonId} className="text-xs text-[var(--color-text-tertiary)]">
+            {labels.noChanges ?? DEFAULT_PROVIDER_SETTINGS_LABELS.noChanges}
+          </span>
+        )}
         {!isActive && (
-          <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={onCancel}>
+          <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" disabled={form.saving} onClick={onCancel}>
             {labels.cancel}
           </Button>
         )}

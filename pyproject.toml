@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repowise"
-version = "0.58.0"
-description = "The codebase intelligence layer for your AI coding agent — dependency graph, git history, dead code, decisions, and code health, exposed over MCP"
+version = "0.63.0"
+description = "This repo's dependency graph, git history and recorded decisions for your AI coding agent over MCP, so it reads less and answers from evidence. Plus dead code and code health."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
@@ -28,13 +28,15 @@ classifiers = [
 
 # ---------------------------------------------------------------------------
 # Core dependencies — everything needed for analysis + generation + CLI + server,
-# including all LLM provider SDKs (anthropic, openai, google-genai, litellm).
+# including the direct LLM provider SDKs (anthropic, openai, google-genai).
+# litellm is the `litellm` extra below.
 # ---------------------------------------------------------------------------
 dependencies = [
     # HTTP client
     "httpx>=0.27,<1",
-    # AST parsing
-    "tree-sitter>=0.25,<1",
+    # AST parsing. 0.26.0 crashes the interpreter (access violation) when
+    # nodes captured by QueryCursor.matches are read, e.g. C++ receiver typing.
+    "tree-sitter>=0.25,<0.26",
     "tree-sitter-python>=0.23,<1",
     "tree-sitter-typescript>=0.23,<1",
     "tree-sitter-javascript>=0.23,<1",
@@ -71,7 +73,6 @@ dependencies = [
     "sqlglot>=26,<28",
     # Dependency graph
     "networkx>=3.3,<4",
-    "scipy>=1.11,<2",
     # Template rendering
     "jinja2>=3.1,<4",
     # File filtering
@@ -79,7 +80,7 @@ dependencies = [
     # Structured logging
     "structlog>=24,<25",
     # Database (async)
-    "sqlalchemy[asyncio]>=2.0,<3",
+    "sqlalchemy[asyncio]>=2.0.42,<3",
     "aiosqlite>=0.20,<1",
     "alembic>=1.13,<2",
     # Data validation
@@ -87,10 +88,20 @@ dependencies = [
     # Retry logic
     "tenacity>=9,<10",
     # Git operations
-    "gitpython>=3.1,<4",
+    "gitpython>=3.2.1,<4",
     # YAML parsing
     "pyyaml>=6.0,<7",
-    # Vector search (LanceDB — pure Python wheel)
+    # Version ordering (PEP 440) for advisory ranges
+    "packaging>=23",
+    # Vector search: exact cosine over .repowise/vectors. numpy has wheels
+    # for CPython 3.14 from 2.3.3 on; graph-extra's graspologic (3.12 and
+    # older only) holds 3.11/3.12 below 2. Without the split, uv.lock keeps one
+    # numpy for every Python and 3.13+ builds 1.26 from source (it crashes on
+    # Windows when MinGW is the compiler on PATH).
+    "numpy>=1.26,<3; python_version < '3.13'",
+    "numpy>=2.3.3,<3; python_version >= '3.13'",
+    # Read only to convert a LanceDB vector store from an earlier version into
+    # .repowise/vectors (numpy); it pulls in pyarrow. Leaves in 0.64.
     "lancedb>=0.12,<1",
     # CLI
     "click>=8.1,<9",
@@ -102,32 +113,49 @@ dependencies = [
     "mcp>=1.30.0,<2",
     "apscheduler>=3.10,<4",
     "cryptography>=50.0.0,<51",
-    # LLM providers (bundled — no extras needed)
+    # LLM providers. Every built-in provider but litellm runs on these.
     "anthropic>=0.40,<1",
     "openai>=1.50,<3",
     "google-genai>=1.0,<2",
-    "litellm>=1.90.7,<2",
 ]
 
 [project.optional-dependencies]
+# The `litellm` provider only (about 215 MB with what it pulls in). Choosing
+# that provider in `repowise init` or `repowise config set provider litellm`
+# offers to install it; repowise.core.extras has the command for each way
+# repowise can be installed.
+litellm = [
+    "litellm>=1.90.7,<2",
+]
 postgres = [
     "pgvector>=0.3,<1",
     "asyncpg>=0.29,<1",
 ]
+# graspologic declares Python <3.13; on 3.13+ communities use Louvain.
 graph-extra = [
-    "graspologic>=3.4,<4",
+    "graspologic>=3.4,<4; python_version < '3.13'",
+]
+# In-process local embeddings (`repowise reindex --embedder fastembed`): ONNX
+# runtime + a ~65 MB model, no server, no key. Never a default dependency.
+# Python 3.12 and older only: the extra dates from when graph-extra held
+# numpy below 2 on every Python. On 3.13+ fastembed installs on its own.
+local-embed = [
+    "fastembed>=0.7,<1; python_version < '3.13'",
 ]
 dev = [
-    "pytest>=8,<9",
-    "pytest-asyncio>=0.23,<1",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.3,<2",
     "pytest-snapshot>=0.9,<1",
     "pytest-xdist>=3.5,<4",
+    "pytest-timeout>=2.3,<3",
     "respx>=0.21,<1",
     "time-machine>=2.14,<3",
     "ruff>=0.6,<1",
     "mypy>=1.11,<2",
     "types-networkx>=3.3,<4",
     "build>=1.0",
+    # The litellm provider's tests.
+    "litellm>=1.90.7,<2",
 ]
 
 [project.scripts]
@@ -156,7 +184,10 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "repowise.core.ingestion" = ["queries/*.scm"]
-"repowise.core.generation" = ["templates/*.j2"]
+# Recursive: the keyless stubs and onboarding templates live in subfolders, and
+# a build that skips MANIFEST.in (a plain source copy) would otherwise ship
+# without them, failing every keyless module, flow and overview page.
+"repowise.core.generation" = ["templates/**/*.j2"]
 # Bundled copy of docs/CHANGELOG.md so the CLI `whats-new` / post-upgrade panel
 # and the web what's-new view work offline from the installed wheel. Lives in
 # core (the neutral home shared by cli + server). Kept in sync with the
@@ -168,6 +199,10 @@ namespaces = true
 # Generated from plugins/shared/commands/ by scripts/gen_plugin_content.py and
 # pinned by tests/unit/cli/test_plugin_content.py.
 "repowise.cli.agent_targets" = ["_data/codex_prompts/*.md"]
+# Gradle init script that applies JaCoCo for `repowise evidence setup`'s workstation command.
+"repowise.core.test_runners" = ["_data/*.gradle"]
+# Per-model benchmark rows the output-savings estimate is calibrated from.
+"repowise.core.savings" = ["_data/output_calibration.json"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
@@ -181,16 +216,19 @@ members = [
 
 [dependency-groups]
 dev = [
-    "pytest>=8,<9",
-    "pytest-asyncio>=0.23,<1",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1.3,<2",
     "pytest-snapshot>=0.9,<1",
     "pytest-xdist>=3.5,<4",
+    "pytest-timeout>=2.3,<3",
     "respx>=0.21,<1",
     "time-machine>=2.14,<3",
     "ruff>=0.6,<1",
     "mypy>=1.11,<2",
     "types-networkx>=3.3,<4",
     "httpx>=0.27,<1",
+    # The litellm provider's tests.
+    "litellm>=1.90.7,<2",
 ]
 
 # ---------------------------------------------------------------------------
@@ -268,3 +306,13 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-v --tb=short"
 pythonpath = ["."]
+# A hung test fails here and names itself, instead of holding its xdist worker
+# until the CI job times out. The slowest tests take about 60 s on CI. The
+# thread method works for a hang in C code or a fixture teardown: it ends the
+# worker, which xdist reports against the test.
+timeout = 300
+timeout_method = "thread"
+# pytest-timeout writes its stack dump to the worker's stdout, which xdist
+# discards. faulthandler writes every thread's stack to stderr, which reaches
+# the CI log, shortly before the timeout ends the worker.
+faulthandler_timeout = 280

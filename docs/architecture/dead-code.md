@@ -17,6 +17,7 @@ a path says otherwise.
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
+| `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
@@ -56,7 +57,8 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
 ## Unreachable files
 
 Candidate: file-node in-degree 0 after entry points, never-flag paths and the
-rescues in `file_reachability.py`. Base confidence comes from git
+rescues in `file_reachability.py`. `co_changes` and `documents` edges do not
+count, so a file only a README links to is still a candidate. Base confidence comes from git
 (`_git_age_confidence`, `_GIT_AGE_RUNGS`):
 
 | Condition | Confidence |
@@ -70,7 +72,13 @@ rescues in `file_reachability.py`. Base confidence comes from git
 | Otherwise | `0.70` |
 
 Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
-factor, a namespace-import language (C#). `unreachable_file` is in
+factor, a namespace-import language (C#). Caps to `0.50`
+(`UNPROVEN_FILE_CONFIDENCE`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
+tag whose `import_support` is not `full`, plus PHP, Ruby and Swift), or a file
+whose stem or public top-level module name another production file of the same
+language family writes (`_production_mentions`: one identifier scan, writers
+judged by `code_origin`;
+type names are left to `clamp_named_types`). `unreachable_file` is in
 `REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.
 
@@ -104,7 +112,8 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 `_DEFAULT_DYNAMIC_PATTERNS` (`*Plugin`, `*Handler`, `*Adapter`, `*Middleware`,
 `*Mixin`, `*Command`, `register_*`, `on_*`, `*_view`, `*_endpoint`,
 `*_route`, `*_callback`, `*_signal`, `*_task`), framework inner classes
-(Python `Meta`), same-file TS/JS type uses, and Python local references.
+(Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
+`graphene`), same-file TS/JS type uses, and Python local references.
 
 Base confidence (`_unused_export_confidence`):
 
@@ -146,11 +155,11 @@ only at `>= 0.7` with no risk factor.
 
 `unused_internal`: private symbols with no `calls` edge and no cross-file
 importer, base `0.65`, never deletion-ready. Hidden on default surfaces by
-`finding_registry.py` (measured 0.5% precision, 1,511 findings). A COBOL
-paragraph is judged from the program's source text instead of edges
-(`cobol_paragraphs.py`), at `0.30`.
+`finding_registry.py` (precision on held-out repositories is below the
+publishing bar). A COBOL paragraph is judged from the program's source text
+instead of edges (`cobol_paragraphs.py`), at `0.30`.
 
-`zombie_package`: a top-level directory with no inter-package import edges,
+`zombie_package`: a top-level directory with no inter-package import edges (`documents` edges do not count),
 base `0.50`, never deletion-ready. `_NEVER_PACKAGE_DIRS` skips non-package
 directories (`.github`, `.vscode`, `.devcontainer`, `docs`, `examples`,
 `scripts`, `assets`, `static`, `public`, `tests`, `benches`, `fuzz` and
@@ -161,16 +170,22 @@ scripts are run, not imported.
 
 `never_flag_path` and `_NEVER_FLAG_PATTERNS` in `constants.py` cover: entry
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
-`asgi.py`, `setup.py`, `main.go`), build files (Gradle, Maven, CMake,
+`asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
 files a CI workflow, task file, manifest or script names by path, framework
-routes (Next.js, SvelteKit, Nuxt, Remix, Astro, ASP.NET minimal APIs, Blazor and
-Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
+routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
+Blazor and Razor code-behind), test layouts, generated code (protoc, Qt, Bison/Flex, SWIG,
 Cython, Roslyn `*.g.cs`, Dart `*.g.dart`, `**/generated/**`), reflective
 loading (Alembic and Django migrations, EF configurations, COM class
 factories), vendored trees, build artifacts, and non-code languages from the
 language registry. Read the constants for the exact globs; they change more
 often than this page.
+
+Other JS framework files (Next.js Pages and App Router, Remix routes, SvelteKit, Nuxt,
+Astro, Expo Router, React Email, `vite-plugin-pages`) are not on that list.
+They are anchored to a `framework:` node from the `package.json` that depends
+on the framework (`ingestion/framework_facts/`), so a `page.tsx` or
+`middleware.ts` in a package without Next.js can still be reported.
 
 ## Serving
 
@@ -179,9 +194,29 @@ built from the `risk_factors.py` constants. The TypeScript mirror is
 `DEAD_CODE_CONFIDENCE` in `packages/types/src/dead-code.ts`, so CLI, web and
 MCP tier identically.
 
-`serve_findings` is the one read the MCP tool, the REST routes and the CLI
-share: it applies `cross_repo_cut` to each stored row, then the filters, and
+`serve_findings` is the one read every surface shares (MCP, REST, CLI, and
+the file, attention, actions, related-work, graph, chat, export and report
+readers): it applies `cross_repo_cut` to each stored row, then the filters, and
 tiering reads the result. A file another repo's contract link points at gets
 confidence `* 0.3`. Cross-repo co-change partners, or an `unused_export` in a
-repo other repos depend on as a package, keep the confidence. Each adds a
+file another repo's package imports reach (`package_link_reaches` in
+`workspace/package_reach.py`, the rule get_risk's `affected_repos` also uses),
+keep the confidence. Each adds a
 `cross_repo_note` and withdraws `safe_to_delete`.
+
+Runtime evidence acts on the stored rows instead, so every reader, not only
+`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids an
+`evidence_symbol_costs` row of a `production`, `entry_point` or `load_test`
+profile names when its `body_digest` equals the current `function_facts` one
+(same id, same body; no lineage), and the `raised_symbol_id` and
+`frames_json` ids of production `evidence_error_groups`. It looks each up in
+`graph_nodes` and matches an open finding by its node's file, name and start
+line (or an enclosing node, the file, or a folder for a zombie package); a key
+two nodes share is never matched. A matched row gets confidence `* 0.3`,
+`safe_to_delete = False` and one evidence line, which a lookup by id serves as
+`ran`; a row already carrying it is left alone. It runs after every
+`symbol_hotness` rebuild (profile ingest, and the health step of an index or
+update, after `function_facts` are written), after the dead-code write of a
+full `update` (whose health step comes first) and after an `error_event` run is
+stored. An index that runs no health step does not re-check the rows it
+writes until the next of those.

@@ -256,7 +256,7 @@ def _spy_run(payload: dict, calls: list):
     rather than awaited — running it would need a database.
     """
 
-    def _run(repo_path, factory, tool_name):
+    def _run(repo_path, factory, tool_name, *, workspace_root=None, **_kwargs):
         coro = factory()
         calls.append((repo_path, coro.cr_code.co_qualname, tool_name))
         coro.close()
@@ -471,6 +471,22 @@ def test_symbol_projection_keeps_the_did_you_mean_list():
     """The error ends 'retry with one of these exact symbol_ids'."""
     out = project_symbol(SUGGESTION_PAYLOAD)
     assert out["suggestions"] == ["a/b.py::login", "c/d.py::login"]
+
+
+def test_symbol_projection_keeps_a_files_symbol_names():
+    """A bare file path answers with names to pass back; dropping them leaves only the note."""
+    payload = {
+        "symbol_id": "a.py",
+        "file": "a.py",
+        "kind": "file",
+        "symbols": ["f", "g"],
+        "symbols_total": 20,
+        "note": 'A file, not a symbol. One symbol: get_symbol("a.py::<name>").',
+        "_meta": {},
+    }
+    out = project_symbol(payload)
+    assert out["symbols"] == ["f", "g"]
+    assert out["symbols_total"] == 20
 
 
 def test_why_path_projection_caps_lists_and_says_what_it_capped():
@@ -698,6 +714,27 @@ def test_a_tool_error_is_rewritten_into_commands_a_cli_user_can_run(monkeypatch,
     assert "get_context" not in printed
 
 
+def test_a_bare_file_path_prints_its_symbol_names(monkeypatch, repo):
+    """Text output names the file's symbols, not just the note."""
+    payload = {
+        "symbol_id": "a.py",
+        "file": "a.py",
+        "kind": "file",
+        "symbols": ["alpha", "beta"],
+        "symbols_total": 20,
+        "note": 'A file, not a symbol. One symbol: get_symbol("a.py::<name>").',
+        "_meta": {},
+    }
+    result = _invoke(monkeypatch, symbol_command, ["a.py"], repo, payload)
+    lines = result.stdout.splitlines()
+    assert "alpha" in lines and "beta" in lines
+    assert "2 of 20 shown." in result.stdout
+
+    payload["file"] = "app/[id]/page.tsx"
+    result = _invoke(monkeypatch, symbol_command, ["app/[id]/page.tsx"], repo, payload)
+    assert "app/[id]/page.tsx" in result.stdout
+
+
 def test_the_json_error_payload_keeps_the_tools_own_vocabulary(monkeypatch, repo):
     """A json consumer is reading the tool's projection, tool names and all."""
     result = _invoke(
@@ -760,11 +797,12 @@ def test_the_command_builds_the_coroutine_of_the_tool_it_names(
 def test_an_unindexed_repo_is_refused_before_any_tool_runs(monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(_ta, "run", _spy_run({}, calls))
+    (tmp_path / ".git").mkdir()  # a checkout with no index
     result = CliRunner(mix_stderr=False).invoke(
         ask_command, ["q?", "--path", str(tmp_path), "--no-workspace"]
     )
     assert result.exit_code != 0
-    assert "not indexed" in (result.stderr or result.output)
+    assert "has no repowise index" in (result.stderr or result.output)
     assert calls == []
 
 
@@ -789,7 +827,9 @@ def test_logs_are_silenced_at_every_format_not_only_the_machine_ones(
         "repowise.cli.helpers.silence_logs_for_machine_output",
         _fake_silence,
     )
-    monkeypatch.setattr("repowise.cli.tool_bridge.call_tool", lambda p, f, t: {"_meta": {}})
+    monkeypatch.setattr(
+        "repowise.cli.tool_bridge.call_tool", lambda p, f, t, **_kw: {"_meta": {}}
+    )
     result = CliRunner(mix_stderr=False).invoke(
         ask_command, ["q?", *args, "--path", str(repo), "--no-workspace"]
     )
@@ -1090,3 +1130,198 @@ def test_context_fix_signal_names_its_window() -> None:
         _fix_signal({"fix_count": 3, "window": "6 months", "last_fix_days_ago": 2})
         == "3 bug fixes in 6 months, last 2d ago"
     )
+
+
+# --------------------------------------------------------------------------
+# ``ask`` in a workspace
+# --------------------------------------------------------------------------
+
+OTHER_REPO_LINES = [
+    {"repo": "mirror", "path": "jira/PROJ/PROJ-12.md", "line": 11,
+     "text": "# PROJ-12: Deploys stall under load"},
+    {"repo": "mirror", "path": "confluence/ENG/guide.md", "line": 34,
+     "text": "Tracked in [PROJ-12](https://example.test/browse/PROJ-12)."},
+]
+
+
+def test_ask_projection_keeps_the_other_repos_lines():
+    """They are the evidence for an answer citing another workspace repo."""
+    out = project_ask({**ANSWER_PAYLOAD, "other_repo_lines": OTHER_REPO_LINES}, "q?")
+    assert out["other_repo_lines"] == OTHER_REPO_LINES
+    assert "other_repo_lines" not in project_ask(ANSWER_PAYLOAD, "q?")
+
+
+def test_ask_json_carries_the_other_repos_lines(monkeypatch, repo):
+    payload = {**ANSWER_PAYLOAD, "other_repo_lines": OTHER_REPO_LINES}
+    result = _invoke(monkeypatch, ask_command, ["q?", "--format", "json"], repo, payload)
+    assert json.loads(result.stdout)["other_repo_lines"] == OTHER_REPO_LINES
+
+
+def test_ask_renders_the_other_repos_lines_with_their_brackets(monkeypatch, repo):
+    payload = {**ANSWER_PAYLOAD, "other_repo_lines": OTHER_REPO_LINES}
+    result = _invoke(monkeypatch, ask_command, ["q?"], repo, payload)
+    assert "Other workspace repos" in result.stdout
+    assert "mirror: jira/PROJ/PROJ-12.md:11" in result.stdout
+    assert "[PROJ-12](https://example.test/browse/PROJ-12)" in result.stdout
+
+
+def _workspace(tmp_path):
+    """A workspace root holding two indexed member repos, ``code`` and ``mirror``."""
+    for name in ("code", "mirror"):
+        (tmp_path / name / ".repowise").mkdir(parents=True)
+    (tmp_path / ".repowise-workspace.yaml").write_text(
+        "version: 1\ndefault_repo: code\nrepos:\n"
+        "- path: code\n  alias: code\n- path: mirror\n  alias: mirror\n"
+    )
+    return tmp_path
+
+
+def _workspace_roots(monkeypatch, args):
+    seen: list = []
+
+    def _run(repo_path, factory, tool_name, *, workspace_root=None, **_kwargs):
+        factory().close()
+        seen.append((repo_path, workspace_root))
+        return {"answer": "x", "_meta": {}}
+
+    monkeypatch.setattr(_ta, "run", _run)
+    result = CliRunner(mix_stderr=False).invoke(ask_command, ["q?", *args])
+    assert result.exit_code == 0, result.output + (result.stderr or "")
+    return seen
+
+
+def test_ask_in_a_workspace_serves_the_workspace(monkeypatch, tmp_path):
+    ws = _workspace(tmp_path)
+    assert _workspace_roots(monkeypatch, ["--path", str(ws), "--repo", "mirror"]) == [
+        ((ws / "mirror").resolve(), ws)
+    ]
+
+
+def test_ask_with_no_workspace_serves_one_repo(monkeypatch, tmp_path):
+    ws = _workspace(tmp_path)
+    seen = _workspace_roots(monkeypatch, ["--path", str(ws / "code"), "--no-workspace"])
+    assert seen == [((ws / "code").resolve(), None)]
+
+
+WHY_CANDIDATES_ONLY_PAYLOAD = {
+    "mode": "path",
+    "path": "a.py",
+    "answer_basis": "candidate",
+    "decisions": [],
+    "candidates": [
+        {"id": "d1", "title": "List core tools for eager-schema clients", "status": "proposed",
+         "decision": "list the core tools", "confidence": 0.6}
+    ],
+    "candidates_note": "1 background record(s) mention this path. None is in force.",
+    "more": 'Origin story, commits, episodes and contributors: get_why(targets=["a.py"], include=["history"])',
+    "_meta": {},
+}
+
+
+def test_why_path_with_only_background_records_is_not_empty(monkeypatch, repo):
+    """Path mode serves candidates and a history pointer, not decisions or archaeology."""
+    out = project_why(WHY_CANDIDATES_ONLY_PAYLOAD)
+    assert out["candidates"][0]["title"] == "List core tools for eager-schema clients"
+    assert "confidence" not in out["candidates"][0]
+    assert out["more"]
+
+    result = _invoke(monkeypatch, why_command, ["a.py"], repo, WHY_CANDIDATES_ONLY_PAYLOAD)
+    assert "Nothing recorded" not in result.stdout
+    assert "Candidates, not in force" in result.stdout
+    assert "List core tools for eager-schema clients" in result.stdout
+    assert "--full" in result.stdout
+
+
+WHY_POINTER_ONLY_PAYLOAD = {
+    "mode": "path",
+    "path": "a.py",
+    "decisions": [],
+    "more": 'Origin story, commits, episodes and contributors: get_why(targets=["a.py"], include=["history"])',
+    "_meta": {},
+}
+
+
+def _sequence_run(payloads: list[dict], calls: list):
+    """``_spy_run`` over several calls, answering each with the next payload."""
+
+    def _run(repo_path, factory, tool_name, *, workspace_root=None, **_kwargs):
+        coro = factory()
+        calls.append(coro.cr_frame.f_locals["include"])
+        coro.close()
+        return payloads[len(calls) - 1]
+
+    return _run
+
+
+def test_why_on_an_ungoverned_path_falls_back_to_its_history_and_rationale(monkeypatch, repo):
+    """No record names the path: the default answer is the history, not a bare pointer."""
+    history = {
+        **WHY_UNGOVERNED_PAYLOAD,
+        "code_rationale": WHY_UNGOVERNED_PAYLOAD["code_rationale"] * 5,
+        "code_rationale_total": 14,
+    }
+    calls: list = []
+    monkeypatch.setattr(_ta, "run", _sequence_run([WHY_POINTER_ONLY_PAYLOAD, history], calls))
+    result = CliRunner(mix_stderr=False).invoke(
+        why_command, ["a.py", "--path", str(repo), "--no-workspace"]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [None, ["history"]]
+    assert "Nothing recorded" not in result.stdout
+    assert "Rationale comments in the code" in result.stdout
+    assert "why it is this way" in result.stdout
+    assert "5 of 14 shown." in result.stdout
+    assert "Git archaeology" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "first"),
+    [
+        (["a.py"], WHY_CANDIDATES_ONLY_PAYLOAD),
+        (["a.py"], WHY_PATH_PAYLOAD),
+        (["a.py", "--full"], WHY_POINTER_ONLY_PAYLOAD),
+    ],
+)
+def test_why_asks_for_history_once_when_the_answer_holds_records(monkeypatch, repo, args, first):
+    calls: list = []
+    monkeypatch.setattr(_ta, "run", _sequence_run([first], calls))
+    result = CliRunner(mix_stderr=False).invoke(
+        why_command, [*args, "--path", str(repo), "--no-workspace"]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+
+
+MEASURED_PAYLOAD = {
+    **ANSWER_PAYLOAD,
+    "answer": "Measured by stored runtime evidence: `a.py::slow` 61% of `serve` (rows in `measured`).",
+    "measured": {
+        "rows": [{"symbol_id": "a.py::slow", "share": 0.612, "verdict": "investigate: 100% in Cache.get"}],
+        "runs": [{"workload": "serve", "age_days": 0, "verify": "repowise perf measure --save before -- app"}],
+        "more": 'get_health(include=["performance"])',
+    },
+}
+
+
+def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
+    """The answer says "rows in `measured`": both outputs carry them, with the run's verify line."""
+    parsed = json.loads(_invoke(monkeypatch, ask_command, ["why slow?", "--format", "json"], repo,
+                                MEASURED_PAYLOAD).stdout)
+    assert parsed["measured"] == MEASURED_PAYLOAD["measured"]
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, MEASURED_PAYLOAD).stdout
+    assert "a.py::slow" in table and "61%" in table
+    assert "investigate: 100% in Cache.get" in table
+    assert "verify: repowise perf measure --save before -- app" in table
+    # An older run says its age and which measured functions changed since.
+    stale = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "age_days": 9, "changed_since": [{"symbol_id": "a.py::slow"}]}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, stale).stdout
+    assert "(9 days old)" in table and "1 measured function(s) changed since this run" in table
+    newer = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "newer_run": {"commit": "abc", "measured_on": "2026-12-06",
+                                            "reason": "not_ranked", "note": "most time outside repo code"}}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, newer).stdout
+    assert "a newer run (2026-12-06) ranks nothing: most time outside repo code" in table
+    # A block with nothing ranked still says why.
+    empty = {**ANSWER_PAYLOAD, "measured": {"status": "not_ranked", "note": "too few samples"}}
+    assert "too few samples" in _invoke(monkeypatch, ask_command, ["why slow?"], repo, empty).stdout

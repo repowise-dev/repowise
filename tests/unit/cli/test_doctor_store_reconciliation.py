@@ -36,7 +36,7 @@ async def _build_repo(tmp_path: Path) -> Path:
     )
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     # Resolved: on macOS tmp_path is a symlink and the command looks the
@@ -75,7 +75,7 @@ async def _build_repo(tmp_path: Path) -> Path:
     await fts.index(PAGE_IN_BOTH, "File: kept.py", "Body.", summary="", target_path="kept.py")
     await engine.dispose()
 
-    store = LanceDBVectorStore(str(repowise_dir / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.embed_and_upsert(PAGE_IN_BOTH, "Body.", {"title": "File: kept.py"})
     await store.close()
 
@@ -138,22 +138,16 @@ def test_a_failed_reconciliation_no_longer_passes_as_a_bare_note(tmp_path: Path)
     assert "store unreadable" in detail
 
 
-def test_an_unopenable_vector_store_is_a_failing_row(tmp_path: Path, monkeypatch) -> None:
+def test_an_unopenable_vector_store_is_a_failing_row(tmp_path: Path) -> None:
     """It used to read as an empty store, and so as "in sync"."""
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
-
     repo_path = asyncio.run(_build_repo(tmp_path))
-
-    async def _boom(self):
-        raise RuntimeError("LanceDB is missing or broken (AttributeError: connect_async)")
-
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", _boom)
+    (repo_path / ".repowise" / "vectors" / "manifest.json").write_text("{not json", "utf-8")
     rows = _rows(repo_path)
 
     assert "Vector store" in rows
     ok, detail = rows["Vector store"]
     assert ok is False
-    assert "connect_async" in detail
+    assert "VectorStoreUnreadableError" in detail
     assert "repowise reindex" in detail
     assert rows["SQL ↔ Vector Store"] != (True, "in sync")
 
@@ -161,20 +155,10 @@ def test_an_unopenable_vector_store_is_a_failing_row(tmp_path: Path, monkeypatch
 def test_an_empty_vector_store_is_not_in_sync(tmp_path: Path) -> None:
     import shutil
 
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
-    from repowise.core.providers.embedding.base import MockEmbedder
-
     repo_path = asyncio.run(_build_repo(tmp_path))
-    lance_dir = repo_path / ".repowise" / "lancedb"
-    shutil.rmtree(lance_dir)
-
-    async def _empty_table():
-        store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
-        await store._ensure_connected()
-        await store.close()
-
-    lance_dir.mkdir()
-    asyncio.run(_empty_table())
+    store_dir = repo_path / ".repowise" / "vectors"
+    shutil.rmtree(store_dir)
+    store_dir.mkdir()  # a store directory that holds no vectors
     ok, detail = _rows(repo_path)["SQL ↔ Vector Store"]
 
     assert ok is False
@@ -185,26 +169,19 @@ def test_repair_does_not_reembed_a_whole_wiki_on_a_paid_embedder(tmp_path: Path,
     """An empty store is a whole reindex; doctor points there instead of spending."""
     import shutil
 
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo_path = asyncio.run(_build_repo(tmp_path))
-    lance_dir = repo_path / ".repowise" / "lancedb"
-    shutil.rmtree(lance_dir)
-    lance_dir.mkdir()
-
-    async def _empty_table():
-        store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
-        await store._ensure_connected()
-        await store.close()
-
-    asyncio.run(_empty_table())
+    store_dir = repo_path / ".repowise" / "vectors"
+    shutil.rmtree(store_dir)
+    store_dir.mkdir()  # a store directory that holds no vectors
     embedded: list[str] = []
 
     async def _record(self, page_id, *_a, **_k):
         embedded.append(page_id)
 
-    monkeypatch.setattr(LanceDBVectorStore, "embed_and_upsert", _record)
+    monkeypatch.setattr(NumpyVectorStore, "embed_and_upsert", _record)
     monkeypatch.setattr(
         "repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai"
     )
@@ -222,3 +199,191 @@ def test_repair_does_not_reembed_a_whole_wiki_on_a_paid_embedder(tmp_path: Path,
     out = " ".join(" ".join(printed).split())
     assert "2 page(s) need embedding with openai" in out
     assert "repowise reindex" in out
+
+
+def test_missing_vector_store_with_real_embedder_reports_missing_and_reindex_fix(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When .repowise/vectors is absent and a non-mock embedder is configured,
+    all indexable pages are reported missing with fix `repowise reindex`."""
+    import shutil
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    shutil.rmtree(repo_path / ".repowise" / "vectors")
+    (repo_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\n", encoding="utf-8"
+    )
+
+    _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    by_id = {c.id: c for c in checks}
+
+    vec = by_id["vector-store-sync"]
+    assert vec.ok is False
+    assert vec.detail == "2 missing, 0 orphaned"
+    assert vec.fix == "repowise reindex"
+
+    coord = by_id["coordinator-drift"]
+    assert coord.ok is False
+    assert coord.detail == "SQL=2, Vector=0, Drift=100.0%"
+    assert coord.fix == "repowise reindex"
+
+
+def test_missing_vector_store_with_mock_embedder_stays_ok(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Fast/keyless mode (mock embedder) without .repowise/vectors stays in sync."""
+    import shutil
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    shutil.rmtree(repo_path / ".repowise" / "vectors")
+    monkeypatch.setattr(
+        "repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "mock"
+    )
+
+    _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    by_id = {c.id: c for c in checks}
+
+    vec = by_id["vector-store-sync"]
+    assert vec.ok is True
+    assert vec.detail == "in sync"
+    assert vec.fix is None
+
+    coord = by_id["coordinator-drift"]
+    assert coord.ok is True
+    assert coord.detail == "SQL=2, Vector=unknown, Drift=N/A"
+
+
+def test_missing_vector_store_with_real_embedder_and_no_indexable_pages_stays_ok(
+    tmp_path: Path,
+) -> None:
+    """When no indexable pages exist (e.g. excluded),
+    a missing vector store with a real embedder stays OK."""
+    import shutil
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    shutil.rmtree(repo_path / ".repowise" / "vectors")
+    (repo_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\nexclude_patterns:\n  - '*.py'\n", encoding="utf-8"
+    )
+
+    _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    by_id = {c.id: c for c in checks}
+
+    vec = by_id["vector-store-sync"]
+    assert vec.ok is True
+    assert vec.detail == "in sync"
+    assert vec.fix is None
+    assert by_id["coordinator-drift"].ok is True
+
+
+def test_coordinator_drift_counts_decisions_with_live_vector_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When a live vector store holds decision embeddings, _decision_aware_drift
+    counts them on the SQL side (including when list_page_ids raises)."""
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import DecisionRecord
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    repowise_dir = repo_path / ".repowise"
+
+    async def _seed_decision_and_missing_page() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
+        sf = create_session_factory(engine)
+        async with get_session(sf) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            rec = DecisionRecord(
+                repository_id=repo.id, title="Use SQLite", decision="because local"
+            )
+            session.add(rec)
+            await session.commit()
+            dec_vid = f"{DECISION_VECTOR_PREFIX}{rec.id}"
+        await engine.dispose()
+
+        store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
+        await store.embed_and_upsert(PAGE_MISSING, "Body.", {"title": "File: dropped.py"})
+        await store.embed_and_upsert(dec_vid, "because local", {"title": "Use SQLite"})
+        await store.close()
+
+    asyncio.run(_seed_decision_and_missing_page())
+
+    _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    by_id = {c.id: c for c in checks}
+    assert by_id["coordinator-drift"].ok is True
+    assert by_id["coordinator-drift"].detail == "SQL=3, Vector=3, Drift=0.0%"
+
+    async def _check_fallback_and_missing() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
+        sf = create_session_factory(engine)
+        async with get_session(sf) as session:
+            res_present = {"sql_pages": 2, "vector_count": 3, "drift": 0.5}
+            await stores._decision_aware_drift(session, repo_path, res_present, object())
+            assert res_present == {"sql_pages": 3, "vector_count": 3, "drift": 0.0}
+
+            res_missing = {"sql_pages": 2, "vector_count": 0, "drift": 1.0}
+            await stores._decision_aware_drift(session, repo_path, res_missing, None)
+            assert res_missing == {"sql_pages": 2, "vector_count": 0, "drift": 1.0}
+        await engine.dispose()
+
+    asyncio.run(_check_fallback_and_missing())
+
+
+
+def test_a_converted_lancedb_store_is_offered_for_removal_only_under_repair(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The old LanceDB directory is reported once converted, and only --repair deletes it."""
+    import json
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    repowise_dir = repo_path / ".repowise"
+    legacy = repowise_dir / "lancedb"
+    (legacy / "wiki_pages.lance").mkdir(parents=True)
+    (legacy / "wiki_pages.lance" / "data.bin").write_bytes(b"x" * 2048)
+    manifest_path = repowise_dir / "vectors" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["converted_from"] = "lancedb"
+    manifest_path.write_text(json.dumps(manifest), "utf-8")
+    monkeypatch.setattr(repo_checks.console, "print", lambda *a, **k: None)
+
+    _ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
+    row = {c.id: c for c in checks}["legacy-vector-store"]
+    assert row.ok is True and row.level == "warn"
+    assert "no longer read" in row.detail
+    assert row.fix == "repowise doctor --repair"
+    assert legacy.is_dir()
+
+    repo_checks._run_repo_checks(repo_path, repair=True)
+    assert not legacy.exists()
+    assert "legacy-vector-store" not in {c.id for c in repo_checks.collect_repo_checks(repo_path)}
+
+
+def test_an_unconverted_lancedb_store_is_not_offered_for_removal(tmp_path: Path) -> None:
+    """Before conversion the old store is the only copy, so doctor never offers it."""
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    (repo_path / ".repowise" / "lancedb").mkdir()
+
+    ids = {c.id for c in repo_checks.collect_repo_checks(repo_path)}
+    assert "legacy-vector-store" not in ids
+
+
+def test_a_damaged_converted_store_keeps_the_lancedb_copy(tmp_path: Path) -> None:
+    """When the converted store does not load, the old one may be the only good copy."""
+    import json
+
+    repo_path = asyncio.run(_build_repo(tmp_path))
+    repowise_dir = repo_path / ".repowise"
+    (repowise_dir / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+    manifest_path = repowise_dir / "vectors" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["converted_from"] = "lancedb"
+    manifest_path.write_text(json.dumps(manifest), "utf-8")
+    for npy in (repowise_dir / "vectors").glob("seg-*.npy"):
+        npy.unlink()
+
+    ids = {c.id for c in repo_checks.collect_repo_checks(repo_path)}
+    assert "legacy-vector-store" not in ids

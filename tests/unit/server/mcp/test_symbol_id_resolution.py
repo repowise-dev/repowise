@@ -182,6 +182,155 @@ async def test_bare_name_shared_by_two_symbols_still_suggests(
     assert sorted(result["suggestions"]) == ["src/api/routes.py::login", f"{_FILE}::login"]
 
 
+def _named_symbol(
+    repo_id: str,
+    file_path: str,
+    symbol_id: str,
+    name: str,
+    kind: str,
+    parent_name: str | None = None,
+) -> WikiSymbol:
+    qualified_name = f"{parent_name}.{name}" if parent_name else name
+    return WikiSymbol(
+        id=f"symbol-{symbol_id}",
+        repository_id=repo_id,
+        file_path=file_path,
+        symbol_id=symbol_id,
+        name=name,
+        qualified_name=qualified_name,
+        kind=kind,
+        signature=f"{name}()",
+        start_line=1,
+        end_line=2,
+        language="java",
+        parent_name=parent_name,
+    )
+
+
+@pytest.mark.parametrize(
+    "constructors",
+    [
+        ("MediaDriver",),
+        ("MediaDriver#1(String)", "MediaDriver#2(String,String)"),
+    ],
+    ids=["single-constructor", "overloaded-constructors"],
+)
+async def test_bare_class_name_resolves_with_its_constructors(
+    service_on_disk, session, repo_id, tmp_path, constructors
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "aeron-driver/src/main/java/io/aeron/driver/MediaDriver.java"
+    source_file = tmp_path.joinpath(*file_path.split("/"))
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("class MediaDriver {\n  MediaDriver() {}\n}\n", encoding="utf-8")
+    class_id = "aeron-driver/src/main/java/io/aeron/driver/MediaDriver.java::MediaDriver"
+    session.add(
+        _named_symbol(
+            repo_id,
+            file_path,
+            class_id,
+            "MediaDriver",
+            "class",
+        )
+    )
+    session.add_all(
+        _named_symbol(
+            repo_id,
+            file_path,
+            f"{class_id}::{constructor}",
+            "MediaDriver",
+            "method",
+            parent_name="MediaDriver",
+        )
+        for constructor in constructors
+    )
+    await session.flush()
+
+    result = await get_symbol("MediaDriver")
+
+    assert "error" not in result, result.get("error")
+    assert result["symbol_id"] == class_id
+
+    constructor_id = f"{class_id}::{constructors[0]}"
+    exact_constructor = await get_symbol(constructor_id)
+    assert "error" not in exact_constructor, exact_constructor.get("error")
+    assert exact_constructor["symbol_id"] == constructor_id
+
+
+async def test_bare_class_name_with_same_named_class_in_another_file_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    class_ids = ["src/one/MediaDriver.java::MediaDriver", "src/two/MediaDriver.java::MediaDriver"]
+    for class_id in class_ids:
+        file_path = class_id.partition("::")[0]
+        session.add_all(
+            [
+                _named_symbol(repo_id, file_path, class_id, "MediaDriver", "class"),
+                _named_symbol(
+                    repo_id,
+                    file_path,
+                    f"{class_id}::MediaDriver#1",
+                    "MediaDriver",
+                    "method",
+                    parent_name="MediaDriver",
+                ),
+            ]
+        )
+    await session.flush()
+
+    result = await get_symbol("MediaDriver")
+
+    assert "error" in result
+    assert set(class_ids).issubset(result["suggestions"])
+
+
+async def test_bare_class_name_with_same_named_field_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "src/Widget.java"
+    class_id = f"{file_path}::Widget"
+    field_id = f"{class_id}::Widget"
+    session.add_all(
+        [
+            _named_symbol(repo_id, file_path, class_id, "Widget", "class"),
+            _named_symbol(repo_id, file_path, field_id, "Widget", "field", parent_name="Widget"),
+        ]
+    )
+    await session.flush()
+
+    result = await get_symbol("Widget")
+
+    assert "error" in result
+    assert sorted(result["suggestions"]) == sorted([class_id, field_id])
+
+
+async def test_bare_method_name_shared_by_two_classes_still_suggests(
+    service_on_disk, session, repo_id
+) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    file_path = "src/driver/Drivers.java"
+    method_ids = [
+        f"{file_path}::MediaDriver::connect",
+        f"{file_path}::FileDriver::connect",
+    ]
+    session.add_all(
+        _named_symbol(repo_id, file_path, method_id, "connect", "method", parent_name=parent)
+        for method_id, parent in zip(method_ids, ("MediaDriver", "FileDriver"), strict=True)
+    )
+    await session.flush()
+
+    result = await get_symbol("connect")
+
+    assert "error" in result
+    assert sorted(result["suggestions"]) == sorted(method_ids)
+
+
 async def test_bare_name_is_case_sensitive(service_on_disk) -> None:
     from repowise.server.mcp_server import get_symbol
 
@@ -232,7 +381,7 @@ async def test_bare_name_resolves_only_when_the_scan_saw_every_match(
 # --- live-grep wording -------------------------------------------------------
 
 
-async def test_live_grep_on_a_definition_line_names_the_refresh(setup_mcp, tmp_path) -> None:
+async def test_live_grep_on_a_definition_line_says_it_postdates_the_index(setup_mcp, tmp_path) -> None:
     from repowise.server.mcp_server import get_symbol
 
     (tmp_path / "pkg").mkdir()
@@ -241,7 +390,7 @@ async def test_live_grep_on_a_definition_line_names_the_refresh(setup_mcp, tmp_p
     defined = await get_symbol("pkg/mod.py::fresh")
     assert defined["resolution"] == "live_grep"
     assert "added after the last index" in defined["note"]
-    assert "`repowise update`" in defined["note"]
+    assert "repowise update" not in defined["note"]
     assert "constant, import, or alias" not in defined["note"]
 
     constant = await get_symbol("pkg/mod.py::LIMIT")
@@ -265,3 +414,111 @@ def test_definition_flag_needs_a_definition_at_line_start(tmp_path) -> None:
     (tmp_path / "m.txt").write_text("\n".join(lines) + "\n", "utf-8")
     matches = tool_symbol._live_grep_fallback(tmp_path, "m.txt", "config")
     assert [m["line"] for m in matches if m.get("defines")] == [4, 5, 6, 7]
+
+
+# --- fields of a class the index does not list -------------------------------
+
+_TS_CLASS = """\
+export class App<
+  E = {},
+> {
+  use: Middleware<E>
+  name = 'app'
+
+  constructor(use: Middleware<E>) {
+    // the use handler
+    this.use = (arg: string) => {
+      return arg
+    }
+  }
+}
+"""
+
+
+async def _owner(session, repo: str, path: str, name: str, start: int, end: int) -> None:
+    session.add(
+        WikiSymbol(
+            id=f"own-{path}-{name}",
+            repository_id=repo,
+            file_path=path,
+            symbol_id=f"{path}::{name}",
+            name=name,
+            qualified_name=name,
+            kind="class",
+            signature=f"class {name}",
+            start_line=start,
+            end_line=end,
+            language="typescript",
+        )
+    )
+    await session.commit()
+
+
+async def test_a_field_id_serves_its_declaration_and_assignment(setup_mcp, session, tmp_path) -> None:
+    from repowise.server.mcp_server import get_symbol
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.ts").write_text(_TS_CLASS, "utf-8")
+    await _owner(session, setup_mcp, "src/app.ts", "App", 1, 14)
+
+    for sid in ("src/app.ts::use", "src/app.ts::App::use", "src/app.ts::App.use"):
+        result = await get_symbol(sid)
+        assert result["resolution"] == "live_grep"
+        lines = result["fallback_lines"]
+        # The parameter (line 7) and the comment (line 8) are not the field.
+        assert [m["line"] for m in lines] == [4, 9]
+        assert {m["member_of"] for m in lines} == {"App"}
+        assert lines[1]["read"] == "src/app.ts:9-11"
+        assert "field of App" in result["note"]
+
+    other = await get_symbol("src/app.ts::Other::use")
+    assert "member_of" not in other["fallback_lines"][0]
+
+
+def test_member_lines_cover_python_and_go_fields() -> None:
+    from repowise.server.mcp_server.tool_symbol.misses import _member_lines
+
+    py = [
+        "class Client:",
+        "    limit: int = 3",
+        "    def __init__(self, timeout: int = 1):",
+        "        self.timeout = timeout",
+        "        # self.timeout = 0",
+        "class Other:",
+        "    def run(self):",
+        "        self.timeout = (",
+        "            2",
+        "        )",
+    ]
+    owners = [("Client", 1, 5), ("Other", 6, 10)]
+    hits = _member_lines(py, "c.py", "timeout", owners)
+    assert [(m["line"], m["member_of"]) for m in hits] == [(4, "Client"), (8, "Other")]
+    assert hits[1]["read"] == "c.py:8-10"
+    assert [m["line"] for m in _member_lines(py, "c.py", "limit", owners)] == [2]
+    assert [m["line"] for m in _member_lines(py, "c.py", "Other::timeout", owners)] == [8]
+
+    go = ["type Command struct {", "\t// Use is the one-line usage.", "\tUse string", "\tShort, Long string", "}"]
+    assert [m["line"] for m in _member_lines(go, "c.go", "Use", [("Command", 1, 5)])] == [3]
+    assert [m["line"] for m in _member_lines(go, "c.go", "Short", [("Command", 1, 5)])] == [4]
+
+
+def test_member_lines_leave_module_names_and_closers_alone(tmp_path) -> None:
+    from repowise.server.mcp_server.tool_symbol.misses import _grep_matches, _member_lines
+
+    # A module constant a class copies onto self keeps the plain grep, unless
+    # the id names the class.
+    (tmp_path / "f.py").write_text("DEFAULT = 3\n\nclass A:\n    def __init__(self):\n        self.DEFAULT = DEFAULT\n")
+    owners = [("A", 3, 5)]
+    plain, _ = _grep_matches(tmp_path, "f.py", "DEFAULT", owners)
+    assert 1 in [m["line"] for m in plain] and "member_of" not in plain[0]
+    scoped, _ = _grep_matches(tmp_path, "f.py", "A::DEFAULT", owners)
+    assert [m["line"] for m in scoped] == [5]
+
+    # A one-line assignment before a dedented closer opens no range.
+    ts = ["class A {", "  use: X;", "  constructor() {", "    this.use = 1;", "  }", "}"]
+    hits = _member_lines(ts, "a.ts", "use", [("A", 1, 6)])
+    assert [m["line"] for m in hits] == [2, 4]
+    assert not any("read" in m for m in hits)
+
+    # A one-member Python class still finds its member.
+    assert [m["line"] for m in _member_lines(["class A:", "    x: int = 3"], "a.py", "x", [("A", 1, 2)])] == [2]

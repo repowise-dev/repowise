@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
 
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -22,7 +25,9 @@ _INPUT_TOO_LONG_RETRIES = 4
 @click.argument("path", required=False, default=None)
 @click.option(
     "--embedder",
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "edenai", "mock", "auto"]),
+    type=click.Choice(
+        ["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock", "auto"]
+    ),
     default="auto",
     help="Embedder to use. 'auto' keeps the repo's embedder, or detects one from env keys "
     "when the repo has none or only the keyless mock.",
@@ -37,10 +42,20 @@ def reindex_command(path: str | None, embedder: str, batch_size: int) -> None:
     """Rebuild vector search index from existing wiki pages.
 
     Reads all pages from the database, embeds them using the configured
-    embedder, and persists the vectors to LanceDB. No LLM calls — only
-    embedding API calls. Fast and cheap.
+    embedder, and persists the vectors to ``.repowise/vectors``. No LLM
+    calls, only embedding API calls. Fast and cheap.
     """
     repo_path = resolve_repo_path(path)
+    from repowise.core.persistence.database import has_db_store
+
+    # Before the embedder is resolved or ``.repowise/`` is created: with no
+    # index there is nothing to embed, whatever embedder is available.
+    if not has_db_store(repo_path):
+        raise reasoned_error(
+            f"{repo_path} has no Repowise index yet, so there is nothing to re-embed.",
+            reason="no_index",
+            next_step="repowise init",
+        )
     ensure_repowise_dir(repo_path)
 
     # Load saved API keys from .repowise/.env (won't overwrite existing env vars)
@@ -72,26 +87,68 @@ def _index_only_message(repo_path) -> str | None:
 
 
 async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
-    from pathlib import Path
+    from repowise.core.update_lock import holding_update_lock
 
+    with holding_update_lock(repo_path) as locked:
+        if not locked:
+            raise reasoned_error(
+                "Another update is writing this index. Retry reindex when it finishes.",
+                reason="update_running",
+            )
+        await _reindex_locked(repo_path, embedder_name, batch_size)
+
+
+async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> None:
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from repowise.cli.helpers import load_config_for_write
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.core.persistence.database import create_engine, init_db
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
     from repowise.core.persistence.models import Page
 
+    # The run ends by writing config.yaml: refuse a file that does not parse
+    # now, not after vectors from the new embedder are in the table.
+    load_config_for_write(Path(repo_path))
     embedder_name, embedder_impl = _embedder_for(repo_path, embedder_name)
 
-    # --- Create LanceDB vector store ---
-    lance_dir = Path(repo_path) / ".repowise" / "lancedb"
-    try:
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
-    except ImportError:
-        console.print("[red]lancedb not installed. Run: uv pip install lancedb[/red]")
-        raise click.Abort() from None
+    # --- Open the vector store ---
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
-    lance_dir.mkdir(parents=True, exist_ok=True)
-    vector_store = LanceDBVectorStore(str(lance_dir), embedder=embedder_impl)
+    store_dir = vectors_dir(repo_path)
+    _refuse_mock_over_semantic_store(store_dir, embedder_impl)
+    # No conversion of a LanceDB store from an earlier version: this run writes
+    # every row itself, and it is the recovery when that store cannot be read.
+    vector_store = NumpyVectorStore(store_dir, embedder=embedder_impl, convert_legacy=False)
+    # An interrupted decision rekey is settled before anything below resets
+    # or rewrites the store.
+    try:
+        await recover_pending_decision_vectors(Path(repo_path), vector_store)
+    except DecisionVectorRecoveryError as exc:
+        await vector_store.close()
+        raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
+    from repowise.core.persistence.vector_store import numpy_store
+
+    if isinstance(vector_store, numpy_store.NumpyVectorStore):
+        # Every row is written again below. A store that cannot be read would
+        # fail each of those writes, and one holding another model's vectors
+        # would keep them beside the new ones, so either is replaced first.
+        try:
+            await vector_store.open()
+            other_model = await vector_store.holds_other_model()
+        except numpy_store.VectorStoreUnreadableError as exc:
+            console.print(f"[yellow]Replacing an unreadable vector store ({exc}).[/yellow]")
+            await vector_store.reset()
+        else:
+            if other_model:
+                console.print("[yellow]Replacing vectors written by another model.[/yellow]")
+                await vector_store.reset()
+            else:
+                # Segments no manifest names (a write killed before its
+                # commit): reclaimed before the writes below need the space.
+                await vector_store.reclaim()
 
     # --- Open database ---
     db_url = get_db_url_for_repo(repo_path)
@@ -99,13 +156,16 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     await init_db(engine)
     factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
-    # --- Load all pages ---
+    # --- Load all live pages ---
+    # A tombstone's file is gone or its page is no longer selected; update takes
+    # it out of both indexes, and doctor counts its vector as an orphan that
+    # ``--repair`` deletes. Embedding it here put every tombstone back, so a
+    # reindex followed by ``doctor --repair`` never converged.
     async with factory() as session:
-        result = await session.execute(select(Page))
+        result = await session.execute(select(Page).where(Page.freshness_status != "tombstone"))
         pages = list(result.scalars().all())
 
     # --- Load decision records ---
-    from repowise.core.analysis.decision_semantic_match import decision_vector_item
     from repowise.core.persistence.models import DecisionRecord
 
     async with factory() as session:
@@ -117,180 +177,179 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         f"Found [bold]{len(pages)}[/bold] wiki pages and [bold]{len(decisions)}[/bold] decision records to index."
     )
 
+    from repowise.core.persistence.vector_store.numpy_store import clear_keyless_store_mark
+
     if total == 0:
         console.print("[yellow]Nothing to index. Run 'repowise init' first.[/yellow]")
         await engine.dispose()
+        # Nothing left to re-embed, so ``update`` must stop proposing it.
+        clear_keyless_store_mark(store_dir)
         return
+
+    indexed, failed, below_floor, provider_error = await _embed_reindex_batches(
+        vector_store, pages, decisions, batch_size
+    )
+    await vector_store.close()
+    await engine.dispose()
+    if provider_error is not None:
+        raise _circuit_error(provider_error)
+    # Nothing failed, so the keyless marker has done its job; kept, it would
+    # propose this re-embed on every ``update`` of a wiki whose pages all sit
+    # below the information floor (no vector is ever written). After a failure
+    # it stays, and the next ``update`` retries, as it did over a mock store.
+    if not failed:
+        clear_keyless_store_mark(store_dir)
+    _report_reindex(repo_path, store_dir, embedder_name, indexed, failed, below_floor)
+
+
+async def _embed_reindex_batches(vector_store, pages, decisions, batch_size: int):
+    from repowise.core.analysis.decision_semantic_match import decision_vector_item
 
     # --- Embed and upsert pages in batches ---
     # The recipe is shared with generation and ``doctor --repair`` so a page
     # reindexed here gets the same vector it would have got from any of them.
     from repowise.core.persistence.vector_store import embed_item
+    from repowise.core.providers.embedding.ollama import OllamaModelMissingError
 
     indexed = 0
     failed = 0
     below_floor = 0
     consecutive_provider_failures = 0
-    provider_circuit_error: Exception | None = None
+    warned = 0
+
+
+    def _note_failure(message: str) -> None:
+        """Count one failed item; only the first three are printed."""
+        nonlocal failed, warned
+        failed += 1
+        warned += 1
+        if warned <= 3:
+            warn(message)
+
+    async def _embed_slice(items: list[tuple[str, str, dict]]) -> Exception | None:
+        """Embed one slice with bounded recovery for input-specific failures.
+
+        The batched call is the fast path (one embedder request per
+        chunk). The store reports exactly which internal chunks failed and
+        whether embedding or persistence raised. Only an input-shaped HTTP
+        error is isolated per item: retrying timeouts, rate limits, server
+        errors, or failed writes one page at a time multiplies an outage
+        into hours of duplicate work.
+        """
+        nonlocal indexed, failed
+        try:
+            await vector_store.embed_batch(items)
+            indexed += len(items)
+            return None
+        except Exception as exc:
+            successful, retry_items, terminal = _batch_recovery_plan(exc, items)
+            indexed += successful
+
+        missing = _missing_model(terminal)
+        if missing is not None:
+            # Every later request fails the same way: stop on the first one,
+            # with no per-page warnings in front of the one line that fixes it.
+            failed += len(terminal) + len(retry_items)
+            return missing
+
+        for (page_id, _text, _meta), stage, exc in terminal:
+            _note_failure(f"  failed to embed {page_id} during {stage}: {exc}")
+
+        for page_id, text, meta in retry_items:
+            try:
+                await _embed_one_with_input_recovery(vector_store, (page_id, text, meta))
+                indexed += 1
+            except Exception as exc:
+                _note_failure(f"  failed to embed {page_id}: {exc}")
+        return next((exc for _item, stage, exc in terminal if stage == "embedding"), None)
+
+    def _page_items(batch):
+        nonlocal below_floor
+        items = []
+        for page in batch:
+            if not (page.title or "").strip():
+                # The shared recipe refuses a blank title, and it is right
+                # to: the row would be unfindable by name. Here that must
+                # not abort a whole reindex over one bad row, so the page
+                # is skipped and counted like any other failure.
+                _note_failure(f"  skipped {page.id}: no title to index it by")
+                continue
+            item = embed_item(
+                page.id,
+                title=page.title,
+                page_type=page.page_type or "",
+                target_path=page.target_path or "",
+                summary=page.summary or "",
+                content=page.content or "",
+                page_metadata=page.metadata_json,
+                digest=page.digest or "",
+            )
+            if item is None:
+                # Below the information floor. Not a failure — the page is
+                # deliberately kept out of the index and is counted apart
+                # from the ones that broke, because a reindex reporting
+                # them together would read as an embedder losing rows.
+                below_floor += 1
+                continue
+            items.append(item)
+        return items
+
+    def _decision_items(batch):
+        return [
+            item
+            for d in batch
+            if (
+                item := decision_vector_item(
+                    d.id,
+                    title=d.title or "",
+                    decision=d.decision or "",
+                    evidence_file=getattr(d, "evidence_file", None),
+                )
+            )
+            is not None
+        ]
 
     with make_progress(console) as progress:
-        task = progress.add_task("Indexing pages...", total=total, unit="pages")
+        task = progress.add_task("Indexing pages...", total=len(pages) + len(decisions), unit="pages")
 
-        warned = 0
-
-        async def _embed_slice(items: list[tuple[str, str, dict]]) -> Exception | None:
-            """Embed one slice with bounded recovery for input-specific failures.
-
-            The batched call is the fast path (one embedder request per
-            chunk). The store reports exactly which internal chunks failed and
-            whether embedding or persistence raised. Only an input-shaped HTTP
-            error is isolated per item: retrying timeouts, rate limits, server
-            errors, or failed writes one page at a time multiplies an outage
-            into hours of duplicate work.
-            """
-            nonlocal indexed, failed, warned
-            try:
-                await vector_store.embed_batch(items)
-                indexed += len(items)
-                return None
-            except Exception as exc:
-                successful, retry_items, terminal = _batch_recovery_plan(exc, items)
-                indexed += successful
-
-            for (page_id, _text, _meta), stage, exc in terminal:
-                failed += 1
-                warned += 1
-                if warned <= 3:
-                    warn(f"  failed to embed {page_id} during {stage}: {exc}")
-
-            for page_id, text, meta in retry_items:
-                try:
-                    await _embed_one_with_input_recovery(vector_store, (page_id, text, meta))
-                    indexed += 1
-                except Exception as exc:
-                    failed += 1
-                    warned += 1
-                    if warned <= 3:
-                        warn(f"  failed to embed {page_id}: {exc}")
-            return next((exc for _item, stage, exc in terminal if stage == "embedding"), None)
-
-        # Pages — one batched embed per slice instead of one embedder
-        # round-trip per page (a large wiki paid thousands of serial calls).
-        for i in range(0, len(pages), batch_size):
-            batch = pages[i : i + batch_size]
-            items = []
-            for page in batch:
-                if not (page.title or "").strip():
-                    # The shared recipe refuses a blank title, and it is right
-                    # to: the row would be unfindable by name. Here that must
-                    # not abort a whole reindex over one bad row, so the page
-                    # is skipped and counted like any other failure.
-                    failed += 1
-                    warned += 1
-                    if warned <= 3:
-                        warn(f"  skipped {page.id}: no title to index it by")
+        async def _index_batches(records, build_items):
+            nonlocal consecutive_provider_failures
+            for start in range(0, len(records), batch_size):
+                batch = records[start : start + batch_size]
+                provider_error = await _embed_slice(build_items(batch))
+                progress.advance(task, advance=len(batch))
+                if provider_error is None:
+                    consecutive_provider_failures = 0
                     continue
-                item = embed_item(
-                    page.id,
-                    title=page.title,
-                    page_type=page.page_type or "",
-                    target_path=page.target_path or "",
-                    summary=page.summary or "",
-                    content=page.content or "",
-                    page_metadata=page.metadata_json,
-                    digest=page.digest or "",
-                )
-                if item is None:
-                    # Below the information floor. Not a failure — the page is
-                    # deliberately kept out of the index and is counted apart
-                    # from the ones that broke, because a reindex reporting
-                    # them together would read as an embedder losing rows.
-                    below_floor += 1
-                    continue
-                items.append(item)
-            provider_failure = await _embed_slice(items)
-            progress.advance(task, advance=len(batch))
-            if provider_failure is None:
-                consecutive_provider_failures = 0
-            else:
                 consecutive_provider_failures += 1
-                if consecutive_provider_failures >= _PROVIDER_FAILURE_CIRCUIT_SLICES:
-                    provider_circuit_error = provider_failure
-                    break
-
-        # Decision records — embedded into the shared page store under the
-        # decision: namespace, batched like the pages. Uses embed_batch
-        # directly (which raises on failure) rather than the ingest-side
-        # best-effort wrapper, so the indexed/failed counters stay honest.
-        # Only when there are any. Set unconditionally, this relabelled a bar
-        # that had just finished the pages, so a repo with no decisions ended
-        # its reindex reading "Indexing decisions... 186/186" — 186 pages
-        # reported as decisions that were never indexed.
-        if decisions and provider_circuit_error is None:
-            progress.update(task, description="Indexing decisions...")
-        for i in range(0, len(decisions) if provider_circuit_error is None else 0, batch_size):
-            batch = decisions[i : i + batch_size]
-            items = [
-                item
-                for d in batch
+                # A missing model fails every request alike, so stop immediately.
                 if (
-                    item := decision_vector_item(
-                        d.id,
-                        title=d.title or "",
-                        decision=d.decision or "",
-                        evidence_file=getattr(d, "evidence_file", None),
-                    )
-                )
-                is not None
-            ]
-            provider_failure = await _embed_slice(items)
-            progress.advance(task, advance=len(batch))
-            if provider_failure is None:
-                consecutive_provider_failures = 0
-            else:
-                consecutive_provider_failures += 1
-                if consecutive_provider_failures >= _PROVIDER_FAILURE_CIRCUIT_SLICES:
-                    provider_circuit_error = provider_failure
-                    break
+                    consecutive_provider_failures >= _PROVIDER_FAILURE_CIRCUIT_SLICES
+                    or isinstance(provider_error, OllamaModelMissingError)
+                ):
+                    return provider_error
+            return None
 
-    await vector_store.close()
-    await engine.dispose()
+        provider_error = await _index_batches(pages, _page_items)
+        if decisions and provider_error is None:
+            progress.update(task, description="Indexing decisions...")
+            provider_error = await _index_batches(decisions, _decision_items)
+    return indexed, failed, below_floor, provider_error
 
-    if provider_circuit_error is not None:
-        raise click.ClickException(
-            "Embedding provider failed in two consecutive batches; stopped the reindex "
-            f"before the outage multiplied across the corpus. Last error: {provider_circuit_error}"
-        )
 
+def _report_reindex(repo_path, store_dir, embedder_name: str, indexed: int, failed: int, below_floor: int) -> None:
     # Record the embedder we actually built the table with. Without this, a
     # repo indexed keyless keeps `embedder: mock` in config.yaml, and the next
     # `repowise update` builds a mock store, writes 8-wide vectors into the
-    # 1536-wide table this run just built, and LanceDB resolves the mismatch by
-    # dropping the table — every page and decision vector gone, silently. The
-    # reindex undone by a routine update.
+    # 1536-wide store this run just built, and the store resolves the mismatch
+    # by rebuilding at the new width: every page and decision vector gone,
+    # silently. The reindex undone by a routine update.
     #
     # Only when something was actually written: the pin describes the table, so
     # a run where every item failed has nothing to describe, and claiming
     # otherwise would point later writers at a width the table does not have.
     if indexed:
-        from repowise.cli.helpers import save_config_partial
-
-        save_config_partial(Path(repo_path), embedder=embedder_name)
-
-    # The run that clears a failed embed must say so: init and update mark the
-    # semantic leg unavailable and point here, and nothing else flips it back.
-    if indexed and not failed and embedder_name != "mock":
-        from repowise.cli.helpers import load_config, load_state, save_state
-        from repowise.core.index_scope import stamp_index_scope
-
-        state = load_state(Path(repo_path))
-        if "index_scope" in state:
-            stamp_index_scope(
-                state,
-                load_config(Path(repo_path)),
-                search={"semantic": "available", "next_command": None},
-            )
-            save_state(Path(repo_path), state)
+        _record_embedder(Path(repo_path), embedder_name, clean=not failed)
 
     console.print(
         f"\n[bold green]Done![/bold green] Indexed {indexed} items"
@@ -300,7 +359,7 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
         # standing "0 held back" would read as a problem on every run that
         # never had one.
         + (f" ({below_floor} held back as too thin to index)" if below_floor else "")
-        + f" -> {lance_dir}"
+        + f" -> {store_dir}"
     )
 
     # A reindex that indexed nothing but failed on every item is a failed
@@ -308,13 +367,158 @@ async def _reindex(repo_path, embedder_name: str, batch_size: int) -> None:
     # an empty vector index as a successful reindex. Exit non-zero so the
     # failure is visible in the exit status, not just in the printed count.
     if indexed == 0 and failed > 0:
-        raise click.Abort()
+        console.print(
+            "[red]Nothing was re-embedded:[/red] every item failed (see the warnings above)."
+        )
+        raise failed_exit("embed_failed")
+
+
+def _refuse_mock_over_semantic_store(store_dir, embedder_impl: object) -> None:
+    """Stop before mock vectors replace a store a real embedder built.
+
+    The store's writer refuses that write itself (``MockWouldReplaceStoreError``);
+    asked here first, through the guard ``build_vector_store`` uses, the run
+    stops before it reads a page, with one message instead of a failure per
+    batch, and names the one step that replaces the store on purpose.
+    """
+    from repowise.cli.providers.vector_store import _mock_would_clobber, existing_vector_dim
+
+    if not _mock_would_clobber(store_dir, embedder_impl):
+        return
+    raise reasoned_error(
+        f"The search index at {store_dir} holds {existing_vector_dim(store_dir)}-wide "
+        "vectors from a real embedder, and mock test vectors would replace every one "
+        "of them, so its vectors were kept. To refresh it, name the embedder that "
+        "built it: repowise reindex --embedder <name>. To replace it with test "
+        "vectors anyway, delete that folder and run this reindex again.",
+        reason="mock_would_replace_store",
+    )
+
+
+def _circuit_error(error: Exception) -> click.ClickException:
+    """Why the reindex stopped early: a missing model says its own fix."""
+    from repowise.core.providers.embedding.ollama import OllamaModelMissingError
+
+    if isinstance(error, OllamaModelMissingError):
+        return reasoned_error(str(error), reason="embedder_failed")
+    return reasoned_error(
+        "Embedding provider failed in two consecutive batches; stopped the reindex "
+        "so the same failure is not repeated across the corpus. "
+        f"Last error: {error}. Check the embedder's key, quota and network.",
+        reason="embedder_failed",
+        next_step="repowise reindex",
+    )
+
+
+def _missing_model(
+    terminal: list[tuple[tuple[str, str, dict], str, Exception]],
+) -> Exception | None:
+    """The first failure that says the local model server lacks the model, if any."""
+    from repowise.core.providers.embedding.ollama import OllamaModelMissingError
+
+    return next((exc for _i, _s, exc in terminal if isinstance(exc, OllamaModelMissingError)), None)
+
+
+def _record_embedder(repo_path, embedder_name: str, *, clean: bool) -> None:
+    """Make config.yaml and state.json describe the embedder the table now holds."""
+    from repowise.cli.helpers import load_config_for_write, save_config_partial
+    from repowise.core.repo_config import (
+        carry_config_fingerprints,
+        config_dependency_fingerprints,
+        config_fingerprint,
+    )
+
+    # Read as a write reads it: a file broken during the embed stops here.
+    config = load_config_for_write(repo_path)
+    pinned = str(config.get("embedder") or "").strip().lower()
+    before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
+    used = _model_used(repo_path, embedder_name)
+    save_config_partial(
+        repo_path,
+        embedder=embedder_name,
+        **_model_pin_update(used, changed=pinned != embedder_name),
+    )
+    _warn_model_pin_change(
+        str(config.get("embedding_model") or "").strip(), used, pinned, embedder_name
+    )
+    # The embed this config change asks `update` for has just been done, but
+    # only in full on a clean run. After a partial switch the stale fingerprint
+    # makes `update` rebuild; a partial run with the same embedder changes no
+    # config, so it leaves `update` no signal.
+    if clean:
+        carry_config_fingerprints(repo_path, before)
+    _stamp_scope(repo_path, embedder_name, clean=clean)
+
+
+def _model_used(repo_path, embedder_name: str) -> str | None:
+    """The model the embed used; ``None`` for the mock or the embedder's default."""
+    from repowise.core.providers.embedding.resolve import embedding_model_for
+
+    if embedder_name == "mock":
+        return None
+    return embedding_model_for(embedder_name, repo_path)
+
+
+def _model_pin_update(used: str | None, *, changed: bool) -> dict:
+    """The ``embedding_model`` change for config.yaml.
+
+    The model the embed used is pinned so the MCP server and `update` embed with
+    it too: a model set only in this shell (OLLAMA_EMBEDDING_MODEL=...) was
+    otherwise lost, and every later query embedded with the default. With none,
+    a pin left from another embedder is cleared, since it would be read as the
+    new one's; the same embedder keeps its pin (#2627).
+    """
+    if used:
+        return {"embedding_model": used}
+    return {"embedding_model": None} if changed else {}
+
+
+def _warn_model_pin_change(old: str, used: str | None, pinned: str, embedder_name: str) -> None:
+    """One line when the run replaced or removed a model pin that was there."""
+    if not old or old == used:
+        return
+    if pinned != embedder_name:
+        # A pin binds to the embedder named beside it, so the embed never read it.
+        warn(
+            f"Removed embedding_model: {old} from config.yaml: it was pinned for "
+            f"{pinned or 'no embedder'}, so this run did not use it."
+        )
+    elif used:
+        # The environment outranks the pin, so the embed used another model.
+        warn(
+            f"embedding_model in config.yaml changed from {old} to {used}: "
+            "this run embedded with the model the environment names."
+        )
+
+
+def _stamp_scope(repo_path, embedder_name: str, *, clean: bool) -> None:
+    """Name the embedder in the index scope, and what it leaves of semantic search."""
+    from repowise.cli.helpers import load_config, load_state, save_state
+    from repowise.cli.providers import semantic_search_command
+    from repowise.core.index_scope import stamp_index_scope
+
+    state = load_state(repo_path)
+    if "index_scope" not in state:
+        return
+    # The stored embedder outranks the config in the scope, so name it here.
+    updates: dict = {"provider": {"embedder": embedder_name}}
+    if embedder_name == "mock":
+        # Test vectors answer no query: say so, the way init does.
+        updates["search"] = {
+            "semantic": "unavailable",
+            "next_command": semantic_search_command(repo_path),
+        }
+    elif clean:
+        # The run that clears a failed embed must say so: init and update mark the
+        # semantic leg unavailable and point here, and nothing else flips it back.
+        updates["search"] = {"semantic": "available", "next_command": None}
+    stamp_index_scope(state, load_config(repo_path), **updates)
+    save_state(repo_path, state)
 
 
 def _embedder_for(repo_path, embedder_name: str) -> tuple[str, object]:
     """Resolve, build and announce the embedder; exit when auto finds none."""
     from repowise.cli.providers.embedders import build_embedder, semantic_search_setup_hint
-    from repowise.core.providers.embedding.base import MockEmbedder
     from repowise.core.providers.embedding.resolve import (
         embedder_reason,
         resolve_reindex_embedder,
@@ -334,16 +538,18 @@ def _embedder_for(repo_path, embedder_name: str) -> tuple[str, object]:
                 "[yellow]No embedder found, so semantic search stays off.[/yellow] "
                 f"{semantic_search_setup_hint()}"
             )
-            raise click.exceptions.Exit(1)
+            raise failed_exit("no_embedder")
 
-    embedder_impl = build_embedder(embedder_name, repo_path)
-    # A named backend that could not be built fell back to mock: an error, not
-    # a run to finish with test vectors.
-    if isinstance(embedder_impl, MockEmbedder) and embedder_name != "mock":
+    # A named backend that cannot be built is an error, not a run to finish
+    # with test vectors. build_embedder has said why; exit 1 the way the
+    # nothing-found case above does.
+    embedder_impl = build_embedder(embedder_name, repo_path, fallback=False)
+    if embedder_impl is None:
         console.print(
-            "[red]No real embedder available. Set a real embedder key, configure Ollama, or pass --embedder mock for test vectors.[/red]"
+            "[red]Nothing was re-embedded.[/red] Fix what is named above, then run "
+            f"[bold]repowise reindex --embedder {embedder_name}[/bold] again."
         )
-        raise click.Abort()
+        raise failed_exit("embedder_unavailable")
     if embedder_name == "mock":
         console.print(
             f"Embedder: [yellow]mock[/yellow] ({reason}). Test vectors, no semantic search."

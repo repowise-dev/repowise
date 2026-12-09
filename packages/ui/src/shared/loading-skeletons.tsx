@@ -153,6 +153,36 @@ export function StatGridSkeleton({
   );
 }
 
+export interface CanvasSkeletonProps {
+  /** What is being built, e.g. "Drawing the dependency map…". Also announced. */
+  title: string;
+  /** One line under the title. Name no duration the server cannot promise. */
+  hint?: string | undefined;
+  className?: string;
+}
+
+/**
+ * A full-bleed canvas (a graph, a map), waiting. Fills its positioned parent
+ * with one placeholder plane and centres a short message on it, the same
+ * arrangement the Knowledge Graph wait uses. A canvas has no rows or tiles to
+ * mirror, so shapes alone read as an empty page for as long as the build runs.
+ */
+export function CanvasSkeleton({ title, hint, className }: CanvasSkeletonProps) {
+  return (
+    <SkeletonRegion className={cn("absolute inset-0", className)} label={title}>
+      <Skeleton aria-hidden className="absolute inset-0 rounded-lg" />
+      <div aria-hidden className="absolute inset-0 flex items-center justify-center p-4">
+        <div className="max-w-sm rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-glass)] px-4 py-3 shadow-sm backdrop-blur-sm">
+          <p className="text-sm font-medium text-[var(--color-text-primary)]">{title}</p>
+          {hint && (
+            <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">{hint}</p>
+          )}
+        </div>
+      </div>
+    </SkeletonRegion>
+  );
+}
+
 export interface ChartSkeletonProps {
   /**
    * Pass the SAME height the chart is given. Import the chart's own constant

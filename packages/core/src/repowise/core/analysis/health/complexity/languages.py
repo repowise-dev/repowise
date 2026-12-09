@@ -40,12 +40,18 @@ without that mapping count explicit receivers only; (2) flat
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from tree_sitter import Node
 
 from ....ingestion.cpp_export_macros import misread_scope_keyword
+from ....ingestion.extractors.tcl import (
+    is_tcl_switch_arm,
+    is_tcl_switch_arm_body,
+    tcl_switch_arm_bodies,
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,11 @@ class LanguageNodeMap:
     # the else-arm is the node's last named child, so a chain arm can still be
     # located by position and recognised as flat.
     ternary_arms_positional: bool = False
+    # Loop node kinds that walk a collection (``for x in xs``) and test no
+    # condition: the iterable is a value, so its boolean operators are not a
+    # compound condition. Grammars that share one node for both loop shapes
+    # (Go, Dart, Objective-C) are left out.
+    foreach_kinds: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------
     # Class-level analysis (LCOM4 / god-class). All three fields default
@@ -126,6 +137,15 @@ class LanguageNodeMap:
     binding_kinds: frozenset[str] = frozenset()
     identifier_kinds: frozenset[str] = frozenset()
     nested_type_kinds: frozenset[str] = frozenset()
+    # Identifiers differ only by case in the language (Pascal): a bare name
+    # matches a declared member whatever its spelling, and a parameter shadows
+    # a field in any spelling.
+    case_insensitive_names: bool = False
+    # Class-body declarations of a named alias for a field or method: a
+    # property whose ``getter`` / ``setter`` fields name its targets. A
+    # reference to the property is a reference to those targets, and the
+    # property is never state of its own.
+    property_kinds: frozenset[str] = frozenset()
     # Count only cohesion components that hold state (two or more fields), as
     # implicit-receiver languages always do. For an explicit-receiver language
     # whose methods routinely touch one field or none: Rust setters, getters
@@ -257,6 +277,16 @@ class LanguageNodeMap:
     #     segment. The slicer treats them as jumps for the same reason. A user
     #     macro of the same name that does not exit only hides a span.
     yield_kinds: frozenset[str] = frozenset()
+    #   * ``lambda_exit_kinds`` -- exit kinds that, written inside a lambda,
+    #     leave the *enclosing function*, not the lambda (Scala ``return`` in
+    #     ``xs.foreach(x => return x)`` unwinds the surrounding ``def``). A
+    #     lambda's own jumps are otherwise its own, so without this a span
+    #     holding such a lambda looks liftable and the helper would return from
+    #     itself. The slicer counts a hit as a jump, looking through lambda
+    #     bodies only and stopping at ``function_kinds`` (a ``return`` in a
+    #     nested ``def`` is that def's own). Empty for languages whose lambda
+    #     ``return`` is local to the lambda.
+    lambda_exit_kinds: frozenset[str] = frozenset()
     #   * ``await_kinds`` -- tokens that suspend the function (Python ``await`` /
     #     ``async with`` / ``async for``, TS/JS ``await`` / ``for await``, Rust
     #     ``.await``, C++ ``co_await``). Matched on the anonymous keyword token,
@@ -290,6 +320,15 @@ class LanguageNodeMap:
     #     block's tail expression (the implicit value an extraction would
     #     silently drop), so only truly expression-oriented grammars may map it.
     statement_wrapper_kinds: frozenset[str] = frozenset()
+    #   * ``single_statement_bodies`` -- a loop, branch or ``with`` body may be
+    #     one bare statement rather than a container (Pascal's ``for I := 1 to N
+    #     do X := X + I;``), so a body outside ``block_kinds`` is that statement,
+    #     not a list of its children. Its branches are the ``then`` / ``else``
+    #     fields.
+    #   * ``structure_token_kinds`` -- named keyword nodes a container holds
+    #     beside its statements (Pascal's ``kBegin`` / ``kEnd``), never statements.
+    single_statement_bodies: bool = False
+    structure_token_kinds: frozenset[str] = frozenset()
     #   * ``value_passthrough_kinds`` -- nodes a block's value flows through
     #     unchanged on its way out (Rust ``if`` / ``else`` / ``match`` arms), so
     #     the slicer can tell whether an unterminated tail statement's value is
@@ -310,6 +349,8 @@ class LanguageNodeMap:
     # function named like its type, nothing fixes its signatures, and no
     # parameter counts as a scalar, so a typed signature there never fires.
     #   * ``ctor_kinds`` / ``ctor_names`` -- a constructor by node or by name.
+    #     ``ctor_name_pattern`` -- a constructor by naming convention (Go
+    #     ``NewServer``, Rust ``from_parts``), matched against the whole name.
     #   * ``fixed_signature_markers`` -- modifier, annotation, attribute or
     #     decorator words saying the parameter list belongs to another
     #     declaration: an override, a native or generated binding, a
@@ -320,6 +361,12 @@ class LanguageNodeMap:
     #     binders (``@RequestBody``) stay out: that parameter is the value object.
     #   * ``explicit_impl_kinds`` / ``trait_impl_kinds`` -- an explicit
     #     interface implementation on the member, an enclosing trait impl.
+    #   * ``fixed_abi_kinds`` -- an enclosing block whose linkage fixes the
+    #     parameter lists inside it (C++ ``extern "C"``).
+    #   * ``supertype_clause_kinds`` -- the clauses of a type declaration
+    #     naming what it extends or implements, for a language that implements
+    #     a requirement with no override keyword. A method a supertype in the
+    #     same file declares too is that supertype's signature.
     #   * ``public_api_modifiers`` / ``public_api_type_kinds`` -- a member
     #     carrying one of these, inside types that all carry one too, is
     #     published API. Only for a language with an assembly-internal level
@@ -329,13 +376,16 @@ class LanguageNodeMap:
     #     word once qualifiers, pointers, nullability and brackets are gone.
     ctor_kinds: frozenset[str] = frozenset()
     ctor_names: frozenset[str] = frozenset()
+    ctor_name_pattern: re.Pattern[str] | None = None
     fixed_signature_markers: frozenset[str] = frozenset()
     bound_param_markers: frozenset[str] = frozenset()
     explicit_impl_kinds: frozenset[str] = frozenset()
     trait_impl_kinds: frozenset[str] = frozenset()
+    fixed_abi_kinds: frozenset[str] = frozenset()
     public_api_modifiers: frozenset[str] = frozenset()
     public_api_type_kinds: frozenset[str] = frozenset()
     scalar_type_names: frozenset[str] = frozenset()
+    supertype_clause_kinds: frozenset[str] = frozenset()
 
     # -- Grammar misreads ----------------------------------------------------
     #   * ``misread_scope`` -- truthy for a ``function_kinds`` node that is
@@ -346,15 +396,54 @@ class LanguageNodeMap:
     #     class bodies, perf naming); passes that only run inside a collected
     #     function's body never meet one.
     misread_scope: Callable[[Node], object] | None = None
+    #   * ``bodyless`` -- truthy for a ``function_kinds`` node that declares a
+    #     signature with no body (abstract, interface, extern). It is no unit
+    #     and no class method. None means every such node has a body.
+    bodyless: Callable[[Node], object] | None = None
 
     # -- Local bindings ------------------------------------------------------
     #   * ``local_value`` -- truthy for a ``function_kinds`` node that binds a
     #     value and not a function (F#: ``let v = ...`` shares its node type
-    #     with ``let f x = ...``). Inside a function such a node is no unit of
-    #     its own, so it gets no entry there. None means every function-kind
-    #     node is a function. Checked only for nodes inside a collected
-    #     function; at module level the node keeps the entry it always had.
+    #     with ``let f x = ...``). Such a node is no unit and no class method,
+    #     at module level, in a type or inside a function. None means every
+    #     function-kind node is a function.
     local_value: Callable[[Node], object] | None = None
+
+    # -- Extra function units ------------------------------------------------
+    #   * ``extra_unit_kinds`` / ``extra_unit_name`` -- block/call node types
+    #     that are NOT in ``function_kinds`` or ``lambda_kinds`` (because most
+    #     occurrences roll up into the enclosing function, like Ruby ``do_block``
+    #     / ``block``), yet name a function unit when ``extra_unit_name``
+    #     returns a method name (Ruby ``define_method(:name) do ... end``).
+    extra_unit_kinds: frozenset[str] = frozenset()
+    extra_unit_name: Callable[[Node], str | None] | None = None
+
+    # -- Early-exit guards (``complexity/dispatch.py``) -----------------------
+    #   * ``plain_guard_kinds`` -- conditionals that, with one condition, no
+    #     ``else`` and a body that only leaves (``if (!buf) return -1;``, Ruby
+    #     ``return x if done``, Swift ``guard ok else { return }``), are a
+    #     precondition check. Three or more back to back count once in the
+    #     judged CCN.
+    #     Empty: only error guards count (Go ``if err != nil``, C ``goto``).
+    plain_guard_kinds: frozenset[str] = frozenset()
+
+    # -- Word operators ------------------------------------------------------
+    #   * ``logical_operator`` -- truthy for a node that matched
+    #     ``boolean_operator_kinds`` / ``boolean_operator_text_kinds`` and
+    #     really joins two conditions. A word operator can be something else: a
+    #     ScalaTest matcher or Spark ``Column`` method (``be > 1 and be < 5``),
+    #     Pascal bitwise ``Flags and $FF``. None means every match is logic.
+    logical_operator: Callable[[Node], object] | None = None
+
+    # -- Command-named control flow ------------------------------------------
+    #   * ``command_kind`` -- for a grammar that parses some control flow as a
+    #     generic command (Tcl ``for`` / ``switch`` and its arms), the node kind
+    #     such a node stands for: a name in ``loop_kinds``, ``switch_kinds`` or
+    #     ``case_kinds``. None (or a None result) means the node type says it all.
+    #   * ``case_children`` -- the arms of a ``switch_kinds`` node whose grammar
+    #     nests them deeper than ``_collect_case_children`` looks.
+    command_kind: Callable[[Node], str | None] | None = None
+    case_children: Callable[[Node], list[Node]] | None = None
 
 
 
@@ -373,7 +462,15 @@ _C_SCALARS = frozenset(
 
 _PY = LanguageNodeMap(
     ctor_names=frozenset({"__init__"}),
-    fixed_signature_markers=frozenset({"override"}),
+    # Click and Typer (``@cli.command()``, ``@click.option(...)``): the
+    # parameters mirror the command's CLI options.
+    fixed_signature_markers=frozenset({"override", "command", "group", "option", "argument"}),
+    # FastAPI fills a parameter whose default or ``Annotated`` type calls one
+    # of these. Read by callee name only, so a ``pathlib.Path(...)`` default
+    # counts too; the cost is one missed finding, never a false one.
+    bound_param_markers=frozenset(
+        {"Query", "Depends", "Path", "Header", "Body", "Form", "Cookie", "File", "Security"}
+    ),
     scalar_type_names=frozenset({"str", "int", "float", "bool", "bytes"}),
     function_kinds=frozenset({"function_definition", "async_function_definition"}),
     lambda_kinds=frozenset({"lambda"}),
@@ -388,6 +485,7 @@ _PY = LanguageNodeMap(
     flat_ternary_kinds=frozenset({"conditional_expression"}),
     ternary_arms_positional=True,
     loop_kinds=frozenset({"for_statement", "while_statement"}),
+    foreach_kinds=frozenset({"for_statement"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"except_clause"}),
     switch_kinds=frozenset({"match_statement"}),
@@ -405,6 +503,7 @@ _PY = LanguageNodeMap(
     assignment_kinds=frozenset({"assignment"}),
     augmented_assign_kinds=frozenset({"augmented_assignment"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"block"}),
     return_kinds=frozenset({"return_statement"}),
     raise_kinds=frozenset({"raise_statement"}),
@@ -444,6 +543,7 @@ _TS = LanguageNodeMap(
             "do_statement",
         }
     ),
+    foreach_kinds=frozenset({"for_in_statement", "for_of_statement"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_statement"}),
@@ -468,6 +568,7 @@ _TS = LanguageNodeMap(
     augmented_assign_kinds=frozenset({"augmented_assignment_expression"}),
     local_decl_kinds=frozenset({"lexical_declaration", "variable_declaration"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"statement_block"}),
     return_kinds=frozenset({"return_statement"}),
     raise_kinds=frozenset({"throw_statement"}),
@@ -480,6 +581,7 @@ _TS = LanguageNodeMap(
 _JS = _TS  # identical control-flow nodes; tree-sitter-javascript shares shape.
 
 _GO = LanguageNodeMap(
+    ctor_name_pattern=re.compile(r"New(?:[A-Z]\w*)?"),
     scalar_type_names=frozenset(
         {
             "string", "bool", "byte", "rune", "int", "int8", "int16", "int32", "int64",
@@ -530,14 +632,24 @@ _JVM_BOUND_PARAM_MARKERS = frozenset(
     }
 )
 
+def _no_body_field(node: Node) -> object:
+    """Java, C#, PHP and Apex: an abstract, interface or extern member ends in
+    ``;`` with no ``body`` field."""
+    return node.child_by_field_name("body") is None
+
+
 _JAVA = LanguageNodeMap(
+    bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
-    fixed_signature_markers=frozenset({"Override"}),
+    # Dagger ``@Provides`` and Spring ``@Bean``: the container calls the
+    # method and fills every parameter.
+    fixed_signature_markers=frozenset({"Override", "Provides", "Bean"}),
     bound_param_markers=_JVM_BOUND_PARAM_MARKERS,
     scalar_type_names=frozenset({"boolean", "byte", "short", "int", "long", "float", "double", "char", "String", "Boolean", "Byte", "Short", "Integer", "Long", "Float", "Double", "Character"}),
     function_kinds=frozenset({"method_declaration", "constructor_declaration"}),
     lambda_kinds=frozenset({"lambda_expression"}),
     branch_kinds=frozenset({"if_statement", "ternary_expression"}),
+    flat_ternary_kinds=frozenset({"ternary_expression"}),
     loop_kinds=frozenset(
         {
             "for_statement",
@@ -546,6 +658,7 @@ _JAVA = LanguageNodeMap(
             "do_statement",
         }
     ),
+    foreach_kinds=frozenset({"enhanced_for_statement"}),
     try_kinds=frozenset({"try_statement", "try_with_resources_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_expression", "switch_statement"}),
@@ -597,6 +710,7 @@ _JAVA = LanguageNodeMap(
     assignment_kinds=frozenset({"assignment_expression"}),
     local_decl_kinds=frozenset({"local_variable_declaration"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"block"}),
     return_kinds=frozenset({"return_statement"}),
     raise_kinds=frozenset({"throw_statement"}),
@@ -622,11 +736,13 @@ _APEX = LanguageNodeMap(
         {"method_declaration", "constructor_declaration", "trigger_declaration", "accessor_list"}
     ),
     misread_scope=_apex_auto_property,
+    bodyless=lambda node: node.type == "method_declaration" and _no_body_field(node),
     lambda_kinds=frozenset(),
     branch_kinds=frozenset({"if_statement", "ternary_expression"}),
     loop_kinds=frozenset(
         {"for_statement", "enhanced_for_statement", "while_statement", "do_statement"}
     ),
+    foreach_kinds=frozenset({"enhanced_for_statement"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_expression"}),
@@ -661,6 +777,7 @@ _APEX = LanguageNodeMap(
 )
 
 _RUST = LanguageNodeMap(
+    ctor_name_pattern=re.compile(r"new|from_\w+"),
     trait_impl_kinds=frozenset({"impl_item"}),
     scalar_type_names=frozenset(
         {
@@ -674,6 +791,7 @@ _RUST = LanguageNodeMap(
     loop_kinds=frozenset(
         {"for_expression", "while_expression", "while_let_expression", "loop_expression"}
     ),
+    foreach_kinds=frozenset({"for_expression"}),
     try_kinds=frozenset(),
     catch_kinds=frozenset(),
     switch_kinds=frozenset({"match_expression"}),
@@ -738,8 +856,13 @@ _RUST = LanguageNodeMap(
 
 
 _KOTLIN = LanguageNodeMap(
+    # ``abstract fun``, an interface ``fun`` and ``external fun`` have no ``function_body``.
+    bodyless=lambda node: not any(c.type == "function_body" for c in node.children),
     ctor_kinds=frozenset({"secondary_constructor"}),
-    fixed_signature_markers=frozenset({"override"}),
+    # ``@Provides`` / ``@Bean``: the container fills the parameters.
+    # ``@Composable``: Compose takes UI state as flat parameters by design.
+    # ``@Test``: the runner calls it.
+    fixed_signature_markers=frozenset({"override", "Provides", "Bean", "Composable", "Test"}),
     bound_param_markers=_JVM_BOUND_PARAM_MARKERS,
     scalar_type_names=frozenset(
         {"Int", "Long", "Short", "Byte", "Boolean", "Char", "Float", "Double", "String", "UInt", "ULong"}
@@ -748,6 +871,7 @@ _KOTLIN = LanguageNodeMap(
     lambda_kinds=frozenset({"lambda_literal", "anonymous_function"}),
     branch_kinds=frozenset({"if_expression"}),
     loop_kinds=frozenset({"for_statement", "while_statement", "do_while_statement"}),
+    foreach_kinds=frozenset({"for_statement"}),
     try_kinds=frozenset({"try_expression"}),
     catch_kinds=frozenset({"catch_block"}),
     switch_kinds=frozenset({"when_expression"}),
@@ -810,6 +934,7 @@ _SWIFT = LanguageNodeMap(
         {"if_statement", "guard_statement", "ternary_expression", "where_clause"}
     ),
     loop_kinds=frozenset({"for_statement", "while_statement", "repeat_while_statement"}),
+    foreach_kinds=frozenset({"for_statement"}),
     # ``do`` opens the guarded region and each ``catch`` is a path out of it.
     # ``try`` / ``try?`` / ``try!`` mark a call that can throw and ``defer``
     # schedules cleanup: neither is a decision.
@@ -824,16 +949,27 @@ _SWIFT = LanguageNodeMap(
     field_decl_kinds=frozenset({"property_declaration"}),
     identifier_kinds=frozenset({"simple_identifier"}),
     ctor_kinds=frozenset({"init_declaration"}),
-    fixed_signature_markers=frozenset({"override"}),
-    # No ``scalar_type_names``: a Swift ``parameter`` is a child of the function
-    # with no list node around it, which ``typed_param_counts`` does not read
-    # yet, so ``primitive_obsession`` has nothing to count here. No assertion
-    # kinds either: XCTest has no vocabulary row, so the test-quality markers
-    # do not read Swift.
+    # ``@objc`` exposes the method to Objective-C selectors and protocols,
+    # which own its parameter list.
+    fixed_signature_markers=frozenset({"override", "objc"}),
+    supertype_clause_kinds=frozenset({"inheritance_specifier"}),
+    scalar_type_names=frozenset(
+        {
+            "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32",
+            "UInt64", "Float", "Double", "CGFloat", "Bool", "String", "Substring", "Character",
+            # C types as Swift imports them.
+            "CInt", "CUnsignedInt", "CLong", "CUnsignedLong", "CShort", "CChar", "CBool",
+            "CFloat", "CDouble",
+        }
+    ),
+    # No assertion kinds: XCTest has no vocabulary row, so the test-quality
+    # markers do not read Swift.
     call_kinds=frozenset({"call_expression"}),
+    plain_guard_kinds=frozenset({"if_statement", "guard_statement"}),
 )
 
 _DART = LanguageNodeMap(
+    fixed_signature_markers=frozenset({"override"}),
     scalar_type_names=frozenset({"int", "double", "num", "bool", "String"}),
     # Dart splits a function into a ``function_signature`` node whose body is
     # a SIBLING ``function_body`` node (members wrap the signature in
@@ -842,15 +978,18 @@ _DART = LanguageNodeMap(
     # and parameter count come from the preceding signature sibling (see the
     # ``function_body`` handling in ``ast_utils`` / ``perf_walk``).
     function_kinds=frozenset({"function_body"}),
+    # Matched on the signature sibling, not the body (``signature.is_constructor``).
+    ctor_kinds=frozenset({"constructor_signature", "factory_constructor_signature"}),
     lambda_kinds=frozenset({"function_expression"}),
     # ``if_element`` is the collection-literal ``if`` (``[if (x) y]``);
     # ``conditional_expression`` is the ternary.
     branch_kinds=frozenset({"if_statement", "conditional_expression", "if_element"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     loop_kinds=frozenset({"for_statement", "while_statement", "do_statement", "for_element"}),
     try_kinds=frozenset({"try_statement"}),
     # A bare ``on FormatException {}`` arm without ``catch`` has no
-    # catch_clause node (the block hangs off try_statement directly), so it
-    # is undercounted — the safe direction.
+    # catch_clause node; the CCN walk counts it on its own
+    # (``cyclomatic._bare_on_handlers``).
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_statement", "switch_expression"}),
     case_kinds=frozenset(
@@ -879,12 +1018,15 @@ _DART = LanguageNodeMap(
 _CPP = LanguageNodeMap(
     misread_scope=misread_scope_keyword,
     fixed_signature_markers=frozenset({"override", "final"}),
+    fixed_abi_kinds=frozenset({"linkage_specification"}),
     scalar_type_names=_C_SCALARS
     | frozenset({"string", "wstring", "string_view", "wstring_view"}),
     function_kinds=frozenset({"function_definition"}),
     lambda_kinds=frozenset({"lambda_expression"}),
     branch_kinds=frozenset({"if_statement", "conditional_expression"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     loop_kinds=frozenset({"for_statement", "while_statement", "do_statement", "for_range_loop"}),
+    foreach_kinds=frozenset({"for_range_loop"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_statement"}),
@@ -932,6 +1074,7 @@ _CPP = LanguageNodeMap(
     assignment_kinds=frozenset({"assignment_expression"}),
     local_decl_kinds=frozenset({"declaration"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"compound_statement"}),
     # ``co_return`` / ``co_yield`` leave a coroutine like ``return`` / ``yield``.
     return_kinds=frozenset({"return_statement", "co_return_statement"}),
@@ -950,6 +1093,7 @@ _C = LanguageNodeMap(
     function_kinds=frozenset({"function_definition"}),
     lambda_kinds=frozenset(),
     branch_kinds=frozenset({"if_statement", "conditional_expression"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     loop_kinds=frozenset({"for_statement", "while_statement", "do_statement"}),
     try_kinds=frozenset(),
     catch_kinds=frozenset(),
@@ -965,6 +1109,7 @@ _C = LanguageNodeMap(
     assignment_kinds=frozenset({"assignment_expression"}),
     local_decl_kinds=frozenset({"declaration"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"compound_statement"}),
     return_kinds=frozenset({"return_statement"}),
     raise_kinds=frozenset(),
@@ -973,13 +1118,13 @@ _C = LanguageNodeMap(
 )
 
 _CSHARP = LanguageNodeMap(
+    bodyless=_no_body_field,
     ctor_kinds=frozenset({"constructor_declaration"}),
-    # ``override`` and ``extern`` modifiers; P/Invoke and source-generated
-    # bindings, whose parameters a native ABI or a message template fixes; and
-    # data-driven tests, whose arguments the runner supplies.
+    # ``override`` modifier and data-driven tests, whose arguments the runner
+    # supplies.
     fixed_signature_markers=frozenset(
         {
-            "override", "extern", "DllImport", "LibraryImport", "LoggerMessage",
+            "override",
             "Theory", "InlineData", "MemberData", "ClassData", "DataRow", "DataTestMethod",
             "DynamicData", "TestCase", "TestCaseSource",
         }
@@ -1004,7 +1149,9 @@ _CSHARP = LanguageNodeMap(
     ),
     lambda_kinds=frozenset({"lambda_expression"}),
     branch_kinds=frozenset({"if_statement", "conditional_expression"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     loop_kinds=frozenset({"for_statement", "while_statement", "foreach_statement", "do_statement"}),
+    foreach_kinds=frozenset({"foreach_statement"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_statement", "switch_expression"}),
@@ -1050,6 +1197,7 @@ _CSHARP = LanguageNodeMap(
         {"local_declaration_statement", "using_statement", "variable_declaration"}
     ),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"block"}),
     return_kinds=frozenset({"return_statement", "yield_statement"}),
     raise_kinds=frozenset({"throw_statement"}),
@@ -1058,6 +1206,12 @@ _CSHARP = LanguageNodeMap(
     scoped_resource_decl_kinds=frozenset({"local_declaration_statement"}),
     scoped_resource_decl_tokens=frozenset({"using"}),
 )
+
+
+def _scala_symbolic_logic(node: Node) -> bool:
+    """``a && b`` / ``a || b``, not a DSL's infix ``and`` / ``or``."""
+    operator = node.child_by_field_name("operator")
+    return operator is not None and operator.text in (b"&&", b"||")
 
 
 _SCALA = LanguageNodeMap(
@@ -1086,6 +1240,7 @@ _SCALA = LanguageNodeMap(
     # A for-comprehension is a loop for nesting/CCN purposes even though it
     # desugars to flatMap: this matches developer intuition.
     loop_kinds=frozenset({"for_expression", "while_expression", "do_while_expression"}),
+    foreach_kinds=frozenset({"for_expression"}),
     try_kinds=frozenset({"try_expression"}),
     # ``catch`` takes a ``case_block``; each handler is a ``case_clause`` that
     # already counts via ``case_kinds`` (per-handler parity with Python's
@@ -1096,17 +1251,18 @@ _SCALA = LanguageNodeMap(
     case_kinds=frozenset({"case_clause"}),
     boolean_operator_kinds=frozenset(),
     # ``&&`` / ``||`` are ``operator_identifier`` tokens inside a generic
-    # ``infix_expression``, the text sniff. The sniffer also matches ``and`` /
-    # ``or`` operator text (ScalaTest matcher DSL combinators), which are
-    # genuine boolean combinators when used infix, so the shared behavior is
-    # acceptable here.
+    # ``infix_expression``, the text sniff. Infix ``and`` / ``or`` is never
+    # one: ``Boolean`` has no such methods, so they are a DSL's (ScalaTest
+    # ``be > 1 and be < 5``, Spark ``col("a") > 1 and col("b") < 2``).
     boolean_operator_text_kinds=frozenset({"infix_expression"}),
+    logical_operator=_scala_symbolic_logic,
     # ``object`` (singletons / companions), ``trait``, and Scala 3 ``enum``
     # bodies all group methods the same way a class body does; case classes
     # are plain ``class_definition``s.
     class_kinds=frozenset(
         {"class_definition", "object_definition", "trait_definition", "enum_definition"}
     ),
+    supertype_clause_kinds=frozenset({"extends_clause"}),
     # Self-type aliases (``self =>``) are skipped: bare and aliased implicit
     # receivers degrade to the LCOM4 "no signal" valve, same documented limit
     # as Kotlin.
@@ -1124,15 +1280,84 @@ _SCALA = LanguageNodeMap(
     call_kinds=frozenset({"call_expression", "instance_expression"}),
     # Scala has no async syntax; the perf dialect's ``is_async_fn`` sniffs a
     # declared ``Future[...]`` return type instead.
+    #
+    # Dataflow (Extract Method). ``x = e`` is an ``assignment_expression``;
+    # ``val`` / ``var`` (``lazy val`` too) are the declarations. Compound
+    # assignment (``x += 1``) is NOT an assignment node: it is an
+    # ``infix_expression`` whose operator text ends in ``=``, the same node as
+    # ``a + b``, so it cannot be an ``augmented_assign_kinds`` member (the
+    # slicer would read every infix as a write) and that set stays empty; the
+    # dialect finds the write by the operator text instead. ``if`` / ``match`` /
+    # ``try`` / ``return`` / ``throw`` are expressions, mapped to their
+    # statement-level kinds. ``break_kinds`` / ``continue_kinds`` stay empty:
+    # Scala has no such keywords (``break()`` is a library call).
+    assignment_kinds=frozenset({"assignment_expression"}),
+    local_decl_kinds=frozenset({"val_definition", "var_definition"}),
+    if_kinds=frozenset({"if_expression"}),
+    # ``indented_block`` is the Scala 3 brace-less ``block``.
+    block_kinds=frozenset({"block", "indented_block"}),
+    return_kinds=frozenset({"return_expression"}),
+    raise_kinds=frozenset({"throw_expression"}),
+    # Scala is expression-oriented: a block's last expression is its value, so
+    # a span ending on it would drop that value when lifted. A non-empty
+    # ``statement_wrapper_kinds`` is the slicer's marker for such a grammar and
+    # makes it refuse those spans. tree-sitter-scala wraps no statement, so the
+    # kind named here is one it never emits, which keeps the CFG builder's
+    # unwrapping inert. Ceiling: any block whose last statement is not a
+    # ``val`` / ``var`` is taken to carry a value (a ``Unit`` loop included).
+    statement_wrapper_kinds=frozenset({"expression_statement"}),
+    # A ``return`` inside a lambda is a non-local return: it exits the
+    # enclosing ``def``, so it keeps the span from being lifted.
+    lambda_exit_kinds=frozenset({"return_expression"}),
 )
 
 
+def _ruby_static_method_name(arg: Node) -> str | None:
+    """Extract a static symbol or string name from a ``define_method`` argument."""
+    if arg.type == "simple_symbol":
+        text = (arg.text or b"").decode("utf-8", errors="replace")
+        return text[1:] if text.startswith(":") and len(text) > 1 else None
+    if arg.type not in ("string", "delimited_symbol"):
+        return None
+    if any(child.type != "string_content" for child in arg.named_children):
+        return None
+    name = "".join(
+        (child.text or b"").decode("utf-8", errors="replace") for child in arg.named_children
+    )
+    return name or None
+
+
+def _ruby_define_method_name(node: Node) -> str | None:
+    """Method name for a Ruby ``define_method(:name) do ... end`` block, or ``None``."""
+    call = node.parent
+    if call is None or call.type != "call":
+        return None
+    block = call.child_by_field_name("block")
+    method = call.child_by_field_name("method")
+    receiver = call.child_by_field_name("receiver")
+    if (
+        block is None
+        or block.id != node.id
+        or method is None
+        or method.text != b"define_method"
+        or (receiver is not None and receiver.type != "self")
+    ):
+        return None
+    args = call.child_by_field_name("arguments")
+    if args is None or not args.named_children:
+        return None
+    return _ruby_static_method_name(args.named_children[0])
+
+
 _RUBY = LanguageNodeMap(
+    ctor_names=frozenset({"initialize"}),
     # NB (grammar-wide): tree-sitter-ruby names keyword tokens after their
     # parent node (an ``if`` node contains an unnamed ``if`` token of type
     # ``"if"``); the walkers' ``is_named`` guards keep those tokens from
     # double-counting.
     function_kinds=frozenset({"method", "singleton_method"}),
+    extra_unit_kinds=frozenset({"do_block", "block"}),
+    extra_unit_name=_ruby_define_method_name,
     # Only the ``->`` literal is a closure-shaped entry. ``block`` /
     # ``do_block`` are deliberately NOT lambda kinds: Ruby code is block-heavy
     # and every ``items.each do … end`` would otherwise read as a nested
@@ -1160,6 +1385,7 @@ _RUBY = LanguageNodeMap(
     # for CCN/nesting they roll up like any other block (documented choice:
     # block-heavy Ruby would otherwise nest everything).
     loop_kinds=frozenset({"while", "until", "for", "while_modifier", "until_modifier"}),
+    foreach_kinds=frozenset({"for"}),
     try_kinds=frozenset({"begin"}),
     # A method-level ``rescue`` (no ``begin``) is the same ``rescue`` node
     # nested directly in the method body — counted identically.
@@ -1186,6 +1412,7 @@ _RUBY = LanguageNodeMap(
     # ``subshell`` is a backtick command — its own node type, mapped so the
     # perf dialect can classify it as a subprocess sink.
     call_kinds=frozenset({"call", "subshell"}),
+    plain_guard_kinds=frozenset({"if", "unless", "if_modifier", "unless_modifier"}),
     # Ruby has no async syntax; ``blocking_sync_in_async`` is n/a.
 )
 
@@ -1201,6 +1428,7 @@ _SHELL = LanguageNodeMap(
     # `until ...` parses as `while_statement` in tree-sitter-bash, so it is
     # covered here; `for ((;;))` is `c_style_for_statement`.
     loop_kinds=frozenset({"for_statement", "c_style_for_statement", "while_statement"}),
+    foreach_kinds=frozenset({"for_statement"}),
     # No exceptions in shell (`trap` is not `try`).
     try_kinds=frozenset(),
     catch_kinds=frozenset(),
@@ -1213,6 +1441,158 @@ _SHELL = LanguageNodeMap(
     # shell branching IS chained command lists.
     boolean_operator_text_kinds=frozenset({"list"}),
     # No classes, no assertions, no perf/dataflow dialect for shell.
+)
+
+
+# Pascal operators that only take numbers; a comparison is integer-typed
+# when its other side is one.
+_PASCAL_ARITHMETIC = frozenset({"kAdd", "kSub", "kMul", "kDiv", "kFdiv", "kMod", "kShl", "kShr"})
+_PASCAL_BITWISE = frozenset({"kAnd", "kOr", "kXor"})
+_PASCAL_COMPARISON = frozenset({"kEq", "kNeq", "kLt", "kLte", "kGt", "kGte"})
+
+
+def _pascal_unparen(node: Node | None) -> Node | None:
+    while node is not None and node.type == "exprParens" and node.named_children:
+        node = node.named_children[0]
+    return node
+
+
+def _pascal_operator(node: Node) -> str:
+    operator = node.child_by_field_name("operator")
+    return operator.type if operator is not None else ""
+
+
+def _pascal_integer(node: Node | None) -> bool:
+    """A number, arithmetic, or a bitwise ``and`` / ``or`` / ``xor`` over one."""
+    node = _pascal_unparen(node)
+    if node is None:
+        return False
+    if node.type == "literalNumber":
+        return True
+    if node.type != "exprBinary":
+        return False
+    operator = _pascal_operator(node)
+    if operator in _PASCAL_ARITHMETIC:
+        return True
+    return operator in _PASCAL_BITWISE and any(
+        _pascal_integer(node.child_by_field_name(side)) for side in ("lhs", "rhs")
+    )
+
+
+def _pascal_not_bitwise(node: Node) -> bool:
+    """``A and B`` on conditions, not ``Flags and $FF`` or ``(F and M) <> 0``."""
+    expr = node.parent
+    if expr is None or _pascal_integer(expr):
+        return False
+    outer = expr.parent
+    while outer is not None and outer.type == "exprParens":
+        outer = outer.parent
+    if outer is None or outer.type != "exprBinary":
+        return True
+    if _pascal_operator(outer) not in _PASCAL_COMPARISON:
+        return True
+    return not any(_pascal_integer(outer.child_by_field_name(side)) for side in ("lhs", "rhs"))
+
+
+_PERL = LanguageNodeMap(
+    function_kinds=frozenset({"subroutine_declaration_statement", "method_declaration_statement"}),
+    lambda_kinds=frozenset({"anonymous_subroutine_expression", "anonymous_method_expression"}),
+    # ``conditional_statement`` is ``if`` and ``unless``; ``elsif`` is its own
+    # node (a chain continuation); ``conditional_expression`` is the ternary.
+    # The statement modifiers (``return if $x``) are flat decision points.
+    branch_kinds=frozenset(
+        {
+            "conditional_statement",
+            "elsif",
+            "conditional_expression",
+            "postfix_conditional_expression",
+        }
+    ),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
+    # ``loop_statement`` is ``while`` and ``until``; ``for_statement`` is the
+    # list form of ``for`` / ``foreach``.
+    loop_kinds=frozenset(
+        {
+            "for_statement",
+            "cstyle_for_statement",
+            "loop_statement",
+            "postfix_for_expression",
+            "postfix_loop_expression",
+        }
+    ),
+    foreach_kinds=frozenset({"for_statement", "postfix_for_expression"}),
+    # The grammar has no catch node (the catch block sits inline in
+    # ``try_statement``), so no catch is counted rather than one guessed.
+    # ``eval { } or do { }`` is counted through its ``or``.
+    try_kinds=frozenset({"try_statement"}),
+    catch_kinds=frozenset(),
+    switch_kinds=frozenset(),
+    case_kinds=frozenset(),
+    boolean_operator_kinds=frozenset(),
+    # ``&&`` / ``||`` sit in ``binary_expression``; ``and`` / ``or`` in
+    # ``lowprec_logical_expression``. Both carry the operator as a token.
+    boolean_operator_text_kinds=frozenset({"binary_expression", "lowprec_logical_expression"}),
+    block_kinds=frozenset({"block"}),
+)
+
+
+# Commands the Tcl grammar leaves generic that iterate (EDA shells add
+# ``foreach_in_collection``); ``dict for`` / ``dict map`` are matched below.
+_TCL_LOOP_COMMANDS = frozenset({b"for", b"foreach_in_collection", b"lmap"})
+_TCL_DICT_LOOPS = frozenset({b"for", b"map"})
+
+
+def _tcl_command_name(node: Node) -> bytes | None:
+    if node.type != "command":
+        return None
+    name = node.child_by_field_name("name")
+    return name.text if name is not None and name.type == "simple_word" else None
+
+
+def _tcl_command_kind(node: Node) -> str | None:
+    """The loop / switch / arm a generic Tcl node stands for."""
+    if is_tcl_switch_arm_body(node):
+        return "tcl_switch_arm"
+    name = _tcl_command_name(node)
+    # A switch arm's pattern parses as a command named by the pattern.
+    if name is None or is_tcl_switch_arm(node):
+        return None
+    if name in _TCL_LOOP_COMMANDS:
+        return "tcl_loop"
+    if name == b"switch":
+        return "tcl_switch"
+    if name == b"dict":
+        words = node.child_by_field_name("arguments")
+        first = words.named_children[0] if words is not None and words.named_children else None
+        if first is not None and first.text in _TCL_DICT_LOOPS:
+            return "tcl_loop"
+    return None
+
+
+_TCL = LanguageNodeMap(
+    function_kinds=frozenset({"procedure"}),
+    lambda_kinds=frozenset(),
+    # ``elseif`` is its own node (a chain continuation); ``else`` is not a
+    # decision. ``ternary_expr`` sits inside ``expr``.
+    branch_kinds=frozenset({"if", "elseif", "ternary_expr"}),
+    # ``for`` / ``foreach_in_collection`` / ``lmap`` / ``dict for`` are
+    # generic commands, mapped to ``tcl_loop`` by ``command_kind``.
+    loop_kinds=frozenset({"foreach", "while", "tcl_loop"}),
+    foreach_kinds=frozenset({"foreach"}),
+    # ``catch {script}`` mostly swallows an error; the ``if`` testing its
+    # result is the branch. ``try``'s ``on`` / ``trap`` handlers have no node
+    # of their own, so no catch is counted rather than one guessed.
+    try_kinds=frozenset({"try", "catch"}),
+    catch_kinds=frozenset(),
+    switch_kinds=frozenset({"tcl_switch"}),
+    case_kinds=frozenset({"tcl_switch_arm"}),
+    boolean_operator_kinds=frozenset(),
+    # ``&&`` / ``||`` sit in ``binop_expr`` as operator tokens.
+    boolean_operator_text_kinds=frozenset({"binop_expr"}),
+    command_kind=_tcl_command_kind,
+    case_children=tcl_switch_arm_bodies,
+    # A switch arm whose pattern is ``proc`` parses as a ``procedure``.
+    local_value=is_tcl_switch_arm,
 )
 
 
@@ -1236,12 +1616,12 @@ _PASCAL = LanguageNodeMap(
     # distinct ``for x in collection do`` grammar node (its own node type,
     # not a variant of ``for``) -- both are loops and must both count.
     loop_kinds=frozenset({"for", "foreach", "while", "repeat"}),
+    foreach_kinds=frozenset({"foreach"}),
     try_kinds=frozenset({"try"}),
     # A bound handler (``on E: Exception do``) is an ``exceptionHandler``
     # node; a bare ``except ... end`` with no ``on`` clauses has no such
     # node at all (the statements sit directly under ``except``), so a
-    # parameterless catch-all is undercounted -- the safe direction, same
-    # posture Dart takes for its bare ``on FormatException {}``.
+    # parameterless catch-all is undercounted -- the safe direction.
     catch_kinds=frozenset({"exceptionHandler"}),
     switch_kinds=frozenset({"case"}),
     # The ``else`` branch of a ``case`` has no dedicated node (its
@@ -1253,6 +1633,8 @@ _PASCAL = LanguageNodeMap(
     # not generic operator text inside a binary node, so no text-sniffing
     # set is needed here (unlike the C-family languages above).
     boolean_operator_kinds=frozenset({"kAnd", "kOr"}),
+    # ... unless the operands are integers: ``Flags and $FF`` masks bits.
+    logical_operator=_pascal_not_bitwise,
     # DUnit's ``Check`` / ``CheckEquals`` / ``Fail`` family are ordinary calls
     # named in ``asserts/lexicon.py``'s Pascal row (broad tier); DUnitX's
     # ``Assert.AreEqual`` / ``Assert.IsTrue`` / ... need no row at all -- the
@@ -1265,16 +1647,19 @@ _PASCAL = LanguageNodeMap(
     # a node literally named ``expression_statement`` the way most grammars
     # this pass serves spell it.
     expr_stmt_kinds=frozenset({"statement"}),
-    # No class-level metrics: Pascal splits a class into an interface-only
-    # ``declClass`` (method SIGNATURES only, via ``declProc`` -- no bodies)
-    # and a fully separate implementation section where each qualified
-    # method (``TFoo.Bar``) is its own top-level ``defProc``. There is no
-    # single node that groups a type's method BODIES the way
-    # ``_collect_class_methods`` expects (``declClass``'s children are
-    # forward declarations only), so mapping ``class_kinds`` here would
-    # silently emit a ``ClassComplexity`` with ``method_count == 0`` for
-    # every class. Same posture as Go (external-receiver methods): left
-    # unmapped rather than emitting a misleading zero-method class.
+    # Pascal declares a class's members (``declField``, ``declProc`` without
+    # a body) in ``declClass`` and implements each method as a separate
+    # top-level ``defProc TFoo.Bar``; ``class_analysis`` pairs the two by
+    # the qualified name. Members are reached bare or through ``Self``.
+    # ``declProp`` is not a field: it only forwards to one.
+    class_kinds=frozenset({"declClass"}),
+    self_identifiers=frozenset({"Self", "self", "SELF"}),
+    member_access_kinds=frozenset({"exprDot"}),
+    field_decl_kinds=frozenset({"declField"}),
+    binding_kinds=frozenset({"declArg", "declVar"}),
+    identifier_kinds=frozenset({"identifier"}),
+    case_insensitive_names=True,
+    property_kinds=frozenset({"declProp"}),
     if_kinds=frozenset({"if", "ifElse"}),
     # ``block`` is the ``begin ... end`` container; ``statements`` is the
     # grammar's OTHER flat statement-list node, used for a ``try``'s guarded
@@ -1301,6 +1686,21 @@ _PASCAL = LanguageNodeMap(
     # ``Obj.Foo(x)`` (``entity`` is an ``exprDot``). Feeds the perf pass
     # (``perf/dialects/pascal.py``).
     call_kinds=frozenset({"exprCall"}),
+    # ``X := ...`` and FPC's ``X += ...`` are both ``assignment`` (the dialect
+    # tells them apart by the operator node). Locals live in the routine's
+    # ``var`` section, outside the body, and an inline ``var X := 1`` is an
+    # assignment, so no statement is a local declaration.
+    assignment_kinds=frozenset({"assignment"}),
+    local_decl_kinds=frozenset(),
+    # ``Exit`` / ``Exit(X)``, ``Halt``, ``Abort``, ``Break`` and ``Continue``
+    # are ordinary identifiers and calls, so they are named here: a span
+    # holding one is never lifted out, whose helper would jump from itself.
+    exit_macro_kinds=frozenset({"statement", "exprCall"}),
+    exit_macro_names=frozenset({"exit", "halt", "abort", "break", "continue"}),
+    single_statement_bodies=True,
+    structure_token_kinds=frozenset(
+        {"kBegin", "kEnd", "kTry", "kExcept", "kFinally", "kRepeat", "kUntil", "kDo", "kThen", "kElse"}
+    ),
     # A parenless call to a zero-argument procedure (``Q.Open;`` / ``Close;``)
     # has no ``exprCall`` node at all -- it is a bare ``identifier`` or
     # ``exprDot`` sitting directly under a ``statement`` wrapper (the same
@@ -1336,8 +1736,9 @@ _FSHARP = LanguageNodeMap(
     function_kinds=frozenset({"function_or_value_defn", "member_defn"}),
     lambda_kinds=frozenset(),
     local_value=_fsharp_binds_a_value,
-    branch_kinds=frozenset({"if_expression"}),
+    branch_kinds=frozenset({"if_expression", "elif_expression"}),
     loop_kinds=frozenset({"for_expression", "while_expression"}),
+    foreach_kinds=frozenset({"for_expression"}),
     try_kinds=frozenset({"try_expression"}),
     # A ``with`` handler and a ``match`` arm are the same node types here, so
     # one field has to serve both. ``case_kinds`` names ``rules``, the wrapper,
@@ -1348,12 +1749,15 @@ _FSHARP = LanguageNodeMap(
     switch_kinds=frozenset({"match_expression"}),
     case_kinds=frozenset({"rules"}),
     boolean_operator_kinds=frozenset(),
+    # ``a && b`` is an ``infix_expression`` whose ``infix_op`` child carries the
+    # operator text, the same sniff as Scala.
+    boolean_operator_text_kinds=frozenset({"infix_expression"}),
     class_kinds=frozenset({"anon_type_defn", "record_type_defn", "union_type_defn", "enum_type_defn"}),
     self_identifiers=frozenset(),
     member_access_kinds=frozenset(),
     assert_call_kinds=frozenset({"application_expression"}),
     call_kinds=frozenset({"application_expression"}),
-    if_kinds=frozenset({"if_expression"}),
+    if_kinds=frozenset({"if_expression", "elif_expression"}),
 )
 
 
@@ -1367,6 +1771,7 @@ _OBJC = LanguageNodeMap(
     # its complexity now that ``declaration`` is not a function kind.
     lambda_kinds=frozenset({"block_literal"}),
     branch_kinds=frozenset({"if_statement", "conditional_expression"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     # Fast enumeration parses as ``for_statement``; there is no
     # ``for_in_statement`` node in this grammar.
     loop_kinds=frozenset({"for_statement", "while_statement", "do_statement"}),
@@ -1394,10 +1799,21 @@ _OBJC = LanguageNodeMap(
 
 
 _PHP = LanguageNodeMap(
+    ctor_names=frozenset({"__construct"}),
+    # ``?string`` and ``int|string`` read as their members. PHP type names
+    # are case-insensitive; ``String`` and ``INT`` are the spellings seen.
+    scalar_type_names=frozenset(
+        spelling
+        for name in ("int", "float", "string", "bool", "true", "false")
+        for spelling in (name, name.capitalize(), name.upper())
+    ),
+    bodyless=_no_body_field,
     function_kinds=frozenset({"function_definition", "method_declaration"}),
     lambda_kinds=frozenset({"anonymous_function", "arrow_function"}),
     branch_kinds=frozenset({"if_statement", "else_if_clause", "conditional_expression"}),
+    flat_ternary_kinds=frozenset({"conditional_expression"}),
     loop_kinds=frozenset({"for_statement", "foreach_statement", "while_statement", "do_statement"}),
+    foreach_kinds=frozenset({"foreach_statement"}),
     try_kinds=frozenset({"try_statement"}),
     catch_kinds=frozenset({"catch_clause"}),
     switch_kinds=frozenset({"switch_statement", "match_expression"}),
@@ -1407,6 +1823,7 @@ _PHP = LanguageNodeMap(
     class_kinds=frozenset(
         {"class_declaration", "trait_declaration", "interface_declaration", "enum_declaration"}
     ),
+    supertype_clause_kinds=frozenset({"base_clause", "class_interface_clause"}),
     self_identifiers=frozenset({"$this"}),
     member_access_kinds=frozenset(
         {"member_access_expression", "member_call_expression", "nullsafe_member_access_expression"}
@@ -1426,6 +1843,7 @@ _PHP = LanguageNodeMap(
     augmented_assign_kinds=frozenset({"augmented_assignment_expression"}),
     local_decl_kinds=frozenset({"function_static_declaration", "static_variable_declaration"}),
     if_kinds=frozenset({"if_statement"}),
+    plain_guard_kinds=frozenset({"if_statement"}),
     block_kinds=frozenset({"compound_statement"}),
     return_kinds=frozenset({"return_statement"}),
     raise_kinds=frozenset({"throw_expression", "throw_statement"}),
@@ -1469,6 +1887,7 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "svelte": _TS,
     "vue": _TS,
     "astro": _TS,
+    "arkts": _TS,
     # Razor reaches the walker as a C# buffer (its ``@code`` / ``@{ }``
     # regions projected by the same sfc_source seam), so the C# node map
     # applies verbatim.
@@ -1487,6 +1906,8 @@ LANGUAGE_MAPS: dict[str, LanguageNodeMap] = {
     "scala": _SCALA,
     "ruby": _RUBY,
     "shell": _SHELL,
+    "perl": _PERL,
+    "tcl": _TCL,
     "pascal": _PASCAL,
     # No "elixir" entry on purpose. See the note above ``_FSHARP``.
     "fsharp": _FSHARP,

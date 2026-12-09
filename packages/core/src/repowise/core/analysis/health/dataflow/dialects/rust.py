@@ -22,14 +22,17 @@ expression-oriented grammar the CFG does not open up:
   may-def too (unlike a ``for`` binder, which binds on every body entry).
 
 Macro bodies (``format!(...)``) are walked as token trees, so identifiers
-inside them still register as reads; a macro that *binds* a local is invisible,
-which errs toward extra refusals, never a wrong proof. Statement-position
+inside them still register as reads, and so do the names a string literal in
+one captures inline (``"{name}"``, ``"{x:>width$}"``, Rust 2021 format args);
+a macro that *binds* a local is invisible, which errs toward extra refusals,
+never a wrong proof. Statement-position
 control flow arrives here already unwrapped from its ``expression_statement``
 carrier by the CFG builder (``statement_wrapper_kinds``).
 """
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from .base import (
@@ -94,6 +97,16 @@ _CONDITIONAL_KINDS = frozenset(
 # A ``scoped_identifier`` (``Vec::new`` / ``Color::Red``) is a path, never a
 # local variable; its component identifiers are skipped wholesale.
 _SCOPED_IDENTIFIER = "scoped_identifier"
+# A string literal inside a macro's token tree: a format string whose inline
+# captures (``{name}``, ``{x:>width$}``) read locals the tree never names.
+_MACRO_TOKEN_TREE = "token_tree"
+_STRING_KINDS = frozenset({"string_literal", "raw_string_literal"})
+# ``{{`` is a literal brace; a capture is ``{ident}`` or ``{ident:spec}``, and a
+# spec may name a width or precision argument as ``ident$``.
+_FORMAT_PIECE = re.compile(
+    r"\{\{|\{([A-Za-z_][A-Za-z0-9_]*)?(?::([^{}]*))?\}"
+)
+_SPEC_ARG = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\$")
 # Nested scopes whose identifiers belong to a different function; an
 # ``async_block`` captures like a closure and runs later.
 _SCOPE_BOUNDARIES = frozenset({"closure_expression", "function_item", "async_block"})
@@ -117,8 +130,12 @@ class RustDefUseDialect(BaseDefUseDialect):
         return node.type in _SCOPE_BOUNDARIES
 
     def collect_reads(self, node: Node | None, out: list[Occurrence]) -> None:
-        """Like the base collector, but a path (``Vec::new``) reads nothing."""
+        """Like the base collector, but a path (``Vec::new``) reads nothing and
+        a macro's format string reads what it captures."""
         if node is not None and node.type == _SCOPED_IDENTIFIER:
+            return
+        if node is not None and node.type in _STRING_KINDS:
+            out.extend(_format_captures(node))
             return
         super().collect_reads(node, out)
 
@@ -211,12 +228,16 @@ class RustDefUseDialect(BaseDefUseDialect):
         if t == "use_declaration":
             return
         if t in _ASSIGN_KINDS:
+            start = len(defs)
             self._targets(node.child_by_field_name("left"), defs, uses)
+            self._written_through(defs, start, node)
             self._process(node.child_by_field_name("right"), defs, uses)
             return
         if t in _AUG_KINDS:
             left = node.child_by_field_name("left")
+            start = len(defs)
             self._targets(left, defs, uses)  # write
+            self._written_through(defs, start, node)
             self.collect_reads(left, uses)  # ...and read (read-modify-write)
             self._process(node.child_by_field_name("right"), defs, uses)
             return
@@ -246,6 +267,9 @@ class RustDefUseDialect(BaseDefUseDialect):
             self._process(node.child_by_field_name("value"), defs, uses)
             return
         if t == _SCOPED_IDENTIFIER:  # a path, never a local read
+            return
+        if t in _STRING_KINDS:
+            uses.extend(_format_captures(node))
             return
         if t in self.member_access_kinds:
             self.collect_reads(node, uses)  # receiver is a read; field name is not
@@ -319,6 +343,152 @@ class RustDefUseDialect(BaseDefUseDialect):
             return
         for child in node.named_children:
             self._targets(child, defs, uses)
+
+
+def _format_captures(node: Node) -> list[Occurrence]:
+    """The locals a string literal in a macro's token tree reads by inline
+    capture. Any macro counts, not only the ``format_args!`` family: a capture
+    in a string some other macro never formats is an extra read, which can
+    only add a parameter or refuse a span, never drop a needed input."""
+    parent = node.parent
+    if parent is None or parent.type != _MACRO_TOKEN_TREE:
+        return []
+    text = (node.text or b"").decode("utf-8", "replace")
+    row, col = node.start_point
+    out: list[Occurrence] = []
+    for piece in _FORMAT_PIECE.finditer(text):
+        names = [(piece.group(1), piece.start(1))] if piece.group(1) else []
+        spec = piece.group(2)
+        if spec:
+            base = piece.start(2)
+            names += [(m.group(1), base + m.start(1)) for m in _SPEC_ARG.finditer(spec)]
+        for name, at in names:
+            if name == "self":
+                continue
+            # Line and column of the name inside a literal that may span lines.
+            before = text[:at]
+            lines_down = before.count("\n")
+            column = at - before.rfind("\n") - 1 if lines_down else col + at
+            out.append(Occurrence(name=name, line=row + 1 + lines_down, column=column))
+    return out
+
+
+#: Methods whose result holds a mutable borrow of their receiver: every
+#: ``*_mut`` accessor (``get_mut``, ``iter_mut``, ``as_mut``, ``last_mut``)
+#: plus the std ones not named so. Ceiling: a user method returning
+#: ``&mut`` under another name is not seen; reading signatures would catch it.
+_MUT_BORROW_METHODS = frozenset({"entry", "drain"})
+
+
+def mut_borrow_roots(fn_node: Node) -> dict[str, frozenset[str]]:
+    """Per local of *fn_node*, the other names whose value it may hold a
+    mutable borrow into (``let files = vec![(p, &mut theme.index)]`` gives
+    ``files -> {theme}``; ``let node = self.tree.get_mut(id)`` gives
+    ``node -> {self}``), followed through locals that borrow in turn.
+
+    Flow-insensitive over the whole function: any ``let``, assignment or
+    ``for`` binder whose value takes such a borrow counts, which can only
+    refuse more. A call that hands both a borrower and its owner to one
+    helper does not compile while the borrow lives.
+    """
+    direct: dict[str, set[str]] = {}
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        binder, value = _binding_parts(node)
+        if binder is None or value is None:
+            continue
+        roots = _mut_borrowed_roots(value)
+        if not roots:
+            continue
+        names: list[Occurrence] = []
+        DIALECT._targets(binder, names, [])
+        for occ in names:
+            direct.setdefault(occ.name, set()).update(roots)
+    out: dict[str, frozenset[str]] = {}
+    for name in direct:
+        seen: set[str] = set()
+        todo = [name]
+        while todo:
+            for root in direct.get(todo.pop(), ()):
+                if root not in seen:
+                    seen.add(root)
+                    todo.append(root)
+        seen.discard(name)
+        if seen:
+            out[name] = frozenset(seen)
+    return out
+
+
+def _binding_parts(node: Node) -> tuple[Node | None, Node | None]:
+    """The binder and the value of a ``let``, an assignment or a ``for``."""
+    if node.type == _LET_DECL:
+        return node.child_by_field_name("pattern"), node.child_by_field_name("value")
+    if node.type in _ASSIGN_KINDS:
+        return node.child_by_field_name("left"), node.child_by_field_name("right")
+    if node.type == "for_expression":
+        return node.child_by_field_name("pattern"), node.child_by_field_name("value")
+    return None, None
+
+
+def _mut_borrowed_roots(value: Node) -> set[str]:
+    """The root names *value* takes a mutable borrow of anywhere inside it."""
+    roots: set[str] = set()
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        target: Node | None = None
+        if node.type == _MACRO_TOKEN_TREE:
+            # ``vec![(p, &mut theme.index)]``: tokens, not expressions. Only the
+            # ``&mut name`` shape is read here; a ``*_mut`` call inside a macro
+            # is not (ceiling).
+            kids = node.children
+            roots.update(
+                node_text(kids[k + 1])
+                for k in range(1, len(kids) - 1)
+                if kids[k].type == "mutable_specifier"
+                and kids[k - 1].type == "&"
+                and kids[k + 1].type in ("identifier", "self")
+            )
+        elif node.type == "reference_expression" and any(
+            c.type == "mutable_specifier" for c in node.children
+        ):
+            target = node.child_by_field_name("value")
+        elif node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            method = fn.child_by_field_name("field") if fn is not None else None
+            name = node_text(method) if method is not None else ""
+            if fn is not None and fn.type == "field_expression" and (
+                name.endswith("_mut") or name in _MUT_BORROW_METHODS
+            ):
+                target = fn.child_by_field_name("value")
+        root = _root_name(target)
+        if root is not None:
+            roots.add(root)
+    return roots
+
+
+def _root_name(node: Node | None) -> str | None:
+    """The variable a place or receiver expression starts from
+    (``self.tree.nodes[i]`` -> ``self``, ``node.value()`` -> ``node``), None
+    when it starts from a free function's result or a literal."""
+    while node is not None:
+        if node.type in ("identifier", "self"):
+            return node_text(node)
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            node = fn if fn is not None and fn.type == "field_expression" else None
+            continue
+        if node.type in ("field_expression", "index_expression", "unary_expression",
+                         "reference_expression", "parenthesized_expression", "try_expression"):
+            node = node.child_by_field_name("value") or (
+                node.named_children[0] if node.named_children else None
+            )
+        else:
+            return None
+    return None
 
 
 DIALECT = RustDefUseDialect()

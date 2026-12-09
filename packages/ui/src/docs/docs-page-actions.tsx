@@ -17,9 +17,51 @@ import { READER_PERSONAS, type ReaderPersona } from "./reader-persona";
 import { cn } from "../lib/cn";
 
 /**
- * Per-page controls for the DocsHeader row — the compact freshness badge and
- * the reader-level segmented control. The reader control renders only when
- * filtering actually changes this page; on curated pages it disappears.
+ * The reader-level segmented control: how much of a page to show. Render it
+ * only when filtering changes the page; on curated pages it is a no-op.
+ */
+export function ReaderLevelControl({
+  persona,
+  setPersona,
+  className,
+}: {
+  persona: ReaderPersona;
+  setPersona: (next: ReaderPersona) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "inline-flex items-center rounded-md border border-[var(--color-border-default)] p-0.5 shrink-0",
+        className,
+      )}
+      role="group"
+      aria-label="Reader level"
+    >
+      {READER_PERSONAS.map((p) => (
+        <button
+          key={p.value}
+          onClick={() => setPersona(p.value)}
+          title={p.hint}
+          aria-pressed={persona === p.value}
+          className={cn(
+            "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+            persona === p.value
+              ? "bg-[var(--color-control-selected)] text-[var(--color-control-selected-text)]"
+              : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]",
+          )}
+        >
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Per-page controls for the DocsHeader row: the compact freshness badge and
+ * the reader-level control. The reader control renders only when filtering
+ * actually changes this page; on curated pages it disappears.
  */
 export function DocsPageActions({
   confidence,
@@ -38,33 +80,14 @@ export function DocsPageActions({
     <>
       <ConfidenceBadge score={confidence} status={freshnessStatus} compact />
       {personaHasEffect && (
-        <div
-          className="inline-flex items-center rounded-md border border-[var(--color-border-default)] p-0.5 shrink-0"
-          role="group"
-          aria-label="Reader level"
-        >
-          {READER_PERSONAS.map((p) => (
-            <button
-              key={p.value}
-              onClick={() => setPersona(p.value)}
-              title={p.hint}
-              className={cn(
-                "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
-                persona === p.value
-                  ? "bg-[var(--color-accent-primary)] text-[var(--color-text-inverse)]"
-                  : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]",
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+        <ReaderLevelControl persona={persona} setPersona={setPersona} />
       )}
     </>
   );
 }
 
-/** Insights-drawer toggle — header-resident; the drawer itself is lg-only. */
+/** Insights-rail toggle, header-resident. Shown from 2xl, the breakpoint the
+ *  reader draws the rail at: below it the toggle would switch nothing. */
 export function SidebarToggle({
   open,
   onToggle,
@@ -76,13 +99,14 @@ export function SidebarToggle({
     <button
       onClick={onToggle}
       className={cn(
-        "hidden lg:inline-flex rounded-md p-1.5 transition-colors",
+        "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
         open
           ? "text-[var(--color-accent)] hover:bg-[var(--color-bg-elevated)]"
           : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-accent-primary)]",
       )}
       title={open ? "Hide insights" : "Show insights"}
-      aria-pressed={open}
+      aria-label="Insights"
+      aria-expanded={open}
     >
       {open ? (
         <PanelRightClose className="h-3.5 w-3.5" />

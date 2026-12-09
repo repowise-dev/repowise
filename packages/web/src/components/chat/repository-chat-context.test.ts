@@ -112,6 +112,14 @@ describe("getRepositoryChatContext", () => {
         params({ view: "coupling" }),
       ).label,
     ).toBe("Architecture · Coupling");
+    // The tree scope is a third reading of the same graph, and names itself so
+    // a chat grounded on it is not labelled as the canvas.
+    expect(
+      getRepositoryChatContext(
+        "/repos/r1/architecture",
+        params({ view: "tree" }),
+      ).label,
+    ).toBe("Architecture · Tree");
     expect(
       getRepositoryChatContext(
         "/repos/r1/code-health",
@@ -146,6 +154,15 @@ describe("getRepositoryChatContext", () => {
       kind: "refactoring",
       label: "Refactoring Targets",
     });
+  });
+
+  it("reads the Production page as health context", () => {
+    expect(
+      getRepositoryChatContext("/repos/r1/production", params({ opportunity: "perf2_x" })),
+    ).toEqual({ kind: "health", label: "Production" });
+    expect(
+      getRepositoryChatContext("/repos/r1/production", params({ file: "src/api.ts" })),
+    ).toEqual({ kind: "health", label: "Production", target: "src/api.ts", targetKind: "path" });
   });
 
   it("does not throw on malformed encoded route targets", () => {

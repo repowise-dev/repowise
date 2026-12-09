@@ -23,8 +23,11 @@ def _run_workspace_checks(
       - State drift between ``WorkspaceConfig.last_commit_at_index`` and
         each repo's ``.repowise/state.json``.
       - MCP server registration (best-effort detection in claude config).
-      - ``--repair``: rebuild missing ``state.json``, drop dead workspace
-        entries (with a notice). Skipped when ``fmt != "table"``; callers
+      - ``--repair``: sync the workspace config from disk and drop dead
+        workspace entries (with a notice), reporting any change to the
+        primary (default) repo. A member whose ``state.json`` is missing is
+        flagged with the ``repowise update`` command that rebuilds it,
+        rather than rebuilt here. Skipped when ``fmt != "table"``; callers
         must not pass ``repair=True`` with a non-table format.
     """
     from repowise.core.workspace.update import (
@@ -36,6 +39,7 @@ def _run_workspace_checks(
     issues: list[str] = []
 
     dead_entries: list[str] = []
+    missing_state: list[tuple[str, str]] = []
     for entry in ws_config.repos:
         abs_path = (ws_root / entry.path).resolve()
 
@@ -79,6 +83,7 @@ def _run_workspace_checks(
                 )
             )
             issues.append(f"{entry.alias}: missing state.json")
+            missing_state.append((entry.alias, entry.path))
         else:
             rows.append((entry.alias, "[green]OK[/green]", entry.path))
 
@@ -102,6 +107,7 @@ def _run_workspace_checks(
                 f"[green]Repaired workspace config from disk for:[/green] {', '.join(changed)}"
             )
         if dead_entries:
+            prev_default = ws_config.default_repo
             console.print(
                 f"[yellow]Removing dead workspace entries:[/yellow] {', '.join(dead_entries)}"
             )
@@ -109,7 +115,18 @@ def _run_workspace_checks(
                 ws_config.remove_repo(alias)
             ws_config.save(ws_root)
             console.print("[green]Workspace config updated.[/green]")
-        if not changed and not dead_entries:
+            if ws_config.default_repo != prev_default:
+                console.print(
+                    f"[yellow]Primary repo changed:[/yellow] "
+                    f"{prev_default or '(none)'} -> {ws_config.default_repo or '(none)'} "
+                    "(the previous primary was a dead entry)."
+                )
+        for alias, path in missing_state:
+            console.print(
+                f"[yellow]{alias}: state.json missing — run "
+                f"[bold]repowise update[/bold] in {path} to rebuild it.[/yellow]"
+            )
+        if not changed and not dead_entries and not missing_state:
             console.print("[green]No workspace-level repairs needed.[/green]")
 
     return issues
@@ -121,42 +138,29 @@ def _check_mcp_registered(ws_root: _DoctorPath) -> None:
     The check is advisory: a missing entry is not an error, since the user
     may use the HTTP server or a different MCP client. We just print a
     helpful hint so the workspace can be wired up if the user wants it.
+
+    Reads the entry the way init writes it and the per-repo "Claude Desktop
+    MCP entry" row reads it, so the two lines agree. Comparing raw argument
+    text missed an entry written with forward slashes on Windows.
     """
-    import json as _json
-    import os as _os
-
-    candidates: list[_DoctorPath] = []
-    appdata = _os.environ.get("APPDATA")
-    if appdata:
-        candidates.append(_DoctorPath(appdata) / "Claude" / "claude_desktop_config.json")
-    home = _DoctorPath.home()
-    candidates.extend(
-        [
-            home / ".claude" / "claude_desktop_config.json",
-            home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
-            home / ".config" / "Claude" / "claude_desktop_config.json",
-        ]
+    from repowise.cli.editor_integrations.claude_config import (
+        _claude_desktop_config_path,
+        _entry_repo_target,
+        _stored_repowise_entry,
     )
+    from repowise.cli.helpers import _same_path
 
-    found_paths: list[str] = []
-    for cfg in candidates:
-        if not cfg.is_file():
-            continue
-        try:
-            data = _json.loads(cfg.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        servers = data.get("mcpServers", {}) or {}
-        for name, spec in servers.items():
-            args = spec.get("args", []) if isinstance(spec, dict) else []
-            arg_str = " ".join(str(a) for a in args)
-            if str(ws_root) in arg_str or str(ws_root.resolve()) in arg_str:
-                found_paths.append(f"{cfg.name}:{name}")
-
-    if found_paths:
-        console.print(f"  [dim]MCP: registered ({', '.join(found_paths)})[/dim]")
-    else:
+    entry = _stored_repowise_entry(_claude_desktop_config_path())
+    if entry is None:
         console.print(
             "  [dim]MCP: no claude_desktop_config.json entry found — run "
             "`repowise init` to register.[/dim]"
+        )
+        return
+    target = _entry_repo_target(entry)
+    if target is not None and _same_path(_DoctorPath(target), ws_root):
+        console.print("  [dim]MCP: Claude Desktop entry serves this workspace[/dim]")
+    else:
+        console.print(
+            f"  [dim]MCP: Claude Desktop entry serves {target or 'no fixed repo'}[/dim]"
         )

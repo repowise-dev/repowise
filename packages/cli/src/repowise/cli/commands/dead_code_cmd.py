@@ -12,6 +12,7 @@ from rich.table import Table
 
 from repowise.cli.helpers import (
     console,
+    cross_repo_cut_inputs,
     get_head_commit,
     load_config,
     load_state,
@@ -26,9 +27,11 @@ from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     ServedFinding,
+    coverage_line,
     is_safe,
     safe_only_note,
     serve_findings,
+    split_production,
 )
 from repowise.core.analysis.finding_registry import preview_lines
 
@@ -46,32 +49,30 @@ _KIND_SWITCH = {
 }
 
 
-def _live_reason(repo_path: Path, min_confidence: float) -> str | None:
-    """Why the stored findings cannot answer this request, or ``None`` if they can."""
+def _live_reason(min_confidence: float) -> str | None:
+    """Why the stored findings cannot answer this request, or ``None`` if they can.
+
+    An index behind HEAD still answers, with a note, as ``health`` and
+    ``get_dead_code`` do: the live analysis re-parses the whole tree, minutes
+    on a large repository, for a read command.
+    """
     if min_confidence < _STORED_FLOOR:
         return (
             f"--min-confidence {min_confidence:g} is below the {_STORED_FLOOR:g} "
             "floor the index stored"
         )
-    head = get_head_commit(repo_path)
-    indexed = load_state(repo_path).get("last_sync_commit")
-    if head and indexed and head != indexed:
-        return (
-            f"the index is at {(indexed or 'no commit')[:7]} but HEAD is {head[:7]}; "
-            "run 'repowise update' to make this instant"
-        )
     return None
 
 
-async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
-    """The findings the last ``init``/``update`` stored, or ``None`` with no readable index.
+async def _read_stored(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport | None:
+    """The findings the last ``init``/``update`` stored, or ``None`` when they cannot answer.
 
-    Deliberate shortcut: an index whose dead-code pass failed stores no rows
-    and reads as a clean repo here, as it already does for ``get_dead_code``.
-    Telling the two apart needs the pass to record that it ran.
+    They cannot with no readable index, or when the last index run did not
+    finish the pass: its rows are missing or an earlier run's, not a clean result.
     """
     from sqlalchemy.exc import SQLAlchemyError
 
+    from repowise.core.components.store import dead_code_failed
     from repowise.core.persistence.crud import finding_data_from_row, get_dead_code_findings
 
     async with repo_index_session(repo_path) as opened:
@@ -79,6 +80,13 @@ async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
             return None
         session, repo_id = opened
         try:
+            if await dead_code_failed(session, repo_id):
+                notices.print(
+                    "[yellow]Dead-code analysis did not finish on the last index run, so "
+                    "the index holds no clean result; computing live. Run 'repowise init' "
+                    "to rerun it.[/yellow]"
+                )
+                return None
             # Withheld kinds included: this command never applied the registry,
             # and ``--include-internals`` asks for the hidden kind by name.
             rows = await get_dead_code_findings(session, repo_id, include_withheld=True)
@@ -92,6 +100,74 @@ async def _read_stored(repo_path: Path, config: dict) -> DeadCodeReport | None:
     )
 
 
+async def _finding_origins(repo_path: Path, findings: list) -> dict[str, str]:
+    """The stored origin of each finding's path; empty with no readable index,
+    where :func:`split_production` reads each path's own."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.analysis.dead_code import finding_origins
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            return {}
+        session, repo_id = opened
+        try:
+            return await finding_origins(session, repo_id, findings)
+        except (SQLAlchemyError, OSError):
+            return {}
+
+
+async def _production_languages(repo_path: Path) -> list[str]:
+    """The indexed languages of production files, most files first; empty with
+    no readable index.
+
+    Deliberate shortcut: a live run reads the indexed languages, so it prints no
+    coverage line over a repository never indexed, and names the indexed
+    languages when the working tree has changed them. Reading the languages
+    off the live graph is the upgrade path.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.crud.analysis.dead_code import production_languages
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            return []
+        session, repo_id = opened
+        try:
+            return await production_languages(session, repo_id)
+        except (SQLAlchemyError, OSError):
+            return []
+
+
+def _coverage(repo_path: Path, config: dict) -> str | None:
+    """The coverage line for this run. The CLI lists every finding, so its list
+    always reads as exhaustive; the line names the three default passes, so a
+    run with one of them off prints none."""
+    switches = ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
+    if not all(config[switch] for switch in switches):
+        return None
+    return coverage_line(
+        run_async(_production_languages(repo_path)),
+        private_listed=bool(config["detect_unused_internals"]),
+        private_opt_in="--include-internals",
+    )
+
+
+def _production_only(repo_path: Path, report: DeadCodeReport, notices: Any) -> DeadCodeReport:
+    """The report over production code, as ``get_dead_code`` and the reports count it."""
+    kept, outside = split_production(
+        report.findings, run_async(_finding_origins(repo_path, report.findings))
+    )
+    if outside:
+        held = ", ".join(f"{origin} {n}" for origin, n in sorted(outside.items()))
+        notices.print(
+            f"[dim]{sum(outside.values())} finding(s) outside production code not shown "
+            f"({held}).[/dim]"
+        )
+    return DeadCodeReport.from_findings(kept, hidden_below_threshold=report.hidden_below_threshold)
+
+
 def _notice_stored(repo_path: Path, notices: Any) -> None:
     from repowise.core.analysis.change_risk import working_tree_is_dirty
 
@@ -99,7 +175,14 @@ def _notice_stored(repo_path: Path, notices: Any) -> None:
         f"[dim]Read from the index. Findings below {_STORED_FLOOR:g} are not stored; "
         "--min-confidence 0.0 computes them live.[/dim]"
     )
-    if working_tree_is_dirty(str(repo_path)):
+    head = get_head_commit(repo_path)
+    indexed = load_state(repo_path).get("last_sync_commit")
+    if head and indexed and head != indexed:
+        notices.print(
+            f"[yellow]Index is behind HEAD: indexed {indexed[:7]}, now {head[:7]}. "
+            "Run 'repowise update' to refresh these findings.[/yellow]"
+        )
+    elif working_tree_is_dirty(str(repo_path)):
         notices.print(
             "[yellow]The working tree has changes the index does not include; "
             "run 'repowise update' after committing to refresh these findings.[/yellow]"
@@ -154,27 +237,6 @@ def _analyze_live(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport
         dotnet_index=getattr(graph_builder, "dotnet_index", None),
     )
     return analyzer.analyze(config)
-
-
-def _cross_repo_inputs(
-    target: Any, repo_path: Path, no_workspace: bool
-) -> tuple[CrossRepoLookup | None, str | None]:
-    """The workspace data and alias the cross-repo cut reads for *repo_path*."""
-    if no_workspace or target.ws_root is None:
-        return None, None
-    from repowise.core.workspace.config import WorkspaceConfig
-
-    ws_config = target.ws_config or WorkspaceConfig.load(target.ws_root)
-    resolved = repo_path.resolve()
-    alias = next(
-        (e.alias for e in ws_config.repos if (target.ws_root / e.path).resolve() == resolved),
-        None,
-    )
-    if alias is None:
-        return None, None
-    from repowise.server.mcp_server._enrichment import CrossRepoEnricher
-
-    return CrossRepoEnricher.for_workspace(target.ws_root), alias
 
 
 def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
@@ -290,9 +352,12 @@ def dead_code_command(
 ) -> None:
     """Detect dead and unused code.
 
-    Reads the findings the last ``init``/``update`` stored when the index is
-    at HEAD and the request is inside what that run computed; otherwise, or
-    with no index, it parses the working tree and analyzes it live.
+    Production code only: findings in docs examples, samples, tests and
+    tooling are counted by origin, not listed.
+
+    Reads the findings the last ``init``/``update`` stored when the request is
+    inside what that run computed, saying so when the index is behind HEAD;
+    otherwise, or with no index, it parses the working tree and analyzes it live.
 
     In workspace mode, analyzes the primary repo by default; pass
     --repo <alias> to target a different repo. A finding whose file another
@@ -310,24 +375,7 @@ def dead_code_command(
         repo_alias=repo_alias,
     )
     notices = notice_console(fmt)
-    target.notice(notices, command="dead-code")
-
-    if target.is_workspace:
-        if target.repo_filter is not None:
-            picked = target.resolve_repo_alias(target.repo_filter)
-            if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {target.repo_filter}")
-            repo_path = picked
-        else:
-            primary = target.primary_path()
-            if primary is None:
-                raise click.ClickException("Workspace has no primary repo configured.")
-            repo_path = primary
-            notices.print("[dim]  (Tip: pass --repo <alias> to analyze a different repo.)[/dim]")
-    else:
-        assert target.repo_path is not None
-        repo_path = target.repo_path
-
+    repo_path = target.narrow(notices, command="dead-code")
     notices.print(f"[bold]repowise dead-code[/bold]: {repo_path}")
 
     config: dict = {
@@ -344,22 +392,22 @@ def dead_code_command(
         config["detect_unused_internals"] = kind == "unused_internal"
         config["detect_zombie_packages"] = kind == "zombie_package"
 
-    reason = _live_reason(repo_path, min_confidence)
-    report = None if reason else run_async(_read_stored(repo_path, config))
+    reason = _live_reason(min_confidence)
+    report = None if reason else run_async(_read_stored(repo_path, config, notices))
     if report is None:
         if reason:
             notices.print(f"[dim]Computing live: {reason}.[/dim]")
         report = _analyze_live(repo_path, config, notices)
     else:
         _notice_stored(repo_path, notices)
-    report, touched = _cut_cross_repo(
-        report, *_cross_repo_inputs(target, repo_path, no_workspace), min_confidence
-    )
+    cut = cross_repo_cut_inputs(repo_path, None if no_workspace else target.ws_root)
+    report, touched = _cut_cross_repo(report, cut["lookup"], cut["alias"], min_confidence)
     if touched:
         notices.print(
             f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
             "their file.[/dim]"
         )
+    report = _production_only(repo_path, report, notices)
     findings = sorted(report.findings, key=_finding_order)
 
     if safe_only:
@@ -367,6 +415,10 @@ def dead_code_command(
         if note := safe_only_note(len(findings), len(safe)):
             notices.print(f"[dim]{note}[/dim]")
         findings = safe
+
+    coverage = _coverage(repo_path, config)
+    if coverage and fmt == "json":
+        notices.print(f"[dim]{coverage}[/dim]")
 
     if fmt == "json":
         output = []
@@ -402,6 +454,8 @@ def dead_code_command(
                 f"(confidence < {min_confidence:.2g}); "
                 f"pass `--min-confidence 0.0` to see them."
             )
+        if coverage:
+            click.echo(f"\n> {coverage}")
         return
 
     # Table format (default)
@@ -451,3 +505,5 @@ def dead_code_command(
             f"threshold (confidence < {min_confidence:.2g}); "
             f"pass --min-confidence 0.0 to see them.[/dim]"
         )
+    if coverage:
+        console.print(f"[dim]{coverage}[/dim]")

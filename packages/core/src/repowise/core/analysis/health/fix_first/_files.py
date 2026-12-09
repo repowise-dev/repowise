@@ -8,6 +8,7 @@ from typing import Any
 
 from repowise.core.analysis.health.biomarkers.function_hotspot import FunctionHotspotDetector
 from repowise.core.analysis.health.biomarkers.prior_defect import PriorDefectDetector
+from repowise.core.analysis.health.gain import removal_gain
 from repowise.core.analysis.health.queue.eligibility import DeadSpan, dead_target
 from repowise.core.analysis.health.queue.order import LEVEL_RANK
 from repowise.core.analysis.health.queue.value import (
@@ -42,6 +43,7 @@ from ._parts import (
 )
 from .model import (
     FIX_EFFORTS,
+    INVESTIGATE_TIER,
     FixAction,
     FixContext,
     FixFact,
@@ -51,7 +53,14 @@ from .model import (
     FixStep,
     fix_id,
 )
-from .plan_steps import _above_bar_note, _extract_text, _extraction_worth, _plan_body, _span
+from .plan_steps import (
+    _above_bar_note,
+    _extract_text,
+    _extraction_worth,
+    _meaningful_step,
+    _plan_body,
+    _span,
+)
 
 
 class _Files:
@@ -68,8 +77,10 @@ class _Files:
         dead: Mapping[str, list[DeadSpan]] | None = None,
         function_changes: Mapping[str, int] | None = None,
         blame_skipped: Iterable[str] = (),
+        findings: Mapping[str, list[Any]] | None = None,
     ) -> None:
         self.by_path = {field(m, "file_path"): m for m in metrics}
+        self.findings = findings or {}
         self.function_changes = function_changes
         self.blame_skipped = frozenset(blame_skipped)
         self.functions = functions
@@ -95,6 +106,16 @@ class _Files:
                 if field(f, "biomarker_type") == FunctionHotspotDetector.name}
             for p, rows in history.items()
         }
+
+    def gain(self, finding: Any) -> float:
+        """What fixing *finding* recovers: its file rescored without it.
+
+        Over every finding the file's score counted, hidden types included:
+        a hidden marker sharing the fix's category saturates it, so leaving
+        it out would overstate the gain.
+        """
+        path = field(finding, "file_path")
+        return removal_gain(self.findings.get(path, [finding]), [(finding, 1.0)])
 
     def is_test(self, path: str) -> bool | None:
         """The stored flag; ``None`` when the file has no metric row or flag."""
@@ -183,54 +204,62 @@ class _Files:
             return False
         return any(a <= end and b >= start for a, b in self.clones.get(path, ()))
 
-    def first_step(self, finding: Any) -> FixStep | None:
-        """The concrete first edit for a finding with no plan of its own.
+    def concrete(self, finding: Any) -> bool:
+        """Whether a finding with no plan of its own names a place to edit: its
+        own line or function, or, for a function-size finding, a stored Extract
+        Method plan or its deepest nested block. A class-level finding with no
+        member groups names none."""
+        marker = field(finding, "biomarker_type") or ""
+        if marker in CLASS_MARKERS:
+            return False
+        if marker not in SIZE_MARKERS:
+            return bool(field(finding, "line_start") or field(finding, "function_name"))
+        if self._plans(finding):
+            return True
+        shape = self.shape(field(finding, "file_path"), field(finding, "function_name"))
+        return bool(shape.get("deep_start") and shape.get("deep_end"))
 
-        A function-size finding starts at the best stored Extract Method span
-        inside the function, else at its deepest nested block. Any other
-        finding names its own line or function. ``None`` when there is no
-        such edit to name: a class-level finding with no member groups, or a
-        size finding with neither fact stored.
+    def first_step(self, finding: Any) -> FixStep | None:
+        """The first edit a :meth:`concrete` finding shows, if any.
+
+        A function-size finding shows the stored Extract Method plan
+        :meth:`extraction` picks, else no step: the item names the function
+        and its shape alone, since a generic "return early" at the deepest
+        block misled more often than it helped. Any other finding names its
+        own line or function.
         """
+        if not self.concrete(finding):
+            return None
         path = field(finding, "file_path")
         marker = field(finding, "biomarker_type") or ""
-        function = field(finding, "function_name")
-        line = field(finding, "line_start")
-        if marker in CLASS_MARKERS:
-            return None
         if marker not in SIZE_MARKERS:
-            if line or function:
-                summary = text.first_sentence(suggestion_for(marker))
-                return FixStep(1, summary, path, line, False)
-            return None
-        tail = _tail(function) or ""
+            summary = text.first_sentence(suggestion_for(marker))
+            return FixStep(1, summary, path, field(finding, "line_start"), False)
         best = self.extraction(finding)
-        if best is not None:
-            start, end = _span(best)
-            body = _plan_body(best)
-            step = _above_bar_note(_extract_text(tail, body, start, end), best)
-            return FixStep(1, step, path, start, **_helper_code(body))
-        shape = self.shape(path, function)
-        start, end = shape.get("deep_start"), shape.get("deep_end")
-        if start and end:
-            depth = shape.get("max_nesting")
-            where = f"where it nests {depth} deep" if depth else "where it nests deepest"
-            lines = f"line {start}" if start == end else f"lines {start}-{end}"
-            return FixStep(
-                1,
-                f"Start with {lines}, {where}: return early or move it into a helper",
-                path,
-                start,
-            )
-        return None
-
-    def extraction(self, finding: Any) -> Any | None:
-        """The best stored Extract Method plan inside a function-size
-        finding's function, which :meth:`first_step` lifts first."""
-        if field(finding, "biomarker_type") not in SIZE_MARKERS:
+        if best is None:
             return None
         tail = _tail(field(finding, "function_name")) or ""
-        plans = self.extractions.get((field(finding, "file_path"), tail)) or ()
+        start, end = _span(best)
+        body = _plan_body(best)
+        step = _above_bar_note(_extract_text(tail, body, start, end), best)
+        return FixStep(1, step, path, start, **_helper_code(body))
+
+    def _plans(self, finding: Any) -> list[Any]:
+        tail = _tail(field(finding, "function_name")) or ""
+        return self.extractions.get((field(finding, "file_path"), tail)) or []
+
+    def extraction(self, finding: Any) -> Any | None:
+        """The best stored Extract Method plan inside a function-size finding's
+        function that is worth naming (``plan_steps._meaningful_step``), which
+        :meth:`first_step` lifts first."""
+        if field(finding, "biomarker_type") not in SIZE_MARKERS:
+            return None
+        shape = self.shape(field(finding, "file_path"), field(finding, "function_name"))
+        ccn = shape.get("ccn", 0)
+        lines = (field(finding, "line_start"), field(finding, "line_end"))
+        plans = [
+            p for p in self._plans(finding) if _inside(p, *lines) and _meaningful_step(p, ccn)
+        ]
         return max(plans, key=_extraction_worth, default=None)
 
     def unreachable(self, path: str, symbol: str | None, line: int | None) -> bool:
@@ -300,6 +329,14 @@ class _Files:
         return out
 
 
+def _inside(plan: Any, start: int | None, end: int | None) -> bool:
+    """Whether a plan's span lies in the lines ``start..end`` of the finding's
+    function: plans are keyed by short name, which a same-named function
+    elsewhere in the file shares. Unknown lines are no constraint."""
+    lo, hi = _span(plan)
+    return not (start and end) or bool(lo and hi and lo <= end and hi >= start)
+
+
 def _finish(
     *,
     kind: str,
@@ -315,17 +352,26 @@ def _finish(
     may_lead: bool = True,
     low: str | None = None,
     cold_value: int | None = None,
+    measured_share: float | None = None,
+    window_share: float | None = None,
+    investigate: bool = False,
 ) -> _Unit:
     confidence = _one_of(confidence, LEVEL_RANK, "low")
     effort = _one_of(effort, FIX_EFFORTS, "M")
     unit_tier, why_tier = tier(value if cold_value is None else cold_value, confidence, ready, low)
+    # The label only: the unit keeps its value tier, so the order is unchanged.
+    label, why_label = (
+        (INVESTIGATE_TIER, f"no rule names the fix yet; ranked as {unit_tier}")
+        if investigate
+        else (unit_tier, why_tier)
+    )
     item_id = fix_id(kind, source_id)
 
     def write(rank: int) -> FixItem:
         return FixItem(
             id=item_id,
             rank=rank,
-            tier=unit_tier,
+            tier=label,
             kind=kind,
             improves=improves,
             value=value,
@@ -334,13 +380,24 @@ def _finish(
                 FixRankFact("value" if low is None else "value within later", str(value)),
                 *rank_inputs(),
                 FixRankFact("worth in band", f"{worth:.0f}"),
-                FixRankFact("tier", why_tier),
+                FixRankFact("tier", why_label),
             ),
             **fields(),
         )
 
     return _Unit(
-        item_id, kind, unit_tier, value, worth, confidence, effort, improves, write, may_lead
+        item_id,
+        kind,
+        unit_tier,
+        value,
+        worth,
+        confidence,
+        effort,
+        improves,
+        write,
+        may_lead,
+        measured_share,
+        window_share,
     )
 
 

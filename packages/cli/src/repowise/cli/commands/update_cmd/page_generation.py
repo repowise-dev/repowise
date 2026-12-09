@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 
@@ -11,22 +10,7 @@ from repowise.cli.ui import make_progress
 from repowise.core.pipeline import timed
 
 from .options import DocsPass, UpdateOptions, UpdateRun
-
-
-def _generation_warning_handler(
-    degraded: list[str], *, require_embedding_success: bool
-) -> Callable[[str], None]:
-    """Record generation warnings and make required embedding writes fatal."""
-
-    def _handle(message: str) -> None:
-        degraded.append(message)
-        if require_embedding_success:
-            raise RuntimeError(
-                "Configuration-triggered page embedding failed; the previous "
-                "fingerprint was retained so the next update retries."
-            )
-
-    return _handle
+from .stale_targets import structure_ids_to_render
 
 
 class _PageProgress:
@@ -110,15 +94,14 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 repo_name,
                 on_page_done=progress.on_page_done,
                 on_total_known=progress.on_total_known,
-                git_meta_map=run.git_meta_map,
+                git_meta_map=run.render_git_meta,
                 repo_path=repo_path,
                 on_page_ready=checkpointer.on_page_ready,
-                on_warning=_generation_warning_handler(
-                    run.degraded,
-                    require_embedding_success=(
-                        run.config.traversal_changed or run.config.generation_changed
-                    ),
-                ),
+                # A failed embed is counted in generator.embed_failed_pages and
+                # reported once the pages and state are saved, also when a
+                # config change asked for the re-render: the vectors are
+                # repaired by `repowise reindex`, not by failing every update.
+                on_warning=run.degraded.append,
             )
         finally:
             await checkpointer.close()
@@ -178,10 +161,14 @@ def _load_prior_pages(run: UpdateRun) -> dict[str, object]:
 
 
 def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
-    """Re-render stale structural pages from the full graph (no model calls)."""
-    if not run.stale_deterministic_ids or run.config.generation_changed:
+    """Render stale and missing structure pages from the full graph (no model calls)."""
+    if run.full_generation:
         return
     from .deterministic import regenerate_deterministic_page_ids
+
+    page_ids = structure_ids_to_render(run, docs.prior_pages)
+    if not page_ids:
+        return
 
     with timed(run.timings, "render.structure"):
         docs.generated_pages.extend(
@@ -191,8 +178,8 @@ def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) 
                 source_map=run.source_map,
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
-                git_meta_map=run.git_meta_map,
-                page_ids=run.stale_deterministic_ids,
+                git_meta_map=run.render_git_meta,
+                page_ids=page_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,
                 degraded=run.degraded,

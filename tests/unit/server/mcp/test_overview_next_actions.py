@@ -18,7 +18,7 @@ async def _seed(session, rid: str) -> None:
     )  # fmt: skip
     session.add_all(
         DeadCodeFinding(repository_id=rid, kind="unused_export", file_path="src/dead.py",
-                        symbol_name=f"f{i}", lines=10, safe_to_delete=True)
+                        symbol_name=f"f{i}", lines=10, confidence=0.9, safe_to_delete=True)
         for i in range(3)
     )  # fmt: skip
     session.add(
@@ -30,12 +30,21 @@ async def _seed(session, rid: str) -> None:
 
 
 @pytest.mark.asyncio
+async def _setup(session, rid: str):
+    """The live setup facts the overview reads for the fixture's checkout."""
+    from repowise.core.persistence import crud
+    from repowise.server.mcp_server.tool_overview.actions import setup_facts
+
+    return await setup_facts(session, await crud.get_repository(session, rid))
+
+
+@pytest.mark.asyncio
 async def test_overview_carries_the_stored_actions(setup_mcp, session):
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.server.mcp_server import get_overview
 
     await _seed(session, setup_mcp)
-    view = await load_actions_view(session, setup_mcp)
+    view = await load_actions_view(session, setup_mcp, setup=await _setup(session, setup_mcp))
     lead = next(h for h in ("week", "quarter") if view["horizons"][h]["actions"])
 
     result = await get_overview()
@@ -48,7 +57,8 @@ async def test_overview_carries_the_stored_actions(setup_mcp, session):
         a["id"] for a in view["horizons"][lead]["actions"][:3]
     ]
     for row in block[lead]["actions"]:
-        assert set(row) == {"id", "tier", "title", "impact", "target"}
+        assert set(row) - {"command", "plugin"} == {"id", "tier", "title", "impact", "target"}
+        assert "command" not in row or row["tier"] == "improve_signal"
         assert None not in row["target"].values()
 
     full = (await get_overview(include=["actions"]))["next_actions"]
@@ -56,12 +66,14 @@ async def test_overview_carries_the_stored_actions(setup_mcp, session):
         assert full[horizon]["by_tier"] == view["horizons"][horizon]["by_tier"]
     assert full["quarter"]["actions"], "the seed should produce actions"
     for row in full["quarter"]["actions"]:
-        assert set(row) == {"id", "tier", "title", "impact", "done_when", "target"}
+        extra = {"command", "plugin"}
+        assert set(row) - extra == {"id", "tier", "title", "impact", "done_when", "target"}
 
 
 @pytest.mark.asyncio
 async def test_every_handed_out_action_id_opens_in_get_health(setup_mcp, session):
     """An agent following Do next opens the id it was handed, details and all."""
+    from repowise.core.agent_prompts.setup import SETUP_STEP_RULES
     from repowise.core.persistence.crud.analysis.actions import load_action
     from repowise.server.mcp_server import get_health, get_overview
 
@@ -73,9 +85,11 @@ async def test_every_handed_out_action_id_opens_in_get_health(setup_mcp, session
         full = await get_health(fix_id=action_id)
         assert full["mode"] == "action" and full["found"] is True
         # The same serialization the REST actions route renders from.
-        expected = (await load_action(session, setup_mcp, action_id)).as_dict()
+        setup = await _setup(session, setup_mcp)
+        expected = (await load_action(session, setup_mcp, action_id, setup=setup)).as_dict()
         assert full["action"] == expected
-        assert full["action"]["details"] and full["action"]["commands"]
+        if expected["rule"] not in SETUP_STEP_RULES:  # a setup step is one command
+            assert full["action"]["details"] and full["action"]["commands"]
 
     missing = await get_health(fix_id="act_0000000000000000")
     assert missing["mode"] == "action" and missing["found"] is False
@@ -85,10 +99,10 @@ async def test_every_handed_out_action_id_opens_in_get_health(setup_mcp, session
 
 @pytest.mark.asyncio
 async def test_a_failed_read_is_omitted_with_a_reason(setup_mcp, monkeypatch):
+    from repowise.core.persistence.crud.analysis import actions as mod
     from repowise.server.mcp_server import get_overview
-    from repowise.server.mcp_server.tool_overview import actions as mod
 
-    async def boom(session, repo_id):
+    async def boom(session, repo_id, **_cut):
         raise RuntimeError("no such table: action_states")
 
     monkeypatch.setattr(mod, "load_actions_view", boom)
@@ -114,7 +128,7 @@ def test_compact_view_keeps_three_rows_and_names_unavailable_stores():
             "quarter": {"actions": [], "total": 0, "hidden": 0, "by_tier": {}},
         },
         "summary": {"week": "9 things worth doing this week.", "quarter": "Nothing."},
-        "unavailable": {"security": "why", "performance": "why"},
+        "unavailable": {"security": "not computed", "performance": "read failed"},
     }
 
     block = compact_actions_view(view)
@@ -127,6 +141,10 @@ def test_compact_view_keeps_three_rows_and_names_unavailable_stores():
     assert block["week"]["actions"][0]["target"] == {"kind": "file", "path": "a0.py"}
     assert block["quarter"] == {"total": 0, "by_tier": {}, "actions": []}
     assert block["unavailable"] == ["performance", "security"]
+    assert block["unavailable_reasons"] == {
+        "performance": "read failed",
+        "security": "not computed",
+    }
 
 
 def test_the_default_cut_is_one_horizon_with_one_line_impacts():
@@ -149,6 +167,106 @@ def test_the_default_cut_is_one_horizon_with_one_line_impacts():
     assert set(first) == {"id", "tier", "title", "impact", "target"}
     assert first["impact"] == "First."
     assert len(second["impact"]) <= 140 and second["impact"].endswith("…")
+
+
+def test_a_repository_wide_target_sends_no_empty_path():
+    row = {"id": "act_0", "tier": "improve_signal", "title": "Add a coverage report",
+           "impact": "x", "target": {"kind": "repo", "path": "", "symbol": None}}
+    view = {"horizons": {"week": {"actions": [row], "total": 1, "by_tier": {}},
+                         "quarter": {"actions": [], "total": 0, "by_tier": {}}}}  # fmt: skip
+
+    (only,) = compact_actions_view(view, full=False)["week"]["actions"]
+
+    assert only["target"] == {"kind": "repo"}
+
+
+def test_a_setup_row_carries_its_command_and_other_rows_cost_what_they_did():
+    target = {"kind": "repo", "path": "", "symbol": None}
+    setup = {"id": "act_0", "tier": "improve_signal", "title": "Add a coverage report",
+             "impact": "x", "done_when": "d", "target": target,
+             "command": "repowise coverage setup"}
+    plan = {**setup, "id": "act_1", "tier": "plan", "command": "repowise dead-code"}
+    bare = {**setup, "id": "act_2", "command": None}
+    view = {"horizons": {"week": {"actions": [setup, plan, bare], "total": 3, "by_tier": {}},
+                         "quarter": {"actions": [], "total": 0, "by_tier": {}}}}  # fmt: skip
+
+    lean = compact_actions_view(view, full=False)["week"]["actions"]
+    full = compact_actions_view(view)["week"]["actions"]
+
+    assert [row.get("command") for row in lean] == ["repowise coverage setup", None, None]
+    assert "command" not in lean[1] and "command" not in lean[2]
+    assert [row.get("command") for row in full] == [
+        "repowise coverage setup", "repowise dead-code", None
+    ]
+    assert "command" not in full[2]
+
+
+def _rung_rows(*rungs: int | None) -> list[dict]:
+    target = {"kind": "repo", "path": "", "symbol": None}
+    work = {"id": "act_w", "tier": "plan", "title": "Work", "impact": "x", "done_when": "d",
+            "target": target}  # fmt: skip
+    setup = [
+        {**work, "id": f"act_{i}", "tier": "improve_signal", "title": f"Step {i}", "rung": rung}
+        for i, rung in enumerate(rungs)
+    ]
+    return [work, *setup]
+
+
+def _ids(view: dict, *, full: bool) -> list[str]:
+    return [a["id"] for a in compact_actions_view(view, full=full)["week"]["actions"]]
+
+
+def _view(rows: list[dict]) -> dict:
+    return {"horizons": {"week": {"actions": rows, "total": len(rows), "by_tier": {}},
+                         "quarter": {"actions": rows, "total": len(rows), "by_tier": {}}}}  # fmt: skip
+
+
+def test_the_default_setup_slots_go_to_one_row_per_open_rung():
+    # Written answers has two rows, the running system two plugins: a plain
+    # cut spent both setup slots on rung 3 and no plugin reached the agent.
+    view = _view(_rung_rows(3, 3, 5, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_2"]
+    # Same number of rows as before: the second rung-3 row gave its place.
+    assert len(_ids(view, full=False)) == 3
+
+
+def test_with_more_open_rungs_than_slots_the_lowest_rungs_keep_them():
+    view = _view(_rung_rows(1, 3, 4, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_1"]
+
+
+def test_a_depth_row_never_takes_a_slot_from_a_ladder_rung():
+    view = _view(_rung_rows(3, 7, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_2"]
+
+
+def test_include_actions_lists_every_setup_row_in_the_lead_horizon_only():
+    view = _view(_rung_rows(1, 3, 4, 5, 5, 7))
+
+    block = compact_actions_view(view, full=True)
+
+    assert [a["id"] for a in block["week"]["actions"]] == [
+        "act_w", "act_0", "act_1", "act_2", "act_3", "act_4", "act_5"
+    ]
+    assert [a["id"] for a in block["quarter"]["actions"]] == ["act_w", "act_0", "act_1"]
+
+
+def test_a_suggested_plugin_row_names_its_plugin_and_other_rows_do_not():
+    target = {"kind": "repo", "path": "", "symbol": None}
+    suggested = {"id": "act_0", "tier": "improve_signal", "title": "Connect Sentry",
+                 "impact": "x", "done_when": "d", "target": target,
+                 "command": "repowise plugins add sentry", "plugin": "sentry"}  # fmt: skip
+    other = {**suggested, "id": "act_1", "plugin": None}
+    view = {"horizons": {"week": {"actions": [suggested, other], "total": 2, "by_tier": {}},
+                         "quarter": {"actions": [], "total": 0, "by_tier": {}}}}  # fmt: skip
+
+    for full in (False, True):
+        rows = compact_actions_view(view, full=full)["week"]["actions"]
+        assert rows[0]["plugin"] == "sentry"
+        assert "plugin" not in rows[1]
 
 
 def test_budget_sheds_the_block_before_the_protected_ones():
@@ -181,7 +299,7 @@ def _record(monkeypatch, gate=None):
             await gate.wait()  # finishes only if next_actions runs meanwhile
         return {"average_health": 7.0}
 
-    async def next_actions(session, _repo, full=False):
+    async def next_actions(session, _repo, full=False, alias=None):
         seen["next_actions"] = session
         if gate is not None:
             gate.set()
@@ -231,7 +349,7 @@ async def test_a_failed_overview_leaves_no_slow_read_running(tmp_path, monkeypat
     _record(monkeypatch, gate=asyncio.Event())
     from repowise.server.mcp_server.tool_overview import tool
 
-    async def stuck(session, _repo, full=False):
+    async def stuck(session, _repo, full=False, alias=None):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(tool, "_build_next_actions", stuck)

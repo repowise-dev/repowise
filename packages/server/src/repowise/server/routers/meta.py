@@ -25,6 +25,8 @@ from repowise.core.upgrade.release import (
     latest_highlights_cached,
     load_bundled_changelog,
     load_release_stats,
+    newer_changelog_cached,
+    running_upgrade_command,
 )
 from repowise.server import __version__
 from repowise.server.deps import resolve_session_factory, verify_api_key
@@ -38,10 +40,6 @@ from repowise.server.schemas import (
 )
 
 router = APIRouter(prefix="/api/meta", tags=["meta"], dependencies=[Depends(verify_api_key)])
-
-#: Generic, install-method-agnostic upgrade hint for the web (the server can't
-#: know how the user installed the CLI). The CLI itself shows a tailored command.
-_UPGRADE_COMMAND = "pip install -U repowise"
 
 
 @router.get("/version", response_model=VersionResponse)
@@ -58,7 +56,7 @@ async def get_version(request: Request, repo_id: str | None = None) -> VersionRe
         server_version=__version__,
         latest_version=check.latest_version,
         update_available=check.update_available,
-        upgrade_command=_UPGRADE_COMMAND,
+        upgrade_command=running_upgrade_command(),
         highlights=[_highlight(h) for h in current.highlights] if current else [],
         latest_highlights=latest_titles,
     )
@@ -96,11 +94,30 @@ async def _attach_store_status(resp: VersionResponse, repo_id: str, request: Req
 
 
 @router.get("/changelog", response_model=ChangelogResponse)
-async def get_changelog(limit: int = 20) -> ChangelogResponse:
-    """Return repowise's bundled changelog, newest first, capped at *limit*."""
-    entries = load_bundled_changelog()[: max(0, limit)]
+async def get_changelog(limit: int = 20, include_newer: bool = False) -> ChangelogResponse:
+    """Return repowise's changelog, newest first, capped at *limit*.
+
+    The bundled changelog stops at the running version. With *include_newer*
+    (the upgrade banner's view) and a newer release on PyPI, the releases in
+    between are read from the changelog at the latest tag and put on top; when
+    that fetch fails the bundled changelog is returned as before.
+    """
+    entries = load_bundled_changelog()
+    if include_newer:
+        # Off the event loop: a cache miss makes up to two 2 s network calls.
+        entries = await asyncio.to_thread(_newer_entries) + entries
     stats = load_release_stats()
-    return ChangelogResponse(entries=[_entry(e, stats.get(e.version)) for e in entries])
+    return ChangelogResponse(
+        entries=[_entry(e, stats.get(e.version)) for e in entries[: max(0, limit)]]
+    )
+
+
+def _newer_entries() -> list[ChangelogEntry]:
+    """Releases after the running one, up to the latest on PyPI, or ``[]``."""
+    check = check_latest_version_cached(__version__)
+    if check.update_available and check.latest_version:
+        return newer_changelog_cached(__version__, check.latest_version)
+    return []
 
 
 def _highlight(h: ChangelogHighlight) -> ChangelogHighlightModel:

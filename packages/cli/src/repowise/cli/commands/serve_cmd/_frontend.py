@@ -106,6 +106,24 @@ def _launch_web_ui(
     return proc
 
 
+def _stop_frontend(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    """Stop the web UI, killing it if it is still up after *grace* seconds.
+
+    On SIGTERM or SIGINT, Next.js closes its server gracefully and waits for
+    every open connection to end, so a browser tab still holding one keeps the
+    process alive with no upper bound. A second Ctrl-C while waiting means the
+    same thing: stop now. Either way serve still ends as a clean stop.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=grace)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        proc.kill()
+        proc.wait()
+
+
 def _start_frontend(
     node: str,
     backend_port: int,

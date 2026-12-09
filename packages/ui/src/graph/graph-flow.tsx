@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useTheme } from "next-themes";
 import { HelpCircle } from "lucide-react";
-import { Skeleton } from "../ui/skeleton";
+import { CanvasSkeleton } from "../shared/loading-skeletons";
 import { EmptyState } from "../shared/empty-state";
 import { type Signal } from "./context";
 import { type FileNodeData, type ModuleNodeData } from "./elk-layout";
@@ -31,15 +31,25 @@ import { useGraphSearch } from "./use-graph-search";
 import { useCommunityFilter } from "./use-community-filter";
 import { useModuleFilter, filterGraphToModule } from "./use-module-filter";
 import { useGraphKeyboardShortcuts } from "./use-graph-keyboard-shortcuts";
-import { GraphToolbar, type ColorMode, type ViewMode, type GraphTheme } from "./graph-toolbar";
-import { GraphLegend } from "./graph-legend";
+import {
+  GraphToolbar,
+  type ColorMode,
+  type ViewMode,
+  type GraphTheme,
+  type GraphToolbarCopy,
+  type GraphNodeFilterCopy,
+} from "./graph-toolbar";
+import { GraphLegend, type GraphLegendCopy } from "./graph-legend";
 import { GraphNodeFilter } from "./graph-toolbar";
 import { GraphCanvasShell } from "./graph-canvas-shell";
 import { GraphContextMenu } from "./graph-context-menu";
 import { GraphInspectionPanel } from "./graph-inspection-panel";
 import { GraphFlowPanel } from "./graph-flow-panel";
 import { GraphShortcutHelp } from "./graph-shortcut-help";
-import { GraphPopulationControl } from "./graph-population-control";
+import {
+  GraphPopulationControl,
+  type GraphPopulationControlCopy,
+} from "./graph-population-control";
 import { GraphUnclusteredPanel } from "./graph-unclustered-panel";
 import type {
   GraphExport,
@@ -65,6 +75,36 @@ import type GraphologyGraph from "graphology";
 import { useEgoFilter } from "./sigma/use-ego-filter";
 import { filterOverviewData, getOverviewMeta, layoutFilesOverview } from "./sigma/files-overview";
 import { CommunityColorContext, communityColorSlots } from "./community-colors";
+
+export interface GraphFlowCopy {
+  toolbar?: Partial<GraphToolbarCopy> | undefined;
+  nodeFilter?: Partial<GraphNodeFilterCopy> | undefined;
+  legend?: Partial<GraphLegendCopy> | undefined;
+  population?: Partial<GraphPopulationControlCopy> | undefined;
+  /** Breadcrumb root when the host gives no repo name. */
+  allCommunities: string;
+  /** Description inside one community. */
+  insideCommunity: string;
+  /** Appended to {@link insideCommunity} when files open on double-click. */
+  openFileHint: string;
+  communityFallback: (id: number) => string;
+  /** Shown over the canvas while the graph is fetched and built. Optional so a
+   *  host that builds the whole copy object keeps compiling; English default. */
+  loading?: string | undefined;
+  /** Under {@link loading}. Names no duration: the wait grows with the repository. */
+  loadingHint?: string | undefined;
+}
+
+const LOADING = "Drawing the dependency map…";
+const LOADING_HINT =
+  "Reading the files and the links between them. The larger the repository, the longer this takes.";
+
+export const GRAPH_FLOW_COPY: GraphFlowCopy = {
+  allCommunities: "All communities",
+  insideCommunity: "How the files in this group depend on each other.",
+  openFileHint: "Double-click a file to open it.",
+  communityFallback: (id) => `Community ${id}`,
+};
 
 export interface GraphFlowProps {
   fullGraph: GraphExport | undefined;
@@ -193,6 +233,7 @@ export interface GraphFlowProps {
   /** Host-owned rail content, e.g. a documentation panel. Takes the rail over
    *  the community and inspection panels; see the precedence in the render. */
   rail?: ReactNode;
+  copy?: Partial<GraphFlowCopy> | undefined;
 }
 
 export function GraphFlow(props: GraphFlowProps) {
@@ -243,6 +284,7 @@ export function GraphFlow(props: GraphFlowProps) {
     banner,
     rail,
   } = props;
+  const copy = { ...GRAPH_FLOW_COPY, ...props.copy };
 
   const sigmaRef = useRef<SigmaCanvasHandle>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -1271,7 +1313,7 @@ export function GraphFlow(props: GraphFlowProps) {
         onClick={handleToggleShortcutHelp}
         title="Keyboard shortcuts (?)"
         aria-label="Keyboard shortcuts"
-        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-wash-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)]"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-wash-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         <HelpCircle className="h-3.5 w-3.5" />
       </button>
@@ -1288,11 +1330,33 @@ export function GraphFlow(props: GraphFlowProps) {
   }, [communitySlice]);
 
   // No hooks below this line.
+  //
+  // The header stays up while the graph loads, so the scope switcher works and
+  // the page reads as this page. The wait itself says what it is waiting for:
+  // a bare full-bleed placeholder here looked like an empty page for as long
+  // as a large repository took to fetch and lay out.
   if (
     (isLoading || isAwaitingAsyncBuild || isBuildingGraph) &&
     !displayGraph
   )
-    return <Skeleton className="h-full w-full rounded-lg" />;
+    // Same provider, shell and title-row wrapper as the loaded return below,
+    // so React keeps the header controls mounted across the switch and a
+    // focused scope button keeps its focus when the graph lands.
+    return (
+      <CommunityColorContext.Provider value={colorSlots}>
+        <GraphCanvasShell
+          description={description}
+          titleActions={
+            <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
+          }
+        >
+          <CanvasSkeleton
+            title={copy.loading ?? LOADING}
+            hint={copy.loadingHint ?? LOADING_HINT}
+          />
+        </GraphCanvasShell>
+      </CommunityColorContext.Provider>
+    );
 
   const showOverlayCounts =
     !!displayGraph && displayGraph.order > 0 && (isDeadView || isHotView);
@@ -1429,7 +1493,7 @@ export function GraphFlow(props: GraphFlowProps) {
 
   const activeCommunityLabel =
     activeCommunity !== null
-      ? (communityLabels?.get(activeCommunity) ?? `Community ${activeCommunity}`)
+      ? (communityLabels?.get(activeCommunity) ?? copy.communityFallback(activeCommunity))
       : null;
 
   return (
@@ -1438,7 +1502,7 @@ export function GraphFlow(props: GraphFlowProps) {
       breadcrumb={
         isInsideCommunity && activeCommunityLabel ? (
           <GraphScopeBreadcrumb
-            rootLabel={repoName ?? "All communities"}
+            rootLabel={repoName ?? copy.allCommunities}
             leafLabel={activeCommunityLabel}
             onRoot={leaveCommunity}
           />
@@ -1449,9 +1513,7 @@ export function GraphFlow(props: GraphFlowProps) {
         // out, and the narrowing select names it a third time. Prose repeating
         // it is noise, so this says what the picture is, not what it is called.
         isInsideCommunity
-          ? `How the files in this group depend on each other.${
-              onNodeViewDocs ? " Double-click a file to open it." : ""
-            }`
+          ? `${copy.insideCommunity}${onNodeViewDocs ? ` ${copy.openFileHint}` : ""}`
           : description
       }
       titleActions={
@@ -1462,6 +1524,7 @@ export function GraphFlow(props: GraphFlowProps) {
               population={population}
               breakdown={constellationGraph?.population}
               onChange={onPopulationChange}
+              copy={copy.population}
             />
           )}
           <GraphToolbar
@@ -1484,6 +1547,7 @@ export function GraphFlow(props: GraphFlowProps) {
             searchMatchCount={searchResults.length}
             searchTotalCount={displayGraph?.order ?? 0}
             onSearchKeyDown={handleSearchKeyDown}
+            copy={copy.toolbar}
           />
         </div>
       }
@@ -1527,6 +1591,7 @@ export function GraphFlow(props: GraphFlowProps) {
                 <GraphNodeFilter
                   viewMode={viewMode}
                   onViewChange={handleViewChange}
+                  copy={copy.nodeFilter}
                 />
               )
             }
@@ -1551,6 +1616,7 @@ export function GraphFlow(props: GraphFlowProps) {
             }
             overview={overviewLegend}
             trailing={shortcutsButton}
+            copy={copy.legend}
           />
           {hasCanvasStatus && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

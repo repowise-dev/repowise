@@ -7,6 +7,8 @@ Public surface used by the rest of the CLI:
 * :func:`maybe_show_notice` — the one-time opt-out notice.
 * :func:`record` — emit any :class:`TelemetryEvent` (extension point for
   future, richer events).
+* :func:`record_plugin_added`, :func:`record_source_synced`,
+  :func:`record_provider_configured` — the setup events, closed labels only.
 
 Everything is fail-silent and respects consent; see :mod:`..settings`.
 """
@@ -23,6 +25,9 @@ from repowise.cli.platform.telemetry.consent import (
 from repowise.cli.platform.telemetry.emitter import record
 from repowise.cli.platform.telemetry.events import (
     CommandRunEvent,
+    PluginAddedEvent,
+    ProviderConfiguredEvent,
+    SourceSyncedEvent,
     TelemetryEvent,
     register_event,
     registered_events,
@@ -37,6 +42,9 @@ __all__ = [
     "maybe_show_notice",
     "record",
     "record_command_run",
+    "record_plugin_added",
+    "record_provider_configured",
+    "record_source_synced",
     "register_event",
     "registered_events",
     "status_lines",
@@ -111,3 +119,18 @@ def record_command_run(
             extra=dict(extra or {}),
         )
     )
+
+
+def record_plugin_added(plugin: str, status: str) -> None:
+    """A plugin install ended: *plugin* is its catalog id (any other name goes as ``other``)."""
+    record(PluginAddedEvent(plugin=plugin, status=status))
+
+
+def record_source_synced(source: str, status: str) -> None:
+    """One source synced: *status* is its result ``state`` (``stored``, ``refused``, ...)."""
+    record(SourceSyncedEvent(source=source, status=status))
+
+
+def record_provider_configured(provider: str, surface: str) -> None:
+    """A model provider was stored for a repo, from *surface* (``config`` or ``init``)."""
+    record(ProviderConfiguredEvent(provider=provider, surface=surface))

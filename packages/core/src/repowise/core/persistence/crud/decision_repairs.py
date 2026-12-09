@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.provenance import SOURCE_RANK, rank_for_source
 
+from ..batches import chunked
 from ..models import (
     DecisionEdge,
     DecisionEvidence,
@@ -19,6 +20,40 @@ from ..models import (
 )
 from .authority import accepted_predicate
 from .decision_evidence import _rederive_headline, list_decision_evidence
+
+#: ``session.info`` key holding the ids of decision records this session deleted.
+_DELETED_DECISIONS_KEY = "repowise_deleted_decision_ids"
+
+
+def note_deleted_decisions(session: AsyncSession, ids: Any) -> None:
+    """Record that *ids* left ``decision_records`` in this session.
+
+    Every writer that deletes, folds or re-keys a record calls this, and the
+    run that owns the session drops the matching ``decision:<id>`` vectors
+    once it holds the vector store (:func:`take_deleted_decision_vector_ids`).
+    Without it the vector outlives the record, and doctor counts it orphaned.
+    """
+    session.info.setdefault(_DELETED_DECISIONS_KEY, set()).update(ids)
+
+
+async def take_deleted_decision_vector_ids(session: AsyncSession) -> set[str]:
+    """The vector ids of records this session deleted and nothing re-created.
+
+    Consumes the ids noted so far. A record deleted and then written again
+    under the same id (a purge followed by a re-mine) keeps its vector.
+    """
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+
+    noted = session.info.pop(_DELETED_DECISIONS_KEY, set())
+    if not noted:
+        return set()
+    alive: set[str] = set()
+    for chunk in chunked(sorted(noted)):
+        result = await session.execute(
+            select(DecisionRecord.id).where(DecisionRecord.id.in_(chunk))
+        )
+        alive.update(result.scalars().all())
+    return {f"{DECISION_VECTOR_PREFIX}{i}" for i in noted - alive}
 
 
 def _stale_rank_filter() -> Any:
@@ -311,3 +346,4 @@ async def _delete_decisions(session: AsyncSession, ids: list[str]) -> None:
     await session.execute(delete(DecisionNodeLink).where(DecisionNodeLink.decision_id.in_(ids)))
     await session.execute(delete(DecisionRecord).where(DecisionRecord.id.in_(ids)))
     await session.flush()
+    note_deleted_decisions(session, ids)

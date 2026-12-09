@@ -19,9 +19,11 @@ from . import cpp as _cpp
 from . import csharp as _csharp
 from . import go as _go
 from . import java as _java
+from . import pascal as _pascal
 from . import php as _php
 from . import python as _python
 from . import rust as _rust
+from . import scala as _scala
 from . import ts_js as _ts_js
 from .base import (
     DEFUSE_DIALECTS,
@@ -43,6 +45,7 @@ _REGISTER: tuple[tuple[str, BaseDefUseDialect], ...] = (
     ("svelte", _ts_js.DIALECT),
     ("vue", _ts_js.DIALECT),
     ("astro", _ts_js.DIALECT),
+    ("arkts", _ts_js.DIALECT),
     ("javascript", _ts_js.DIALECT),
     ("jsx", _ts_js.DIALECT),
     ("java", _java.DIALECT),
@@ -50,11 +53,13 @@ _REGISTER: tuple[tuple[str, BaseDefUseDialect], ...] = (
     ("rust", _rust.DIALECT),
     ("cpp", _cpp.DIALECT),
     ("csharp", _csharp.DIALECT),
+    ("scala", _scala.DIALECT),
     ("razor", _csharp.DIALECT),
     # A C parse tree carries no C++-only node (``for_range_loop``, lambdas,
     # ``co_await``), so the C++ dialect reads it whole.
     ("c", _cpp.DIALECT),
     ("php", _php.DIALECT),
+    ("pascal", _pascal.DIALECT),
 )
 
 for _tag, _dialect in _REGISTER:

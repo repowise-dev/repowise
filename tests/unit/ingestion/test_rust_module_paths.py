@@ -250,6 +250,45 @@ class TestModInMacroBody:
         )
         assert _imports(body) == [("unix", ["*"]), ("windows", ["*"])]
 
+    def test_a_path_attribute_in_macro_tokens_names_the_file(self) -> None:
+        body = (
+            "cfg_has_atomic_u64! {\n"
+            '    #[path = "atomic_u64_native.rs"]\n'
+            "    mod imp;\n"
+            "}\n"
+            "cfg_not_has_atomic_u64! {\n"
+            '    #[cfg(x)]\n    #[path = "far.rs"]\n    #[path = "near.rs"]\n'
+            "    pub(crate) mod imp;\n"
+            "    #[cfg(y)]\n    mod plain;\n"
+            "}\n"
+        )
+        assert _imports(body) == [
+            ("atomic_u64_native.rs", ["*"]),
+            ("near.rs", ["*"]),
+            ("plain", ["*"]),
+        ]
+
+    def test_path_mounted_files_in_macro_tokens_are_reachable(self, tmp_path: Path) -> None:
+        # tokio's loom/std/atomic_u64.rs shape.
+        graph = self._build(
+            tmp_path,
+            {
+                "src/lib.rs": "mod atomic_u64;\npub use atomic_u64::AtomicU64;\n",
+                "src/atomic_u64.rs": (
+                    'cfg_has_atomic_u64! {\n    #[path = "atomic_u64_native.rs"]\n    mod imp;\n}\n'
+                    'cfg_not_has_atomic_u64! {\n    #[path = "atomic_u64_as_mutex.rs"]\n'
+                    "    mod imp;\n}\npub(crate) use imp::AtomicU64;\n"
+                ),
+                "src/atomic_u64_native.rs": "pub(crate) use std::sync::atomic::AtomicU64;\n",
+                "src/atomic_u64_as_mutex.rs": "pub(crate) struct AtomicU64;\n",
+            },
+        )
+        assert graph.has_edge("src/atomic_u64.rs", "src/atomic_u64_native.rs")
+        assert graph.has_edge("src/atomic_u64.rs", "src/atomic_u64_as_mutex.rs")
+        unused = TestIntraCrateDeadCode()._unused(graph)
+        assert "src/atomic_u64_native.rs" not in unused
+        assert "src/atomic_u64_as_mutex.rs" not in unused
+
     def test_macro_rules_mod_resolves_from_the_calling_file(self, tmp_path: Path) -> None:
         graph = self._build(
             tmp_path,

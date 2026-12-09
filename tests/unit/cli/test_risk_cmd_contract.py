@@ -97,7 +97,16 @@ def test_the_feature_vector_keeps_its_names(repo: Path) -> None:
     """The Kamei metric names are the contract, not an implementation detail."""
     payload = _json(repo, "--format", "json")
 
-    assert set(payload["features"]) == {"la", "ld", "nf", "nd", "ns", "entropy", "exp"}
+    assert set(payload["features"]) == {
+        "la",
+        "ld",
+        "nf",
+        "nd",
+        "ns",
+        "entropy",
+        "exp",
+        "lines_set_aside",
+    }
 
 
 def test_the_fix_history_block_keeps_its_shape(repo: Path) -> None:

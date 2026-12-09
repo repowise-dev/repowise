@@ -76,7 +76,7 @@ async def test_risk_range_happy_path(client: AsyncClient, git_repo: Path, tmp_pa
     assert isinstance(data["drivers"], list) and len(data["drivers"]) > 0
     # The collinear diffusion features stay out of the reported drivers.
     assert {d["feature"] for d in data["drivers"]}.isdisjoint({"nf", "nd", "ns"})
-    # Only two commits sampled, below _MIN_BASELINE, so no percentile — which
+    # Only two commits sampled, below MIN_RANK_SAMPLE, so no percentile — which
     # is exactly when the absolute band is offered, and only then.
     assert data["risk_percentile"] is None
     assert data["review_priority"] is None
@@ -186,19 +186,14 @@ def test_scores_excluding_omits_target_ref(git_repo: Path) -> None:
 async def test_route_scores_through_the_shared_facade(
     client: AsyncClient, git_repo: Path, tmp_path: Path
 ) -> None:
-    """The route must not carry its own copy of the scoring composition.
+    """The route answers with the CLI's own scoring call and payload.
 
     It once repeated the features -> score -> fix-history -> baseline sequence
-    inline, with comments saying it matched the other surfaces. Two copies that
-    agree only by comment drift the first time one is edited, so this pins the
-    route's numbers to the facade every other surface uses.
+    inline and so skipped ``.riskignore``. Two copies that agree only by
+    comment drift the first time one is edited, so this pins the route to
+    :func:`score_live_change` and :func:`change_risk_payload`.
     """
-    from repowise.core.analysis.change_risk import (
-        assess_change,
-        extract_range_features,
-        fix_pressure,
-        range_anchor,
-    )
+    from repowise.core.analysis.change_risk import change_risk_payload, score_live_change
 
     repo = await create_test_repo(client, tmp_path)
     _commit(git_repo, {"src/f.py": "a = 1\nb = 2\n"}, "feat: f")
@@ -211,22 +206,68 @@ async def test_route_scores_through_the_shared_facade(
     assert response.status_code == 200
     body = response.json()
 
-    anchor = range_anchor(str(git_repo), "HEAD~2", "HEAD")
-    samples = baseline_samples(str(git_repo), anchor, 200, ())
-    pressure = fix_pressure(str(git_repo), anchor)
-    expected = assess_change(
-        extract_range_features(str(git_repo), "HEAD~2", "HEAD"),
-        fix_pressure=pressure,
-        baseline_scores=scores_excluding(samples, ""),
-        baseline_fix_densities=densities_excluding(samples, "", pressure),
-    )
+    result = score_live_change(str(git_repo), "HEAD~2..HEAD")
+    expected = change_risk_payload(result)
+    for key in ("score", "risk_percentile", "review_priority", "fix_history", "features"):
+        assert body[key] == expected[key]
+    assert body["history_ref"] == result.history_ref
+    assert body["baseline_as_of"] == result.baseline_as_of
 
-    assert body["score"] == expected.risk.score
-    assert body["risk_percentile"] == expected.percentile
-    assert body["review_priority"] == expected.priority
-    assert body["fix_history"]["density"] == expected.fix_density
-    assert body["fix_history"]["percentile"] == expected.fix_percentile
-    assert body["fix_history"]["available"] == expected.fix_history_available
+
+@pytest.mark.asyncio
+async def test_risk_range_applies_riskignore_and_exclude(
+    client: AsyncClient, git_repo: Path, tmp_path: Path
+) -> None:
+    """The web rank leaves out what ``repowise risk`` leaves out."""
+    (git_repo / ".riskignore").write_text("# generated\ndocs/\n", encoding="utf-8")
+    _git(["add", ".riskignore"], git_repo)
+    _git(["commit", "-qm", "chore: riskignore"], git_repo)
+    _commit(
+        git_repo,
+        {"src/a.py": "x = 1\n", "docs/a.md": "a\nb\nc\n", "gen/b.py": "y = 2\n"},
+        "feat: a",
+    )
+    repo = await _register(client, tmp_path)
+    url = f"/api/repos/{repo['id']}/risk/range"
+
+    data = (await client.get(url, params={"base": "HEAD~1", "head": "HEAD"})).json()
+    assert data["features"]["nf"] == 2
+    assert data["exclude_patterns"] == ["docs/"]
+
+    data = (
+        await client.get(url, params={"base": "HEAD~1", "head": "HEAD", "exclude": ["gen/"]})
+    ).json()
+    assert data["features"]["nf"] == 1
+    assert data["exclude_patterns"] == ["docs/", "gen/"]
+
+
+@pytest.mark.asyncio
+async def test_risk_range_scores_a_root_commit_alone(
+    client: AsyncClient, git_repo: Path, tmp_path: Path
+) -> None:
+    """With no base the head is scored as one commit, so a root commit answers."""
+    root = subprocess.run(
+        ["git", "rev-list", "--max-parents=0", "HEAD"],
+        cwd=git_repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    repo = await _register(client, tmp_path)
+    url = f"/api/repos/{repo['id']}/risk/range"
+
+    # The range spelling cannot name a root commit's parent.
+    assert (await client.get(url, params={"base": f"{root}^", "head": root})).status_code == 400
+
+    resp = await client.get(url, params={"head": root})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["base"] is None
+    assert data["head"] == root
+    assert data["features"]["nf"] == 1
+    # Nothing came before the first commit: an empty record, not a failed walk.
+    assert data["fix_history"]["available"] is True
+    assert data["fix_history"]["files"] == []
 
 
 @pytest.mark.asyncio
@@ -378,3 +419,26 @@ async def test_patch_coverage_compares_the_ingest_at_the_merge_base(
     )
     assert project["delta_pct"] == -33.33
     assert (project["gate"], project["outside_change"]) == ("not_set", None)
+
+
+@pytest.mark.asyncio
+async def test_risk_range_reads_the_branch_once_its_base_moved(
+    client: AsyncClient, git_repo: Path, tmp_path: Path
+) -> None:
+    """base..head after base moved on scores the branch, not base's later commits."""
+    _git(["branch", "-M", "main"], git_repo)
+    _git(["switch", "-qc", "feat"], git_repo)
+    _commit(git_repo, {"src/feat.py": "f = 1\n"}, "feat: add feat")
+    _git(["switch", "-q", "main"], git_repo)
+    _commit(git_repo, {"src/billing.py": "b = 1\nc = 2\n"}, "feat: billing on main")
+
+    repo = await _register(client, tmp_path)
+    resp = await client.get(
+        f"/api/repos/{repo['id']}/risk/range",
+        params={"base": "main", "head": "feat", "baseline": 0},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["features"]["nf"] == 1
+    assert data["features"]["la"] == 1
+

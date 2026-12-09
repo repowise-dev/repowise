@@ -73,7 +73,16 @@ def embed_env(monkeypatch, tmp_path) -> dict:
         return state["answers"].pop(0)
 
     monkeypatch.setattr(_embedder.click, "prompt", fake_prompt)
+    # The menu is asked only on a terminal.
+    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: True, raising=False)
     return state
+
+
+def test_no_terminal_skips_the_embedder_menu(embed_env, monkeypatch) -> None:
+    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: False, raising=False)
+    _embedder._setup_embedder()
+    assert embed_env["prompts"] == []
+    assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
 
 
 def _saved_global(tmp_path: Path) -> dict:
@@ -361,6 +370,15 @@ def test_local_build_ignores_skipped_dirs(tmp_path) -> None:
     assert serve_cmd._local_build_is_stale(web) is False
 
 
+@pytest.mark.parametrize("parent", ["dist", ".git"])
+def test_local_build_stale_inside_skipped_parent_dir(tmp_path, parent) -> None:
+    repo = tmp_path / parent / "repo"
+    web, _ = _make_web_tree(repo)
+    assert serve_cmd._local_build_is_stale(web) is False
+    os.utime(repo / "packages" / "web" / "src" / "page.tsx", (3_000_000, 3_000_000))
+    assert serve_cmd._local_build_is_stale(web) is True
+
+
 def _tarball(files: dict[str, bytes]) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -456,6 +474,21 @@ def test_build_local_web_installs_then_builds(tmp_path, fake_run) -> None:
     assert all(c[1]["cwd"] == str(tmp_path) and c[1]["check"] for c in calls)
 
 
+def test_build_local_web_names_each_step_and_never_says_first_time(
+    tmp_path, fake_run, monkeypatch
+) -> None:
+    from rich.console import Console
+
+    out = io.StringIO()
+    monkeypatch.setattr(_web_assets, "console", Console(file=out, width=200))
+    assert serve_cmd._build_local_web(tmp_path, "npm") is True
+    text = out.getvalue()
+    assert "first time only" not in text
+    assert (
+        text.index("npm install") < text.index("npm run build") < text.index("Built the web UI in")
+    )
+
+
 def test_build_local_web_skips_install_with_node_modules(tmp_path, fake_run) -> None:
     calls = fake_run["calls"]
     (tmp_path / "node_modules").mkdir()
@@ -545,6 +578,9 @@ def test_start_frontend_none_without_any_bundle(web_cache, fake_popen) -> None:
 class _Proc:
     def __init__(self, events: list) -> None:
         self.events = events
+
+    def poll(self) -> None:
+        return None
 
     def terminate(self) -> None:
         self.events.append("terminate")

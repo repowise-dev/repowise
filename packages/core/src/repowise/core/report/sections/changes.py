@@ -14,11 +14,12 @@ changes export`` uses too, which builds and keeps any missing checklist.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from repowise.core.report.change_answers import ANSWERS, EntryContext, entry
 from repowise.core.report.model import ReportContext, Section, capped, check, report_sections
+from repowise.core.utc import as_utc
 
 _CACHE_KEY = "change-period"
 
@@ -122,10 +123,6 @@ async def _agents(ctx: ReportContext, wanted: set[str]) -> dict[str, tuple[str, 
     }
 
 
-def _utc(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
 async def _oldest_gap(ctx: ReportContext, request: Any, oldest: Any) -> str | None:
     """Why the period starts before the oldest change the index holds, if it does."""
     import asyncio
@@ -133,7 +130,7 @@ async def _oldest_gap(ctx: ReportContext, request: Any, oldest: Any) -> str | No
     from repowise.core.git_refs import resolve
 
     since = request.since
-    oldest_at = _utc(oldest[0])
+    oldest_at = as_utc(oldest[0])
     if since is not None and since >= oldest_at:
         return None
     if not await asyncio.to_thread(resolve, str(ctx.repo_root), f"{oldest[1]}^"):
@@ -151,7 +148,7 @@ async def _head_gap(ctx: ReportContext, request: Any, newest: datetime | None) -
     from repowise.core.git_refs import resolve
 
     until = request.until
-    if until is not None and newest is not None and until <= _utc(newest):
+    if until is not None and newest is not None and until <= as_utc(newest):
         return None
     head = await asyncio.to_thread(resolve, str(ctx.repo_root), "HEAD")
     if not head or not ctx.head_commit or head == ctx.head_commit:
@@ -191,8 +188,8 @@ async def _window(ctx: ReportContext, request: Any) -> dict[str, Any]:
         if gap
     ]
     return {
-        "oldest": _utc(oldest[0]).isoformat() if oldest is not None else None,
-        "newest": _utc(newest).isoformat() if newest else None,
+        "oldest": as_utc(oldest[0]).isoformat() if oldest is not None else None,
+        "newest": as_utc(newest).isoformat() if newest else None,
         "gaps": gaps,
     }
 
@@ -221,7 +218,8 @@ def _change_lines(e: dict[str, Any]) -> dict[str, str]:
         for c in e["components"]
     )
     return {
-        "components": comps or "none known",
+        "components": comps
+        or ("outside every component" if e.get("components_known") else "none known"),
         "accountable": e["accountable"]["text"],
         "review": e["review"]["text"],
         "tests": e["tests"]["text"],
@@ -407,9 +405,10 @@ def _outcome_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _component_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
     per: dict[str, dict[str, Any]] = {}
-    untouched = 0
+    untouched = outside = 0
     for e in entries:
         untouched += not e["components"]
+        outside += not e["components"] and bool(e.get("components_known"))
         for c in e["components"]:
             slot = per.setdefault(c["name"], {"changes": 0, "teams": set()})
             slot["changes"] += 1
@@ -417,7 +416,10 @@ def _component_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
     rows = sorted(per.items(), key=lambda kv: (-kv[1]["changes"], kv[0]))
     return check(
         "components",
-        reason=f"{len(per)} component(s) changed; {untouched} change(s) with no known component",
+        reason=(
+            f"{len(per)} component(s) changed; {outside} change(s) outside every component, "
+            f"{untouched - outside} with components not known"
+        ),
         details=capped(
             [
                 f"{name}: {v['changes']} change(s); "
@@ -430,6 +432,7 @@ def _component_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
         data={
             "components": {n: {"changes": v["changes"], "teams": sorted(v["teams"])} for n, v in rows},
             "without_component": untouched,
+            "outside_every_component": outside,
         },
     )
 
@@ -563,7 +566,8 @@ def _snapshot_reason(ctx: ReportContext) -> str:
     return (
         "Each checklist is kept from its first build, stamped with when it was built and "
         f"the indexed commit it read ({head} for this report); outcomes are read again "
-        "whenever HEAD moves, and --refresh rebuilds every checklist."
+        "whenever HEAD moves, components and owners whenever the component catalog "
+        "changes, and --refresh rebuilds every checklist."
     )
 
 

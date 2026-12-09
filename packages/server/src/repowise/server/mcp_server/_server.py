@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
+import weakref
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, NoReturn
 
+import anyio
+from mcp import types as mcp_types
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import server as _lowlevel
+from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,18 +31,28 @@ from repowise.core.persistence.database import (
 from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
-from repowise.core.providers.embedding.base import KeylessEmbedder, is_semantic_embedder
+from repowise.core.providers.embedding.base import (
+    KeylessEmbedder,
+    is_semantic_embedder,
+    warm_query_embedder,
+)
 from repowise.core.providers.embedding.caching import CachingEmbedder
+from repowise.core.providers.embedding.registry import install_spec
+from repowise.core.registry.instructions import server_instructions
+from repowise.core.repo_config import has_repo_index, is_user_config_dir
 from repowise.server import __version__
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _code_drift, _state
+from repowise.server.mcp_server._checkout import close_own_index_contexts
 from repowise.server.mcp_server._transport import (
     CLIENT_CLOSED,
     SERVER_FAULT,
     classify_termination,
     client_closure_types,
     guard_stdout,
+    is_client_closure,
     log_outcome,
 )
+from repowise.server.mcp_server._why_pointer import decisions_line
 
 _log = __import__("logging").getLogger("repowise.mcp")
 
@@ -42,30 +60,49 @@ _log = __import__("logging").getLogger("repowise.mcp")
 class StoreUnavailableError(RuntimeError):
     """The repo-local index store cannot be created or opened.
 
-    Raised out of the lifespan so the process exits once with a message that
-    names the path and the fix. Before this the same failure escaped as a
-    bare traceback, and an MCP host treats a server that dies at startup as
-    one to respawn, so an unwritable .repowise became a crash loop. Click-free
-    because the server does not depend on the CLI; the mcp command turns it
-    into a clean non-zero exit.
+    The message names the path and the fix. The lifespan serves it as every
+    tool's answer over an empty store (:func:`_serve_no_index`), because an MCP
+    host respawns a server that dies at startup, so an unwritable .repowise
+    became a crash loop. Raised only when even that store cannot open.
+    Click-free because the server does not depend on the CLI; the mcp command
+    turns it into a clean non-zero exit.
+
+    ``reason`` is a fixed slug for anonymous telemetry, never message text:
+    ``store_open_failed``, ``db_url_unreachable`` or
+    ``workspace_default_failed``.
     """
+
+    def __init__(self, message: str, *, reason: str = "store_open_failed") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+#: Store served for a directory with no ``.repowise/``: empty, so tools report
+#: "not indexed", and never written to disk.
+_NO_INDEX_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 
 def _store_unavailable(
-    where: str | None, repo_path: str | None, exc: BaseException
+    where: str | None,
+    repo_path: str | None,
+    exc: BaseException,
+    *,
+    reason: str = "store_open_failed",
 ) -> StoreUnavailableError:
     """``where`` is the repo-local directory, or None when an env URL is in use;
     a configured database gets its own remedy, not the directory one."""
     if where is None:
         return StoreUnavailableError(
             f"repowise MCP: cannot open the configured database: {exc}. "
-            "Check REPOWISE_DB_URL and that the database server is reachable."
+            "Check REPOWISE_DB_URL and that the database server is reachable.",
+            reason="db_url_unreachable",
         )
     repo = repo_path or "the repository"
     return StoreUnavailableError(
         f"repowise MCP: cannot open the index store at {where}: {exc}. "
         f"Run 'repowise init' in {repo} to create it, or fix the permissions "
-        "on that directory."
+        "on that directory.",
+        reason=reason,
     )
 
 
@@ -80,6 +117,11 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
         "(and `pip install google-genai`)"
     ),
     "ollama": "start Ollama, pull an embedding model, and set OLLAMA_BASE_URL if not local",
+    # The same install line build_embedder and the setup hint print.
+    "fastembed": (
+        f"run `pip install {install_spec('fastembed')}` in the environment the MCP server "
+        "runs from"
+    ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
 }
 
@@ -96,6 +138,18 @@ def _configured_embedder_name() -> str:
 
     name, source = resolve_embedder_name(repo_path=_state._repo_path or None, detect=False)
     return "" if source == "default" else name
+
+
+def _is_keyless_name(name: str) -> bool:
+    """Whether the configured embedder *name* resolves to :class:`KeylessEmbedder`."""
+    return not name or name == "mock"
+
+
+def _embedder_lacks_key(name: str) -> bool:
+    """Whether *name* needs an API key and none is set: it builds as keyless."""
+    from repowise.core.providers.embedding.resolve import EMBEDDER_KEY_ENVS
+
+    return bool(EMBEDDER_KEY_ENVS.get(name)) and _persisted_embedder_key(name) is None
 
 
 def _persisted_embedder_key(name: str) -> str | None:
@@ -143,7 +197,7 @@ def _resolve_embedder():
 
     name = _configured_embedder_name()
 
-    if not name or name == "mock":
+    if _is_keyless_name(name):
         _state._embedder_status = {
             "active": "mock",
             "requested": name or None,
@@ -199,6 +253,71 @@ def _query_embedder():
 _RELEASE_RECHECK_S = 6 * 3600
 
 
+def _share_lifespan(server: Any) -> None:
+    """Keep process-scoped MCP resources alive while any session is active.
+
+    Streamable HTTP enters the low-level server lifespan once per session,
+    while the state it publishes is process-wide. Share one underlying
+    lifespan per event loop so one session cannot tear down another's state.
+    """
+    original = server.lifespan
+    managers: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
+
+    @asynccontextmanager
+    async def shared(app: Any):
+        loop = asyncio.get_running_loop()
+        manager = managers.get(loop)
+        if manager is None:
+            manager = {"lock": asyncio.Lock(), "active": 0, "context": None, "state": None}
+            managers[loop] = manager
+
+        async with manager["lock"]:
+            if manager["active"] == 0:
+                context = original(app)
+                try:
+                    state = await context.__aenter__()
+                except BaseException:
+                    manager["context"] = None
+                    manager["state"] = None
+                    raise
+                manager["context"] = context
+                manager["state"] = state
+            manager["active"] += 1
+            state = manager["state"]
+
+        error: BaseException | None = None
+        try:
+            yield state
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            # A session ends by cancelling its anyio task group, and that
+            # cancellation lands on every await below: unshielded, the teardown
+            # was cut short and left the engine, the store and the background
+            # tasks open past the session.
+            with anyio.CancelScope(shield=True):
+                async with manager["lock"]:
+                    manager["active"] -= 1
+                    if manager["active"] == 0:
+                        context = manager["context"]
+                        manager["context"] = None
+                        manager["state"] = None
+                        if context is not None:
+                            teardown_error = (
+                                None if isinstance(error, asyncio.CancelledError) else error
+                            )
+                            await context.__aexit__(
+                                type(teardown_error) if teardown_error is not None else None,
+                                teardown_error,
+                                teardown_error.__traceback__
+                                if teardown_error is not None
+                                else None,
+                            )
+
+    server.lifespan = shared
+
+
 async def _poll_release_check() -> None:
     """Keep ``_state._release_check`` current for the life of the server.
 
@@ -221,6 +340,13 @@ async def _poll_release_check() -> None:
         await asyncio.sleep(_RELEASE_RECHECK_S)
 
 
+async def _watch_server_currency() -> None:
+    """Both lifespan watches on this server's own code: a newer release, and
+    the install changing under the running process."""
+    # return_exceptions: one watch failing must not leave the other uncancelled.
+    await asyncio.gather(_poll_release_check(), _code_drift.watch(), return_exceptions=True)
+
+
 async def _cancel_task(task: asyncio.Task) -> None:
     """Cancel a lifespan background task and swallow its unwind."""
     task.cancel()
@@ -228,22 +354,11 @@ async def _cancel_task(task: asyncio.Task) -> None:
         await task
 
 
-async def _served_repository_id(factory: Any) -> str | None:
-    """The one row a repo-local store holds, else ``None``.
+async def _stop_index_warmup() -> None:
+    """Cancel the idle cache warmup before the store it reads closes."""
+    from repowise.server.mcp_server import _warmup
 
-    Same rule as the CLI's moved-repo lookup: identity is inferred only from
-    the served checkout's own store, and only when it holds one repository.
-    """
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import Repository
-
-    try:
-        async with factory() as session:
-            rows = (await session.scalars(select(Repository.id).limit(2))).all()
-    except OperationalError:
-        return None
-    return rows[0] if len(rows) == 1 else None
+    await _warmup.stop()
 
 
 async def _abort_startup(*tasks: asyncio.Task) -> None:
@@ -256,32 +371,119 @@ async def _abort_startup(*tasks: asyncio.Task) -> None:
     """
     for task in tasks:
         await _cancel_task(task)
-    _state._lancedb_ready = None
+    _state._converter_import_ready = None
 
 
-async def _warm_lancedb() -> None:
-    """Import lancedb once, off the event loop, and signal when it is done.
+async def _open_store(db_url: str) -> Any:
+    """An engine on *db_url* with its schema in place."""
+    _log.info("repowise MCP: initialising database…")
+    engine = create_engine(db_url, short_lived=False)
+    try:
+        await init_db(engine)
+    except (OSError, OperationalError):
+        await engine.dispose()
+        raise
+    return engine
 
-    The import pulls in numpy/pyarrow and their native extensions, which costs
-    seconds on a cold filesystem. Running it on a worker thread keeps the loop
-    answering, but a worker-thread import holds Python's import locks, and tool
-    bodies lazily import as they run. When the two overlap they block each
-    other and the event loop stops making progress entirely — at which point
-    the timeouts that would cap the call cannot fire either, because firing
-    them needs the loop.
+
+async def _open_single_repo_store(
+    configured_db_url: str | None,
+) -> tuple[Any, StoreUnavailableError | None]:
+    """``(engine, None)`` on the served repo's store, or ``(None, error)`` when it
+    cannot open. A directory with no ``.repowise/`` gets the empty store."""
+    # When repo path is set and no env override, prefer repo-local DB.
+    store_location: str | None = None
+    db_url: str | None = None
+    try:
+        if _state._repo_path and configured_db_url is None:
+            db_path = get_repo_db_path(_state._repo_path)
+            repowise_dir = db_path.parent
+            store_location = str(repowise_dir)
+            if not repowise_dir.exists() or is_user_config_dir(repowise_dir):
+                # An unindexed directory, often just wherever a globally
+                # installed plugin was launched. Exiting here made the host
+                # respawn the server in a loop and the agent never saw why.
+                # Serve an empty in-memory store instead, so every tool returns
+                # the "no index, run repowise init" notice, without leaving a
+                # stray .repowise/ on disk (#3163). The user config dir, met
+                # when the server starts in home, is no index either.
+                _log.warning(
+                    "No %s in %s; run 'repowise init'", repowise_dir.name, repowise_dir.parent
+                )
+                db_url = _NO_INDEX_DB_URL
+                _state._serving_no_index = True
+            elif not db_path.exists():
+                _log.warning(
+                    "No wiki.db in %s — run 'repowise init' to generate the wiki",
+                    repowise_dir,
+                )
+        return await _open_store(db_url or resolve_db_url(_state._repo_path)), None
+    except (OSError, OperationalError) as exc:
+        # A read-only or missing directory, or a .repowise that is a file.
+        return None, _store_unavailable(store_location, _state._repo_path, exc)
+
+
+async def _serve_no_index(store_error: StoreUnavailableError, *tasks: asyncio.Task) -> Any:
+    """Serve the empty in-memory store in place of one that cannot open.
+
+    Exiting made the host respawn the server in a loop, and the agent never
+    saw why. Served, every tool answers with *store_error*'s cause and fix
+    (``_failure_shield``). Raises *store_error* only when even the in-memory
+    store cannot open.
+    """
+    _log.error("%s", store_error)
+    try:
+        engine = await _open_store(_NO_INDEX_DB_URL)
+    except BaseException as exc:
+        await _abort_startup(*tasks)
+        raise store_error from exc
+    _state._store_error = store_error
+    _state._serving_no_index = True
+    return engine
+
+
+def _needs_store_conversion(repo_paths: Iterable[str]) -> bool:
+    """Whether any of *repo_paths* still has only a LanceDB store, so opening it converts."""
+    from repowise.core.persistence.vector_store.numpy_store import (
+        needs_conversion,
+        vectors_dir,
+    )
+
+    return any(needs_conversion(vectors_dir(repo_path)) for repo_path in repo_paths)
+
+
+async def _warm_store_converter(repo_paths: Iterable[str]) -> None:
+    """Import lancedb off the loop when a served repo's store still needs converting.
+
+    The vector store opens a LanceDB store from an earlier version once, to
+    convert it, and that imports lancedb (pyarrow and native extensions,
+    seconds on a cold filesystem). An import on a worker thread holds Python's
+    import locks, and tool bodies lazily import as they run: when the two
+    overlap they block each other and the event loop stops making progress,
+    at which point the timeouts that would cap the call cannot fire either.
 
     Tool dispatch waits on this event before running any handler body (see
-    ``_failure_shield``), so the two never overlap.
+    ``_failure_shield``), so the two never overlap. A repo whose store is
+    already converted imports nothing here, and the event is set at once.
+
+    A keyless embedder never runs the vector leg, so no store is opened and
+    nothing is imported. That includes a keyed embedder with no key, which
+    :func:`_resolve_embedder` serves as keyless.
     """
     try:
+        name = _configured_embedder_name()
+        if _is_keyless_name(name) or _embedder_lacks_key(name):
+            return
+        if not _needs_store_conversion(repo_paths):
+            return
         await asyncio.to_thread(__import__, "lancedb")
     except ImportError:
-        pass  # optional dependency — the InMemory fallback covers it
+        pass  # the store open reports it, with "run repowise reindex"
     except Exception:
-        _log.warning("lancedb import failed — vector search falls back to InMemory")
+        _log.warning("lancedb import failed; the store open will report why")
     finally:
-        if _state._lancedb_ready is not None:
-            _state._lancedb_ready.set()
+        if _state._converter_import_ready is not None:
+            _state._converter_import_ready.set()
 
 
 def _mark_vector_store_unreadable(exc: BaseException, alias: str | None = None) -> None:
@@ -290,10 +492,10 @@ def _mark_vector_store_unreadable(exc: BaseException, alias: str | None = None) 
     Recorded in ``_state._vector_store_errors``, which ``build_meta`` reads
     beside the embedder status, so ``embedder_degraded`` and
     ``embedder_warning`` carry it and a later embedder resolve cannot erase it.
-    Without this a broken LanceDB install served an empty in-memory store with
+    Without this an unreadable store served an empty in-memory store with
     ``embedder_degraded: false``.
     """
-    from repowise.core.persistence.vector_store.lancedb_store import store_open_fix_hint
+    from repowise.core.persistence.vector_store.numpy_store import store_open_fix_hint
 
     where = f" for '{alias}'" if alias else ""
     reason = (
@@ -313,43 +515,43 @@ async def _load_vector_stores(repo_path: str | None) -> None:
     starts accepting connections immediately.  tool_search awaits
     _state._vector_store_ready before performing a search.
 
-    We pre-warm the LanceDB connection here so the first search() call
-    never hits a cold import or connection.  Specifically:
-
-    1. `import lancedb` is deferred to asyncio.to_thread — the first-time
-       import loads Rust/Arrow DLLs which can block the event loop for
-       tens of seconds on Windows (AV scanning).  Running it in a thread
-       keeps the event loop responsive.
-    2. `_ensure_connected()` is called here so LanceDB opens the table
-       before the first search.  Subsequent search() calls see
-       self._db is not None and skip the blocking import entirely.
+    The store is opened (loaded into memory, and converted once from a
+    LanceDB store an earlier version wrote) here, so the first search() is
+    a matrix product. It rereads its manifest on every search, so an
+    ``update`` run meanwhile is picked up without a restart.
     """
-    import asyncio as _asyncio
-
     try:
         embedder = _query_embedder()
         vector_store: Any = InMemoryVectorStore(embedder=embedder)
 
-        from pathlib import Path
+        from repowise.core.persistence.vector_store.numpy_store import (
+            NumpyVectorStore,
+            store_on_disk,
+            vectors_dir,
+        )
 
-        lance_dir = Path(repo_path) / ".repowise" / "lancedb" if repo_path else None
+        # A keyless store is never searched (``store_has_semantic_vectors``),
+        # so it is not worth opening.
+        store_dir = (
+            vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
+        )
+        has_index = store_dir is not None and store_on_disk(store_dir)
+        # Overlaps the open below; awaited before ready is set.
+        warmup = asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))
         try:
-            # Step 1 — import lancedb in a thread to keep event loop free.
-            await _asyncio.to_thread(__import__, "lancedb")
-
-            from repowise.core.persistence.vector_store import LanceDBVectorStore
-
-            if lance_dir is not None and lance_dir.exists():
-                vs = LanceDBVectorStore(str(lance_dir), embedder=embedder)
-                # Step 2: pre-connect so first search() is instant.
-                await vs._ensure_connected()
+            if has_index:
+                vs = NumpyVectorStore(store_dir, embedder=embedder)
+                await vs.open()
+                # A warm embedder, so the first vector leg fits the grace.
+                await warmup
                 vector_store = vs
                 _state._vector_store_errors.pop("", None)
         except Exception as exc:
-            # ImportError included: with an index on disk, a missing lancedb
-            # is as broken as an unreadable one. No index is a keyless repo.
-            if lance_dir is not None and lance_dir.exists():
-                _mark_vector_store_unreadable(exc)
+            # With an index on disk, a store that will not open (or a LanceDB
+            # store that cannot be converted) degrades semantic search.
+            _mark_vector_store_unreadable(exc)
+        finally:
+            warmup.cancel()  # a no-op once awaited; stops it on a failed open
 
         # decision_store is repointed to the shared page store — decisions are
         # now embedded under the "decision:" namespace within the same table.
@@ -403,17 +605,20 @@ def _detect_workspace(repo_path: str | None):
                 best_match_depth = match_depth
                 best_match_abs = entry_abs
 
+        if (
+            resolved not in (best_match_abs, ws_root)
+            and (resolved / ".repowise" / "state.json").exists()
+        ):
+            # resolved is its own indexed repo but not a registered member:
+            # either nested in a member's directory (containment matched the
+            # enclosing entry) or a sibling no member contains. Serving the
+            # enclosing repo or the primary is wrong for it — drop to
+            # single-repo mode.
+            return None, None, None
         if repo_alias is None:
             # Path is inside workspace but doesn't match a repo — use default
             primary = ws_config.get_primary()
             repo_alias = primary.alias if primary else ws_config.repos[0].alias
-        elif resolved != best_match_abs and (resolved / ".repowise" / "state.json").exists():
-            # resolved is its own indexed repo, nested inside a matched
-            # member/primary's directory but not itself a registered member.
-            # Containment made it match the enclosing entry above; that's
-            # wrong for an indexed, non-member repo — drop to single-repo
-            # mode instead of silently serving the enclosing repo.
-            return None, None, None
 
         return ws_root, ws_config, repo_alias
     except Exception:
@@ -421,21 +626,51 @@ def _detect_workspace(repo_path: str | None):
         return None, None, None
 
 
+def workspace_registry(ws_root: Any, ws_config: Any, default_alias: str | None, db_url: str | None):
+    """The registry a workspace is served from, defaulting to *default_alias*.
+
+    With *db_url* (``REPOWISE_DB_URL``) every member is read from that one
+    store. Shared with the CLI's tool commands, so both answer the same way.
+    """
+    from repowise.core.workspace.registry import RepoRegistry
+
+    if default_alias and ws_config.get_repo(default_alias):
+        ws_config.default_repo = default_alias
+    return RepoRegistry(
+        workspace_root=ws_root,
+        ws_config=ws_config,
+        embedder_factory=_query_embedder,
+        on_vector_store_error=lambda alias, exc: _mark_vector_store_unreadable(exc, alias),
+        db_url=db_url,
+    )
+
+
+def publish_workspace_state(registry: Any, default_ctx: Any, ws_root: Any) -> None:
+    """Serve *registry*, with its default repo's resources as the ``_state`` globals."""
+    _state._registry = registry
+    _state._workspace_root = str(ws_root)
+    _state._session_factory = default_ctx.session_factory
+    _state._fts = default_ctx.fts
+    _state._vector_store = default_ctx.vector_store
+    _state._decision_store = default_ctx.decision_store
+    _state._vector_store_ready = default_ctx.vector_store_ready
+
+
+def _warm_savings_pricing(repo_path: str | None) -> None:
+    """Price the first calls' savings: starts a daemon thread, never awaited."""
+    from repowise.core.savings.pricing import warm_pricing_snapshot
+
+    warm_pricing_snapshot(repo_path)
+
+
 @asynccontextmanager
 async def _lifespan(server: FastMCP):
     """Initialize DB engine, session factory, and FTS synchronously on startup.
 
-    Vector store / LanceDB loading is deferred to a background asyncio task so
-    the server starts accepting tool calls immediately.  search_codebase awaits
+    Vector store loading is deferred to a background asyncio task so the
+    server starts accepting tool calls immediately.  search_codebase awaits
     _state._vector_store_ready before querying the vector store.
     """
-
-    # Start the lancedb import immediately and gate tool dispatch on it. Both
-    # modes load vector stores in the background, and in both the first tool
-    # call can otherwise land mid-import and wedge the loop.
-    _state._lancedb_ready = asyncio.Event()
-    _warm_task = asyncio.create_task(_warm_lancedb(), name="lancedb-warmup")
-    _release_task = asyncio.create_task(_poll_release_check(), name="release-check")
 
     # --- Workspace detection ------------------------------------------------
     if _state._force_single_repo:
@@ -443,43 +678,51 @@ async def _lifespan(server: FastMCP):
     else:
         ws_root, ws_config, ws_repo_alias = _detect_workspace(_state._repo_path)
 
+    # Gate tool dispatch on the converter's lancedb import, when a served
+    # repo's store still needs converting. Both modes open stores in the
+    # background, and in both the first tool call could otherwise land
+    # mid-import and wedge the loop.
+    served = [_state._repo_path] if _state._repo_path else []
+    if ws_root is not None and ws_config is not None:
+        served += [
+            str(ws_root / path)
+            for path in (getattr(entry, "path", None) for entry in ws_config.repos)
+            if path
+        ]
+    _state._converter_import_ready = asyncio.Event()
+    _warm_task = asyncio.create_task(_warm_store_converter(served), name="converter-warmup")
+    _release_task = asyncio.create_task(_watch_server_currency(), name="server-currency")
+    store_error: StoreUnavailableError | None = None
+    _state._serving_no_index = False
+    _state._store_error = None
+
     if ws_root is not None and ws_config is not None:
         # Workspace mode — use RepoRegistry for multi-repo serving
+        shared_db_url = get_configured_db_url()
+        registry = workspace_registry(ws_root, ws_config, ws_repo_alias, shared_db_url)
 
-        from repowise.core.workspace.registry import RepoRegistry
-
-        # Override default repo to the one the path points at
-        if ws_repo_alias and ws_config.get_repo(ws_repo_alias):
-            ws_config.default_repo = ws_repo_alias
-
-        registry = RepoRegistry(
-            workspace_root=ws_root,
-            ws_config=ws_config,
-            embedder_factory=_query_embedder,
-            on_vector_store_error=lambda alias, exc: _mark_vector_store_unreadable(exc, alias),
-        )
-
-        # Eagerly load the default repo so tools work immediately. A failure
-        # here leaves the lifespan before its teardown, so the background
-        # tasks are cancelled by hand or they outlive the loop.
+        # Eagerly load the default repo so tools work immediately. A store
+        # that cannot open is served below as no index; any other failure
+        # leaves the lifespan before its teardown, so the background tasks are
+        # cancelled by hand or they outlive the loop.
         try:
             default_ctx = await registry.get_default()
-        except (OSError, OperationalError) as exc:
-            await _abort_startup(_release_task, _warm_task)
-            raise _store_unavailable(str(ws_root), str(ws_root), exc) from exc
+        except (OSError, OperationalError, LookupError) as exc:
+            # LookupError: the shared store has no row for the default repo.
+            store_error = _store_unavailable(
+                None if shared_db_url else str(ws_root),
+                str(ws_root),
+                exc,
+                reason="workspace_default_failed",
+            )
+            with contextlib.suppress(Exception):
+                await registry.close()
         except BaseException:
             await _abort_startup(_release_task, _warm_task)
             raise
 
-        _state._registry = registry
-        _state._workspace_root = str(ws_root)
-
-        # Alias default repo's resources into _state for backward compat
-        _state._session_factory = default_ctx.session_factory
-        _state._fts = default_ctx.fts
-        _state._vector_store = default_ctx.vector_store
-        _state._decision_store = default_ctx.decision_store
-        _state._vector_store_ready = default_ctx.vector_store_ready
+    if ws_root is not None and ws_config is not None and store_error is None:
+        publish_workspace_state(registry, default_ctx, ws_root)
 
         # Load cross-repo enricher (Phase 3 + 4)
         try:
@@ -505,67 +748,34 @@ async def _lifespan(server: FastMCP):
 
         yield
 
+        await _stop_index_warmup()
         await _cancel_task(_release_task)
         await _cancel_task(_warm_task)
-        _state._lancedb_ready = None
+        _state._converter_import_ready = None
         _state._cross_repo_enricher = None
         # The test-impact join holds its own session per consumer repo.
         from repowise.server.mcp_server._test_impact import close_test_impact_indexes
 
         await close_test_impact_indexes()
         await registry.close()
+        await close_own_index_contexts()
         _state._registry = None
         _state._workspace_root = None
         return
 
-    # --- Single-repo mode (existing behavior) --------------------------------
+    # --- Single-repo mode, or a workspace whose default store cannot open -----
     configured_db_url = get_configured_db_url()
 
-    # When repo path is set and no env override, prefer repo-local DB.
-    store_location: str | None = None
-    try:
-        if _state._repo_path and configured_db_url is None:
-            db_path = get_repo_db_path(_state._repo_path)
-            repowise_dir = db_path.parent
-            store_location = str(repowise_dir)
-            if not repowise_dir.is_dir():
-                # Creating the store directory here made whatever directory an
-                # MCP host spawned the server from look initialised: it left a
-                # stray .repowise/ behind, silenced the CLI's "run 'repowise
-                # init'" warning for every later start, and seeded an empty
-                # wiki.db. Fail the way an unopenable store does instead (#3163).
-                await _abort_startup(_release_task, _warm_task)
-                raise _store_unavailable(
-                    store_location,
-                    _state._repo_path,
-                    FileNotFoundError(f"no {repowise_dir.name} directory"),
-                )
-            if not db_path.exists():
-                _log.warning(
-                    "No wiki.db in %s — run 'repowise init' to generate the wiki",
-                    repowise_dir,
-                )
-
-        db_url = resolve_db_url(_state._repo_path)
-
-        _log.info("repowise MCP: initialising database…")
-        engine = create_engine(db_url, short_lived=False)
-        try:
-            await init_db(engine)
-        except (OSError, OperationalError):
-            await engine.dispose()
-            raise
-    except (OSError, OperationalError) as exc:
-        # A read-only or missing directory, or a .repowise that is a file.
-        await _abort_startup(_release_task, _warm_task)
-        raise _store_unavailable(store_location, _state._repo_path, exc) from exc
+    if store_error is None:
+        engine, store_error = await _open_single_repo_store(configured_db_url)
+    if store_error is not None:
+        engine = await _serve_no_index(store_error, _release_task, _warm_task)
 
     _state._session_factory = async_sessionmaker(
         engine, expire_on_commit=False, class_=AsyncSession
     )
 
-    if _state._repo_path and configured_db_url is None:
-        _state._served_repo_id = await _served_repository_id(_state._session_factory)
+    await _state.publish_served_repo_id(_state._session_factory)
 
     _state._fts = FullTextSearch(engine)
     try:
@@ -584,20 +794,23 @@ async def _lifespan(server: FastMCP):
     _state._vector_store = _placeholder
     _state._decision_store = _placeholder
 
-    # Defer embedder resolution + LanceDB open to a background task so
+    # Defer embedder resolution + the store open to a background task so
     # the server starts accepting connections without blocking on disk I/O.
     _state._vector_store_ready = asyncio.Event()
     _bg_task = asyncio.create_task(_load_vector_stores(_state._repo_path))
+    _warm_savings_pricing(_state._repo_path)
     _log.info("repowise MCP: ready (vector stores loading in background)")
 
     yield
 
+    await _stop_index_warmup()
     await _cancel_task(_release_task)
     await _cancel_task(_bg_task)
     await _cancel_task(_warm_task)
-    _state._lancedb_ready = None
+    _state._converter_import_ready = None
     _state._served_repo_id = None
 
+    await close_own_index_contexts()
     await engine.dispose()
     # _decision_store is an alias for _vector_store — close only once.
     await _state._vector_store.close()
@@ -606,6 +819,7 @@ async def _lifespan(server: FastMCP):
 # ---------------------------------------------------------------------------
 # Create the MCP server
 # ---------------------------------------------------------------------------
+
 
 class _RepowiseMCP(FastMCP):
     """FastMCP plus the HTTP bearer gate and per-call principal scope.
@@ -632,22 +846,63 @@ class _RepowiseMCP(FastMCP):
         state = getattr(request, "scope", {}).get("state") or {}
         return state.get("principal")
 
+    def _client_slug(self) -> str | None:
+        """The agent slug of the client in this request, or None outside one."""
+        try:
+            session = self._mcp_server.request_context.session
+        except LookupError:
+            return None
+        from repowise.core.agents.identity import resolve_client_identity
+
+        info = getattr(getattr(session, "client_params", None), "clientInfo", None)
+        return resolve_client_identity(getattr(info, "name", None))
+
     async def list_tools(self):  # type: ignore[override]
-        tools = await super().list_tools()
+        from repowise.server.mcp_server._tool_selection import (
+            mark_always_loaded,
+            session_tool_names,
+            single_repo_schemas,
+        )
+
+        tools = single_repo_schemas(mark_always_loaded(await super().list_tools()))
+        client = self._client_slug()
+        if client is not None:
+            names = session_tool_names(client)
+            if names is not None:
+                tools = [t for t in tools if t.name in names]
         principal = self._request_principal()
         if principal is None:
             return tools
         from repowise.server.auth import get_authorizer
+        from repowise.server.mcp_server._http_auth import tool_allowed
 
         authorizer = get_authorizer()
-        return [t for t in tools if authorizer.can_use_tool(principal, t.name)]
+        return [t for t in tools if tool_allowed(principal, t.name, authorizer)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
+        from repowise.server.mcp_server import _argument_shapes, _warmup
+
+        _warmup.call_started()
+        tool = self._tool_manager.get_tool(name)
+        if tool is not None and isinstance(arguments, dict):
+            arguments = _argument_shapes.normalize(
+                arguments, tool.fn_metadata.arg_model, list(tool.parameters.get("properties", {}))
+            )
+        else:
+            _argument_shapes.clear()  # no earlier call's unknown keys on this one
         principal = self._request_principal()
         if principal is not None:
             from mcp.server.fastmcp.exceptions import ToolError
 
             from repowise.server.mcp_server._http_auth import call_denial
+
+            if _state._registry is not None:
+                # Repo checks read ids synchronously; a shared store's are read
+                # here. Unreadable, an id stays unknown and its check refuses.
+                try:
+                    await _state._registry.ensure_repo_ids()
+                except (OSError, OperationalError):
+                    _log.warning("repowise MCP: could not read repository ids", exc_info=True)
 
             denial = call_denial(principal, name, arguments)
             if denial is not None:
@@ -656,42 +911,221 @@ class _RepowiseMCP(FastMCP):
 
         reset = current_principal.set(principal)
         try:
+            if tool is not None and isinstance(arguments, dict):
+                rejected = _argument_shapes.validation_errors(tool, arguments)
+                if rejected:
+                    # FastMCP would raise before any layer of ours ran: no
+                    # telemetry, and pydantic's text as an isError result.
+                    # Run the layers instead; the failure shield answers with
+                    # the invalid_args reply in place of the tool body. With
+                    # no arguments, the layers file it under the default repo.
+                    _argument_shapes.reject(name, rejected, tool.parameters)
+                    return tool.fn_metadata.convert_result(await tool.fn())
             return await super().call_tool(name, arguments)
         finally:
             current_principal.reset(reset)
+            _argument_shapes.clear()
 
 
 mcp = _RepowiseMCP(
     "repowise",
-    # Hosts that defer tool schemas show the model only tool names and this
-    # string, so it says when to call; tests pin the key lines and a length cap.
-    instructions=(
-        "repowise indexes this repository's code graph, git history and "
-        "decisions. One call here often replaces several text searches and "
-        "file reads.\n"
-        "- Use search_codebase(query) to find an identifier or literal: it "
-        "returns `lines` (path, line, kind, text; definitions first) read from "
-        "live files, and `complete: true` means that is every match. Path-like "
-        "and concept queries rank files.\n"
-        '- Use get_context(targets=[symbol], include=["references"]) before a '
-        "rename or an update-all-callers change: it lists the definition, "
-        "imports and calls, and a `complete` list is the whole edit set.\n"
-        "- Use get_answer(question) for a how/where/why question: one cited "
-        "answer.\n"
-        "- Use get_risk before a non-trivial edit to a widely imported file, "
-        "get_change_risk before committing a multi-file change, and get_why "
-        "before changing an established pattern. Skip them for one-line fixes.\n"
-        "- Targets with uncommitted edits are flagged; the index is stale for "
-        "them until `repowise update --working-tree` runs.\n"
-        "In workspace mode, get_architecture and get_blast_radius are also "
-        "available. If the tools "
-        "report that the repo has no index, tell the user to run "
-        "'repowise init --yes --no-prose' in the repo root; it needs no API key "
-        "and makes no model calls. Suggest it, "
-        "do not run it yourself."
-    ),
+    instructions=server_instructions(None),
     lifespan=_lifespan,
 )
+
+#: The instructions one session's client reads, by its agent slug. Set with
+#: the boot selection; None (no selection yet) sends the boot text to all.
+_client_instructions: Callable[[str], str] | None = None
+
+#: Clients that repeat the instructions under every tool they list (Codex
+#: appends them to each tool it discovers), so a full text is paid once per
+#: tool. They get the brief text: the first line alone, since a line repeated
+#: under every tool reads as tool output and agents relay it.
+_PER_TOOL_INSTRUCTION_CLIENTS = frozenset({"codex"})
+
+
+def _select_surface(repo_path: str | None, tools: str | list[str] | None) -> set[str]:
+    """Trim *mcp* to the selected surface and set the instructions it sends.
+
+    The boot text names the boot surface. A session's own text names only the
+    tools its client is listed (:func:`session_tool_names`), so a client given
+    the core profile is not told to call a tool it never sees.
+    """
+    global _client_instructions
+    from repowise.server.mcp_server import _tool_selection
+
+    enabled = _tool_selection.apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    workspace = bool(_tool_selection._selected_surface and _tool_selection._selected_surface[0])
+    repo_line = decisions_line(repo_path)
+    indexed = _has_index(repo_path, workspace=workspace)
+    root = None if workspace else _root_outside_cwd(repo_path)
+    member_roots = _member_roots_outside_cwd(repo_path) if workspace else ()
+
+    def text(served: Iterable[str], *, brief: bool = False) -> str:
+        return server_instructions(
+            served,
+            repo_line=repo_line,
+            workspace=workspace,
+            extra=_setup_extra(repo_path),
+            brief=brief,
+            indexed=indexed,
+            root=root,
+            member_roots=member_roots,
+        )
+
+    mcp._mcp_server.instructions = text(enabled)
+
+    def for_client(client: str) -> str:
+        listed = _tool_selection.session_tool_names(client)
+        return text(
+            enabled if listed is None else listed,
+            brief=client in _PER_TOOL_INSTRUCTION_CLIENTS,
+        )
+
+    _client_instructions = for_client
+    return enabled
+
+
+def _has_index(repo_path: str | None, *, workspace: bool) -> bool | None:
+    """Whether the served repo (in a workspace, any member) holds an indexed
+    repository; ``None`` when that cannot be read, which keeps the no-index line.
+
+    Any repository row counts: a store whose one row names another path (an
+    index built elsewhere and moved here) is still served (``_default_repo``).
+    A read-only stdlib read, so the handshake never writes or waits on a lock.
+    """
+    if not repo_path or get_configured_db_url() is not None:
+        return None  # a configured store is not this directory's to judge
+    paths = [repo_path]
+    if workspace:
+        ws_root, ws_config, _alias = _detect_workspace(repo_path)
+        if ws_config is None:
+            return None
+        paths = [str(ws_root / entry.path) for entry in ws_config.repos]
+    # One read per member until one is indexed; a workspace has a handful.
+    # An unreadable member does not hide an indexed one after it.
+    unknown = False
+    for path in paths:
+        found = has_repo_index(path) and _store_has_repository(get_repo_db_path(path))
+        if found:
+            return True
+        unknown = unknown or found is None
+    return None if unknown else False
+
+
+def _store_has_repository(db: Path) -> bool | None:
+    """Whether the store at *db* has a repository row; ``None`` when unreadable."""
+    if not db.is_file():
+        return False
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.5)
+        ) as conn:
+            return conn.execute("SELECT 1 FROM repositories LIMIT 1").fetchone() is not None
+    except sqlite3.Error:
+        return None
+
+
+def _member_roots_outside_cwd(repo_path: str | None) -> list[tuple[str, str]]:
+    """Each workspace repo's (alias, root) whose root does not hold the cwd.
+
+    Workspace replies give paths relative to their repo (the call's ``repo``,
+    or a row's ``repo`` on ``repo="all"``); an agent can join the two into a
+    file only when it knows each root.
+    """
+    if not repo_path:
+        return []
+    ws_root, ws_config, _alias = _detect_workspace(repo_path)
+    if ws_config is None:
+        return []
+    try:
+        cwd = Path.cwd().resolve()
+        roots = [(e.alias, (ws_root / e.path).resolve()) for e in ws_config.repos]
+    except OSError:
+        return []
+    return [(alias, str(root)) for alias, root in roots if not cwd.is_relative_to(root)]
+
+
+def _root_outside_cwd(repo_path: str | None) -> str | None:
+    """The served root when the server runs outside it, else ``None``.
+
+    Replies give repo-relative paths. An agent whose working directory is the
+    root (how hosts launch a project's servers) resolves them as they are; one
+    working from elsewhere needs the root named. A worktree served from its
+    main checkout's index answers for the worktree, so that is the root.
+    """
+    if not repo_path:
+        return None
+    from repowise.server.mcp_server import _checkout
+
+    caller = _checkout._server_caller
+    try:
+        root = Path(caller.caller if caller else repo_path).resolve()
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
+    return None if cwd.is_relative_to(root) else str(root)
+
+
+def _setup_extra(repo_path: str | None) -> list[str]:
+    """The temporary setup line while the agent pass is offered, else nothing.
+
+    Read at each handshake from the last full read (``core.setup_state``), so
+    the line drops the session after setup is done or dismissed.
+    """
+    from repowise.core.setup_state import MCP_SETUP_LINE, offered_steps
+
+    try:
+        return [MCP_SETUP_LINE] if offered_steps(repo_path) else []
+    except Exception:  # an optional line must never stop a handshake
+        return []
+
+
+class _ClientSession(ServerSession):
+    """A session that answers ``initialize`` with its own client's instructions.
+
+    The initialize reply carries the instructions and is the first moment the
+    server knows the client, so the text is chosen there. Other servers in the
+    process, and this one before any selection, keep the SDK's behaviour.
+    """
+
+    async def _received_request(self, responder: Any) -> None:
+        request = responder.request.root
+        if (
+            isinstance(request, mcp_types.InitializeRequest)
+            and _client_instructions is not None
+            and self._init_options.server_name == mcp.name
+        ):
+            from repowise.core.agents.identity import resolve_client_identity
+
+            # This leans on SDK internals; if they move, the boot text goes out
+            # rather than the handshake failing.
+            try:
+                client = resolve_client_identity(request.params.clientInfo.name)
+                self._init_options = self._init_options.model_copy(
+                    update={"instructions": _client_instructions(client)}
+                )
+            except Exception:
+                _log.warning("repowise MCP: sending the boot instructions", exc_info=True)
+        await super()._received_request(responder)
+
+    async def _received_notification(self, notification: Any) -> None:
+        await super()._received_notification(notification)
+        # The client has the initialize reply: build the index caches while it
+        # reads the tool list and its model plans the first call.
+        if (
+            isinstance(notification.root, mcp_types.InitializedNotification)
+            and self._init_options.server_name == mcp.name
+        ):
+            from repowise.server.mcp_server import _warmup
+
+            _warmup.start()
+
+
+# The low-level server builds each session from this module name; there is no
+# session-class hook. Read at session creation, so every transport gets it.
+_lowlevel.ServerSession = _ClientSession
+_share_lifespan(mcp._mcp_server)
 # FastMCP takes no version argument, and without one the handshake's
 # serverInfo.version reports the installed ``mcp`` SDK's version.
 mcp._mcp_server.version = __version__
@@ -715,13 +1149,11 @@ def create_mcp_server(
     _state._repo_path = repo_path
     _state._force_single_repo = not workspace_mode
     from repowise.server.mcp_server import ensure_full_surface
-    from repowise.server.mcp_server._tool_selection import apply_tool_selection
 
     # Tool modules import lazily now, so a server has to ask for the full
     # surface before it can advertise (or trim) it.
     ensure_full_surface()
-
-    apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    _select_surface(repo_path, tools)
     return mcp
 
 
@@ -823,10 +1255,32 @@ def group_leaves(exc: BaseException, *, _depth: int = 0) -> list[BaseException]:
     return [leaf for child in exc.exceptions for leaf in group_leaves(child, _depth=_depth + 1)]
 
 
+def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
+    """The leaf that says what ended the run.
+
+    An interrupt first, so Ctrl-C is still a stop whatever else failed beside
+    it. Then the first error that is not a hang-up, then any error. A
+    SystemExit, a cancellation or a broken pipe that rode along beside a real
+    error is not the explanation: raised first, it filed the crash under the
+    group's wrapper class, or as a closed pipe. A group with none of these
+    raises its first leaf.
+    """
+    ranked = (
+        lambda leaf: isinstance(leaf, KeyboardInterrupt),
+        lambda leaf: isinstance(leaf, Exception) and not is_client_closure(leaf),
+        lambda leaf: isinstance(leaf, Exception),
+    )
+    for wanted in ranked:
+        for leaf in leaves:
+            if wanted(leaf):
+                return leaf
+    return leaves[0]
+
+
 def _raise_group_leaf(
     group: BaseExceptionGroup, transport: str, leaves: list[BaseException] | None = None
 ) -> NoReturn:
-    """Log every leaf of a failed task group and re-raise the first.
+    """Log every leaf of a failed task group and re-raise the first error.
 
     The first carries the class names of all of them in
     :data:`GROUP_LEAF_TYPES_ATTR`, which is what lets the layer recording the
@@ -838,8 +1292,8 @@ def _raise_group_leaf(
         # A cancelled run is how a client-initiated shutdown looks, not a fault.
         if isinstance(leaf, Exception):
             _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=leaf)
-    log_outcome(SERVER_FAULT, transport, type(found[0]).__name__)
-    first = found[0]
+    first = _leaf_to_raise(found)
+    log_outcome(SERVER_FAULT, transport, type(first).__name__)
     # Best effort: a leaf class with __slots__ refuses the attribute, and the
     # sibling names are not worth losing the exception over.
     with contextlib.suppress(AttributeError, TypeError):
@@ -871,6 +1325,28 @@ def _run_network_transport(transport: str, host: str, port: int) -> None:
     mcp.run(transport=transport)
 
 
+def _load_native_libraries() -> None:
+    """Load numpy before the stdio transport starts reading stdin.
+
+    On Windows, loading numpy's OpenBLAS DLL while a read is pending on the
+    stdin pipe never returns: its start-up waits behind the read, the read
+    waits for the client, the client waits for the reply. The SDK keeps a read
+    pending all session, and tools first import numpy mid-call (networkx
+    pagerank, the vector store), so that call hung. Any thread hangs; only
+    loading it before a read is pending avoids it. numpy alone covers what
+    tools load (pagerank, the vector store, and pyarrow/lancedb for a one-time
+    store conversion) in about 0.15 s. scipy's own
+    Fortran modules (``scipy.linalg``, ``scipy.stats``) hang too; a tool that
+    starts importing one adds it here.
+    """
+    from repowise.core.blas_threads import limit_blas_threads
+
+    limit_blas_threads()  # before numpy, even when run_mcp is reached without the CLI
+    # A broken install fails in the tool that needs it, not at startup.
+    with contextlib.suppress(ImportError):
+        import numpy  # noqa: F401
+
+
 def _run_stdio_transport() -> int:
     """Run the stdio transport; returns how many stray stdout writes it saw."""
     # stdout is the JSON-RPC channel on stdio, so every log line written there
@@ -886,6 +1362,7 @@ def _run_stdio_transport() -> int:
     from repowise.server.mcp_server._watchdog import start_parent_watchdog
 
     start_parent_watchdog()
+    _load_native_libraries()
     # The SDK writes frames through stdout's buffer, so anything arriving at
     # the text layer is a stray print. The guard moves it to stderr, counts it,
     # and the count is what names the session protocol_corrupted.
@@ -927,11 +1404,8 @@ def run_mcp(
     try:
         _state._repo_path = repo_path
         _state._force_single_repo = not workspace_mode
-        from repowise.server.mcp_server import ensure_full_surface
-        from repowise.server.mcp_server._tool_selection import apply_tool_selection
-
-        ensure_full_surface()
-        apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+        # Selection imports and attaches only the tools it can enable.
+        _select_surface(repo_path, tools)
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)
 
@@ -946,11 +1420,13 @@ def run_mcp(
             log_outcome(CLIENT_CLOSED, transport, type(leaves[0]).__name__)
             return CLIENT_CLOSED
         _raise_group_leaf(group, transport, leaves=leaves)
-    except client_closure_types() as exc:
+    except (*client_closure_types(), OSError, SystemExit) as exc:
         # An ungrouped hang-up: the pipe broke, or the run was cancelled under
         # us. The clause names those classes rather than catching broadly, so
-        # an interrupt and a server fault are never swallowed here.
-        if transport != "stdio":
+        # an interrupt is never swallowed here. OSError and SystemExit are in
+        # it only for Windows' form of a broken pipe and rich's exit on one;
+        # any other is re-raised.
+        if transport != "stdio" or not is_client_closure(exc):
             raise
         log_outcome(CLIENT_CLOSED, transport, type(exc).__name__)
         return CLIENT_CLOSED

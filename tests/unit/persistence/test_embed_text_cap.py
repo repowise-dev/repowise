@@ -16,10 +16,20 @@ import pytest
 
 from repowise.core.persistence.vector_store._base import (
     EMBED_TEXT_MAX_CHARS,
+    consume_truncated_embed_count,
     iter_embed_chunks,
+    reset_truncated_embed_count,
+    truncated_embed_count,
 )
 
 LOGGER = "repowise.core.persistence.vector_store._base"
+
+
+@pytest.fixture(autouse=True)
+def _reset_truncation_counter():
+    reset_truncated_embed_count()
+    yield
+    reset_truncated_embed_count()
 
 
 def _drain(items: list[tuple[str, str, dict]]) -> list[str]:
@@ -38,10 +48,11 @@ def test_an_over_cap_text_reports_the_page_and_the_characters_dropped(caplog):
     over_by = 1_234
     text = "x" * (EMBED_TEXT_MAX_CHARS + over_by)
 
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         capped = _drain([("file_page:a/b.py", text, {})])
 
     assert capped == ["x" * EMBED_TEXT_MAX_CHARS]
+    assert truncated_embed_count() == 1
 
     reports = _reports(caplog)
     assert len(reports) == 1
@@ -52,58 +63,60 @@ def test_an_over_cap_text_reports_the_page_and_the_characters_dropped(caplog):
     assert f"cap={EMBED_TEXT_MAX_CHARS}" in message
 
 
-def test_the_report_survives_the_level_the_cli_runs_at(caplog):
-    """It has to outrank the filter, or it exists only in this file.
+def test_per_page_log_drops_below_error_while_count_is_preserved(caplog):
+    """Quiet runs count capped inputs without flooding stderr with ERROR lines.
 
-    ``repowise init`` — the command that writes the index, and so the one
-    that does the truncating — pins ``repowise.core`` to ``ERROR`` unless
-    ``--verbose`` is passed. A warning here would be discarded exactly where
-    it matters.
+    ``repowise init`` and ``repowise update`` pin ``repowise.core`` to ``ERROR``
+    unless ``-v`` is passed, so logging per page at ``WARNING`` suppresses raw
+    per-page stderr lines while preserving the count for one closing summary
+    and full ``page_id`` details under ``-v``.
     """
     with caplog.at_level(logging.ERROR, logger=LOGGER):
-        _drain([("file_page:a.py", "x" * (EMBED_TEXT_MAX_CHARS + 1), {})])
+        capped = _drain([("file_page:a.py", "x" * (EMBED_TEXT_MAX_CHARS + 1), {})])
 
-    assert [r.levelno for r in _reports(caplog)] == [logging.ERROR]
+    assert capped == ["x" * EMBED_TEXT_MAX_CHARS]
+    assert _reports(caplog) == []
+    assert truncated_embed_count() == 1
 
 
 def test_an_under_cap_text_reports_nothing(caplog):
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         capped = _drain([("file_page:a/b.py", "short body", {})])
 
     assert capped == ["short body"]
     assert _reports(caplog) == []
+    assert truncated_embed_count() == 0
 
 
 def test_a_text_exactly_at_the_cap_reports_nothing(caplog):
     """The cap is the largest size that survives whole, not the first casualty."""
     text = "x" * EMBED_TEXT_MAX_CHARS
 
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         capped = _drain([("file_page:a/b.py", text, {})])
 
     assert capped == [text]
     assert _reports(caplog) == []
+    assert truncated_embed_count() == 0
 
 
 def test_each_over_cap_page_is_named_separately(caplog):
-    """A run reports every page it truncated, not that truncation happened.
-
-    The count of affected pages is what sizes the fix; a single "some pages
-    were truncated" line cannot be acted on.
-    """
+    """Under verbose logging, every truncated page emits its own record and increments count."""
     items = [
         ("file_page:one.py", "x" * (EMBED_TEXT_MAX_CHARS + 10), {}),
         ("file_page:two.py", "small", {}),
         ("file_page:three.py", "x" * (EMBED_TEXT_MAX_CHARS + 20), {}),
     ]
 
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         _drain(items)
 
     named = [r.getMessage() for r in _reports(caplog)]
     assert len(named) == 2
     assert "page_id=file_page:one.py" in named[0]
     assert "page_id=file_page:three.py" in named[1]
+    assert consume_truncated_embed_count() == 2
+    assert truncated_embed_count() == 0
 
 
 def test_pages_are_named_across_chunk_boundaries(caplog):
@@ -116,12 +129,13 @@ def test_pages_are_named_across_chunk_boundaries(caplog):
     items: list[tuple[str, str, dict]] = [(f"file_page:{i}.py", "small", {}) for i in range(20)]
     items[19] = ("file_page:last.py", "x" * (EMBED_TEXT_MAX_CHARS + 5), {})
 
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         _drain(items)
 
     named = [r.getMessage() for r in _reports(caplog)]
     assert len(named) == 1
     assert "page_id=file_page:last.py" in named[0]
+    assert truncated_embed_count() == 1
 
 
 @pytest.mark.asyncio
@@ -136,7 +150,7 @@ async def test_embed_texts_reports_truncation_too(caplog):
 
     store = InMemoryVectorStore(MockEmbedder())
 
-    with caplog.at_level(logging.ERROR, logger=LOGGER):
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
         vectors = await store.embed_texts(["x" * (EMBED_TEXT_MAX_CHARS + 7)])
 
     assert vectors is not None and len(vectors) == 1
@@ -144,3 +158,4 @@ async def test_embed_texts_reports_truncation_too(caplog):
     assert len(reports) == 1
     assert "page_id= " in reports[0].getMessage() + " "
     assert "chars_dropped=7" in reports[0].getMessage()
+    assert truncated_embed_count() == 1

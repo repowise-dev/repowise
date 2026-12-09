@@ -78,6 +78,7 @@ from .python_nodes import (
     _text,
     _value_refs,
 )
+from .python_paths import PythonPathReceivers
 from .python_sources import PythonLoopSources
 
 if TYPE_CHECKING:
@@ -93,6 +94,92 @@ _PY_ROOTED_FILE_VERBS: dict[str, frozenset[str]] = {
 }
 
 
+# ``itertools.batched``, ``more_itertools.chunked`` and hand-rolled peers.
+_CHUNKING_CALLS: frozenset[str] = frozenset(
+    {"batched", "chunked", "ichunked", "chunks", "iter_chunks", "grouper"}
+)
+_COMPREHENSION_KINDS: frozenset[str] = frozenset(
+    {"list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"}
+)
+# Builtins that iterate a generator argument to its end where they are written.
+# ``any`` / ``all`` stop at the first deciding item, like a ``for`` with a
+# ``break``, which a statement loop counts too.
+_GENERATOR_CONSUMERS: frozenset[str] = frozenset(
+    {"list", "tuple", "set", "frozenset", "dict", "sorted", "sum", "min", "max", "any", "all"}
+)
+# Methods that do the same on any receiver (``", ".join``, ``rows.extend``); other
+# methods of those builtin names (``cache.set(k, gen)``) may store the generator.
+_GENERATOR_CONSUMER_METHODS: frozenset[str] = frozenset({"join", "extend"})
+# Calls that run the awaitables a comprehension builds concurrently, not one by one.
+_FAN_OUT_CALLS: frozenset[str] = frozenset({"gather", "wait", "as_completed"})
+
+
+def _constant_iterable(right: Node) -> bool:
+    """A loop iterable that is a literal, an ALL_CAPS constant, a literal
+    ``range`` or a split of a string the source spells out."""
+    if right.type in ("list", "tuple", "set"):
+        return True
+    if right.type == "identifier" and right.text is not None:
+        name = right.text.decode("utf-8", "replace")
+        if name.isupper() and len(name) > 1:
+            return True
+    return right.type == "call" and (_literal_range(right) or _splits_constant(right))
+
+
+def _chunked_iterable(right: Node) -> bool:
+    """``range(start, stop, step)`` with a non-unit step, or a chunking helper."""
+    if right.type != "call":
+        return False
+    fn = right.child_by_field_name("function")
+    if fn is None or fn.text is None:
+        return False
+    name = fn.text.decode("utf-8", "replace").rsplit(".", 1)[-1]
+    if name in _CHUNKING_CALLS:
+        return True
+    if name != "range":
+        return False
+    args = right.child_by_field_name("arguments")
+    named = [c for c in args.children if c.is_named] if args is not None else []
+    return len(named) == 3 and named[2].text not in (b"1", b"-1")
+
+
+def _consumed_here(genexp: Node) -> bool:
+    """*genexp* is the only positional argument of a builtin in
+    :data:`_GENERATOR_CONSUMERS` or a method in :data:`_GENERATOR_CONSUMER_METHODS`
+    (``tuple(f(x) for x in xs)``, ``max((f(x) for x in xs), key=k)``); ``max(gen,
+    other)`` compares the generator itself."""
+    args = genexp.parent
+    if args is not None and args.type == "argument_list":
+        positional = [c for c in args.named_children if c.type != "keyword_argument"]
+        if positional != [genexp]:
+            return False
+    call = _call_taking(genexp)
+    fn = call.child_by_field_name("function") if call is not None else None
+    if fn is None:
+        return False
+    if fn.type == "identifier":
+        return _text(fn) in _GENERATOR_CONSUMERS
+    return fn.type == "attribute" and _field_text(fn, "attribute") in _GENERATOR_CONSUMER_METHODS
+
+
+def _fanned_out(comp: Node) -> bool:
+    """*comp* is an argument, or a ``*`` splat argument, of ``gather`` / ``wait`` /
+    ``as_completed``: the calls it builds run concurrently there."""
+    node = comp.parent if comp.parent is not None and comp.parent.type == "list_splat" else comp
+    call = _call_taking(node)
+    fn = call.child_by_field_name("function") if call is not None else None
+    name = _text(fn).rsplit(".", 1)[-1] if fn is not None else ""
+    return name in _FAN_OUT_CALLS
+
+
+def _call_taking(arg: Node) -> Node | None:
+    """The call *arg* is an argument of (or the whole argument list of), else ``None``."""
+    call = arg.parent
+    if call is not None and call.type == "argument_list":
+        call = call.parent
+    return call if call is not None and call.type == "call" else None
+
+
 def _db_sink(method: str, is_attribute: bool, evidence: bool) -> str | None:
     """A DB sink is a member call on a session or cursor (never the builtin
     ``all(...)``); verbs other clients also spell need db evidence."""
@@ -101,7 +188,9 @@ def _db_sink(method: str, is_attribute: bool, evidence: bool) -> str | None:
     return "db" if method in PY_DB_UNAMBIGUOUS or evidence else None
 
 
-class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
+class PythonPerfDialect(
+    PythonBatchForms, PythonLoopSources, PythonPathReceivers, IterableSources
+):
     language = "python"
     lock_acquire_functions = frozenset({"acquire", "__enter__"})
     spin_loop_header = re.compile(r"while\s+True\s*:")
@@ -155,8 +244,9 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
             return _db_sink(method, is_attribute, has_db_import or root_kind == "db")
         if method == "Popen" or method in _PY_ROOTED_PROCESS_VERBS.get(root, ()):
             return "subprocess"
-        # A verb under its literal module root (bare ``open`` too), or a pathlib member call.
-        if method in _PY_ROOTED_FILE_VERBS.get(root, ()) or (is_attribute and method in PY_FS_METHODS):
+        # A verb under its literal module root (bare ``open`` too). Pathlib member
+        # calls need their receiver, so ``call_sink_kind`` decides those.
+        if method in _PY_ROOTED_FILE_VERBS.get(root, ()):
             return "filesystem"
         # An HTTP verb only as a member call on an imported client: a bare ``get(...)`` is not one.
         if method == "urlopen" or (
@@ -178,6 +268,8 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
             self._reads_a_registry(call, io_names) or _runs_schema_statement(call, self.reaching_value)
         ):
             return None
+        if kind is None and self.callee_method_name(call) in PY_FS_METHODS and self.on_path(call):
+            return "filesystem"
         orm_get = self._orm_get(call) if kind is None else None
         if orm_get is not None:
             # ``get`` alone is ``dict.get`` / ``requests.get``; the model-class shape
@@ -288,15 +380,29 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
         if node.type != "for_statement":
             return False
         right = node.child_by_field_name("right")
-        if right is None:
-            return False
-        if right.type in ("list", "tuple", "set"):
-            return True
-        if right.type == "identifier" and right.text is not None:
-            name = right.text.decode("utf-8", "replace")
-            if name.isupper() and len(name) > 1:
-                return True
-        return right.type == "call" and (_literal_range(right) or _splits_constant(right))
+        return right is not None and _constant_iterable(right)
+
+    comprehension_kinds = _COMPREHENSION_KINDS
+
+    def comprehension_header(self, node: Node) -> Node | None:
+        """The first ``for`` clause of a comprehension that runs its element per
+        item here: a list, set or dict comprehension, or a generator expression a
+        consumer iterates in place (``tuple(f(x) for x in xs)``). ``None`` for a
+        generator handed on or read once (``next(...)``), for one whose calls
+        ``asyncio.gather`` runs concurrently, and for an iterable
+        that is constant or already chunked, as on a ``for`` statement. Its
+        other children (element, ``if`` and later ``for`` clauses) run per item.
+        Ceiling: a generator a ``for`` statement iterates, or one bound to a name
+        and iterated later, is not followed (recall, never precision)."""
+        header = next((c for c in node.named_children if c.type == "for_in_clause"), None)
+        if header is None or _fanned_out(node):
+            return None
+        if node.type == "generator_expression" and not _consumed_here(node):
+            return None
+        right = header.child_by_field_name("right")
+        if right is None or right.type in ("string", "dictionary"):
+            return None
+        return None if _constant_iterable(right) or _chunked_iterable(right) else header
 
     # Builtins that wrap a collection without changing what is iterated, so the
     # same-collection O(n^2) shape sees through them: ``for x in enumerate(items)``
@@ -343,29 +449,12 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
     def iterable_node(self, node: Node) -> Node | None:
         return node.child_by_field_name("right") if node.type == "for_statement" else None
 
-    # ``itertools.batched``, ``more_itertools.chunked`` and hand-rolled peers.
-    _CHUNKING_CALLS: frozenset[str] = frozenset(
-        {"batched", "chunked", "ichunked", "chunks", "iter_chunks", "grouper"}
-    )
-
     def is_chunked_loop(self, node: Node) -> bool:
         """``range(start, stop, step)`` with a non-unit step, or a chunking helper."""
         if node.type != "for_statement":
             return False
         right = node.child_by_field_name("right")
-        if right is None or right.type != "call":
-            return False
-        fn = right.child_by_field_name("function")
-        if fn is None or fn.text is None:
-            return False
-        name = fn.text.decode("utf-8", "replace").rsplit(".", 1)[-1]
-        if name in self._CHUNKING_CALLS:
-            return True
-        if name != "range":
-            return False
-        args = right.child_by_field_name("arguments")
-        named = [c for c in args.children if c.is_named] if args is not None else []
-        return len(named) == 3 and named[2].text not in (b"1", b"-1")
+        return right is not None and _chunked_iterable(right)
 
     def is_string_concat(self, node: Node) -> bool:
         """``s += "x"`` accumulation, unless an enclosing loop body re-assigns the
@@ -438,13 +527,7 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
             return "lock_in_loop"
         # ``lst.insert(0, x)`` shifts the whole list each pass: a literal ``0``, on a
         # list not re-created per iteration and not a ``deque`` (O(1) at the front).
-        if (
-            method == "insert"
-            and self.callee_is_attribute(node)
-            and self._first_arg_is_zero(node)
-            and not self._receiver_reset_in_loop(node, root)
-            and not self._receiver_bound_to_deque(node, root)
-        ):
+        if method == "insert" and self._front_insert_repeats(node, root):
             return "list_insert_zero_in_loop"
         # ``pd.concat([acc, chunk])`` / ``pandas.concat(...)`` in a loop copies
         # the whole frame each pass -> O(n^2); collect a list and concat once.
@@ -488,6 +571,14 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
                 continue  # imports do not nest further imports
             stack.extend(n.children)
         return False
+
+    def _front_insert_repeats(self, node: Node, root: str) -> bool:
+        if not (self.callee_is_attribute(node) and self._first_arg_is_zero(node)):
+            return False
+        return not (
+            self._receiver_reset_in_loop(node, root)
+            or self._receiver_bound_to_deque(node, root)
+        )
 
     def _receiver_reset_in_loop(self, node: Node, name: str) -> bool:
         """True if the call's receiver ``name`` is re-assigned (reset to a fresh
@@ -665,6 +756,7 @@ class PythonPerfDialect(PythonBatchForms, PythonLoopSources, IterableSources):
         {"break_statement", "continue_statement", "return_statement", "raise_statement"}
     )
     scope_kinds = _PY_SCOPES
+    statement_block_kinds = frozenset({"block"})
     sequence_appends = frozenset({"append", "extend", "insert"})
 
     # -- what a loop walks: the shared reading (perf/dialects/iterables.py) -------

@@ -124,6 +124,26 @@ class TestDefaultBase:
     def test_a_non_repository_is_head(self, tmp_path: Path) -> None:
         assert default_base(str(tmp_path / "nowhere_at_all")) == "HEAD"
 
+    def test_a_local_branch_named_like_the_remote_one_does_not_change_the_answer(self, repo: Path) -> None:
+        _run(repo, "update-ref", "refs/remotes/origin/trunk", "main")
+        _run(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        _run(repo, "branch", "origin/trunk", "main")
+        assert default_base(str(repo)) == "origin/trunk"
+
+    def test_a_tag_named_like_a_trunk_is_not_a_base(self, tmp_path: Path) -> None:
+        root = tmp_path / "tagged"
+        root.mkdir()
+        _run(root, "init", "-b", "topic")
+        _commit(root, "a.txt", "a\n", "a")
+        _run(root, "tag", "main")
+        assert default_base(str(root)) == "HEAD"
+
+    def test_falls_back_to_a_remote_trunk_when_there_is_no_local_one(self, repo: Path) -> None:
+        _run(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+        _run(repo, "checkout", "-q", "feat")
+        _run(repo, "branch", "-D", "main")
+        assert default_base(str(repo)) == "origin/main"
+
 
 class TestDefaultBranch:
     def test_is_the_origin_head_target_without_the_remote(self, repo: Path) -> None:
@@ -334,3 +354,34 @@ def test_remote_name_unescapes_a_name_with_spaces(tmp_path: Path) -> None:
 def test_remote_name_is_empty_without_a_remote(tmp_path: Path) -> None:
     _run(tmp_path, "init", "-b", "main")
     assert remote_name(str(tmp_path)) == ""
+
+
+def test_deleted_paths_match_ls_files_from_the_root_and_from_a_folder(tmp_path):
+    from repowise.core.git_refs import deleted_paths
+
+    repo = tmp_path / "r"
+    (repo / "pkg" / "sub").mkdir(parents=True)
+    _run(repo, "init", "-q")
+    for name in ("top.py", "pkg/a.py", "pkg/sub/b.py", "pkg/keep.py", "other.py"):
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    _run(repo, "add", "-A")
+    _run(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
+    for name in ("top.py", "pkg/a.py", "pkg/sub/b.py"):
+        (repo / name).unlink()
+    # Staged and unstaged edits and an untracked file are not deletions.
+    (repo / "pkg" / "keep.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "pkg" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    _run(repo, "add", "other.py")
+
+    def listed(where: Path) -> frozenset[str]:
+        out = _run(where, "ls-files", "--deleted", "-z")
+        return frozenset(p for p in out.split("\0") if p)
+
+    assert deleted_paths(str(repo)) == listed(repo) == {"top.py", "pkg/a.py", "pkg/sub/b.py"}
+    assert deleted_paths(str(repo / "pkg")) == listed(repo / "pkg") == {"a.py", "sub/b.py"}
+
+
+def test_deleted_paths_is_none_outside_a_repository(tmp_path):
+    from repowise.core.git_refs import deleted_paths
+
+    assert deleted_paths(str(tmp_path)) is None

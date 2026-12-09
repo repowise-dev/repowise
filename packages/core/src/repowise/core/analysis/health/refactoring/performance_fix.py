@@ -6,7 +6,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from repowise.core.analysis.execution_graph import file_of_symbol
+from repowise.core.evidence.format_v1 import is_import_row
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ..perf.actionability import BOUNDARY_NOUN, PerformanceFix
 from ..perf.opportunities import PerformanceOpportunity
@@ -32,6 +33,11 @@ _STEPS: dict[str, tuple[str | None, str]] = {
     "push_reduction_into_query": (
         None,
         "Select one row per key in the query instead of reducing all rows here",
+    ),
+    "reduce_measured_self_time": (
+        "Find the work {sink} repeats and cut it: cache the result, move it out "
+        "of the loop that calls it, or call it less; then re-run the workload",
+        "",
     ),
 }
 # Strategies whose edit is one per loop and variable, however many lines of
@@ -197,6 +203,9 @@ def _walks(iterates: object) -> str:
 
 
 _EFFORT_BANDS = ((1, "S"), (3, "M"), (8, "L"))
+#: Strategies sized by the work, not by the places that change: finding what a
+#: measured function repeats is reading and profiling before it is one edit.
+_MEASURED_EFFORT = {"reduce_measured_self_time": "M"}
 
 
 def edit_effort(sites: int) -> str:
@@ -289,6 +298,39 @@ def _shared_sink(opportunity: PerformanceOpportunity) -> str | None:
     return sink
 
 
+def _measured_step(
+    steps: list[dict[str, object]], opportunity: PerformanceOpportunity
+) -> list[dict[str, object]]:
+    """A measured hotspot's one step, said as its action row's next step when a
+    rule fired on what the run measured inside the function
+    (``evidence.next_step``); else the generic step stands."""
+    row = opportunity.measured_row or {}
+    step = row.get("next_step")
+    # A statement row's step is said by the edit on its line (:func:`_statement_step`).
+    if not step or not steps or row.get("statements") is not None:
+        return steps
+    symbol = str(steps[0].get("symbol") or "")
+    name = symbol.rsplit("::", 1)[-1]
+    if is_import_row(symbol):  # an import row's step names its own place
+        name = ""
+    action = f"In {name}, {step['next']}" if name else str(step["next"])
+    return [{**steps[0], "action": action}, *steps[1:]]
+
+
+def _statement_step(
+    edits: list[dict[str, object]], opportunity: PerformanceOpportunity
+) -> list[dict[str, object]]:
+    """A cause a production statement row confirmed: the edit on the
+    statement's line says the row's N+1 step; every other edit stands."""
+    row = opportunity.measured_row or {}
+    step = row.get("next_step") or {}
+    if row.get("statements") is None or step.get("line") is None:
+        return edits
+    return [
+        {**e, "action": str(step["next"])} if e.get("line") == step["line"] else e for e in edits
+    ]
+
+
 def _suggestion(
     opportunity: PerformanceOpportunity, fix: PerformanceFix, confidence: str
 ) -> RefactoringSuggestion:
@@ -307,8 +349,10 @@ def _suggestion(
         _shared_sink(opportunity),
         fix.api,
     )
-    edits = _site_steps(
-        fix.strategy, fix.safety, locations, fix.api, opportunity.boundary_kind
+    intro = _measured_step(intro, opportunity)
+    edits = _statement_step(
+        _site_steps(fix.strategy, fix.safety, locations, fix.api, opportunity.boundary_kind),
+        opportunity,
     )
     steps = [{"order": index, **step} for index, step in enumerate(intro + edits, 1)]
     # One edit per site, as before, less the sites a loop's one step covers.
@@ -353,7 +397,8 @@ def _suggestion(
         # Performance is a separate score dimension and its findings
         # intentionally carry zero defect-health impact.
         impact_delta=0.0,
-        effort_bucket=edit_effort(sites + (len(intro) + per_site > len(locations))),
+        effort_bucket=_MEASURED_EFFORT.get(fix.strategy)
+        or edit_effort(sites + (len(intro) + per_site > len(locations))),
         blast_radius={
             "files": sorted({item["file_path"] for item in opportunity.evidence}),
             "file_count": opportunity.affected_files_total,

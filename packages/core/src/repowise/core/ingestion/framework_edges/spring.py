@@ -29,11 +29,14 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...symbol_spans import symbol_at
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
+from ..symbol_identity import module_symbol_id
 from ..type_names import strip_type_arguments
 from .base import (
     DetectionContext,
@@ -171,17 +174,9 @@ def _owner_at_offset(parsed: Any, text: str, offset: int) -> str | None:
     outer class -- and finds nothing at all in a file whose stem names no type.
     """
     line = text.count("\n", 0, offset) + 1
-    best: str | None = None
-    best_span = None
-    for sym in parsed.symbols:
-        if sym.kind not in ("class", "interface", "record", "enum"):
-            continue
-        if not (sym.start_line <= line <= sym.end_line):
-            continue
-        span = sym.end_line - sym.start_line
-        if best_span is None or span < best_span:
-            best, best_span = sym.id, span
-    return best
+    types = (s for s in parsed.symbols if s.kind in ("class", "interface", "record", "enum"))
+    best = symbol_at(types, line)
+    return best.id if best is not None else None
 
 
 def _scan_lombok_ctor_params(text: str) -> list[tuple[str, int]]:
@@ -229,10 +224,9 @@ def _add_route_handler_edges(
             line = text.count("\n", 0, route.offset) + 1
             # A JVM method's span starts at its annotations, so the innermost
             # method holding the annotation's line is the one it sits on.
-            holders = [s for s in methods if s.start_line <= line <= s.end_line]
-            if holders:
-                handler = max(holders, key=lambda s: s.start_line)
-                count += add_symbol_edge(graph, f"{path}::__module__", handler.id)
+            handler = symbol_at(methods, line)
+            if handler is not None:
+                count += add_symbol_edge(graph, module_symbol_id(path), handler.id)
     return count
 
 
@@ -247,13 +241,241 @@ def _bind_injected_symbol(
     return 1 if add_symbol_edge(graph, owner, target) else 0
 
 
+def _mark_spring_data_repos(graph: nx.DiGraph, parsed_files: dict[str, Any]) -> None:
+    # ---- 1. Spring Data repository entries ----
+    # Mark the interface file node ``is_entry_point=True`` so the dead-code
+    # analyzer doesn't flag it. The generated impl never appears in source,
+    # so the interface itself is the only thing we can anchor against.
+    for path, parsed in parsed_files.items():
+        if _is_spring_data_repo(parsed):
+            node = graph.nodes.get(path)
+            if node is not None:
+                node["is_entry_point"] = True
+                node["framework_role"] = "spring_data_repository"
+
+
+def _mark_servlet_initializers(graph: nx.DiGraph, parsed_files: dict[str, Any]) -> None:
+    # ---- 1b. Servlet initializers ----
+    # ``SpringBootServletInitializer`` (WAR deployment) and the Spring MVC
+    # dispatcher initializers are instantiated by the servlet container, so
+    # no source names them.
+    for path, parsed in parsed_files.items():
+        if _is_servlet_initializer(parsed):
+            node = graph.nodes.get(path)
+            if node is not None:
+                node["is_entry_point"] = True
+                node["framework_role"] = "spring_servlet_initializer"
+
+
+def _stamp_bean_role(graph: nx.DiGraph, path: str) -> None:
+    # Stamp the framework role + entry-point flag. Spring instantiates
+    # every stereotype-annotated class at startup via classpath scanning,
+    # so no source caller exists; the file must read as live regardless
+    # of in_degree.
+    node = graph.nodes.get(path)
+    if node is not None:
+        node["framework_role"] = node.get("framework_role") or "spring_stereotype"
+        node["is_entry_point"] = True
+
+
+def _link_type_targets(
+    graph: nx.DiGraph,
+    source_path: str,
+    type_name: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+) -> int:
+    added = 0
+    for target in resolve_type(type_name):
+        if target in path_set and _add_edge_if_new(graph, source_path, target):
+            added += 1
+    return added
+
+
+def _inject_field_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2a. Field injection (@Autowired / @Inject / @Resource)
+    count = 0
+    for m in _SPRING_INJECT_FIELD_RE.finditer(text):
+        type_name = m.group(1).split("<")[0].strip()
+        count += _bind_injected_symbol(
+            graph, type_to_symbol, _owner_at_offset(parsed, text, m.start()), type_name
+        )
+        count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_explicit_ctor_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2b. Constructor parameter injection — explicit ctors
+    count = 0
+    ctor_pattern = (
+        r"(?:@Autowired\s*\n\s*)?(?:public|protected|private|\s)*"
+        + re.escape(Path(path).stem)
+        + r"\s*\(([^)]*)\)"
+    )
+    for ctor_match in re.finditer(ctor_pattern, text):
+        params = ctor_match.group(1)
+        if not params.strip():
+            continue
+        owner = _owner_at_offset(parsed, text, ctor_match.start())
+        for pm in _SPRING_CTOR_PARAM_RE.finditer(params + ","):
+            type_name = pm.group(1)
+            if type_name in ("String", "Integer", "Long", "Boolean", "Double", "Float"):
+                continue
+            count += _bind_injected_symbol(graph, type_to_symbol, owner, type_name)
+            count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_lombok_ctor_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2c. Lombok @RequiredArgsConstructor / @AllArgsConstructor / @Data
+    count = 0
+    for type_name, offset in _scan_lombok_ctor_params(text):
+        count += _bind_injected_symbol(
+            graph, type_to_symbol, _owner_at_offset(parsed, text, offset), type_name
+        )
+        count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_bean_factory_edges(
+    graph: nx.DiGraph,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+) -> int:
+    # 2d. @Bean factory methods → return-type file
+    if "@Configuration" not in text:
+        return 0
+    count = 0
+    for pattern in (_SPRING_BEAN_METHOD_RE, _SPRING_BEAN_METHOD_KOTLIN_RE):
+        for m in pattern.finditer(text):
+            count += _link_type_targets(graph, path, m.group(1), path_set, resolve_type)
+    return count
+
+
+def _process_bean_file(
+    graph: nx.DiGraph,
+    parsed: Any,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    if parsed.file_info.language not in ("java", "kotlin"):
+        return 0
+    text = read_text(parsed)
+    if not text or not any(annot in text for annot in _SPRING_BEAN_ANNOT):
+        return 0
+
+    _stamp_bean_role(graph, path)
+
+    count = _inject_field_edges(graph, parsed, text, path, path_set, resolve_type, type_to_symbol)
+    count += _inject_explicit_ctor_edges(
+        graph, parsed, text, path, path_set, resolve_type, type_to_symbol
+    )
+    count += _inject_lombok_ctor_edges(
+        graph, parsed, text, path, path_set, resolve_type, type_to_symbol
+    )
+    count += _inject_bean_factory_edges(graph, text, path, path_set, resolve_type)
+    return count
+
+
+def _add_spring_di_edges(
+    graph: nx.DiGraph,
+    parsed_files: dict[str, Any],
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    count = 0
+    # ---- 2. Per-class DI + @Bean factory edges ----
+    for path, parsed in parsed_files.items():
+        count += _process_bean_file(
+            graph, parsed, path, path_set, resolve_type, type_to_symbol
+        )
+    return count
+
+
+def _add_resource_edges(
+    graph: nx.DiGraph,
+    source: str,
+    fqns: Iterable[str],
+    path_set: set[str],
+    jvm_index: Any,
+) -> int:
+    if source not in graph:
+        graph.add_node(
+            source,
+            node_type="file",
+            language="properties",
+            path=source,
+            is_reachability_root=True,
+        )
+    count = 0
+    for fqn in fqns:
+        for target in jvm_index.files_for_fqn(fqn):
+            if target in path_set and _add_edge_if_new(graph, source, target):
+                count += 1
+    return count
+
+
+def _add_spring_autoconfig_edges(
+    graph: nx.DiGraph,
+    path_set: set[str],
+    ctx: ResolverContext,
+) -> int:
+    # ---- 3. Autoconfig consumer edges ----
+    try:
+        from ..resolvers.jvm_workspace import get_or_build_jvm_index
+
+        jvm_index = get_or_build_jvm_index(ctx)
+    except Exception:
+        return 0
+
+    if jvm_index is None:
+        return 0
+
+    count = 0
+    for resource_path, fqns in jvm_index.autoconfig_imports.items():
+        count += _add_resource_edges(graph, resource_path, fqns, path_set, jvm_index)
+    # META-INF/services impls — same pattern
+    for iface_fqn, impls in jvm_index.services.items():
+        source = f"META-INF/services/{iface_fqn}"
+        count += _add_resource_edges(graph, source, impls, path_set, jvm_index)
+    return count
+
+
 def _add_spring_edges(
     graph: nx.DiGraph,
     parsed_files: dict[str, Any],
     path_set: set[str],
     ctx: ResolverContext,
 ) -> int:
-    count = 0
     class_to_file = _build_class_to_file(parsed_files, ("java", "kotlin"))
     type_to_symbol = build_type_to_symbol(parsed_files, ("java", "kotlin"))
 
@@ -278,162 +500,16 @@ def _add_spring_edges(
                 results.append(impl)
         return results
 
-    # ---- 1. Spring Data repository entries ----
-    # Mark the interface file node ``is_entry_point=True`` so the dead-code
-    # analyzer doesn't flag it. The generated impl never appears in source,
-    # so the interface itself is the only thing we can anchor against.
-    for path, parsed in parsed_files.items():
-        if _is_spring_data_repo(parsed):
-            node = graph.nodes.get(path)
-            if node is not None:
-                node["is_entry_point"] = True
-                node["framework_role"] = "spring_data_repository"
-
-    # ---- 1b. Servlet initializers ----
-    # ``SpringBootServletInitializer`` (WAR deployment) and the Spring MVC
-    # dispatcher initializers are instantiated by the servlet container, so
-    # no source names them.
-    for path, parsed in parsed_files.items():
-        if _is_servlet_initializer(parsed):
-            node = graph.nodes.get(path)
-            if node is not None:
-                node["is_entry_point"] = True
-                node["framework_role"] = "spring_servlet_initializer"
-
-    # ---- 2. Per-class DI + @Bean factory edges ----
-    for path, parsed in parsed_files.items():
-        if parsed.file_info.language not in ("java", "kotlin"):
-            continue
-        text = read_text(parsed)
-        if not text:
-            continue
-        is_bean = any(annot in text for annot in _SPRING_BEAN_ANNOT)
-        if not is_bean:
-            continue
-
-        # Stamp the framework role + entry-point flag. Spring instantiates
-        # every stereotype-annotated class at startup via classpath scanning,
-        # so no source caller exists; the file must read as live regardless
-        # of in_degree.
-        node = graph.nodes.get(path)
-        if node is not None:
-            node["framework_role"] = node.get("framework_role") or "spring_stereotype"
-            node["is_entry_point"] = True
-
-        # 2a. Field injection (@Autowired / @Inject / @Resource)
-        for m in _SPRING_INJECT_FIELD_RE.finditer(text):
-            type_name = m.group(1).split("<")[0].strip()
-            count += _bind_injected_symbol(
-                graph, type_to_symbol, _owner_at_offset(parsed, text, m.start()), type_name
-            )
-            for target in _resolve_type(type_name):
-                if target in path_set and _add_edge_if_new(graph, path, target):
-                    count += 1
-
-        # 2b. Constructor parameter injection — explicit ctors
-        for ctor_match in re.finditer(
-            r"(?:@Autowired\s*\n\s*)?(?:public|protected|private|\s)*"
-            + re.escape(Path(path).stem)
-            + r"\s*\(([^)]*)\)",
-            text,
-        ):
-            params = ctor_match.group(1)
-            if not params.strip():
-                continue
-            for pm in _SPRING_CTOR_PARAM_RE.finditer(params + ","):
-                type_name = pm.group(1)
-                if type_name in ("String", "Integer", "Long", "Boolean", "Double", "Float"):
-                    continue
-                count += _bind_injected_symbol(
-                    graph,
-                    type_to_symbol,
-                    _owner_at_offset(parsed, text, ctor_match.start()),
-                    type_name,
-                )
-                for target in _resolve_type(type_name):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-
-        # 2c. Lombok @RequiredArgsConstructor / @AllArgsConstructor / @Data
-        for type_name, offset in _scan_lombok_ctor_params(text):
-            count += _bind_injected_symbol(
-                graph, type_to_symbol, _owner_at_offset(parsed, text, offset), type_name
-            )
-            for target in _resolve_type(type_name):
-                if target in path_set and _add_edge_if_new(graph, path, target):
-                    count += 1
-
-        # 2d. @Bean factory methods → return-type file
-        if "@Configuration" in text:
-            for m in _SPRING_BEAN_METHOD_RE.finditer(text):
-                for target in _resolve_type(m.group(1)):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-            for m in _SPRING_BEAN_METHOD_KOTLIN_RE.finditer(text):
-                for target in _resolve_type(m.group(1)):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-
-    # ---- 3. Autoconfig consumer edges ----
-    # Pull the JVM workspace index (already memoised on ctx) and emit edges
-    # from each autoconfig resource file (key) to the FQN target files.
-    # The autoconfig FQN files were stamped ``is_reachability_root`` in the
-    # warmup; here we add the resource file as a visible importer so the
-    # autoconfig file itself does not read as orphan.
-    try:
-        from ..resolvers.jvm_workspace import get_or_build_jvm_index
-
-        jvm_index = get_or_build_jvm_index(ctx)
-    except Exception:
-        jvm_index = None
-
-    if jvm_index is not None:
-        for resource_path, fqns in jvm_index.autoconfig_imports.items():
-            # Resource files may not have a node yet (we don't always index
-            # .properties / .imports). Add a minimal file-shape node if missing
-            # so the importer edge has a sink.
-            if resource_path not in graph:
-                graph.add_node(
-                    resource_path,
-                    node_type="file",
-                    language="properties",
-                    path=resource_path,
-                    is_reachability_root=True,
-                )
-            for fqn in fqns:
-                for target in jvm_index.files_for_fqn(fqn):
-                    if target in path_set and _add_edge_if_new(graph, resource_path, target):
-                        count += 1
-        # META-INF/services impls — same pattern
-        for iface_fqn, impls in jvm_index.services.items():
-            # The resource path isn't tracked per-iface; we use a synthetic
-            # source so the impl files gain a visible importer. The warmup
-            # already stamped them ``is_reachability_root``, so this is belt-and-
-            # suspenders for the unused_export visibility heuristic.
-            source = f"META-INF/services/{iface_fqn}"
-            if source not in graph:
-                graph.add_node(
-                    source,
-                    node_type="file",
-                    language="properties",
-                    path=source,
-                    is_reachability_root=True,
-                )
-            for impl_fqn in impls:
-                for target in jvm_index.files_for_fqn(impl_fqn):
-                    if target in path_set and _add_edge_if_new(graph, source, target):
-                        count += 1
-
+    _mark_spring_data_repos(graph, parsed_files)
+    _mark_servlet_initializers(graph, parsed_files)
+    count = _add_spring_di_edges(graph, parsed_files, path_set, _resolve_type, type_to_symbol)
+    count += _add_spring_autoconfig_edges(graph, path_set, ctx)
     return count
 
 
 class _SpringHandler:
     def detect(self, dctx: DetectionContext) -> bool:
-        spring_in_stack = any(
-            token in dctx.stack_lower
-            for token in ("spring", "springboot", "spring-boot", "spring boot")
-        )
-        return spring_in_stack or _has_spring_imports(dctx.parsed_files)
+        return _has_spring_imports(dctx.parsed_files)
 
     def add_edges(
         self,

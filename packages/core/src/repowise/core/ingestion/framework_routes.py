@@ -17,9 +17,15 @@ the other way round.
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
+from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
+from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
 #: wider verb set (Express ``use``/``all``) filters against this.
@@ -127,16 +133,20 @@ def aspnet_groups(content: str) -> Iterator[GroupMatch]:
 # ---------------------------------------------------------------------------
 
 # `use` and `all` are here because the graph consumer scans them for handler
-# functions; the contract consumer drops them via HTTP_METHODS.
-_EXPRESS_VERBS = "get|post|put|delete|patch|options|head|all|use"
+# functions; the contract consumer drops them via HTTP_METHODS. `del` is
+# koa-router's (and Express 3's) DELETE.
+_EXPRESS_VERBS = "get|post|put|delete|del|patch|options|head|all|use"
 
 # router.get('/path', handler). The path literal is optional — `app.use(router)`
 # carries none. The lookbehind excludes a word character as well as `@`, which
 # neither copy did: `\b` alone admits `@app.get` (a FastAPI/NestJS decorator, not
 # an Express route), and `(?<!@)` alone lets the engine restart inside the name
 # and match `pp.get` there instead.
+# A TypeScript type argument may sit between the verb and its call
+# (Fastify's `app.get<{Params: P}>('/x', h)`); it holds no parenthesis.
 _EXPRESS_ROUTE_RE = re.compile(
-    rf"(?<![\w@])(?P<receiver>\w+)\s*\.\s*(?P<verb>{_EXPRESS_VERBS})\s*(?P<paren>\()"
+    rf"(?<![\w@])(?P<receiver>\w+)\s*\.\s*(?P<verb>{_EXPRESS_VERBS})\s*"
+    r"(?:<[^()<>]*(?:<[^()<>]*>[^()<>]*)*>\s*)?(?P<paren>\()"
     r"""\s*(?:(?P<q>['"])(?P<path>[^'"]*)(?P=q))?""",
     re.IGNORECASE,
 )
@@ -155,7 +165,7 @@ _JS_ROUTER_CTORS: tuple[tuple[str, str], ...] = (
     # (`services.http.Router()`) still binds, as it did before this table.
     ("express", r"(?:[\w$.]*\s*\.\s*)?Router\s*\(|express\s*\("),
     ("hono", r"new\s+Hono\s*[(<]"),
-    ("fastify", r"[Ff]astify\s*\("),
+    ("fastify", r"[Ff]astify\s*\(|require\s*\(\s*['\"]fastify['\"]\s*\)\s*\("),
     ("koa", r"new\s+[Kk]oa\s*\("),
     ("elysia", r"new\s+Elysia\s*[(<]"),
 )
@@ -182,6 +192,28 @@ def js_router_bindings(content: str) -> dict[str, str]:
     return out
 
 
+def _is_express_setting_read(
+    content: str, paren_offset: int, arg_end: int, path: str
+) -> bool:
+    """True when ``.get('...')`` takes one non-path string argument (an Express setting lookup)."""
+    if path.startswith(("/", "*", ":")) and not any(ch.isspace() for ch in path):
+        return False
+    close = match_paren(content, paren_offset)
+    if close == -1:
+        return False
+    saw_comma = False
+    for i, ch, _depth in scan_code(content, arg_end):
+        if i >= close:
+            break
+        if ch.isspace():
+            continue
+        if ch == "," and not saw_comma:
+            saw_comma = True
+            continue
+        return False
+    return True
+
+
 def express_routes(content: str) -> Iterator[RouteMatch]:
     """Router/app route registrations in *content*.
 
@@ -190,14 +222,71 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
     argument list itself from ``paren_offset``.
     """
     for m in _EXPRESS_ROUTE_RE.finditer(content):
+        verb = m.group("verb").upper()
+        path = m.group("path")
+        paren_offset = m.start("paren")
+        if verb == "GET" and path is not None and _is_express_setting_read(
+            content, paren_offset, m.end(), path
+        ):
+            continue
         yield RouteMatch(
-            verb=m.group("verb").upper(),
-            path=m.group("path"),
+            verb=verb,
+            path=path,
             receiver=m.group("receiver"),
             handler=None,
             offset=m.start(),
-            paren_offset=m.start("paren"),
+            paren_offset=paren_offset,
         )
+
+
+# router.route('/users/:id') — exactly one string literal, then the closing
+# paren. A second argument is Hono's `app.route('/x', sub)` mount and an object
+# is Fastify's `instance.route({...})`; neither matches.
+_EXPRESS_ROUTE_HEAD_RE = re.compile(
+    r"""(?<![\w@])(?P<receiver>\w+)\s*\.\s*route\s*\(\s*(?P<q>['"])(?P<path>[^'"]*)(?P=q)\s*(?P<close>\))"""
+)
+# One `.name(` link of the chain hanging off it.
+_EXPRESS_CHAIN_LINK_RE = re.compile(r"\s*(?P<dot>\.)\s*(?P<name>[A-Za-z_$][\w$]*)\s*(?P<paren>\()")
+# Express's Route methods; the contract consumer drops `all`, `options` and
+# `head` through HTTP_METHODS, as it does for `router.all('/x', ...)`.
+_EXPRESS_CHAIN_VERBS = frozenset(
+    {"get", "post", "put", "delete", "patch", "options", "head", "all"}
+)
+
+
+def express_route_chains(content: str) -> Iterator[RouteMatch]:
+    """``router.route('/path').get(h).post(h2)`` chains in *content*, one match per verb.
+
+    ``offset`` and ``paren_offset`` are the chained verb call's, so its line is
+    the route's and its argument list holds only the middleware chain (the
+    path is the head's). Any other link is stepped over; the chain stops at
+    anything that is not a ``.name(...)`` call with balanced parens, including
+    a comment between links. A head inside a string or a comment is not a
+    route. ``handler`` is None as for :func:`express_routes`.
+    """
+    heads = list(_EXPRESS_ROUTE_HEAD_RE.finditer(content))
+    if not heads:
+        return
+    code = {i for i, _c, _d in scan_code(content)}
+    for m in heads:
+        if m.start() not in code:
+            continue
+        end = m.end("close")
+        while (link := _EXPRESS_CHAIN_LINK_RE.match(content, end)) is not None:
+            paren = link.start("paren")
+            close = match_paren(content, paren)
+            if close == -1:
+                break
+            if link.group("name") in _EXPRESS_CHAIN_VERBS:
+                yield RouteMatch(
+                    verb=link.group("name").upper(),
+                    path=m.group("path"),
+                    receiver=m.group("receiver"),
+                    handler=None,
+                    offset=link.start("dot"),
+                    paren_offset=paren,
+                )
+            end = close + 1
 
 
 # ---------------------------------------------------------------------------
@@ -304,47 +393,152 @@ def _jvm_match_paren(text: str, open_idx: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Go — gin / echo / chi routers and stdlib net/http
+# Go — gin / echo routers and stdlib net/http. chi and fiber's title-case verbs
+# are in `framework_routes_chi`, gorilla/mux route chains in
+# `framework_routes_gorilla`; both build on the pieces here.
 # ---------------------------------------------------------------------------
 
 # `HandleFunc` precedes `Handle` so the longer name wins the alternation.
 _GO_VERBS = "GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|Any|HandleFunc|Handle"
 
-# r.GET("/users", GetUsers). The receiver may be empty on an inline chain. The
-# handler may be wrapped (`api.RequireSession(h)`) or a composite literal
-# (`healthHandler{}`). The two keywords that can open one are excluded: they name
-# no symbol, and `r.GET("/x", func(c *gin.Context) {...})` otherwise yields the
-# handler `func`.
-_GO_ROUTE_RE = re.compile(
-    rf"(?P<receiver>\w*)\s*\.\s*(?P<verb>{_GO_VERBS})\s*(?P<paren>\()"
-    r"""\s*(?P<q>["'])(?P<path>[^"']*)(?P=q)"""
-    r"(?:\s*,\s*(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
-)
+# Registration selectors that carry no verb of their own.
+GO_VERBLESS = frozenset({"HANDLE", "HANDLEFUNC"})
+
+#: A string-literal path argument, its body captured as ``path``. A literal
+#: something is appended to (`"/api" + v`) is only the path's head, not a path.
+GO_PATH_LITERAL = r"""(?P<q>["'`])(?P<path>[^"'`]*)(?P=q)(?!\s*\+)"""
+
+# `base + "/x"`: a path stitched onto a name. `path` stays None and a consumer
+# resolves the argument from `paren_offset` against the file's constants. A
+# handler argument must follow, so a one-argument `log.Handle(p + "/x")` is not
+# a route.
+_GO_PATH_CONCAT = r"""[A-Za-z_][\w.]*\s*\+\s*["`][^"`]*["`](?=\s*,)"""
+
+
+def go_route_pattern(verbs: str, path: str) -> re.Pattern[str]:
+    """``recv.Verb(path, handler)`` for the *verbs* alternation and *path* fragment.
+
+    The receiver may be empty on an inline chain. The handler may be wrapped
+    (``api.RequireSession(h)``) or a composite literal (``healthHandler{}``). The
+    two keywords that can open one are excluded: they name no symbol, and
+    ``r.GET("/x", func(c *gin.Context) {...})`` otherwise yields the handler
+    ``func``.
+    """
+    return re.compile(
+        rf"(?<!\w)(?P<receiver>\w*)\s*\.\s*(?P<verb>{verbs})\s*(?P<paren>\()\s*(?:{path})"
+        r"(?:\s*,\s*(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
+    )
+
+
+_GO_ROUTE_RE = go_route_pattern(_GO_VERBS, f"{GO_PATH_LITERAL}|{_GO_PATH_CONCAT}")
 
 # api := r.Group("/v1") — groups nest, so the parent is captured for transitive
 # composition by `mounts.group_prefixes`.
 _GO_GROUP_RE = re.compile(
     r"""(?P<var>\w+)\s*:?=\s*(?P<parent>\w+)\s*\.\s*Group\s*\(\s*["'](?P<prefix>[^"']+)["']"""
 )
+# r := g.Use(mw) — gin's Use returns the group it is called on, so routes on
+# `r` serve under `g`'s prefix.
+_GO_USE_RE = re.compile(r"(?P<var>\w+)\s*:?=\s*(?P<parent>\w+)\s*\.\s*Use\s*\(")
+
+# Go 1.22 net/http patterns: `"GET /items/{id}"`, `"POST api.example.com/x"`.
+_GO_METHOD_PATTERN_RE = re.compile(
+    r"(?P<method>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+[^/\s]*(?P<path>/\S*)"
+)
+# `{name...}` matches the rest of the path; `{$}` only anchors the end.
+_GO_WILDCARD_RE = re.compile(r"\{(\w+)\.\.\.\}")
+
+# `.Methods(http.MethodGet, "POST")`, gorilla/mux's verb restriction on a route.
+_GO_METHODS_CHAIN_RE = re.compile(r"\s*\.\s*Methods\s*\(")
+_GO_METHOD_ARG_RE = re.compile(r"""^(?:http\.Method(?P<const>\w+)|["'`](?P<lit>\w+)["'`])$""")
+
+
+def go_match_paren(content: str, open_idx: int) -> int:
+    """:func:`match_paren` for Go, where ``'`` opens a rune and `` ` `` a raw string."""
+    return match_paren(content, open_idx, quotes="\"'`")
+
+
+def go_methods(content: str, open_paren: int) -> tuple[str, ...] | None:
+    """The upper-cased verbs a ``Methods(`` call at *open_paren* names.
+
+    ``None`` when an argument is not a verb literal or ``http.Method*``
+    constant: the restriction exists but this cannot read it.
+    """
+    close = go_match_paren(content, open_paren)
+    if close < 0:
+        return None
+    out: list[str] = []
+    for arg in content[open_paren + 1 : close].split(","):
+        m = _GO_METHOD_ARG_RE.match(arg.strip())
+        if m is None:
+            return None
+        out.append((m.group("const") or m.group("lit")).upper())
+    return tuple(out) or None
+
+
+def _trailing_methods(content: str, paren: int) -> tuple[str, ...] | None:
+    """The verbs of a ``.Methods(...)`` chained onto the call opened at *paren*."""
+    close = go_match_paren(content, paren)
+    if close < 0:
+        return None
+    m = _GO_METHODS_CHAIN_RE.match(content, close + 1)
+    return go_methods(content, m.end() - 1) if m else None
+
+
+def _go_pattern(verb: str, path: str) -> tuple[str, str]:
+    """``(verb, path)`` for a verbless registration's path, reading a Go 1.22 pattern."""
+    m = _GO_METHOD_PATTERN_RE.fullmatch(path)
+    if m is not None:
+        verb, path = m.group("method"), m.group("path")
+    return verb, _GO_WILDCARD_RE.sub(r"{\1}", path).replace("{$}", "")
+
+
+def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMatch]:
+    """The :class:`RouteMatch` rows of a :func:`go_route_pattern` over *content*.
+
+    A verbless registration (``HandleFunc``) reads a Go 1.22 method pattern
+    from its path, and a gorilla/mux ``.Methods(...)`` chained after it, one
+    row per verb.
+    """
+    chained = "Methods(" in content
+    for m in pattern.finditer(content):
+        verb, path = m.group("verb").upper(), m.group("path")
+        verbs: tuple[str, ...] = (verb,)
+        if verb in GO_VERBLESS:
+            if path is not None:
+                verb, path = _go_pattern(verb, path)
+                verbs = (verb,)
+            if verb in GO_VERBLESS and chained:
+                verbs = _trailing_methods(content, m.start("paren")) or verbs
+        for one in verbs:
+            yield RouteMatch(
+                verb=one,
+                path=path,
+                receiver=_opt(m.group("receiver")),
+                handler=m.group("handler"),
+                offset=m.start(),
+                paren_offset=m.start("paren"),
+                handler_call=m.group("after") == "(",
+            )
 
 
 def go_routes(content: str) -> Iterator[RouteMatch]:
     """Router and ``net/http`` handler registrations in *content*."""
-    for m in _GO_ROUTE_RE.finditer(content):
-        yield RouteMatch(
-            verb=m.group("verb").upper(),
-            path=m.group("path"),
-            receiver=_opt(m.group("receiver")),
-            handler=m.group("handler"),
-            offset=m.start(),
-            paren_offset=m.start("paren"),
-            handler_call=m.group("after") == "(",
-        )
+    return go_route_matches(_GO_ROUTE_RE, content)
 
 
 def go_groups(content: str) -> Iterator[GroupMatch]:
-    """``Group`` prefix bindings in *content*."""
-    return _groups(_GO_GROUP_RE, content)
+    """``Group`` prefix bindings in *content*, and ``Use`` bindings with no prefix of their own."""
+    groups = list(_groups(_GO_GROUP_RE, content))
+    yield from groups
+    bound = {g.var for g in groups}
+    uses = [(m.group("var"), m.group("parent")) for m in _GO_USE_RE.finditer(content)]
+    names = Counter(var for var, _parent in uses)
+    for var, parent in uses:
+        # Bindings are file-wide by name: `v1 = v1.Use(mw)` would erase v1's own
+        # Group binding, and a name two functions bind from Use is neither's.
+        if var != parent and var not in bound and names[var] == 1:
+            yield GroupMatch(var=var, parent=parent, prefix="")
 
 
 # ---------------------------------------------------------------------------
@@ -865,8 +1059,10 @@ _DJANGO_ENTRY_RE = re.compile(
     r"(?P<handler>[\w.]+)\s*(?P<after>[,)(])"
 )
 
+# `include("app.urls")`, `include(router.urls)`, and either as the first item of
+# an `(urlconf, app_name)` pair: `include(("app.urls", "app"))`.
 _DJANGO_INCLUDE_ARG_RE = re.compile(
-    r"""\s*(?:(?P<q>['"])(?P<mod>[^'"]+)(?P=q)|(?P<expr>[\w.]+))"""
+    r"""\s*(?:\(\s*)?(?:(?P<q>['"])(?P<mod>[^'"]+)(?P=q)|(?P<expr>[\w.]+))"""
 )
 
 
@@ -909,13 +1105,233 @@ def django_routes(content: str) -> Iterator[RouteMatch]:
 
 def django_includes(content: str) -> Iterator[tuple[str, str]]:
     """``(prefix, module)`` per ``include(...)`` entry — dotted as written."""
+    for site in django_include_sites(content):
+        yield site.path, site.module
+
+
+#: The mount of a module an ``include()`` serves under a prefix no path names
+#: (a regex matching many paths, ``i18n_patterns``): its routes are refused.
+DJANGO_UNSERVED = "\x00unserved"
+
+
+class DjangoInclude(NamedTuple):
+    """One ``include(...)`` entry naming a module or an expression."""
+
+    offset: int
+    #: The pattern as :func:`django_includes` reads it.
+    path: str
+    #: :func:`django_mount`'s reading: None for a regex matching many paths
+    #: or a pattern not ending in ``/``.
+    prefix: str | None
+    module: str
+
+
+def django_include_sites(content: str) -> Iterator[DjangoInclude]:
+    """:func:`django_includes` with each entry's offset, for the lists around it."""
     for m in _DJANGO_ENTRY_RE.finditer(content):
         if m.group("handler") != "include":
             continue
         arg = _DJANGO_INCLUDE_ARG_RE.match(content, m.end("after"))
         module = (arg.group("mod") or arg.group("expr")) if arg else None
         if module:
-            yield _django_path(m.group("path"), m.group("verb")), module
+            raw, verb = m.group("path"), m.group("verb")
+            yield DjangoInclude(m.start(), _django_path(raw, verb), django_mount(raw, verb), module)
+
+
+#: What a ``re_path`` prefix may hold besides literal text and ``{name}``
+#: captures: anything here is a pattern, not one path.
+_REGEX_SYNTAX_RE = re.compile(r"[\\.*+?()\[\]|^$]")
+_PY_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def django_prefix(raw: str, verb: str) -> str | None:
+    """A URLconf entry's pattern as a path prefix, or None when it is a regex
+    that matches more than one path (``^v(\\d+)/``, ``^.*``)."""
+    path = _django_path(raw, verb)
+    if verb != "path" and (_REGEX_SYNTAX_RE.search(path) or _REGEX_COUNT_RE.search(path)):
+        return None  # `^a{2}/` counts characters too
+    return path
+
+
+def django_mount(raw: str, verb: str) -> str | None:
+    """:func:`django_prefix` for an ``include()``'s pattern, also None when it
+    does not end in ``/``: Django joins the included patterns onto it as text,
+    so ``path("v1", include(...))`` serves ``v1items/``, not ``v1/items/``."""
+    path = django_prefix(raw, verb)
+    return path if path is not None and (not path or path.endswith("/")) else None
+
+
+def is_literal_path(path: str) -> bool:
+    """Whether a :func:`django_routes` path holds no regex syntax (a
+    ``re_path`` pattern matching many paths keeps some, a ``{2}`` count too)."""
+    return _REGEX_SYNTAX_RE.search(path) is None and _REGEX_COUNT_RE.search(path) is None
+
+
+_REGEX_COUNT_RE = re.compile(r"\{[\d,\s]+\}")
+
+
+def django_url_lists(content: str) -> list[tuple[int, int, str | None]]:
+    """``(start, end, prefix)`` of each URL list an ``include(...)`` in *content*
+    mounts: written inline (``include([...])``, ``include(([...], "ns"))``) or a
+    module-level name bound once to a list and otherwise only included
+    (``api = [...]`` ... ``include(api)``), once per include. *prefix* is
+    :func:`django_mount`'s, None for one this cannot read as a path.
+
+    Every entry in such a list is served under the prefix (and under the
+    prefixes of the lists around it), which is where a URLconf's own entries
+    are read from. A name used in any other place may be served elsewhere too,
+    and one included inside another list is served under that list's prefix as
+    well: both are returned with a None prefix, so their entries publish none.
+    """
+    out: list[tuple[int, int, str | None]] = []
+    named: list[tuple[int, int]] = []  # (index in out, include site)
+    commented: list[tuple[int, int]] = []
+    for m in _DJANGO_ENTRY_RE.finditer(content):
+        if m.group("handler") != "include":
+            continue
+        found = _url_list_at(content, _skip_space(content, m.end("after")))
+        if found is None:
+            continue
+        start, end, followed, is_named = found
+        prefix = django_mount(m.group("path"), m.group("verb")) if followed else None
+        if django_inert(content, m.start()):
+            commented.append((start, end))
+            continue
+        if is_named:
+            named.append((len(out), m.start()))
+        out.append((start, end, prefix))
+    # `i18n_patterns(...)` serves its entries under the active language's code
+    # (`/de/...`), a prefix no path names; with `prefix_default_language=False`
+    # the default language is served unprefixed, as written.
+    for m in _I18N_PATTERNS_RE.finditer(content):
+        close = match_paren(content, m.end() - 1, quotes="'\"", hash_comments=True)
+        if close != -1:
+            unprefixed = _I18N_UNPREFIXED_RE.search(content, m.end(), close) is not None
+            out.append((m.end() - 1, close, "" if unprefixed else None))
+    _refuse_commented(out, commented)
+    _refuse_nested(out, named)
+    return out
+
+
+def _refuse_commented(
+    out: list[tuple[int, int, str | None]], commented: list[tuple[int, int]]
+) -> None:
+    """A list only a comment includes is served nowhere it says."""
+    live = {(s, e) for s, e, _ in out}
+    out.extend((s, e, None) for s, e in dict.fromkeys(commented) if (s, e) not in live)
+
+
+def _refuse_nested(out: list[tuple[int, int, str | None]], named: list[tuple[int, int]]) -> None:
+    """A named list included inside another list is served under that list's
+    prefix too, which its own span does not hold: none is published."""
+    for i, site in named:
+        start, end, _ = out[i]
+        if any(s < site < e for s, e, _ in out):
+            out[i] = (start, end, None)
+
+
+_I18N_PATTERNS_RE = re.compile(r"(?<![\w.])i18n_patterns\s*\(")
+_I18N_UNPREFIXED_RE = re.compile(r"\bprefix_default_language\s*=\s*False\b")
+
+
+def _skip_space(content: str, i: int) -> int:
+    while i < len(content) and content[i].isspace():
+        i += 1
+    return i
+
+
+def django_inert(content: str, offset: int) -> bool:
+    """Whether *offset* falls in a ``#`` comment or a string literal, as
+    Python's tokenizer reads *content*: no code there runs. False for a file
+    it cannot read."""
+    starts, ends = _inert_spans(content)
+    i = bisect_right(starts, offset) - 1
+    return i >= 0 and offset < ends[i]
+
+
+#: Tokens whose text never runs: comments, strings, f-string text.
+_INERT_TOKENS = frozenset(
+    t for t in (tokenize.COMMENT, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", None)) if t
+)
+
+
+@lru_cache(maxsize=8)
+def _inert_spans(content: str) -> tuple[list[int], list[int]]:
+    """Start and end offsets of each comment and string in *content*, in order."""
+    line_starts = [0]
+    line_starts += (m.end() for m in re.finditer("\n", content))
+    starts: list[int] = []
+    ends: list[int] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+            if tok.type in _INERT_TOKENS:
+                starts.append(line_starts[tok.start[0] - 1] + tok.start[1])
+                ends.append(line_starts[tok.end[0] - 1] + tok.end[1])
+    except (tokenize.TokenError, SyntaxError):
+        return [], []
+    return starts, ends
+
+
+def _url_list_at(content: str, i: int) -> tuple[int, int, bool, bool] | None:
+    """``(start, end, followed, named)`` of the URL list ``include(`` takes at
+    *i*, or None when it takes none.
+
+    A list written inline is followed. A module-level name bound once to a
+    list and otherwise only included (as often as it is: each include serves
+    the whole list under its own prefix) is followed too; one named anywhere
+    else may be served elsewhere as well, so its span is returned unfollowed
+    and its entries publish no route.
+    """
+    if content.startswith("(", i):  # include(([...], "app_name"))
+        i = _skip_space(content, i + 1)
+    if content.startswith("[", i):
+        close = match_paren(content, i, quotes="'\"", hash_comments=True)
+        return (i, close, True, False) if close != -1 else None
+    name = _PY_NAME_RE.match(content, i)
+    after = _skip_space(content, name.end()) if name else -1
+    if name is None or not content.startswith((")", ","), after) or name.group() == "urlpatterns":
+        return None
+    binding = re.search(rf"^{name.group()}[ \t]*(?::[^=\n]*)?=[ \t]*\[", content, re.MULTILINE)
+    if binding is None:
+        return None
+    close = match_paren(content, binding.end() - 1, quotes="'\"", hash_comments=True)
+    if close == -1:
+        return None
+    uses = _live(content, rf"(?<![\w.]){name.group()}\b")
+    included = _live(content, rf"(?<![\w.])include\s*\(\s*\(?\s*{name.group()}\s*[,)]")
+    return binding.end() - 1, close, uses == included + 1, True
+
+
+def _live(content: str, pattern: str) -> int:
+    """How many matches of *pattern* sit outside a comment."""
+    return sum(1 for m in re.finditer(pattern, content) if not django_inert(content, m.start()))
+
+
+def django_nestings(
+    lists: Iterable[tuple[int, int, str | None]], offset: int
+) -> list[list[str]] | None:
+    """The prefixes of the :func:`django_url_lists` around *offset*, outermost
+    first, once per way the entry is served (a list included under several
+    prefixes serves it under each); None when one of them is a regex this
+    cannot read as a path."""
+    spans: dict[tuple[int, int], list[str | None]] = {}
+    for s, e, p in lists:
+        if s < offset < e:
+            spans.setdefault((s, e), []).append(p)
+    chains: list[list[str]] = [[]]
+    for span in sorted(spans):
+        prefixes = list(dict.fromkeys(spans[span]))
+        if None in prefixes:
+            return None
+        chains = [[*chain, p] for chain in chains for p in prefixes if p is not None]
+    return chains
+
+
+def django_nesting(lists: Iterable[tuple[int, int, str | None]], offset: int) -> list[str] | None:
+    """The one chain of :func:`django_nestings` around *offset*, or None when
+    it is served under a regex or under more than one prefix."""
+    chains = django_nestings(lists, offset)
+    return chains[0] if chains is not None and len(chains) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -931,6 +1347,12 @@ _JAXRS_VERBS = "GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS"
 _JAXRS_PATH_RE = re.compile(r"""@Path\s*\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']*)["']""")
 
 _JAXRS_VERB_RE = re.compile(rf"@(?P<verb>{_JAXRS_VERBS})\b")
+
+# Any `@Path(...)`, literal or not.
+_JAXRS_PATH_OPEN_RE = re.compile(r"@Path\s*\(")
+
+# A MicroProfile REST client: a JAX-RS interface whose routes are calls out.
+_MICROPROFILE_CLIENT_RE = re.compile(r"@RegisterRestClient\b")
 
 _JAXRS_TYPE_RE = re.compile(
     r"^[^\S\n]*(?:public|final|abstract|open|internal|sealed|data|\s)*"
@@ -970,15 +1392,20 @@ def jaxrs_class_paths(content: str) -> list[tuple[int, str]]:
 def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     """Verb-annotated resource methods in *content*.
 
-    ``path`` is the method's own ``@Path`` or ``""``; the class prefix is
-    stitched on by the consumer, the only side that knows how to compose one.
+    ``path`` is the method's own ``@Path``, ``""`` when it has none and
+    ``None`` when it names one this cannot read (a constant); the class prefix
+    is stitched on by the consumer, the only side that knows how to compose one.
     """
     for m in _JAXRS_VERB_RE.finditer(content):
         end = _jaxrs_decl_end(content, m.start())
         sub = _JAXRS_PATH_RE.search(content, m.end(), end)
+        if sub is None and _JAXRS_PATH_OPEN_RE.search(content, m.end(), end):
+            path = None
+        else:
+            path = sub.group("path") if sub else ""
         yield RouteMatch(
             verb=m.group("verb").upper(),
-            path=sub.group("path") if sub else "",
+            path=path,
             receiver=None,
             handler=None,
             offset=m.start(),
@@ -999,12 +1426,17 @@ _APEX_URL_MAPPING_RE = re.compile(
 _APEX_REST_VERB_RE = re.compile(r"@Http(?P<verb>Get|Post|Put|Patch|Delete)\b", re.IGNORECASE)
 
 
-def apex_code(content: str) -> str:
-    """*content* with Apex comments and string literals blanked, offsets and newlines kept."""
-    out = [c if c == "\n" else " " for c in content]
-    for i, c, _depth in scan_code(content, quotes="'"):
+def _blank_outside(text: str, code: Iterable[tuple[int, str, int]]) -> str:
+    """*text* with every character that *code* (a :func:`scan_code` run) skips blanked."""
+    out = [c if c == "\n" else " " for c in text]
+    for i, c, _depth in code:
         out[i] = c
     return "".join(out)
+
+
+def apex_code(content: str) -> str:
+    """*content* with Apex comments and string literals blanked, offsets and newlines kept."""
+    return _blank_outside(content, scan_code(content, quotes="'"))
 
 
 def apex_rest_routes(content: str, code: str | None = None) -> Iterator[RouteMatch]:
@@ -1080,9 +1512,21 @@ def _exported_names(content: str, pattern: re.Pattern[str]) -> list[tuple[str, i
 
 # The App Router takes the verb from the exported name and the path from the
 # file's location, so a route handler's text holds no path literal at all.
-_NEXT_HANDLER_RE = re.compile(
-    _EXPORT_HEAD + r"(?P<name>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b",
+_NEXT_VERBS = r"GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS"
+_NEXT_HANDLER_RE = re.compile(_EXPORT_HEAD + rf"(?P<name>{_NEXT_VERBS})\b", re.MULTILINE)
+
+# The same handlers exported from a brace list: destructured from a library's
+# handler object (`export const { GET, POST } = handlers`) or named in an export
+# list (`export { handler as GET }`, `export { GET } from "./auth"`).
+_NEXT_HANDLER_LIST_RE = re.compile(
+    r"^[^\S\n]*(?P<export>export)\s+(?:(?:const|let|var)\s+)?\{(?P<body>[^}]*)\}",
     re.MULTILINE,
+)
+# A verb the list binds under its own name. One followed by `:` is a key the
+# destructuring renames, one followed by `as` is exported under another name,
+# and one after an inline `type` modifier exports only a type.
+_NEXT_LISTED_VERB_RE = re.compile(
+    rf"(?<![\w$.])(?P<type>type\s+)?(?P<name>{_NEXT_VERBS})\b(?!\s*(?::|as\b))"
 )
 
 
@@ -1120,7 +1564,56 @@ def next_route_path(rel_path: str) -> str | None:
 
 def next_route_verbs(content: str) -> list[tuple[str, int]]:
     """``(verb, offset)`` per exported handler, in declaration order."""
-    return _exported_names(content, _NEXT_HANDLER_RE)
+    found = _exported_names(content, _NEXT_HANDLER_RE)
+    for m in _NEXT_HANDLER_LIST_RE.finditer(content):
+        listed = _NEXT_LISTED_VERB_RE.finditer(m.group("body"))
+        found += [(v.group("name"), m.start("export")) for v in listed if not v.group("type")]
+    seen: set[str] = set()
+    out: list[tuple[str, int]] = []
+    for verb, offset in sorted(found, key=lambda pair: pair[1]):
+        if verb not in seen:
+            seen.add(verb)
+            out.append((verb, offset))
+    return out
+
+
+# One entry of an export list: `GET`, or `handler as GET`.
+_NEXT_LIST_ENTRY_RE = re.compile(rf"(?:(?P<local>[\w$]+)\s+as\s+)?(?P<verb>{_NEXT_VERBS})")
+_NEXT_LIST_HEAD_RE = re.compile(r"export\s*\{")
+# Comments may sit between an export list and its `from`.
+_FROM_RE = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*)*from\b", re.DOTALL)
+# `export const PUT = PATCH;`: a verb exported as another name of the module.
+_NEXT_ALIAS_RE = re.compile(
+    rf"^[^\S\n]*(?P<export>export)\s+(?:const|let|var)\s+(?P<verb>{_NEXT_VERBS})"
+    r"\s*=\s*(?P<local>[\w$]+)\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+
+
+def next_listed_handlers(content: str) -> list[tuple[str, str, int]]:
+    """``(verb, local name, offset)`` per verb exported as a name of this
+    module: through an ``export { ... }`` list (``export { handler as GET,
+    POST }``) or as an alias (``export const PUT = PATCH;``).
+
+    *offset* is the ``export``, as in :func:`next_route_verbs`. A list
+    re-exporting another module (``export { GET } from "./x"``) or
+    destructuring a value (``export const { GET } = handlers``) names no local,
+    and gives nothing.
+    """
+    out = [
+        (m.group("verb"), m.group("local"), m.start("export"))
+        for m in _NEXT_ALIAS_RE.finditer(content)
+    ]
+    for m in _NEXT_HANDLER_LIST_RE.finditer(content):
+        head = _NEXT_LIST_HEAD_RE.match(content, m.start("export"))
+        if head is None or _FROM_RE.match(content, m.end()):
+            continue
+        for part in m.group("body").split(","):
+            entry = _NEXT_LIST_ENTRY_RE.fullmatch(part.strip())
+            if entry is not None:
+                local = entry.group("local") or entry.group("verb")
+                out.append((entry.group("verb"), local, m.start("export")))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1139,9 +1632,11 @@ _FLASK_ROUTE_RE = re.compile(
     re.MULTILINE,
 )
 
-# `methods=["GET", "POST"]`, in either bracket style Flask accepts.
+# `methods=["GET", "POST"]`, in either bracket style Flask accepts. A verb may
+# also be the standard library's enum member (`HTTPMethod.GET`, Python 3.11),
+# which Flask reads as the string it equals.
 _FLASK_METHODS_RE = re.compile(r"methods\s*=\s*[\[(](?P<verbs>[^\])]*)[\])]")
-_FLASK_METHOD_LITERAL_RE = re.compile(r"""['"](\w+)['"]""")
+_FLASK_METHOD_LITERAL_RE = re.compile(r"""['"](\w+)['"]|\bHTTPMethod\.([A-Z]+)\b""")
 
 # The keyword itself, whatever its value. Seeing one the literal pattern above
 # could not read means the route serves verbs this file does not spell.
@@ -1223,7 +1718,7 @@ def _flask_verbs(args: str, verb: str) -> list[str]:
     if m is None:
         # Flask serves GET when `methods=` is absent.
         return [] if _FLASK_METHODS_KW_RE.search(args) else ["GET"]
-    return [v.upper() for v in _FLASK_METHOD_LITERAL_RE.findall(m.group("verbs"))]
+    return [(q or e).upper() for q, e in _FLASK_METHOD_LITERAL_RE.findall(m.group("verbs"))]
 
 
 def _flask_call_end(content: str, paren_offset: int) -> int:
@@ -1498,6 +1993,49 @@ _SPRING_ARRAY_REST_RE = re.compile(r'"\s*"|[\s,]')
 _SPRING_VERB_WORD_RE = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE)\b")
 
 
+@dataclass(frozen=True)
+class SpringMappingFamily:
+    """One annotation family that maps a Java or Kotlin method to an HTTP route.
+
+    ``method`` matches the method-level annotation with a ``verb`` group, whose
+    ``generic`` spelling names its verbs in ``method = ...`` instead; ``type_``
+    matches the type-level annotation whose path is the prefix; ``path_key``
+    is where a named path argument starts; ``marker`` is a substring every
+    method annotation in the family holds and ``type_marker`` one the type
+    annotation holds, the cheap gates.
+    """
+
+    method: re.Pattern[str]
+    type_: re.Pattern[str]
+    path_key: re.Pattern[str]
+    generic: str
+    marker: str
+    type_marker: str
+
+
+#: Spring MVC / WebFlux: ``@RequestMapping`` and its verb shortcuts.
+SPRING_MVC = SpringMappingFamily(
+    method=_SPRING_MAPPING_RE,
+    type_=_SPRING_CLASS_RE,
+    path_key=_SPRING_PATH_KEY_RE,
+    generic="Request",
+    marker="Mapping",
+    type_marker="@RequestMapping",
+)
+
+#: Spring 6 HTTP interfaces: ``@HttpExchange`` and its verb shortcuts. A client
+#: declaration, so every route it reads is a call out. The path is ``value``
+#: or ``url`` and the verb is a string, ``method = "GET"``.
+SPRING_EXCHANGE = SpringMappingFamily(
+    method=re.compile(r"@(?P<verb>Get|Post|Put|Delete|Patch|Http)Exchange\b"),
+    type_=re.compile(r"@HttpExchange\b"),
+    path_key=re.compile(r"[(,]\s*(?:value|url)\s*=\s*"),
+    generic="Http",
+    marker="Exchange",
+    type_marker="@HttpExchange",
+)
+
+
 def _blank_strings(text: str) -> str:
     """*text* with every string literal's body blanked, offsets kept."""
     return _JVM_STRING_RE.sub(lambda m: '"' + " " * (len(m.group()) - 2) + '"', text)
@@ -1512,7 +2050,7 @@ def _spring_args(content: str, at: int) -> str:
     return content[opened.end() - 1 : len(content) if close == -1 else close + 1]
 
 
-def _spring_paths(args: str) -> tuple[str, ...] | None:
+def _spring_paths(args: str, path_key: re.Pattern[str] = _SPRING_PATH_KEY_RE) -> tuple[str, ...] | None:
     """The paths a mapping's *args* declare.
 
     ``("",)`` when they name none, which Spring serves at the type prefix.
@@ -1520,13 +2058,23 @@ def _spring_paths(args: str) -> tuple[str, ...] | None:
     is a path, just not this file's to know.
     """
     masked = _blank_strings(args)
-    key = _SPRING_PATH_KEY_RE.search(masked) or _SPRING_POSITIONAL_RE.match(masked)
+    key = path_key.search(masked) or _SPRING_POSITIONAL_RE.match(masked)
     if key is None:
         return ("",)
     read = _spring_literals(args, masked, key.end())
     if read is None or not masked[read[1] :].lstrip().startswith((",", ")")):
         return None
     return read[0] or ("",)
+
+
+@lru_cache(maxsize=8)
+def java_code(text: str) -> str:
+    """*text* of a Java or Kotlin file with comments, string and char literals blanked.
+
+    Offsets and newlines are kept, as :func:`apex_code` keeps them. The last few texts are
+    kept, so call it with a whole file that is read again, and never with a piece of one.
+    """
+    return _blank_outside(text, _jvm_code(text))
 
 
 def _spring_literals(args: str, masked: str, at: int) -> tuple[tuple[str, ...], int] | None:
@@ -1542,18 +2090,21 @@ def _spring_literals(args: str, masked: str, at: int) -> tuple[tuple[str, ...], 
     return tuple(s.group()[1:-1] for s in _JVM_STRING_RE.finditer(args, m.end(), close)), close + 1
 
 
-def _spring_verbs(verb: str, args: str) -> tuple[str, ...]:
-    """The verbs a mapping serves; ``ALL`` for a ``@RequestMapping`` naming none."""
-    if verb != "Request":
+def _spring_verbs(verb: str, args: str, generic: str = "Request") -> tuple[str, ...]:
+    """The verbs a mapping serves; ``ALL`` for a *generic* mapping naming none."""
+    if verb != generic:
         return (verb.upper(),)
     masked = _blank_strings(args)
     key = _SPRING_METHOD_KEY_RE.search(masked)
     if key is None:
         return ("ALL",)
+    # The value's extent is read with strings blanked, its words from the text:
+    # `RequestMethod.GET` and `"GET"` both name the verb.
     if masked.startswith(("{", "["), key.end()):
-        value = masked[key.end() : _jvm_match_paren(masked, key.end()) + 1]
+        value = args[key.end() : _jvm_match_paren(masked, key.end()) + 1]
     else:
-        value = re.split(r"[,)]", masked[key.end() :], maxsplit=1)[0]
+        end = re.search(r"[,)]", masked[key.end() :])
+        value = args[key.end() : key.end() + end.start()] if end else args[key.end() :]
     return tuple(dict.fromkeys(_SPRING_VERB_WORD_RE.findall(value))) or ("ALL",)
 
 
@@ -1581,19 +2132,19 @@ def _spring_type_bodies(
 
 
 def spring_class_paths(
-    content: str, annotations: set[int] | None = None
+    content: str, annotations: set[int] | None = None, family: SpringMappingFamily = SPRING_MVC
 ) -> list[tuple[int, int, tuple[str, ...] | None]]:
-    """``(body start, body end, prefixes)`` per type-level ``@RequestMapping``, ascending.
+    """``(body start, body end, prefixes)`` per type-level mapping of *family*, ascending.
 
     ``prefixes`` is ``None`` when the mapping names a path this cannot read; the
     routes under it are refused rather than served at their bare sub-path.
     """
-    if "@RequestMapping" not in content:
+    if family.type_marker not in content:
         return []
     code = micronaut_annotations(content) if annotations is None else annotations
     out: list[tuple[int, int, tuple[str, ...] | None]] = []
-    for name_end, start, end in _spring_type_bodies(content, code, _SPRING_CLASS_RE):
-        paths = _spring_paths(_spring_args(content, name_end))
+    for name_end, start, end in _spring_type_bodies(content, code, family.type_):
+        paths = _spring_paths(_spring_args(content, name_end), family.path_key)
         out.append((start, end, None if paths is None else tuple(p.rstrip("/") for p in paths)))
     return out
 
@@ -1609,38 +2160,96 @@ def spring_route_prefixes(
     return found
 
 
-def _spring_method_mappings(content: str, annotations: set[int]) -> Iterator[re.Match[str]]:
-    """Mapping annotations written as code on a method outside any Feign client."""
+def spring_feign_clients(
+    content: str, annotations: set[int] | None = None
+) -> list[tuple[int, int, str]]:
+    """``(body start, body end, annotation arguments)`` per ``@FeignClient`` type, ascending.
+
+    The arguments are the annotation's parenthesised source text, ``""`` when
+    it has none; the client's ``name``, ``url`` and ``path`` sit in it.
+    """
+    return _client_types(content, annotations, _SPRING_CLIENT_RE, "@FeignClient")
+
+
+def microprofile_rest_clients(
+    content: str, annotations: set[int] | None = None
+) -> list[tuple[int, int, str, str | None]]:
+    """``(body start, body end, annotation arguments, prefix)`` per ``@RegisterRestClient`` type.
+
+    A MicroProfile client is a JAX-RS interface: its verb annotations are calls
+    out, not routes served. ``prefix`` is the type's own ``@Path``, ``""`` when
+    it has none and ``None`` when it names one this cannot read.
+    """
+    clients = _client_types(content, annotations, _MICROPROFILE_CLIENT_RE, "@RegisterRestClient")
+    if not clients:
+        return []
+    code = micronaut_annotations(content) if annotations is None else annotations
+    # A type-level @Path is the one whose declaration ends at the type's body.
+    paths: dict[int, str | None] = {}
+    for m in _JAXRS_PATH_OPEN_RE.finditer(content):
+        if m.start() in code:
+            literal = _JAXRS_PATH_RE.match(content, m.start())
+            paths[_jaxrs_decl_end(content, m.start())] = literal.group("path") if literal else None
+    return [(start, end, args, paths.get(start, "")) for start, end, args in clients]
+
+
+def _client_types(
+    content: str, annotations: set[int] | None, pattern: re.Pattern[str], marker: str
+) -> list[tuple[int, int, str]]:
+    """``(body start, body end, annotation arguments)`` per type annotated *pattern*."""
+    if marker not in content:
+        return []
+    code = micronaut_annotations(content) if annotations is None else annotations
+    return [
+        (start, end, _spring_args(content, name_end))
+        for name_end, start, end in _spring_type_bodies(content, code, pattern)
+    ]
+
+
+def _spring_method_mappings(
+    content: str, annotations: set[int], family: SpringMappingFamily, feign: bool
+) -> Iterator[re.Match[str]]:
+    """Method mapping annotations written as code, inside Feign clients or outside them."""
     clients = (
-        [(s, e) for _, s, e in _spring_type_bodies(content, annotations, _SPRING_CLIENT_RE)]
-        if "@FeignClient" in content
+        [(s, e) for s, e, _ in spring_feign_clients(content, annotations)]
+        if family is SPRING_MVC
         else []
     )
-    for m in _SPRING_MAPPING_RE.finditer(content):
-        if m.start() not in annotations or any(s < m.start() < e for s, e in clients):
+    for m in family.method.finditer(content):
+        if m.start() not in annotations:
+            continue
+        if any(s < m.start() < e for s, e in clients) != feign:
             continue
         # A type's own mapping is its prefix, read by spring_class_paths.
         if not _JVM_TYPE_RE.search(content, m.end(), _jaxrs_decl_end(content, m.start())):
             yield m
 
 
-def spring_routes(content: str, annotations: set[int] | None = None) -> Iterator[RouteMatch]:
-    """Method-level mappings in *content*, one per verb and path.
+def spring_routes(
+    content: str,
+    annotations: set[int] | None = None,
+    family: SpringMappingFamily = SPRING_MVC,
+    *,
+    feign: bool = False,
+) -> Iterator[RouteMatch]:
+    """Method-level mappings of *family* in *content*, one per verb and path.
 
     ``path`` is the method's own sub-path, ``""`` when it names none and
     ``None`` when it names one this cannot read; the type prefix is the
     consumer's to stitch, from :func:`spring_class_paths`. The handler is the
     method the annotation sits on, which every Spring route has, so ``offset``
-    is all a consumer needs to find it. Mappings inside a ``@FeignClient`` type
-    are calls out and are skipped.
+    is all a consumer needs to find it.
+
+    Spring MVC mappings inside a ``@FeignClient`` type are calls out: they are
+    skipped by default and are the only ones read with *feign*.
     """
-    if "Mapping" not in content:
+    if family.marker not in content:
         return
     code = micronaut_annotations(content) if annotations is None else annotations
-    for m in _spring_method_mappings(content, code):
+    for m in _spring_method_mappings(content, code, family, feign):
         args = _spring_args(content, m.end())
-        paths: tuple[str | None, ...] = _spring_paths(args) or (None,)
-        for verb in _spring_verbs(m.group("verb"), args):
+        paths: tuple[str | None, ...] = _spring_paths(args, family.path_key) or (None,)
+        for verb in _spring_verbs(m.group("verb"), args, family.generic):
             for path in paths:
                 yield RouteMatch(
                     verb=verb,

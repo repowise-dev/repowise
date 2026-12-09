@@ -71,20 +71,25 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple call: foo(args)
+; Simple call: foo(args) and trailing-closure call: List { ... }
 ; The "(" child is load-bearing: a subscript read ``items[0]`` parses as a
 ; call_expression too, with "[" in its value_arguments, and is not a call.
 (call_expression
   (simple_identifier) @call.target
   (call_suffix
-    (value_arguments "(") @call.arguments
+    [
+      (value_arguments "(")
+      (lambda_literal)
+    ] @call.arguments
   )
 ) @call.site
 
-; Member call: obj.method(args) — and self-dispatch: self.method(args).
+; Member call: obj.method(args), self.method(args), Repository.shared.fetchAll(),
+; and trailing-closure member calls such as obj.onAppear { ... }.
 ; Swift spells it ``self``, which the resolver treats identically to ``this``.
 ; See typescript.scm for why this is an alternation rather than a second pattern.
-; ``self.field.method()`` captures the field, as java.scm does.
+; ``self.field.method()`` captures the field, as java.scm does; any other dotted
+; receiver is kept as a plain path and validated by _PATH_RECEIVERS.
 (call_expression
   (navigation_expression
     [
@@ -93,13 +98,34 @@
       (navigation_expression
         (self_expression)
         (navigation_suffix (simple_identifier) @call.receiver))
+      ((navigation_expression) @call.receiver
+        (#not-match? @call.receiver "^self[.][A-Za-z_][A-Za-z0-9_]*$"))
     ]
     (navigation_suffix
       (simple_identifier) @call.target
     )
   )
   (call_suffix
-    (value_arguments "(") @call.arguments
+    [
+      (value_arguments "(")
+      (lambda_literal)
+    ] @call.arguments
+  )
+) @call.site
+
+; Call chained on another call: RowView(item: x).cardStyle(), RowView(item: x).onAppear { }.
+(call_expression
+  (navigation_expression
+    (call_expression) @call.receiver_call
+    (navigation_suffix
+      (simple_identifier) @call.target
+    )
+  )
+  (call_suffix
+    [
+      (value_arguments "(")
+      (lambda_literal)
+    ] @call.arguments
   )
 ) @call.site
 

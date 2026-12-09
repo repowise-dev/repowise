@@ -89,6 +89,30 @@ export interface ActionsResponse {
   summary: Record<string, string>;
   rules: ActionRuleStatus[];
   unavailable: Record<string, string>;
+  setup?: ActionsSetup | null;
+}
+
+/** Setup steps left, and whether the finish-setup agent pass is offered. */
+export interface ActionsSetup {
+  /** Visible improve_signal actions: what the pass works through. */
+  open: number;
+  /** Set from the first agent call while steps are left and the pass is not dismissed. */
+  offer: "finish_setup" | null;
+  dismissed: boolean;
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
+  /** Calls to this index from every agent. */
+  agent_calls: number | null;
+  claude_code_calls?: number;
+  first_call_at?: string | null;
+  /** Indexed commits made after the index was first built. */
+  synced_commits: number | null;
+  unlocks: SetupUnlocks;
 }
 
 /** The provider/model this scope resolves to; ``None`` when unset. */
@@ -101,6 +125,16 @@ export interface ActiveProviderSelection {
   input_cost_per_1k?: number | null;
   output_cost_per_1k?: number | null;
   embedder?: string | null;
+}
+
+/** What the index knows about one affected file. ``None`` means unknown, never healthy. */
+export interface AffectedSignal {
+  path: string;
+  is_hotspot?: boolean | null;
+  health_score?: number | null;
+  module?: string | null;
+  is_test?: boolean;
+  indexed?: boolean | null;
 }
 
 export interface AgentPromptResponse {
@@ -403,12 +437,59 @@ export interface ArtifactUpdateRequest {
   pinned: boolean;
 }
 
+/** One first-party catalog entry and its first step left here, as the CLI lists it. */
+export interface AvailableRow {
+  id: string;
+  title: string;
+  package?: string | null;
+  unlocks: string;
+  state: string;
+  signal?: CatalogSignal | null;
+  missing?: CatalogMissingSetting[];
+  next_command?: string | null;
+  verify: string;
+  docs: string;
+  mark: string;
+}
+
+export interface BenchmarkGroup {
+  runs: BenchmarkRun[];
+  rows: BenchmarkRow[];
+  total: number;
+}
+
+/** One benchmark's result: what it measures and its numbers per operation. */
+export interface BenchmarkRow {
+  run_id: string;
+  benchmark: string;
+  benchmark_symbol_id: string | null;
+  measures: string | null;
+  time: number | null;
+  unit: string | null;
+  allocs_per_op: number | null;
+  bytes_per_op: number | null;
+}
+
+/** A workload's newest benchmark run. */
+export interface BenchmarkRun {
+  run_id: string;
+  workload_class: string;
+  workload_name: string;
+  commit: string | null;
+  measured_at: string | null;
+  age_days: number | null;
+}
+
 export interface BlastRadiusRequest {
   changed_files: string[];
   max_depth?: number;
+  with_graph?: boolean;
 }
 
 export interface BlastRadiusResponse {
+  affected_signals?: AffectedSignal[] | null;
+  changed_owners?: ChangedOwner[] | null;
+  test_commands?: string[] | null;
   direct_risks: DirectRiskEntry[];
   transitive_affected: TransitiveEntry[];
   cochange_warnings: CochangeWarning[];
@@ -524,9 +605,90 @@ export interface CardRef {
   end_line?: number | null;
 }
 
+/** A setting the entry still needs; ``env`` is its variable when it has one. */
+export interface CatalogMissingSetting {
+  key: string;
+  fix: string;
+  env?: string | null;
+}
+
+/** Why the catalog suggests an entry for this repository. */
+export interface CatalogSignal {
+  detector: string;
+  evidence: string;
+}
+
 export interface ChangeAuthor {
   name: string;
   email: string;
+}
+
+export interface ChangeBlastRadiusRequest {
+  change_id: string;
+  max_depth?: number;
+  with_graph?: boolean;
+  offset?: number;
+  limit?: number;
+  review?: boolean;
+}
+
+export interface ChangeBlastRadiusResponse {
+  affected_signals?: AffectedSignal[] | null;
+  changed_owners?: ChangedOwner[] | null;
+  test_commands?: string[] | null;
+  direct_risks: DirectRiskEntry[];
+  transitive_affected: TransitiveEntry[];
+  cochange_warnings: CochangeWarning[];
+  recommended_reviewers: ReviewerEntry[];
+  test_gaps: string[];
+  test_impact: TestImpactResponse;
+  structural_impact_score: number;
+  structural_impact_band: "localized" | "moderate" | "broad";
+  structural_impact_scale: RiskScalarSemantics;
+  overall_risk_score: number;
+  overall_risk_score_compatibility: RiskCompatibilityField;
+  change_id: string;
+  change?: ChangeCandidateModel | null;
+  changed_files: string[];
+  changed_files_total: number;
+  transitive_total?: number;
+  next_offset?: number | null;
+  reach_summary?: ReachSummary | null;
+  missing_partners_total?: number | null;
+  review?: ChangeReview | null;
+  review_unavailable?: string | null;
+}
+
+export interface ChangeCandidateModel {
+  id: string;
+  kind: "working_tree" | "branch" | "commit" | "change_request";
+  label: string;
+  title?: string | null;
+  author?: string | null;
+  committed_at?: string | null;
+  head_sha?: string | null;
+  base?: string | null;
+  ahead?: number | null;
+  files_changed?: number | null;
+  is_current?: boolean;
+  pushed?: boolean | null;
+  number?: number | null;
+  base_sha?: string | null;
+  change_term?: string | null;
+}
+
+/** The changes a reviewer can pick, and the one to open first. */
+export interface ChangeCandidatesResponse {
+  changes: ChangeCandidateModel[];
+  default_id?: string | null;
+  working_tree_supported: boolean;
+  health_check_supported?: boolean;
+}
+
+/** What decided ``category``: ``changelog_fragment``, ``forge_label`` or ``title``. */
+export interface ChangeCategoryBasis {
+  signal: string;
+  value?: string | null;
 }
 
 /** The evidence checklist (``repowise.core.changes.evidence``), versioned. */
@@ -556,6 +718,7 @@ export interface ChangeFeaturesResponse {
   ns: number;
   entropy: number;
   exp: number | null;
+  lines_set_aside?: Record<string, number>;
 }
 
 export interface ChangeFile {
@@ -571,6 +734,28 @@ export interface ChangeForgeMetadata {
   approvals?: number | null;
   labels?: string[] | null;
   linked_issues?: string[] | null;
+}
+
+export interface ChangeHealthCheckRequest {
+  change_id: string;
+}
+
+/**
+ * ``repowise health check <revspec> --format json`` for one listed change.
+ *
+ * ``findings`` are the gate's rows (health findings introduced, worsened or
+ * fixed, and the diff-risk rules); ``gate`` holds the verdict at the CLI
+ * defaults (fail on introduced, at high).
+ */
+export interface ChangeHealthCheckResponse {
+  change_id: string;
+  revspec: string;
+  status: string;
+  explanation?: string | null;
+  scope: Record<string, unknown>;
+  skipped: Record<string, string>;
+  findings: Record<string, unknown>[];
+  gate: Record<string, unknown>;
 }
 
 /** A finding a change's commit introduced or worsened, with that commit. */
@@ -674,11 +859,97 @@ export interface ChangeRecord {
   provenance?: ChangeProvenance | null;
   health?: ChangeHealthResponse | null;
   touches_hotspot?: number;
+  category_basis?: ChangeCategoryBasis | null;
   commits: string[];
   files: ChangeFile[];
   metadata: ChangeForgeMetadata;
   evidence?: ChangeEvidence | null;
   evidence_building?: boolean;
+}
+
+/**
+ * The change's score and tests, from the functions ``repowise risk`` and
+ * ``get_change_risk`` use, so all three give the same answer.
+ */
+export interface ChangeReview {
+  revspec: string | null;
+  risk: ChangeRiskBlock;
+  tests: ChangeTestsBlock;
+  test_commands?: string[];
+}
+
+export interface ChangeReviewRequest {
+  change_id: string;
+}
+
+/** A change's score and tests on their own, as ``ChangeBlastRadiusResponse`` carries them. */
+export interface ChangeReviewResponse {
+  change_id: string;
+  review?: ChangeReview | null;
+  review_unavailable?: string | null;
+}
+
+/**
+ * ``repowise risk <revspec> --format json`` for the change, field for field.
+ *
+ * ``fix_history`` says how often the touched files needed fixes;
+ * ``risk_percentile`` ranks the diff's size and spread against the
+ * repository's recent commits (``score`` is the 0-10 model score it ranks).
+ * Neither is a probability that the change breaks something.
+ */
+export interface ChangeRiskBlock {
+  ref: string;
+  working_tree: boolean;
+  fix_history: FixHistoryResponse;
+  risk_authority: RiskAuthority;
+  score: number;
+  score_measures: string;
+  score_unit: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
+  classification: string | null;
+  fallback_band: string | null;
+  baseline_sample_size: number;
+  exclude_patterns: string[];
+  is_fix: boolean;
+  features: ChangeFeaturesResponse;
+  drivers: RiskDriverResponse[];
+}
+
+/**
+ * The tests the change needs: ``get_change_risk``'s ``impacted_tests``, longer.
+ *
+ * ``run_all`` true means run the whole suite, for ``reasons``; false with an
+ * empty ``tests_to_run`` means no test needs to run. ``status`` is
+ * ``selected``, ``run_all``, ``degraded`` (the index lags the checkout and the
+ * list holds most of the suite), or why no selection was made (``no_index``,
+ * ``unknown``, ``timeout``, ``busy``, ``config_invalid``, ``too_large``).
+ */
+export interface ChangeTestsBlock {
+  status: string;
+  run_all: boolean;
+  reasons: string[];
+  reasons_total?: number | null;
+  basis: string;
+  map_present?: boolean | null;
+  tests_to_run: string[];
+  tests_to_run_kind?: string | null;
+  total: number;
+  truncated: boolean;
+  always_run_total?: number | null;
+  broadcast_total?: number | null;
+  import_closure_total?: number | null;
+  summary: string;
+  why?: Record<string, string> | null;
+  basis_by_file?: Record<string, string> | null;
+  basis_by_file_total?: number | null;
+}
+
+/** Who owns some of the changed files, by primary authorship. */
+export interface ChangedOwner {
+  email: string;
+  name?: string | null;
+  files: number;
 }
 
 export interface ChangelogEntryModel {
@@ -961,8 +1232,8 @@ export interface CommitDetailResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1078,8 +1349,8 @@ export interface CommitResponse {
   is_fix: boolean;
   change_risk_score: number | null;
   change_risk_level: string | null;
-  risk_percentile: number;
-  review_priority: string;
+  risk_percentile: number | null;
+  review_priority: string | null;
   top_driver?: string | null;
   author_experience?: number | null;
   author_commit_count?: number | null;
@@ -1224,12 +1495,54 @@ export interface CoordinatorHealthResponse {
   detail?: string | null;
 }
 
+/** Tests that run the same production files and take longer than the rest. */
+export interface CostCluster {
+  files: string[];
+  files_total: number;
+  tests: number;
+  mean_s: number;
+  others_mean_s: number;
+  excess_s: number;
+  share: number | null;
+  slowest: CostClusterTest[];
+  fixture: CostFixture | null;
+  within: CostGroup | null;
+}
+
+export interface CostClusterTest {
+  test_id: string;
+  duration_s: number;
+}
+
+export interface CostConcentration {
+  tests: number;
+  share: number;
+}
+
+/** The fixture most of a cluster's tests ask for and few other timed tests do. */
+export interface CostFixture {
+  name: string;
+  file_path: string;
+  line: number | null;
+  tests: number;
+  others: number;
+}
+
+/** A larger group of tests a cluster sits inside: code all of its tests run too. */
+export interface CostGroup {
+  files: string[];
+  files_total: number;
+  tests: number;
+}
+
 export interface CostGroupResponse {
   group: string;
   calls: number;
   input_tokens: number;
   output_tokens: number;
   cost_usd: number;
+  subscription_calls?: number;
+  local_calls?: number;
 }
 
 export interface CostSummaryResponse {
@@ -1238,6 +1551,8 @@ export interface CostSummaryResponse {
   total_input_tokens: number;
   total_output_tokens: number;
   since: string | null;
+  subscription_calls?: number;
+  local_calls?: number;
 }
 
 /** Two areas whose files change together; ``source == target`` for same-area pairs. */
@@ -1315,6 +1630,10 @@ export interface CouplingNodeResponse {
   nloc?: number;
 }
 
+export interface CoverageAddRequest {
+  path: string;
+}
+
 /** One ingested report's repo-wide figures, as ``crud.load_coverage_history`` reads them. */
 export interface CoverageHistoryPoint {
   ingested_at: string;
@@ -1362,6 +1681,8 @@ export interface CoverageSummary {
   ingested_commit_sha: string | null;
   report_paths: CoverageReportPaths | null;
   freshness: CoverageSummaryFreshness | null;
+  unreported_file_count: number;
+  unreported_files: string[];
 }
 
 /** Whether the coverage was measured at the commit the index describes. */
@@ -1439,6 +1760,22 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, unknown>;
   analyzed_at?: string | null;
   gated?: Record<string, unknown>;
+  outside_production?: Record<string, unknown>;
+}
+
+/**
+ * A decision prompt for the reader's agent, as ``repowise decision discover`` prints it.
+ *
+ * ``kind`` is the prompt served: ``discover`` asked with no background
+ * records to check comes back as ``add``. ``text`` is empty only for
+ * ``agreements`` with none stored and ``review_all`` with no background
+ * record left, and then a surface offers nothing.
+ */
+export interface DecisionAgentPromptResponse {
+  kind: "discover" | "review_all" | "add" | "agreements" | "review" | "pin" | "unpin" | "veto" | "edit";
+  text: string;
+  ids: string[];
+  count: number;
 }
 
 /** A link from a decision to a governed file or module. */
@@ -1454,6 +1791,12 @@ export interface DecisionCodeEdge {
  * Exists so a caller can state a total it actually measured. The list
  * endpoint caps at 500 rows, so counting the page reported "97 of 100" on a
  * repository holding several hundred records.
+ *
+ * A different population from :class:`DecisionLaneCountsResponse`: this
+ * groups the stored ``status`` column and counts retired candidates
+ * (superseded, deprecated), so its ``total`` and ``active`` are not the
+ * recorded and in-force figures the Decisions page and Overview show. Those
+ * come from ``/decisions/lane-counts``.
  */
 export interface DecisionCountsResponse {
   total: number;
@@ -1539,7 +1882,7 @@ export interface DecisionGraphResponse {
   code_edges: DecisionCodeEdge[];
 }
 
-/** Governance rollup: what is stale, awaiting review, and ungoverned. */
+/** Governance rollup: what is stale, what is background, and what is ungoverned. */
 export interface DecisionHealthResponse {
   summary?: Record<string, number>;
   stale_decisions?: DecisionRecordResponse[];
@@ -1562,6 +1905,9 @@ export interface DecisionLaneCountsResponse {
   history: number;
   governing: number;
   total: number;
+  in_force?: number | null;
+  pinned?: number | null;
+  recent?: number | null;
 }
 
 /** One node in a decision lineage chain (root → … → current). */
@@ -1576,6 +1922,30 @@ export interface DecisionLineageEntry {
 /** The supersedes/refines chain, root first. */
 export interface DecisionLineageResponse {
   lineage?: DecisionLineageEntry[];
+}
+
+/** A tracker issue one of the decision's evidence commits links to. */
+export interface DecisionLinkedIssue {
+  key: string;
+  type?: string;
+  status?: string;
+  title?: string;
+  url?: string;
+}
+
+/** POST body for /decisions/{id}/pin and /unpin. Both fields optional. */
+export interface DecisionPinUpdate {
+  reason?: string | null;
+}
+
+/** How a decision came into force, for the ``recent`` lane's rows. */
+export interface DecisionRecentInfo {
+  at: string;
+  signer: string;
+  signer_kind: string;
+  signer_session?: string;
+  commit?: string;
+  landed_on?: string;
 }
 
 export interface DecisionRecordResponse {
@@ -1606,10 +1976,18 @@ export interface DecisionRecordResponse {
   updated_at: string;
   evidence_count?: number | null;
   evidence_preview?: EvidencePreview | null;
+  hotspot_files?: string[] | null;
   currency?: string | null;
   accepter?: string | null;
   accepter_kind?: string | null;
   accepter_session?: string | null;
+  blockers?: string[] | null;
+  pinned?: boolean | null;
+  recent?: DecisionRecentInfo | null;
+  decision_text_missing?: boolean;
+  delivered_count?: number | null;
+  last_delivered_at?: string | null;
+  linked_issues?: DecisionLinkedIssue[] | null;
 }
 
 /** The resolved decision capture policy for one repository. */
@@ -1673,6 +2051,7 @@ export interface DecisionSourceState {
  */
 export interface DecisionStatusUpdate {
   status?: string | null;
+  reason?: string | null;
   superseded_by?: string | null;
   affected_modules?: string[] | null;
   affected_files?: string[] | null;
@@ -1790,6 +2169,13 @@ export interface DocDriftSummaryResponse {
   new_since_last_update?: number | null;
 }
 
+/** Tests whose duration is at most ``le`` seconds and above the bucket before. */
+export interface DurationBucket {
+  le: number | null;
+  tests: number;
+  seconds: number;
+}
+
 export interface EgoGraphResponse {
   nodes: GraphNodeResponse[];
   links: GraphEdgeResponse[];
@@ -1866,6 +2252,64 @@ export interface EpisodeSummary {
   still_true?: string | null;
 }
 
+/**
+ * One error group: ``evidence.error_payload.error_group``.
+ *
+ * ``count`` and ``users`` are the group's totals over its run's window;
+ * ``sample_commit``, the route and the frames are one sample event's. No
+ * message, user, request or URL is stored.
+ */
+export interface ErrorGroup {
+  run_id: string;
+  group_key: string;
+  type: string;
+  handled: boolean | null;
+  level: string | null;
+  status: string | null;
+  count: number;
+  users: number | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  seen_scope: "window" | "lifetime" | "events" | null;
+  sample_event: string | null;
+  sample_commit: string | null;
+  method: string | null;
+  route: string | null;
+  handler: string | null;
+  raised_in: string | null;
+  raised_line: number | null;
+  raised_reason: string | null;
+  on_stack: string[];
+  tests?: string[] | null;
+  tests_basis?: "per_test_map" | "call_graph" | null;
+}
+
+/** One error workload's newest run: ``evidence.error_payload.error_run``. */
+export interface ErrorRun {
+  run_id: string;
+  workload: string;
+  environment: string;
+  window: ErrorWindow;
+  measured_at: string | null;
+  groups: number;
+  placed: number;
+  unplaced: Record<string, number>;
+}
+
+/** The window an error run's counts cover. */
+export interface ErrorWindow {
+  start: string | null;
+  end: string | null;
+}
+
+/** Each error workload's newest run and its groups, most users first. */
+export interface ErrorsResponse {
+  status: "stored" | "no_error_runs";
+  runs: ErrorRun[];
+  groups: ErrorGroup[];
+  total: number;
+}
+
 export interface EventListResponse {
   events: CloudEvent[];
   snapshot_runs?: number;
@@ -1898,6 +2342,59 @@ export interface EvidencePreview {
   verification: string;
   evidence_file?: string | null;
   evidence_line?: number | null;
+}
+
+/** One stored run: its workload, commit, freshness and where its time went. */
+export interface EvidenceRunSummary {
+  run_id: string;
+  kind: string;
+  workload: string;
+  class: string;
+  environment: string;
+  value_kind: string | null;
+  unit: string | null;
+  tool: string | null;
+  tool_version: string | null;
+  commit_sha: string | null;
+  freshness: "current" | "stale" | "unknown";
+  dirty: boolean | null;
+  ingested_at: string | null;
+  units: EvidenceUnits;
+  skipped: Record<string, number> | null;
+  total_value: number | null;
+  repo_self_share: number | null;
+  wait_share: number | null;
+  library_share: number | null;
+  unattributed_share?: number | null;
+  total_samples?: number | null;
+  low_signal?: "pruned_1pct" | "no_samples" | null;
+  mapping_partial: boolean;
+  tests_failed: number | null;
+  window?: ProductionWindow | null;
+}
+
+/** Every stored run, newest first (bounded by the store's prune caps). */
+export interface EvidenceRunsResponse {
+  reference_commit: string | null;
+  runs: EvidenceRunSummary[];
+}
+
+/** The newest run of every workload, and whether anything is ranked. */
+export interface EvidenceStatusResponse {
+  status: "measured" | "no_runtime_data" | "ahead_of_index" | "stale" | "not_ranked" | "needs_update";
+  command: string | null;
+  reference_commit: string | null;
+  runs_stored: Record<string, number>;
+  workloads: EvidenceRunSummary[];
+}
+
+/** How the run's own entries mapped at ingest; null when the writer did not know. */
+export interface EvidenceUnits {
+  total: number | null;
+  matched: number | null;
+  skipped: number | null;
+  outside_repo: number | null;
+  truncated: number | null;
 }
 
 export interface ExecutionFlowEntry {
@@ -2093,6 +2590,28 @@ export interface FindingStatusUpdate {
   status: string;
 }
 
+export interface FirstLookMarkRequest {
+  status: "done" | "ack" | "false_positive" | "snooze";
+  reason?: string | null;
+  days?: number | null;
+}
+
+export interface FirstLookMarkResponse {
+  id: string;
+  status: "open" | "done" | "acknowledged" | "false_positive" | "snoozed" | "resolved";
+  store: string;
+  reason?: string | null;
+  until?: string | null;
+}
+
+export interface FirstLookResponse {
+  report: Record<string, unknown>;
+  report_prompt: string;
+  flavor: "generic" | "claude-code" | "claude-code-mcp" | "cursor";
+  can_rewrite: boolean;
+  rewrite_cost_usd?: number | null;
+}
+
 export interface FixAction {
   summary: string;
   steps: FixStep[];
@@ -2164,7 +2683,7 @@ export interface FixHistoryResponse {
 export interface FixItem {
   id: string;
   rank: number;
-  tier: "now" | "next" | "later";
+  tier: "now" | "next" | "later" | "investigate";
   kind: "refactor" | "perf_fix" | "finding";
   improves: "defect" | "maintainability" | "performance";
   title: string;
@@ -2240,6 +2759,7 @@ export interface FixVerify {
   command: string | null;
   basis: "measured" | "inferred" | "unknown";
   prerequisite?: string | null;
+  measure?: Record<string, unknown> | null;
 }
 
 /** Optional per-call provider/model overrides, as chat accepts. */
@@ -2373,6 +2893,8 @@ export interface GraphExportResponse {
   links: GraphEdgeResponse[];
   truncated?: boolean;
   total_node_count?: number | null;
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   dead_total?: number | null;
   dead_in_view?: number | null;
   hot_total?: number | null;
@@ -2619,6 +3141,10 @@ export interface HealthWorkQueueResponse {
   limit?: number;
 }
 
+export interface HookToggle {
+  enabled: boolean;
+}
+
 export interface HotFilesGraphResponse {
   nodes: HotFilesNodeResponse[];
   links: GraphEdgeResponse[];
@@ -2792,6 +3318,31 @@ export interface KnowledgeMatrixResponse {
   files: ([number, string, number, number | null, boolean, number, number | null, [number, number][], boolean])[];
 }
 
+/** One agent's MCP config for a repo, as ``repowise agents print-config`` prints it. */
+export interface McpClientConfigResponse {
+  repo_id: string;
+  clients: McpClientRef[];
+  target: string;
+  display_name: string;
+  config: string;
+  docs_url?: string | null;
+  profile?: string | null;
+  tool_count: number;
+  always_load?: boolean | null;
+}
+
+/** An agent repowise can print an MCP config for. */
+export interface McpClientRef {
+  id: string;
+  display_name: string;
+}
+
+/** The tools one agent is listed for this repo, resolved as its server resolves them. */
+export interface McpClientSurface {
+  profile?: string | null;
+  tools?: string[];
+}
+
 /** One tool in the configurable surface, with the flags a UI needs. */
 export interface McpToolInfo {
   name: string;
@@ -2810,6 +3361,7 @@ export interface McpToolInfo {
   presentation: string;
   safety: string;
   evidence_basis: string;
+  schema_tokens?: number;
 }
 
 export interface McpToolRecipeInfo {
@@ -2823,7 +3375,238 @@ export interface McpToolSurfaceResponse {
   repo_id?: string | null;
   is_workspace: boolean;
   override?: string[] | string | null;
+  profile?: string | null;
+  profiles?: Record<string, string[]>;
   tools: McpToolInfo[];
+  command?: string;
+  clients?: Record<string, McpClientSurface>;
+}
+
+/** What part of a measured function's time went to (``evidence.profile_convert``). */
+export interface MeasuredCallee {
+  name: string;
+  kind: "own" | "repo" | "wait" | "import" | "native" | "library";
+  share: number;
+  leaf?: MeasuredLeaf | null;
+  called?: boolean | null;
+}
+
+/** A function a run measured whose body changed since the run. */
+export interface MeasuredChanged {
+  symbol_id: string;
+  share: number;
+}
+
+export interface MeasuredChangedIn {
+  sha: string;
+  pr: number | null;
+}
+
+/** Most of a measured function's time ran in closures it defines, outside its own run. */
+export interface MeasuredClosure {
+  share: number;
+  line?: number | null;
+  name?: string | null;
+  several?: boolean | null;
+}
+
+/**
+ * A function that holds a run's time through one helper other callers
+ * share while ranking for none of it (``evidence.covering``).
+ */
+export interface MeasuredCovering {
+  symbol_id: string;
+  share: number;
+  through: string;
+  reason: string;
+}
+
+/** A profile row's database time (``evidence.measured_fold.database_time``). */
+export interface MeasuredDatabase {
+  run_id: string;
+  workload_name: string;
+  share: number | null;
+  calls: number;
+  total_ms: number;
+  mean_ms: number | null;
+  statements: number;
+}
+
+/** The callers driving a caller on one path with a measured function. */
+export interface MeasuredDrivenThrough {
+  drivers: Record<string, number>;
+  via?: Record<string, string[]> | null;
+}
+
+/** A caller that drove part of a measured function's time. */
+export interface MeasuredDriver {
+  name: string;
+  share: number;
+  symbol?: string | null;
+  path?: string | null;
+}
+
+/** What runtime evidence says about one function, from its basis run. */
+export interface MeasuredFunction {
+  symbol_id: string;
+  file_path: string;
+  tier: "measured" | "ranked";
+  rank: number | null;
+  self_share: number | null;
+  total_share: number | null;
+  share_low: number | null;
+  share_high: number | null;
+  samples: number | null;
+  run_samples: number | null;
+  run_id: string | null;
+  run_count: number | null;
+  workload_name: string | null;
+  workload_class: string | null;
+  value_kind: string | null;
+  ordering_only: boolean | null;
+  freshness: "current" | "body_unchanged" | "stale" | "superseded" | null;
+  evidence_commit_sha: string | null;
+  measured_at: string | null;
+  repo_self_share: number | null;
+  wait_share: number | null;
+  library_share: number | null;
+  run_unlisted: number | null;
+  inside?: MeasuredCallee[] | null;
+  drivers?: MeasuredDriver[] | null;
+  next_step?: MeasuredNextStep | null;
+}
+
+/** Measured functions of the asked symbol or file; empty means unknown. */
+export interface MeasuredFunctionsResponse {
+  functions: MeasuredFunction[];
+}
+
+export interface MeasuredGroup {
+  runs: MeasuredRun[];
+  rows: MeasuredRow[];
+  total: number;
+}
+
+/** The newest commit blame credits a current line of the function to. */
+export interface MeasuredLastChange {
+  sha: string;
+  date: string | null;
+  subject: string | null;
+  pr: number | null;
+}
+
+/** The frame a callee's stacks end in most: what the callee spends its time on. */
+export interface MeasuredLeaf {
+  name: string;
+  kind: "own" | "repo" | "wait" | "import" | "native" | "library";
+  share: number;
+}
+
+/** What a measured function's time is and what to do (``evidence.next_step``). */
+export interface MeasuredNextStep {
+  rule: string;
+  why: string;
+  next: string;
+  verify?: string | null;
+  callee: string;
+  share: number;
+  leaf?: string | null;
+  static?: string | null;
+}
+
+/** Who wrote most of the function's current lines, by line blame. */
+export interface MeasuredOwner {
+  name: string;
+  line_pct: number | null;
+}
+
+/** What each workload's newest run that ranks anything ranks, grouped by workload class. */
+export interface MeasuredResponse {
+  basis: "measured" | "unknown";
+  status: "measured" | "no_runtime_data" | "ahead_of_index" | "stale" | "not_ranked" | "needs_update";
+  command: string | null;
+  measured: MeasuredGroup | null;
+  measured_in_tests: MeasuredGroup | null;
+  statements?: StatementGroup | null;
+  routes?: RouteGroup | null;
+  benchmarks?: BenchmarkGroup | null;
+}
+
+/** One ranked production function of one run. */
+export interface MeasuredRow {
+  symbol_id: string;
+  file_path: string;
+  lines: number[] | null;
+  run_id: string;
+  rank: number;
+  share: number | null;
+  share_low: number | null;
+  share_high: number | null;
+  inclusive: number | null;
+  samples: number | null;
+  freshness: "current" | "body_unchanged" | "stale";
+  callers_total: number | null;
+  callers: string[];
+  caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
+  owner: MeasuredOwner | null;
+  last_change: MeasuredLastChange | null;
+  tests: string[] | null;
+  tests_basis?: "per_test_map" | "call_graph" | null;
+  next_step?: MeasuredNextStep | null;
+  verify?: string | null;
+  verify_basis?: "benchmark" | "workload" | null;
+  on_static_findings?: string[];
+  slower?: MeasuredRowSlower | null;
+  label?: string | null;
+  closure?: MeasuredClosure | null;
+  verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
+  sources?: Record<string, string>;
+}
+
+/** A slower comparison that names a measured function (``evidence.action_row.row_slower``). */
+export interface MeasuredRowSlower {
+  workload: string;
+  base_commit: string | null;
+  metric?: string | null;
+  before?: number | null;
+  after?: number | null;
+  ratio?: number | null;
+  unit?: string | null;
+  changed_in: MeasuredChangedIn[];
+}
+
+/** A run's basis: workload, commit, age, samples and where its time went. */
+export interface MeasuredRun {
+  run_id: string;
+  workload_class: string;
+  workload_name: string;
+  commit: string | null;
+  measured_at: string | null;
+  age_days: number | null;
+  samples: number | null;
+  repo_self_share: number | null;
+  wait_share: number | null;
+  library_share: number | null;
+  unattributed_share?: number | null;
+  outside_production: number | null;
+  value_kind: string | null;
+  ordering_only: boolean;
+  newer_run?: NewerRun | null;
+  window?: ProductionWindow | null;
+  note?: string | null;
+  changed_since?: MeasuredChanged[] | null;
+  covering?: MeasuredCovering[] | null;
+  workload_command?: string | null;
+}
+
+/** Whether to act on a measured row, and why not when not (``evidence.verdict``). */
+export interface MeasuredVerdict {
+  kind: "act" | "covered" | "waits" | "expected" | "investigate";
+  reason?: string | null;
+  symbol?: string | null;
 }
 
 export interface ModuleEdgeResponse {
@@ -2910,6 +3693,15 @@ export interface NeighboringCommunity {
   cross_edge_count: number;
 }
 
+/** A workload's newer run that ranks nothing, listed in place of by an older one. */
+export interface NewerRun {
+  run_id: string;
+  commit: string | null;
+  measured_at: string | null;
+  reason: "ahead_of_index" | "not_ranked" | "stale";
+  note?: string | null;
+}
+
 export interface NextAction {
   id: string;
   rule: string;
@@ -2938,6 +3730,14 @@ export interface NextAction {
   details?: ActionDetail[];
   details_total?: number;
   commands?: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; None off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
+  view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
+  plugin?: string | null;
+  /** One short line on what a setup step gives, for the band on its view; impact keeps the full account. None off the ladder. */
+  payoff?: string | null;
 }
 
 export interface NodeSearchResult {
@@ -2949,6 +3749,21 @@ export interface NodeSearchResult {
 /** Acknowledgement for a mutation with nothing else to report. */
 export interface OkResponse {
   ok?: boolean;
+}
+
+export interface OnboardingPatch {
+  welcome_seen_repo?: string | null;
+  setup_pill_hidden?: boolean | null;
+  hosted_card_hidden?: boolean | null;
+}
+
+/** Per-machine onboarding state, plus the switches that hide hosted surfaces. */
+export interface OnboardingState {
+  welcome_seen?: Record<string, string>;
+  setup_pill_hidden?: boolean;
+  hosted_card_hidden?: boolean;
+  hints_enabled: boolean;
+  signed_in: boolean;
 }
 
 /** Every display name and canonical email folded into one person. */
@@ -3062,6 +3877,40 @@ export interface OwnershipEntry {
   is_silo: boolean;
 }
 
+/**
+ * The package's stored advisories, strongest tier first.
+ *
+ * *imported* is False when no advisory document was ever imported, so an
+ * empty list then means "not checked", not "no advisories".
+ */
+export interface PackageAdvisoriesResponse {
+  imported: boolean;
+  advisories: PackageAdvisoryRow[];
+}
+
+/** One stored advisory on the package and the closest production code comes to it. */
+export interface PackageAdvisoryRow {
+  package: string;
+  ecosystem?: string | null;
+  id: string;
+  tier: string;
+  basis: string;
+  aliases?: string[];
+  severity?: string | null;
+  score?: number | null;
+  version?: string | null;
+  fix?: string | null;
+  affected?: boolean | null;
+  summary?: string | null;
+  sites?: PackageAdvisorySite[];
+}
+
+export interface PackageAdvisorySite {
+  path: string;
+  line?: number | null;
+  symbol?: string | null;
+}
+
 export interface PackageUsageComponent {
   name: string;
   files: number;
@@ -3129,6 +3978,7 @@ export interface PageResponse {
   repository_id: string;
   page_type: string;
   title: string;
+  nav_title?: string | null;
   target_path: string;
   source_hash: string;
   model_name: string;
@@ -3354,6 +4204,275 @@ export interface PatchCoverageTestHint {
   total: number;
 }
 
+/** The queried causes by area (``serving.area_facet``). */
+export interface PerformanceAreaFacet {
+  depth: number;
+  items: PerformanceAreaFacetEntry[];
+  more: number;
+  total: number;
+}
+
+/** One area of the queried causes, with its actionability split. */
+export interface PerformanceAreaFacetEntry {
+  area: string;
+  total: number;
+  actionability: Record<string, number>;
+  own?: boolean | null;
+}
+
+/** The queue a caller gets with no filter, and what it leaves out per reason. */
+export interface PerformanceDefaultQueue {
+  total: number;
+  excluded: Record<string, number>;
+}
+
+/** What runtime evidence says about one cause (``serving.evidence_mark``). */
+export interface PerformanceEvidenceMark {
+  state: string;
+  basis?: string | null;
+  workload?: string | null;
+  workloads?: string[] | null;
+}
+
+/** One value of a filter and how many causes carry it. */
+export interface PerformanceFacetCount {
+  value: string;
+  total: number;
+}
+
+/** The supported intervention, when one is provable. */
+export interface PerformanceFix {
+  strategy: string;
+  safety: string | null;
+  rationale: string;
+  api?: string | null;
+}
+
+/** What a language gate (or a file hold) held back. */
+export interface PerformanceGatedCount {
+  count: number;
+  reason: string;
+}
+
+/** Whether a quoted id still names something this index can resolve. */
+export interface PerformanceModelState {
+  state: string;
+  opportunity_id: string;
+  requested_model_version: number | null;
+  performance_model_version: number;
+  refresh_required: boolean;
+}
+
+/** One cause on a queue page, with its first evidence rows. */
+export interface PerformanceOpportunity {
+  opportunity_id: string;
+  performance_model_version: number;
+  biomarker_type: string;
+  biomarker_types: string[];
+  boundary_kind: string | null;
+  execution_context: string;
+  terminal_sink: string | null;
+  intervention_symbol: string | null;
+  intervention_kind: string | null;
+  file_path: string;
+  affected_call_sites_total: number;
+  affected_files_total: number;
+  observations_total: number;
+  confidence: string;
+  actionability_state: string;
+  rank_score: number;
+  rank_position: number;
+  why_ranked: PerformanceWhyRanked[];
+  may_lead: boolean;
+  plan_id: string | null;
+  plan_status: string;
+  plan_reason: string;
+  lower_priority: string | null;
+  investigate?: boolean | null;
+  runtime_evidence?: PerformanceEvidenceMark | null;
+  gain_text: string;
+  fix: PerformanceFix | null;
+  plan_economics?: PerformancePlanEconomics | null;
+  terminal_sinks?: string[] | null;
+  shared_path_suffix?: string[] | null;
+  resource_fingerprints?: string[] | null;
+  reliable_entry_reachability?: boolean | null;
+  provenance?: string | null;
+  facets?: Record<string, unknown> | null;
+  actionability_reason?: string | null;
+  prerequisites?: string[] | null;
+  rank_factors?: Record<string, number> | null;
+  siblings?: PerformanceSibling[] | null;
+  validation?: PerformanceValidation | null;
+  plan_steps?: Record<string, unknown>[] | null;
+  evidence: PerformanceOpportunityEvidence[];
+  evidence_total: number;
+  evidence_emitted: number;
+  evidence_truncated: boolean;
+  evidence_reduced_reason?: string | null;
+  evidence_next_cursor?: number | null;
+  preview?: string | null;
+}
+
+/** One cause by id, with a bounded page of its evidence. */
+export interface PerformanceOpportunityDetail {
+  opportunity_id: string;
+  performance_model_version: number;
+  biomarker_type: string;
+  biomarker_types: string[];
+  boundary_kind: string | null;
+  execution_context: string;
+  terminal_sink: string | null;
+  intervention_symbol: string | null;
+  intervention_kind: string | null;
+  file_path: string;
+  affected_call_sites_total: number;
+  affected_files_total: number;
+  observations_total: number;
+  confidence: string;
+  actionability_state: string;
+  rank_score: number;
+  rank_position: number;
+  why_ranked: PerformanceWhyRanked[];
+  may_lead: boolean;
+  plan_id: string | null;
+  plan_status: string;
+  plan_reason: string;
+  lower_priority: string | null;
+  investigate?: boolean | null;
+  runtime_evidence?: PerformanceEvidenceMark | null;
+  gain_text: string;
+  fix: PerformanceFix | null;
+  plan_economics?: PerformancePlanEconomics | null;
+  terminal_sinks?: string[] | null;
+  shared_path_suffix?: string[] | null;
+  resource_fingerprints?: string[] | null;
+  reliable_entry_reachability?: boolean | null;
+  provenance?: string | null;
+  facets?: Record<string, unknown> | null;
+  actionability_reason?: string | null;
+  prerequisites?: string[] | null;
+  rank_factors?: Record<string, number> | null;
+  siblings?: PerformanceSibling[] | null;
+  validation?: PerformanceValidation | null;
+  plan_steps?: Record<string, unknown>[] | null;
+  found: true;
+  lifecycle_status: string;
+  analyzed_commit: string | null;
+  model_state: PerformanceModelState;
+  evidence: PerformanceOpportunityEvidence[];
+  evidence_total: number;
+  evidence_emitted: number;
+  evidence_truncated: boolean;
+  evidence_reduced_reason?: string | null;
+  evidence_next_cursor?: number | null;
+  preview?: string | null;
+}
+
+/** One raw observation behind a cause (``serving.evidence_payload``). */
+export interface PerformanceOpportunityEvidence {
+  finding_id: string | null;
+  file_path: string;
+  biomarker_type: string;
+  function_name: string | null;
+  line_start: number | null;
+  line_end: number | null;
+  reason: string | null;
+  path: (string | null)[];
+  provenance: string | null;
+  preview?: string | null;
+}
+
+/** One page of the raw observations behind a cause. */
+export interface PerformanceOpportunityFindingsPage {
+  items: PerformanceOpportunityEvidence[];
+  total: number;
+  has_more: boolean;
+  next_offset: number | null;
+}
+
+/** An id that resolved to no stored cause, with what to do about it. */
+export interface PerformanceOpportunityNotFound {
+  found: false;
+  opportunity_id: string;
+  model_state: PerformanceModelState;
+  detail: string;
+}
+
+/** One page of the queue, with the counts its controls are drawn from. */
+export interface PerformanceOpportunityPage {
+  items: PerformanceOpportunity[];
+  total: number;
+  has_more: boolean;
+  next_offset: number | null;
+  facets: Record<string, PerformanceFacetCount[]>;
+  summary: PerformanceOpportunitySummary;
+  counts: QueueCounts;
+  gated: Record<string, PerformanceGatedCount>;
+  scopes: Record<string, number>;
+  areas: PerformanceAreaFacet;
+  ignored_arguments?: Record<string, string> | null;
+}
+
+/**
+ * The headline over the selected context (``serving.summary_payload``).
+ *
+ * Only ``status`` is always sent: an index with no materialized analysis
+ * answers ``status``, ``reason`` and ``detail`` alone.
+ */
+export interface PerformanceOpportunitySummary {
+  status: string;
+  performance_model_version?: number | null;
+  materialized_model_version?: number | null;
+  analyzed_commit?: string | null;
+  total?: number | null;
+  actionability?: Record<string, number> | null;
+  context?: Record<string, number> | null;
+  boundary?: Record<string, number> | null;
+  proof?: Record<string, number> | null;
+  with_plan_total?: number | null;
+  default_queue?: PerformanceDefaultQueue | null;
+  refresh_required?: boolean | null;
+  reason?: string | null;
+  detail?: string | null;
+  repository_total?: number | null;
+  gated?: Record<string, PerformanceGatedCount> | null;
+}
+
+/** Ranking inputs behind a stored plan, not a cost/benefit ledger. */
+export interface PerformancePlanEconomics {
+  effort_bucket: string | null;
+  benefit: number | null;
+  cost: number | null;
+  risk: number | null;
+}
+
+/** Another cause observed on the same source lines. */
+export interface PerformanceSibling {
+  opportunity_id: string;
+  biomarker_type: string;
+  strategy: string | null;
+  relation: string;
+}
+
+/** How to validate the stored plan (``serving.plan_brief``). */
+export interface PerformanceValidation {
+  basis: string | null;
+  via: string | null;
+  total: number | null;
+  tests: string[] | null;
+  reasons: Record<string, string> | null;
+  commands: string[] | null;
+  prerequisite: string | null;
+}
+
+/** One rank term, the input it read, and the points it contributed. */
+export interface PerformanceWhyRanked {
+  factor: string;
+  value: unknown;
+  points: number;
+}
+
 /**
  * A period headline: items that made health better first, then worse.
  *
@@ -3376,6 +4495,13 @@ export interface PeriodHealthSummaryResponse {
   findings_introduced: number;
   findings_worsened: number;
   net_findings: number;
+  categories?: Record<string, number> | null;
+}
+
+/** Result of pinning a file's doc (issue #812). */
+export interface PinDocResponse {
+  file_path: string;
+  pinned: boolean;
 }
 
 /** A function's stored size measures; an absent one was not measured. */
@@ -3408,6 +4534,62 @@ export interface PlanRiskResponse {
   ref?: string | null;
 }
 
+/** A signed-in agent CLI on a paid plan: a model with no new spend. */
+export interface PlanRoute {
+  provider: string;
+  cli_name: string;
+  minutes?: number | null;
+}
+
+/** A required setting with no value, and the one command that sets it. */
+export interface PluginMissingSetting {
+  key: string;
+  fix: string;
+}
+
+/** One installed plugin and what it registered. */
+export interface PluginRow {
+  name: string;
+  source: string;
+  target: string;
+  status: string;
+  error?: string | null;
+  seams?: string[];
+  storage?: PluginStorage;
+  version?: string | null;
+  description?: string | null;
+  configured?: boolean;
+  missing?: PluginMissingSetting[];
+  settings?: PluginSettingState[];
+  next_command?: string | null;
+}
+
+/** One setting a plugin declares. ``set`` says it has a value; the value is never sent. */
+export interface PluginSettingState {
+  key: string;
+  env?: string | null;
+  secret?: boolean;
+  set: boolean;
+}
+
+/** Storage revisions a plugin registered, as ``namespace:revision``. */
+export interface PluginStorage {
+  applied?: string[];
+  pending?: string[];
+}
+
+/** What ``repowise plugins --format json`` prints, plus this server's running syncs. */
+export interface PluginsResponse {
+  api_version: number;
+  plugins?: PluginRow[];
+  sources?: SourceRow[];
+  available?: AvailableRow[];
+  seams?: Record<string, SeamRow>;
+  document_extractors?: Record<string, string>;
+  syncing?: string[];
+  sync_error?: string | null;
+}
+
 /**
  * What the map is counting.
  *
@@ -3425,6 +4607,14 @@ export interface PopulationBreakdown {
   include_docs?: boolean;
 }
 
+/** The window a production run covers: ``evidence.status.production_window``. */
+export interface ProductionWindow {
+  start: string | null;
+  end: string | null;
+  base_commit: string | null;
+  claim: string;
+}
+
 /** One provider in the catalog, as the settings picker renders it. */
 export interface ProviderEntry {
   id: string;
@@ -3435,8 +4625,10 @@ export interface ProviderEntry {
   requires_key?: boolean;
   accepts_base_url?: boolean;
   local_server?: boolean;
+  local_model?: boolean;
   env_vars?: string[];
   setup_hint?: string;
+  detected?: "signed_in" | "installed" | "env" | "saved" | null;
 }
 
 export interface ProviderModelEntry {
@@ -3462,6 +4654,7 @@ export interface ProviderStatusResponse {
   providers?: ProviderEntry[];
   flag_only_providers?: string[];
   embedders?: EmbedderEntry[];
+  plan_route?: PlanRoute | null;
 }
 
 /**
@@ -3507,6 +4700,17 @@ export interface QuietOwner {
   last_commit_at: string | null;
   files_owned: number;
   changing_files_owned: number;
+}
+
+/** Counts over every file a change reaches, not only the page sent. */
+export interface ReachSummary {
+  files: number;
+  tests: number;
+  direct: number;
+  modules: number;
+  max_depth: number;
+  imported: string[];
+  by_depth?: number[];
 }
 
 /** What the ``fix_first`` scope leaves out of a page's filtered set. */
@@ -3843,10 +5047,33 @@ export interface ReposSummaryResponse {
   repos: RepoSummaryRow[];
 }
 
+export interface RetiredPageDetail {
+  archive_id: string;
+  page_id: string;
+  repository_id: string;
+  retired_at: string;
+  reason: string;
+  superseded_by: string | null;
+  title: string;
+  page: Record<string, unknown>;
+  versions: Record<string, unknown>[];
+}
+
+export interface RetiredPageSummary {
+  archive_id: string;
+  page_id: string;
+  repository_id: string;
+  retired_at: string;
+  reason: string;
+  superseded_by: string | null;
+  title: string;
+}
+
 export interface ReviewerEntry {
   email: string;
   files: number;
   ownership_pct: number;
+  name?: string | null;
 }
 
 export interface ReviewerSuggestion {
@@ -3904,15 +5131,14 @@ export interface RiskHistogramBucket {
 }
 
 /**
- * Change-risk report for a live ``base..head`` git range.
+ * Change-risk report for a live ``base..head`` git range, or one commit.
  *
- * Scored on demand from the working tree rather than the indexed commit
- * table, so it works for ranges that haven't been indexed yet (an open PR
- * branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
- * field.
+ * Scored on demand from the checkout rather than the indexed commit table,
+ * so it works for ranges that haven't been indexed yet (an open PR branch).
+ * Mirrors ``repowise risk <base>..<head> --format json`` field for field.
  */
 export interface RiskRangeResponse {
-  base: string;
+  base: string | null;
   head: string;
   fix_history: FixHistoryResponse;
   risk_authority: RiskAuthority;
@@ -3926,6 +5152,10 @@ export interface RiskRangeResponse {
   is_fix: boolean;
   features: ChangeFeaturesResponse;
   drivers: RiskDriverResponse[];
+  baseline_sample_size?: number;
+  exclude_patterns?: string[];
+  history_ref?: string | null;
+  baseline_as_of?: string | null;
 }
 
 export interface RiskScalarSemantics {
@@ -3950,6 +5180,82 @@ export interface RiskScaleRange {
   maximum: number | null;
 }
 
+/** What the requests one handler's routes served did in a production window. */
+export interface RouteFacts {
+  requests: number;
+  total_ms: number;
+  mean_ms: number | null;
+  p95_ms: number | null;
+  errors: number | null;
+  routes: string[];
+}
+
+export interface RouteGroup {
+  runs: RouteRun[];
+  rows: RouteRow[];
+  total: number;
+}
+
+/**
+ * One handler's production requests in one run, as a measured row.
+ *
+ * ``rank`` is by request time and ``share`` is of the window's stored
+ * request time; there is no interval, inclusive share, samples or
+ * freshness: the route was joined to its handler when it was stored. No
+ * ``next_step``: no rule reads a route's cost yet. ``verify`` is the next
+ * production window.
+ */
+export interface RouteRow {
+  symbol_id: string;
+  file_path: string;
+  lines: number[] | null;
+  run_id: string;
+  rank: number;
+  share: number | null;
+  share_low: number | null;
+  share_high: number | null;
+  inclusive: number | null;
+  samples: number | null;
+  freshness?: "current" | "body_unchanged" | "stale" | null;
+  callers_total: number | null;
+  callers: string[];
+  caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
+  owner: MeasuredOwner | null;
+  last_change: MeasuredLastChange | null;
+  tests: string[] | null;
+  tests_basis?: "per_test_map" | "call_graph" | null;
+  next_step?: MeasuredNextStep | null;
+  verify?: string | null;
+  verify_basis?: "benchmark" | "workload" | null;
+  on_static_findings?: string[];
+  slower?: MeasuredRowSlower | null;
+  label?: string | null;
+  closure?: MeasuredClosure | null;
+  verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
+  sources?: Record<string, string>;
+  routes: RouteFacts;
+}
+
+/** A production route workload's newest run. */
+export interface RouteRun {
+  run_id: string;
+  workload_class: string;
+  workload_name: string;
+  commit: string | null;
+  measured_at: string | null;
+  age_days: number | null;
+  window_start: string | null;
+  window_end: string | null;
+  total_ms: number;
+  requests: number;
+  routes: number;
+  unattributed: Record<string, UnattributedRoutes>;
+  window: ProductionWindow;
+}
+
 /** One agent's savings, labelled from the identity registry. */
 export interface SavingsAgentRow {
   agent: string;
@@ -3970,6 +5276,40 @@ export interface SavingsBreakdownRow {
   group?: string | null;
   events?: number;
   saved_input_tokens?: number;
+  priced_input_savings_usd?: number;
+}
+
+/**
+ * One check tool: the calls agents made and what Repowise returned.
+ *
+ * Outcome fields are null when no call in the window recorded one (calls made
+ * before outcomes were kept, or a host that records none) and where a field
+ * does not apply to the tool. ``high``/``medium``/``low`` count changes by
+ * their repo-relative level for ``get_change_risk`` and assessed files for
+ * ``get_risk``. Counts of what was returned, never of what an agent did.
+ */
+export interface SavingsCheckRow {
+  tool: string;
+  calls?: number;
+  outcome_calls?: number;
+  high?: number | null;
+  medium?: number | null;
+  low?: number | null;
+  decisions_accepted?: number | null;
+  decisions_candidate?: number | null;
+  decisions_none?: number | null;
+  findings?: number | null;
+  files?: number | null;
+  items?: number | null;
+  high_confidence?: number | null;
+}
+
+/** Files not opened and tool calls answered in one day, agent or surface. */
+export interface SavingsFilesRow {
+  group?: string | null;
+  files_not_opened?: number;
+  files_not_opened_tokens?: number;
+  tool_calls_answered?: number;
 }
 
 /** One kind of observed opportunity. Never part of achieved savings. */
@@ -3977,6 +5317,33 @@ export interface SavingsOpportunityRow {
   kind: string;
   observations?: number;
   estimated_potential_input_tokens?: number;
+}
+
+/** Where the output estimate comes from, so the figure is reproducible. */
+export interface SavingsOutputCalibration {
+  source: string;
+  version: string;
+  per_question?: boolean;
+  questions_per_session_cap?: number;
+  formula?: string;
+  sessions?: number;
+  questions?: number;
+  unpriced_output_tokens_saved?: number;
+  per_model?: SavingsOutputModelRow[];
+}
+
+/** The output estimate for sessions on one model and output rate. */
+export interface SavingsOutputModelRow {
+  model?: string | null;
+  basis: string;
+  sessions?: number;
+  questions?: number;
+  mcp_calls_per_question?: number;
+  reduction?: number;
+  output_tokens_per_question?: number;
+  output_tokens_saved?: number;
+  output_rate_usd_per_million?: number | null;
+  output_usd_saved?: number | null;
 }
 
 /**
@@ -4039,6 +5406,26 @@ export interface SavingsResponse {
   missed_window_days?: number;
   reread_events?: number;
   reread_tokens_est?: number;
+  files_not_opened?: number;
+  files_not_opened_tokens?: number;
+  tool_calls_answered?: number;
+  files_per_day?: SavingsFilesRow[];
+  files_per_agent?: SavingsFilesRow[];
+  files_per_surface?: SavingsFilesRow[];
+  subagent_events?: number;
+  subagent_saved_input_tokens?: number;
+  backfilled_saved_input_tokens?: number;
+  backfilled_input_savings_usd?: number;
+  output_tokens_saved_estimated?: number | null;
+  output_usd_saved_estimated?: number | null;
+  total_usd_saved_estimated?: number | null;
+  calibration?: SavingsOutputCalibration | null;
+  checks?: SavingsCheckRow[];
+}
+
+export interface SeamRow {
+  default?: string | null;
+  implementations?: string[];
 }
 
 export interface SearchResultResponse {
@@ -4091,12 +5478,463 @@ export interface SetApiKeyRequest {
   repo_id?: string | null;
 }
 
+export interface SettingAlsoMoved {
+  key: string;
+  before: SettingState;
+  after: SettingState;
+}
+
+export interface SettingArea {
+  area: string;
+  settings: SettingView[];
+}
+
+/** What one write did, as ``repowise config set --format json`` reports it. */
+export interface SettingChangeResponse {
+  action: "set" | "reset";
+  key: string;
+  changed: boolean;
+  before: SettingState;
+  after: SettingState;
+  also: SettingAlsoMoved[];
+  effect: string;
+  undo: string[];
+  env_override?: string | null;
+}
+
+/** The environment variable that also sets a setting. */
+export interface SettingEnvVar {
+  name: string;
+  wins: boolean;
+  prefix: boolean;
+}
+
+/** Where one setting stands. */
+export interface SettingState {
+  value?: unknown;
+  source: string;
+  problem?: string | null;
+  locked?: boolean;
+  default?: unknown;
+  changed: boolean;
+}
+
+/** A value that fits this repository better than the current one. */
+export interface SettingSuggestion {
+  key: string;
+  current_value?: unknown;
+  suggested_value?: unknown;
+  reason: string;
+  impact?: string | null;
+  benefit?: string | null;
+  command: string;
+}
+
+/** Set one setting to ``value``, or ``reset`` it to its default. */
+export interface SettingUpdate {
+  key: string;
+  value?: unknown;
+  reset?: boolean;
+}
+
+/** One setting: what it is and where it stands. */
+export interface SettingView {
+  value?: unknown;
+  source: string;
+  problem?: string | null;
+  locked?: boolean;
+  default?: unknown;
+  changed: boolean;
+  key: string;
+  type: "bool" | "int" | "float" | "str" | "list" | "mapping";
+  default_note?: string | null;
+  cost_note?: string | null;
+  description: string;
+  area: string;
+  scope: "repo" | "user" | "env";
+  file?: string | null;
+  choices?: string[];
+  minimum?: number | null;
+  maximum?: number | null;
+  exclusive_minimum?: boolean;
+  env?: SettingEnvVar | null;
+  internal?: boolean;
+  reload: "immediate" | "update" | "reindex" | "restart";
+  accepts: string;
+  applies: string;
+  writable: boolean;
+}
+
+export interface SettingsResponse {
+  areas: SettingArea[];
+  suggestions?: SettingSuggestion[];
+}
+
+export interface SetupAgent {
+  id: string;
+  display_name: string;
+  tier?: string | null;
+  docs_url?: string | null;
+  installed: boolean;
+  connected: boolean;
+  registrations?: SetupRegistration[];
+  config_files?: Record<string, string[]>;
+  first_call_at?: string | null;
+  last_call_at?: string | null;
+  default_profile?: string;
+}
+
+/**
+ * Whether an agent reaches the index. ``called`` (one MCP call recorded)
+ * is the only meaning of connected; ``configured`` is an agent whose config
+ * names the server and that has not called yet.
+ */
+export interface SetupAgentFact {
+  state: "called" | "configured" | "none";
+  first_call_at?: string | null;
+  configured?: string[];
+}
+
+/** Every call to this repo's index, whichever agent made it. */
+export interface SetupCalls {
+  first_call_at?: string | null;
+  last_call_at?: string | null;
+  unattributed?: boolean;
+}
+
+export interface SetupCheck {
+  id: string;
+  name: string;
+  level: "ok" | "warn" | "fail";
+  detail?: string;
+  fix?: string | null;
+}
+
+export interface SetupCoverage {
+  ingested_at?: string | null;
+  configured_paths?: string[];
+  discovered?: SetupCoverageReport[];
+}
+
+export interface SetupCoverageReport {
+  path: string;
+  modified_at: string;
+  age_days: number;
+}
+
+export interface SetupFileChange {
+  path: string;
+  action: string;
+  scope: string;
+  reason?: string | null;
+}
+
+export interface SetupIndex {
+  state: "up_to_date" | "behind" | "incomplete";
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  indexed_commit_missing?: boolean;
+  indexed_at?: string | null;
+  file_count?: number;
+  parse_error_count?: number;
+  parse_error_files?: string[];
+}
+
+export interface SetupModel {
+  docs_mode: "none" | "deterministic" | "llm";
+  active_provider?: string | null;
+  active_model?: string | null;
+  configured_providers?: string[];
+}
+
+/** The one step a person takes next (``core.analysis.actions.setup.view_onboarding``). */
+export interface SetupOnboardingStep {
+  stage: "connect_agent" | "build_docs" | "write_docs";
+  rung: number;
+  title: string;
+  impact: string;
+  command?: string | null;
+}
+
+/** A plugin a setup step connects, as the first-party catalog words it. */
+export interface SetupPluginEntry {
+  title: string;
+  unlocks: string;
+  mark: string;
+  docs: string;
+}
+
+/**
+ * Whether each Read/search hook surface is on for this repo (``hooks.*`` flags).
+ *
+ * The flags only; the augment hook that carries them is the Claude Code
+ * agent row's hooks.
+ */
+export interface SetupReadHooks {
+  read_skeleton: boolean;
+  read_reread: boolean;
+  search_digest: boolean;
+}
+
+export interface SetupRegistration {
+  method: string;
+  scope: string;
+  config_path: string;
+}
+
+export interface SetupResponse {
+  repo_id: string;
+  generated_at: string;
+  index: SetupIndex;
+  agents_available: boolean;
+  agents?: SetupAgent[];
+  calls_available: boolean;
+  calls: SetupCalls;
+  sync: SetupSync;
+  rewrite_hook: SetupRewriteHook;
+  coverage_available: boolean;
+  coverage: SetupCoverage;
+  model_available: boolean;
+  model: SetupModel;
+  checks_available: boolean;
+  checks?: SetupCheck[];
+  onboarding: OnboardingState;
+  writes_allowed: boolean;
+  setup_available?: boolean;
+  setup?: SetupSteps | null;
+  read_hooks_available?: boolean;
+  read_hooks?: SetupReadHooks | null;
+}
+
+export interface SetupRewriteHook {
+  state: "installed" | "not_installed" | "not_applicable" | "unknown";
+  detail?: string;
+}
+
+/** Setup steps left (the same rows Do next shows) and the agent-pass offer. */
+export interface SetupSteps {
+  /** Visible improve_signal actions: what the pass works through. */
+  open: number;
+  /** Set from the first agent call while steps are left and the pass is not dismissed. */
+  offer: "finish_setup" | null;
+  dismissed: boolean;
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
+  /** Calls to this index from every agent. */
+  agent_calls: number | null;
+  claude_code_calls?: number;
+  first_call_at?: string | null;
+  /** Indexed commits made after the index was first built. */
+  synced_commits: number | null;
+  unlocks: SetupUnlocks;
+  actions?: NextAction[];
+  plugins?: Record<string, SetupPluginEntry>;
+  onboarding_step?: SetupOnboardingStep | null;
+  thresholds: SetupThresholds;
+}
+
+export interface SetupSync {
+  installed?: boolean | null;
+  detail?: string;
+}
+
+/** The usage each depth row unlocks at. */
+export interface SetupThresholds {
+  agent_calls: number;
+  synced_commits: number;
+}
+
+/**
+ * Depth rows usage has unlocked: Claude Code calls for the first two,
+ * synced commits for the last. Never a calendar.
+ */
+export interface SetupUnlocks {
+  always_load: boolean;
+  distill: boolean;
+  suggested_settings: boolean;
+}
+
+/** What a write did. ``ok`` is the command's own success. */
+export interface SetupWriteResponse {
+  ok: boolean;
+  command: string;
+  message?: string;
+  output?: string[];
+  files?: SetupFileChange[];
+}
+
 export interface SiloModule {
   module: string;
   owner: OwnerRef;
   owned_files: number;
   file_count: number;
   share: number;
+}
+
+/** One timed test, at its longest duration across the basis runs. */
+export interface SlowTest {
+  test_id: string;
+  test_file: string | null;
+  duration_s: number;
+  outcome: string | null;
+  first_in_class: boolean | null;
+  workload: string;
+}
+
+/** How a source's last sync ended. */
+export interface SourceLastSync {
+  at?: string | null;
+  state?: string | null;
+  stored_at?: string | null;
+  batches?: number | null;
+  message?: string | null;
+}
+
+/** One source on a fetching seam. ``plugin`` is ``None`` for a built-in source. */
+export interface SourceRow {
+  source: string;
+  seam: string;
+  plugin?: string | null;
+  configured: boolean;
+  message?: string | null;
+  next_command: string;
+  last_sync?: SourceLastSync | null;
+}
+
+export interface SourcesSyncAccepted {
+  accepted?: boolean;
+  syncing?: string[];
+}
+
+/** Sync one source by name, or every configured source when ``source`` is omitted. */
+export interface SourcesSyncRequest {
+  source?: string | null;
+}
+
+/** What the statements one function issues did in a production window. */
+export interface StatementFacts {
+  calls: number;
+  total_ms: number;
+  mean_ms: number | null;
+  statements: number;
+}
+
+export interface StatementGroup {
+  runs: StatementRun[];
+  rows: StatementRow[];
+  total: number;
+}
+
+/** The ORM relationship whose own load sent a statement row's statements. */
+export interface StatementRelationship {
+  name: string;
+  defined: string | null;
+  read_from: string[] | null;
+  read_from_total?: number | null;
+}
+
+/**
+ * One function's production statements in one run, as a measured row.
+ *
+ * ``rank`` is by statement time and ``share`` is of the window's stored
+ * statement time; there is no interval, inclusive share or samples, and no
+ * freshness: the statement was joined to the function when it was stored.
+ * ``next_step`` only when its costliest statement is one item per call sent
+ * from inside a database loop (``evidence.statement_step``). ``verify`` is
+ * the next production window.
+ */
+export interface StatementRow {
+  symbol_id: string;
+  file_path: string;
+  lines: number[] | null;
+  run_id: string;
+  rank: number;
+  share: number | null;
+  share_low: number | null;
+  share_high: number | null;
+  inclusive: number | null;
+  samples: number | null;
+  freshness?: "current" | "body_unchanged" | "stale" | null;
+  callers_total: number | null;
+  callers: string[];
+  caller_shares?: Record<string, number>;
+  driven_through?: Record<string, MeasuredDrivenThrough> | null;
+  constructed_by?: string[] | null;
+  owner: MeasuredOwner | null;
+  last_change: MeasuredLastChange | null;
+  tests: string[] | null;
+  tests_basis?: "per_test_map" | "call_graph" | null;
+  next_step?: MeasuredNextStep | null;
+  verify?: string | null;
+  verify_basis?: "benchmark" | "workload" | null;
+  on_static_findings?: string[];
+  slower?: MeasuredRowSlower | null;
+  label?: string | null;
+  closure?: MeasuredClosure | null;
+  verdict?: MeasuredVerdict | null;
+  database?: MeasuredDatabase | null;
+  sources?: Record<string, string>;
+  statements: StatementFacts;
+  relationship?: StatementRelationship | null;
+}
+
+/** A production statement workload's newest run. */
+export interface StatementRun {
+  run_id: string;
+  workload_class: string;
+  workload_name: string;
+  commit: string | null;
+  measured_at: string | null;
+  age_days: number | null;
+  window_start: string | null;
+  window_end: string | null;
+  total_ms: number;
+  statements: number;
+  unattributed: Record<string, UnattributedStatements>;
+  window: ProductionWindow;
+}
+
+/** Where the suite's time goes (``evidence.suite_cost.cost_fold``). */
+export interface SuiteCost {
+  verdict: "small_suite" | "no_test_map" | "small_excess" | "clusters";
+  seconds: number;
+  timed: number;
+  concentration: CostConcentration | null;
+  clusters: CostCluster[];
+  command: string | null;
+}
+
+/** The slowest tests and where the suite's time goes, from stored JUnit timings. */
+export interface SuiteCostResponse {
+  status: "measured" | "no_test_timings";
+  command: string | null;
+  runs: EvidenceRunSummary[];
+  slow_tests: SlowTest[];
+  tests_total: number;
+  cost: SuiteCost | null;
+  suite?: SuiteSummary | null;
+}
+
+/** The summed duration of one test file's timed tests. */
+export interface SuiteFileTime {
+  test_file: string;
+  seconds: number;
+  tests: number;
+}
+
+/** Every test of the basis runs, including those the per-run row cap left out. */
+export interface SuiteSummary {
+  tests: number;
+  timed: number;
+  seconds: number;
+  histogram: DurationBucket[];
+  test_files: SuiteFileTime[];
+  test_files_total: number;
 }
 
 /** One change in reading order; ``signals`` holds each signal that fired. */
@@ -4294,6 +6132,7 @@ export interface TestRecommendation {
   basis: "measured" | "inferred";
   bases: ("measured" | "inferred")[];
   source_files: string[];
+  source_files_total?: number | null;
   evidence: TestImpactEvidence[];
   stale?: boolean;
   stale_reason?: "test_file_missing" | "test_file_changed" | null;
@@ -4302,6 +6141,19 @@ export interface TestRecommendation {
 export interface TransitiveEntry {
   path: string;
   depth: number;
+  via?: string | null;
+}
+
+export interface UnattributedRoutes {
+  routes: number;
+  total_ms: number;
+  share: number | null;
+}
+
+export interface UnattributedStatements {
+  statements: number;
+  total_ms: number;
+  share: number | null;
 }
 
 /**
@@ -4318,8 +6170,9 @@ export interface UnclusteredFiles {
  * Persist a new ``mcp.tools`` override for a repo.
  *
  * ``tools`` accepts the same shapes as the config block: a list of explicit
- * names or ``+``/``-`` deltas, the string ``"all"``, or ``null``/empty to
- * clear the override and fall back to the default surface.
+ * names, a profile name optionally followed by ``+``/``-`` deltas, deltas
+ * alone, or ``null``/empty to clear the override and fall back to each
+ * client's default.
  */
 export interface UpdateMcpToolsRequest {
   repo_id: string;
@@ -4346,6 +6199,11 @@ export interface VersionResponse {
   reindex_command?: string | null;
   highlights?: ChangelogHighlightModel[];
   latest_highlights?: string[];
+}
+
+export interface ViewOpenedRequest {
+  /** A view id, e.g. repo.codeHealth */
+  view: string;
 }
 
 export interface WebhookResponse {
@@ -4428,22 +6286,29 @@ export interface WorkspaceActionsResponse {
   cross_repo: WorkspaceCrossRepoAction[];
 }
 
-/** Architecture-complexity metrics over the system graph (Phase 6). */
+/**
+ * Architecture-complexity metrics over the system graph (Phase 6).
+ *
+ * Every measured figure is ``None`` when there is no graph, or when its
+ * ``evidence`` is insufficient: nothing seen is not a 10/10.
+ */
 export interface WorkspaceArchitectureResponse {
   node_count?: number;
   structural_edge_count?: number;
-  propagation_cost?: number;
-  propagation_cost_pct?: number;
-  core_size?: number;
-  core_ratio?: number;
+  propagation_cost?: number | null;
+  propagation_cost_pct?: number | null;
+  core_size?: number | null;
+  core_ratio?: number | null;
   core_members?: string[];
-  cycle_count?: number;
+  cycle_count?: number | null;
+  cycle_count_capped?: boolean;
   conformance_violations?: number;
   architecture_type?: string;
-  score?: number;
+  score?: number | null;
   role_breakdown?: Record<string, number>;
   roles?: WorkspaceNodeArchitectureRole[];
   generated_at?: string;
+  evidence?: WorkspaceGraphEvidence | null;
 }
 
 export interface WorkspaceBlastRadiusResponse {
@@ -4456,6 +6321,8 @@ export interface WorkspaceBlastRadiusResponse {
   max_distance?: number;
   total_impacted?: number;
   unresolved_targets?: string[];
+  undetermined_targets?: string[];
+  evidence?: WorkspaceGraphEvidence | null;
 }
 
 export interface WorkspaceBreakingChange {
@@ -4499,6 +6366,14 @@ export interface WorkspaceCoChangeEntry {
   strength: number;
   frequency: number;
   last_date: string;
+  evidence?: WorkspaceCoChangeEvidence | null;
+}
+
+/** Bounded supporting evidence for one co-change pair (#483). */
+export interface WorkspaceCoChangeEvidence {
+  authors?: string[];
+  commit_pairs?: Record<string, unknown>[];
+  max_gap_hours?: number;
 }
 
 /** What declared structure connects one co-changing file pair. */
@@ -4539,7 +6414,10 @@ export interface WorkspaceConformanceResponse {
   violation_count?: number;
   cycle_count?: number;
   total_cycles?: number;
+  total_capped?: boolean;
   violating_repos?: string[];
+  cycles_determined?: boolean | null;
+  evidence?: WorkspaceGraphEvidence | null;
 }
 
 export interface WorkspaceConformanceViolation {
@@ -4581,6 +6459,7 @@ export interface WorkspaceContractEntry {
   service?: string | null;
   line?: number | null;
   symbol_id?: string | null;
+  origin?: string | null;
   meta?: Record<string, unknown>;
 }
 
@@ -4588,6 +6467,7 @@ export interface WorkspaceContractLinkEntry {
   contract_id: string;
   contract_type: string;
   match_type: string;
+  strategy?: string | null;
   confidence: number;
   provider_repo: string;
   provider_file: string;
@@ -4637,6 +6517,84 @@ export interface WorkspaceDependencyCycle {
   nodes?: string[];
   edge_ids?: string[];
   length?: number;
+  leg_kinds?: string[][];
+  async_legs?: number;
+}
+
+/**
+ * One evidence item: OpenSSF Scorecard check keys plus ``method`` and ``basis``.
+ *
+ * ``score`` is 0-10, -1 when inconclusive, ``None`` on a descriptive item.
+ * ``data`` holds the item's full figures; its keys depend on ``name``.
+ */
+export interface WorkspaceEstateCheck {
+  name: string;
+  score?: number | null;
+  reason: string;
+  details?: string[];
+  method: string;
+  basis: "measured" | "inferred" | "declared" | "unresolved" | "gated";
+  data?: Record<string, unknown> | null;
+  documentation?: WorkspaceEstateCheckDocs | null;
+}
+
+export interface WorkspaceEstateCheckDocs {
+  url: string;
+  short: string;
+}
+
+export interface WorkspaceEstateGenerator {
+  name: string;
+  version: string;
+  stamp: string;
+}
+
+export interface WorkspaceEstateRepo {
+  alias?: string | null;
+  name: string;
+  head_commit?: string | null;
+  last_snapshot?: WorkspaceEstateSnapshot | null;
+  indexed?: boolean;
+  index_state?: "behind" | "unreadable" | null;
+}
+
+/** ``GET /api/workspace/estate``: the estate report document. */
+export interface WorkspaceEstateResponse {
+  schema_version: number;
+  kind: "estate";
+  generated_at: string;
+  generator: WorkspaceEstateGenerator;
+  scope: WorkspaceEstateScope;
+  notice: string;
+  repos?: WorkspaceEstateRepo[];
+  sections?: WorkspaceEstateSection[];
+}
+
+export interface WorkspaceEstateScope {
+  kind: "workspace";
+  name: string;
+}
+
+export interface WorkspaceEstateSection {
+  id: string;
+  title: string;
+  summary: string;
+  repo?: string | null;
+  checks?: WorkspaceEstateCheck[];
+  failed?: boolean;
+}
+
+export interface WorkspaceEstateSnapshot {
+  taken_at: string;
+  stamp?: string | null;
+}
+
+/** One reason a graph's evidence is short of measured. */
+export interface WorkspaceEvidenceReason {
+  code: string;
+  state: string;
+  message: string;
+  subjects?: string[];
 }
 
 export interface WorkspaceExtractionDiagnostics {
@@ -4648,10 +6606,18 @@ export interface WorkspaceExtractionDiagnostics {
   unmatched_consumers?: WorkspaceUnmatchedConsumer[];
   unmatched_by_reason?: Record<string, number>;
   orphan_providers?: WorkspaceOrphanProvider[];
+  in_service_consumers?: WorkspaceUnmatchedConsumer[];
   providers_by_layer?: Record<string, number>;
   consumers_by_layer?: Record<string, number>;
   http_consumers_unresolved?: number;
   http_consumer_coverage?: number | null;
+  http_consumers_linked?: number | null;
+  http_link_coverage?: number | null;
+  unrecognised_call_files?: Record<string, number> | null;
+  unrecognised_call_file_count?: number | null;
+  topic_names_unresolved?: number;
+  unrecognised_message_files?: Record<string, number> | null;
+  unrecognised_message_file_count?: number | null;
   symbol_identity?: Record<string, WorkspaceSymbolIdentity>;
   schema_coverage?: WorkspaceSchemaCoverage;
   code_api?: WorkspaceCodeApiCoverage;
@@ -4664,6 +6630,25 @@ export interface WorkspaceGraphEdge {
   type: string;
   strength?: number;
   label?: string | null;
+}
+
+/**
+ * How much evidence the system graph rests on.
+ *
+ * Mirrors ``repowise.core.workspace.graph_evidence.GraphEvidence``. When
+ * ``determined`` is false, a score, cycle verdict or impact set over the
+ * graph would be vacuous and is reported as not determined.
+ */
+export interface WorkspaceGraphEvidence {
+  state: "measured" | "partial" | "insufficient";
+  determined: boolean;
+  summary?: string;
+  reasons?: WorkspaceEvidenceReason[];
+  services?: number;
+  runtime_edges?: number;
+  build_edges?: number;
+  providers?: number;
+  consumers?: number;
 }
 
 export interface WorkspaceGraphNode {
@@ -4702,6 +6687,21 @@ export interface WorkspaceImpactedNode {
   edge_kinds?: string[];
 }
 
+/**
+ * Links between two services, read from ``system_graph.json``, ``contracts.json``
+ * and ``cross_repo_edges.json``. The three are written together by one
+ * workspace update; ``stale_graph`` is true when the graph and the contracts
+ * record different repo heads, and rows may then be missing.
+ */
+export interface WorkspaceLinksBetweenResponse {
+  a: string;
+  b: string;
+  stale_graph?: boolean;
+  links: WorkspaceServiceLinkEntry[];
+  total: number;
+  totals: WorkspaceServiceLinksTotal[];
+}
+
 export interface WorkspaceNodeArchitectureRole {
   id: string;
   repo?: string;
@@ -4729,6 +6729,20 @@ export interface WorkspaceOrphanProvider {
   file_path: string;
   contract_id: string;
   contract_type: string;
+  other_files?: string[];
+}
+
+/** One manifest dependency of one repo on another, as ``cross_repo_edges.json`` stores it. */
+export interface WorkspacePackageDepEntry {
+  source_repo: string;
+  source_manifest?: string;
+  target_repo: string;
+  target_package?: string;
+  kind?: string;
+  target_manifest?: string;
+  requested_version?: string | null;
+  scope?: string;
+  resolution_basis?: string;
 }
 
 export interface WorkspaceRepoActions {
@@ -4748,6 +6762,7 @@ export interface WorkspaceRepoDiagnostics {
   providers_by_layer?: Record<string, number>;
   consumers_by_layer?: Record<string, number>;
   http_consumers_unresolved?: number;
+  topic_names_unresolved?: number;
 }
 
 export interface WorkspaceRepoEntry {
@@ -4798,6 +6813,63 @@ export interface WorkspaceSchemaCoverage {
   recovered_ratio_eligible?: number | null;
 }
 
+export interface WorkspaceServiceGroup {
+  id: string;
+  label: string;
+  source: string;
+  member_count?: number;
+}
+
+/**
+ * One piece of evidence behind an edge between two services.
+ *
+ * ``evidence`` says which of ``link``, ``package_dep`` or ``co_change`` is set.
+ */
+export interface WorkspaceServiceLinkEntry {
+  kind: string;
+  direction: "a_to_b" | "b_to_a" | "both";
+  evidence: "contract" | "package" | "co_change";
+  link?: WorkspaceContractLinkEntry | null;
+  provider_origin?: string | null;
+  consumer_origin?: string | null;
+  package_dep?: WorkspacePackageDepEntry | null;
+  co_change?: WorkspaceCoChangeEntry | null;
+}
+
+export interface WorkspaceServiceLinksTotal {
+  kind: string;
+  direction: "a_to_b" | "b_to_a" | "both";
+  count: number;
+}
+
+/** One member's setup, as the workspace Setup table shows it. */
+export interface WorkspaceSetupRepo {
+  alias: string;
+  path: string;
+  repo_id: string | null;
+  status: "available" | "not_indexed" | "unavailable";
+  reason?: string;
+  index_state?: "up_to_date" | "behind" | "incomplete" | null;
+  agent_calls?: number | null;
+  first_call_at?: string | null;
+  sync?: boolean | null;
+  coverage?: "on" | "stale" | "found" | "none" | null;
+  evidence?: "on" | "stale" | "found" | "none" | null;
+  open?: number;
+  offer?: "finish_setup" | null;
+  essentials_done?: boolean;
+  rungs_done?: number[];
+  rungs_open?: number[];
+}
+
+export interface WorkspaceSetupResponse {
+  repos: WorkspaceSetupRepo[];
+  essentials_done: number;
+  open: number;
+  offer?: "finish_setup" | null;
+  prompt?: string | null;
+}
+
 export interface WorkspaceSymbolIdentity {
   total?: number;
   bound?: number;
@@ -4831,6 +6903,17 @@ export interface WorkspaceSystemEdge {
   weight?: number;
   structural?: boolean;
   contract_refs?: string[];
+  strategy?: string | null;
+  family?: string | null;
+}
+
+/** ``GET /api/workspace/system-graph?view=map``: the graph without diagnostics. */
+export interface WorkspaceSystemGraphMapResponse {
+  version?: number;
+  generated_at?: string;
+  nodes?: WorkspaceSystemNode[];
+  edges?: WorkspaceSystemMapEdge[];
+  groups?: WorkspaceServiceGroup[];
 }
 
 export interface WorkspaceSystemGraphResponse {
@@ -4839,6 +6922,23 @@ export interface WorkspaceSystemGraphResponse {
   nodes?: WorkspaceSystemNode[];
   edges?: WorkspaceSystemEdge[];
   diagnostics?: WorkspaceExtractionDiagnostics;
+  groups?: WorkspaceServiceGroup[];
+}
+
+/** An edge of the map's lean view. Mirrors ``core.workspace.system_map_view``. */
+export interface WorkspaceSystemMapEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: string;
+  match_type: string;
+  confidence?: number;
+  weight?: number;
+  structural?: boolean;
+  contract_refs?: string[] | null;
+  strategy?: string | null;
+  family?: string | null;
+  ref_count?: number;
 }
 
 export interface WorkspaceSystemNode {
@@ -4853,6 +6953,7 @@ export interface WorkspaceSystemNode {
   is_orphan_provider?: boolean;
   is_orphan_consumer?: boolean;
   is_isolated?: boolean;
+  group?: string | null;
 }
 
 /** One consumer file the join looked at, and the state it ended in. */
@@ -4922,6 +7023,27 @@ export interface WorkspaceUnresolvedLink {
   detail?: string | null;
 }
 
+export interface ZoomContainerResponse {
+  id: string;
+  name: string;
+  path?: string;
+  kind: string;
+  technologies?: string[];
+  file_count?: number;
+}
+
+export interface ZoomExternalResponse {
+  id: string;
+  name: string;
+  display_name: string;
+  kind: string;
+  category: string;
+  io_kind?: string | null;
+  ecosystem?: string;
+  file_count?: number;
+  edge_count?: number;
+}
+
 export interface ZoomMapResponse {
   root_id: string;
   project_name: string;
@@ -4931,6 +7053,9 @@ export interface ZoomMapResponse {
   truncated?: boolean;
   nodes: ZoomNodeResponse[];
   relations: ZoomRelationResponse[];
+  externals?: ZoomExternalResponse[];
+  external_relations?: ZoomRelationResponse[];
+  containers?: ZoomContainerResponse[];
 }
 
 export interface ZoomMetricsResponse {
@@ -4962,6 +7087,8 @@ export interface ZoomNodeResponse {
   is_dead?: boolean;
   is_test?: boolean;
   on_flow?: boolean;
+  technologies?: string[];
+  container_ids?: string[];
 }
 
 export interface ZoomRelationResponse {

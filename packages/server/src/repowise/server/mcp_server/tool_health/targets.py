@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.health.complexity.languages import NO_DIALECT_STATUS
+from repowise.core.analysis.health.rows import field
 from repowise.server.repo_paths import missing_path_hint
 
 
@@ -14,6 +15,12 @@ def _expand_module_targets(
 ) -> tuple[list[str], set[str]]:
     """Add every file of each named module to the targets; report which matched.
 
+    A name matches the files of a top-level module and the files under any
+    directory it names, so ``module:httpx/_transports`` reaches the files of
+    that subsystem and not just the whole ``httpx`` module. The directory
+    boundary is part of the match, so ``httpx/_trans`` does not pick up
+    ``httpx/_transports``.
+
     The path list is returned untouched (not re-sorted) when no module was
     named, so a plain file-target call keeps the caller's order.
     """
@@ -21,12 +28,41 @@ def _expand_module_targets(
     if not module_targets:
         return file_targets, matched_modules
     expanded = list(file_targets)
-    module_set = set(module_targets)
+    normalized = {raw: _normalize_module_name(raw) for raw in module_targets}
     for m in metrics:
-        if m.module in module_set:
-            matched_modules.add(m.module)
+        matched_names = [
+            raw for raw, name in normalized.items() if name and _module_matches(m, name)
+        ]
+        if matched_names:
+            matched_modules.update(matched_names)
             expanded.append(m.file_path)
     return sorted(set(expanded)), matched_modules
+
+
+def _module_matches(metric: Any, module_name: str) -> bool:
+    """Whether ``metric``'s file is one the module name ``module_name`` selects.
+
+    One predicate for both callers: the targets this module expands and the
+    ``modules`` rollup built from the same names have to agree.
+    """
+    return _normalize_module_name(field(metric, "module", None)) == module_name or _is_under(
+        field(metric, "file_path", "") or "", module_name
+    )
+
+
+def _normalize_module_name(name: Any) -> str:
+    """Strip the ``./`` prefix and the separators a caller may wrap a name in."""
+    if not isinstance(name, str):
+        return ""
+    normalized = name.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.strip("/")
+
+
+def _is_under(file_path: str, module_name: str) -> bool:
+    """Whether ``file_path`` sits in the directory ``module_name`` names."""
+    return file_path.replace("\\", "/").startswith(module_name + "/")
 
 
 def _unresolved_targets(
@@ -39,6 +75,7 @@ def _unresolved_targets(
     unscored_paths: set[str],
     repo_root: Any,
     unanalysed_paths: set[str] = frozenset(),
+    out_of_scope_paths: set[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Name every requested target that produced no rows, with a reason.
 
@@ -47,7 +84,9 @@ def _unresolved_targets(
     ``no_such_path`` (a typo), ``excluded`` (repo config), ``not_measured``
     (indexed, but no stored split for the ``counts`` reading; passed in so it
     is not misreported as ``not_indexed``), ``language_not_supported`` (health
-    has no dialect for the file's language, so it carries no score).
+    has no dialect for the file's language, so it carries no score),
+    ``out_of_scope`` (indexed, but ``scope="production"`` leaves it out, as it
+    does every test, tooling or generated file; ``scope="all"`` reads it).
     """
     out = [
         {
@@ -55,6 +94,8 @@ def _unresolved_targets(
             **(
                 {"reason": NO_DIALECT_STATUS}
                 if t in unanalysed_paths
+                else {"reason": "out_of_scope"}
+                if t in out_of_scope_paths
                 else _miss_reason(t, excluded_paths, unscored_paths, repo_root)
             ),
         }
@@ -78,7 +119,7 @@ def _miss_reason(
     if target in unscored_paths:
         return {"reason": "not_measured"}
     try:
-        on_disk = (Path(repo_root) / target).exists()
+        on_disk = repo_root is not None and (Path(repo_root) / target).exists()
     except (OSError, ValueError):
         on_disk = False
     if on_disk:

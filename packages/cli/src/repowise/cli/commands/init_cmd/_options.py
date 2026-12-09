@@ -38,7 +38,8 @@ class InitOptions:
     run_mode: str
     exclude: tuple[str, ...]
     commit_limit: int | None
-    follow_renames: bool
+    #: ``None`` when neither --follow-renames nor --no-follow-renames was given.
+    follow_renames: bool | None
     no_claude_md: bool
     seed_from: str | None
     no_seed: bool
@@ -60,6 +61,17 @@ class InitOptions:
     no_cost_tracking: bool
     verbose: bool
     progress: str
+    # Raw ``GLOB=PCT`` rules, validated by the option callback.
+    folder_coverage_rules: tuple[str, ...] = ()
+    #: Hidden ``--source``: which setup instructions started the run.
+    source: str | None = None
+    #: Explicit spend consent (``--yes`` before ``--progress json`` implies non-interactive).
+    spend_approved: bool | None = None
+
+    @property
+    def approve_spend(self) -> bool:
+        """Whether the caller explicitly approved paid LLM spend via ``--yes``."""
+        return self.yes if self.spend_approved is None else self.spend_approved
 
 
 @dataclass
@@ -103,9 +115,15 @@ class InitRun:
     no_provider: bool = False
     total_phases: int = 4
     result: Any = None
+    # Built before indexing (decision mining calls the model) and reused by
+    # generation; None when the run calls no model.
+    cost_tracker: Any = None
     # PhaseTimingRecorder shared by every stage.
     recorder: Any = None
     run_warnings: list[str] = field(default_factory=list)
+    # With no git commit: the files as indexing found them, which update diffs
+    # against (see ``repowise.core.ingestion.content_baseline``).
+    content_snapshot: dict[str, str] | None = None
     # Embedder of the template wiki, None when none was rendered.
     index_only_embedder: str | None = None
     cost_declined: bool = False
@@ -116,9 +134,18 @@ class InitRun:
     scope_embedder: str | None = None
     # What the finish reported, kept for the --progress json summary.
     mcp_repointed: bool = False
+    #: Agent config bytes before setup wrote anything, to name the hosts to restart.
+    agent_configs_before: dict[str, Any] | None = None
     setup_outcome: Any = None
     files_written: list[Path] = field(default_factory=list)
     next_steps: list[tuple[str, str]] = field(default_factory=list)
+    #: The finish panel's findings (StoodOut) and its first question for the agent.
+    stood_out: Any = None
+    first_prompt: str | None = None
+    #: The onboarding step the finish panel led with, as ``next --format json`` serves it.
+    onboarding: dict[str, Any] | None = None
+    #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
+    first_look: Any = None
 
 
 def resolve_structural_flags(opts: InitOptions) -> InitOptions:
@@ -164,4 +191,10 @@ def resolve_structural_flags(opts: InitOptions) -> InitOptions:
             "--test-run limits the model run to the top 10 files, and --no-prose "
             "or --mode fast runs no model. Drop --test-run, or use --prose."
         )
-    return replace(opts, index_only=index_only)
+    # --progress json promises line-delimited JSON on stdout, so it implies
+    # non-interactive mode (--yes) on every prompt site. Explicit --yes is
+    # preserved in spend_approved so JSON mode alone does not silently approve
+    # paid LLM spend over the cost gate.
+    spend_approved = opts.yes if opts.spend_approved is None else opts.spend_approved
+    yes = opts.yes or opts.progress == "json"
+    return replace(opts, index_only=index_only, yes=yes, spend_approved=spend_approved)

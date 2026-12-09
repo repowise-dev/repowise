@@ -36,6 +36,7 @@ from repowise.cli.ci import (
     report_baseline_growth,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -144,6 +145,7 @@ def security_scan(
         create_engine,
         create_session_factory,
         get_session,
+        init_db,
     )
     from repowise.core.persistence.crud import (
         get_repository_by_path,
@@ -153,19 +155,15 @@ def security_scan(
     target = resolve_command_target(path=repo)
     target.notice(notice_console(output_format), command="security scan --history")
 
-    if target.is_workspace:
-        primary = target.primary_path()
-        if primary is None:
-            raise click.ClickException("Workspace has no primary repo configured.")
-        repo_path = primary
-    else:
-        assert target.repo_path is not None
-        repo_path = target.repo_path
+    repo_path = target.single_repo_path()
 
     ensure_repowise_dir(repo_path)
 
     async def _do() -> dict:
         engine = create_engine(get_db_url_for_repo(repo_path))
+        # A repo that was never indexed has no tables yet; the scan stores its
+        # findings itself, so it creates them rather than requiring an init.
+        await init_db(engine)
         sf = create_session_factory(engine)
         async with get_session(sf) as session:
             row = await get_repository_by_path(session, str(repo_path))
@@ -387,7 +385,7 @@ def _check(opts: _CheckOptions) -> None:
     _EMITTERS.get(fmt, _print_check)(verdict)
     report_baseline_growth(fmt, opts.baseline_path, grown)
     if not gate.passed or grown:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _growth(root: Path, opts: _CheckOptions) -> list[dict]:
@@ -537,7 +535,10 @@ def _markdown(v: _Verdict) -> str:
 
 
 def _emit_markdown(v: _Verdict) -> None:
+    from repowise.core.analysis.security_gate import gate_summary
+
     click.echo(_markdown(v), nl=False)
+    write_gate_summary(gate_summary(v.scan.findings, v.gate))
 
 
 def _emit_github(v: _Verdict) -> None:
@@ -578,7 +579,7 @@ def _print_findings(v: _Verdict) -> None:
     if not rows:
         return
     table = Table(show_edge=False, pad_edge=False)
-    for column in ("Severity", "Kind", "Where", "Matched (secrets masked)"):
+    for column in ("Severity", "Kind", "Where", "Matched (secrets hidden)"):
         table.add_column(column)
     for f in rows:
         colour = _SEVERITY_COLOUR[f["severity"]]

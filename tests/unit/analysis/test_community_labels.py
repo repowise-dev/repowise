@@ -255,3 +255,63 @@ class TestExampleSeparation:
         assert set(assignment) == set(paths)
         # An example joins the community of the production file it imports.
         assert assignment["examples/demo.py"] == assignment["src/a.py"]
+
+
+def _labelled(label: str, folder: str, count: int, cid: int) -> CommunityInfo:
+    members = [f"core/analysis/health/{folder}f{cid}_{i}.py" for i in range(count)]
+    return CommunityInfo(
+        community_id=cid,
+        label=label,
+        members=members,
+        size=count,
+        cohesion=1.0,
+        dominant_language="python",
+    )
+
+
+class TestClashingPathLabels:
+    def _dedupe(self, *folders: tuple[str, int]) -> list[str]:
+        infos = {
+            cid: _labelled("analysis/health", folder, count, cid)
+            for cid, (folder, count) in enumerate(folders)
+        }
+        _deduplicate_labels(infos)
+        return [infos[cid].label for cid in sorted(infos)]
+
+    def test_deeper_folders_replace_the_count_suffix(self):
+        assert self._dedupe(("complexity/", 6), ("coverage/", 5)) == [
+            "health/complexity",
+            "health/coverage",
+        ]
+
+    def test_folders_that_only_differ_two_levels_down(self):
+        assert self._dedupe(("rules/complexity/", 6), ("rules/coverage/", 5)) == [
+            "health/complexity",
+            "health/coverage",
+        ]
+
+    def test_only_one_side_has_a_deeper_folder(self):
+        assert self._dedupe(("", 6), ("coverage/", 5)) == [
+            "analysis/health",
+            "health/coverage",
+        ]
+
+    def test_true_duplicate_still_gets_the_count(self):
+        assert self._dedupe(("", 6), ("", 5)) == ["analysis/health", "analysis/health (5)"]
+
+    def test_shared_deeper_folder_still_gets_the_count(self):
+        assert self._dedupe(("rules/", 6), ("rules/", 5)) == [
+            "analysis/health",
+            "analysis/health (5)",
+        ]
+
+    def test_a_label_already_in_use_is_not_taken(self):
+        infos = {
+            0: _labelled("analysis/health", "complexity/", 6, 0),
+            1: _labelled("analysis/health", "coverage/", 5, 1),
+            2: _labelled("health/coverage", "", 3, 2),
+        }
+        _deduplicate_labels(infos)
+        labels = [infos[cid].label for cid in sorted(infos)]
+        assert labels == ["health/complexity", "analysis/health", "health/coverage"]
+

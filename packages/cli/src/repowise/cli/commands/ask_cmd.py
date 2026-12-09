@@ -31,12 +31,13 @@ def project(payload: dict, question: str) -> dict:
 
     ==================  ===========================================
     kept                answer, confidence, grounding,
-                        citations, quotes,
+                        measured (whole), citations, quotes,
                         fallback_targets, candidate_files,
                         best_guesses (without their
                         excerpts), next_action_hint, note,
                         omission_marker, episodes (subject / recorded
-                        / still_true), error, index (from ``_meta``)
+                        / still_true), other_repo_lines, error,
+                        index (from ``_meta``)
     dropped             every block in ``_DROPPED_BLOCKS`` — but
                         their names are reported in
                         ``dropped_blocks``, so nothing is silent —
@@ -82,8 +83,9 @@ def project(payload: dict, question: str) -> dict:
         ]
     # ``note`` and ``next_action_hint`` say what to do next, and ``grounding``
     # is a trust axis in its own right ("extracted" is content-grounded, so it
-    # can be cited without a verifying read).
-    for key in ("grounding", "next_action_hint", "note", "omission_marker"):
+    # can be cited without a verifying read). ``measured`` holds a speed
+    # answer's rows, which the answer names ("rows in `measured`").
+    for key in ("grounding", "next_action_hint", "note", "omission_marker", "measured"):
         if payload.get(key):
             out[key] = payload[key]
     # ``note`` names the blocks it wants read — "symbol_bodies carries the full
@@ -93,10 +95,11 @@ def project(payload: dict, question: str) -> dict:
     dropped = [key for key in _DROPPED_BLOCKS if payload.get(key)]
     if dropped:
         out["dropped_blocks"] = dropped
-    if payload.get("fallback_targets"):
-        out["fallback_targets"] = list(payload["fallback_targets"])
-    if payload.get("candidate_files"):
-        out["candidate_files"] = list(payload["candidate_files"])
+    # ``other_repo_lines``: lines from the workspace's other repos, the evidence
+    # for an answer citing them; no other kept block names another repo.
+    for key in ("fallback_targets", "candidate_files", "other_repo_lines"):
+        if payload.get(key):
+            out[key] = list(payload[key])
     episodes = payload.get("episodes") or []
     if episodes:
         out["episodes"] = [
@@ -137,7 +140,7 @@ def ask_command(
     LLM call where the other read-only commands do not.
     """
     fmt = _ta.resolve_format_for(fmt, full)
-    repo_path = _ta.resolve_indexed_repo(
+    repo_path, workspace_root = _ta.resolve_indexed_target(
         path=path,
         repo_alias=repo_alias,
         no_workspace=no_workspace,
@@ -145,12 +148,18 @@ def ask_command(
         command="ask",
     )
 
+    arguments = {"question": question, "scope": scope}
+
     def _factory():
         from repowise.server.mcp_server.tool_answer import get_answer
 
-        return get_answer(question=question, scope=scope)
+        return get_answer(**arguments)
 
-    payload = _ta.run(repo_path, _factory, "get_answer")
+    # In a workspace the tool reads the other members' documents too, as it
+    # does over MCP.
+    payload = _ta.run(
+        repo_path, _factory, "get_answer", workspace_root=workspace_root, arguments=arguments
+    )
 
     if full:
         _ta.emit_full(payload)
@@ -178,6 +187,8 @@ def _render(projected: dict) -> None:
         click.echo(answer)
     else:
         console.print("[yellow]No answer synthesised for that question.[/yellow]")
+
+    _render_measured(projected.get("measured"))
 
     confidence = projected.get("confidence") or "?"
     colour = {"high": "green", "medium": "yellow"}.get(confidence, "red")
@@ -236,6 +247,8 @@ def _render(projected: dict) -> None:
             where = f":{lines[0]}" if lines else ""
             console.print(f"  [cyan]{q.get('path', '')}{where}[/cyan]  {q.get('quote', '')}")
 
+    _render_other_repo_lines(projected)
+
     episodes = projected.get("episodes") or []
     if episodes:
         console.print("\n[bold]Recorded about this checkout[/bold]")
@@ -243,3 +256,86 @@ def _render(projected: dict) -> None:
             console.print(f"  {e.get('subject', '')}: {e.get('recorded', '')}")
             if e.get("still_true"):
                 console.print(f"    [dim]{e['still_true']}[/dim]")
+
+
+def _render_other_repo_lines(projected: dict) -> None:
+    """The lines the tool read in the workspace's other repos, as ``repo: path:line  text``."""
+    rows = projected.get("other_repo_lines") or []
+    if not rows:
+        return
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
+    # Escaped: document lines are prose and Markdown, brackets included.
+    console.print("\n[bold]Other workspace repos[/bold]")
+    for r in rows:
+        where = escape(f"{r.get('repo', '')}: {r.get('path', '')}:{r.get('line', '')}")
+        console.print(f"  [cyan]{where}[/cyan]  {escape(str(r.get('text', '')))}")
+
+
+def _render_measured(block: dict | None) -> None:
+    """A speed answer's measured rows and the run they came from, with its verify line."""
+    if not block:
+        return
+    from repowise.cli.helpers import console
+
+    console.print("\n[bold]Measured[/bold]")
+    for line in [*_measured_row_lines(block), *_measured_run_lines(block)]:
+        console.print(line)
+
+
+def _measured_row_lines(block: dict) -> list[str]:
+    """Each row: the function, its share (of its own group's time: the run, the statements,
+    the route), its run beside other runs' rows, and its next step or verdict."""
+    from rich.markup import escape
+
+    lines: list[str] = []
+    for i, row in enumerate(block.get("rows") or [], 1):
+        share = row.get("share")
+        cost = f" [dim]{share:.0%}[/dim]" if isinstance(share, (int, float)) else ""
+        run = f" [dim]run {escape(str(row['run_id']))}[/dim]" if row.get("run_id") else ""
+        lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}{run}")
+        step = row.get("next") or row.get("verdict")
+        if step:
+            lines.append(f"     {escape(str(step))}")
+    return lines
+
+
+def _measured_run_lines(block: dict) -> list[str]:
+    """The runs behind the rows, or, with no rows, why and what fixes it."""
+    from rich.markup import escape
+
+    lines = [line for run in block.get("runs") or [] for line in _run_lines(run)]
+    if not block.get("rows") and (block.get("note") or not block.get("command")):
+        lines.append(f"  {escape(str(block.get('note') or block.get('status') or ''))}")
+    if block.get("command"):
+        lines.append(f"  run: [cyan]{escape(str(block['command']))}[/cyan]")
+    if block.get("more"):
+        lines.append("  [dim]More rows: repowise health[/dim]")
+    return lines
+
+
+def _run_lines(run: dict) -> list[str]:
+    """One run: its workload and age, its note, a newer run that ranks nothing (so these
+    rows read as an older run's), what changed since, and the line that verifies a fix."""
+    from rich.markup import escape
+
+    age = run.get("age_days")
+    old = f" ({age} days old)" if isinstance(age, int) and age > 0 else ""
+    tag = f" {run['run_id']}" if run.get("run_id") else ""
+    lines = [f"  run [bold]{escape(str(run.get('workload', '')))}[/bold][dim]{escape(tag + old)}[/dim]"]
+    if run.get("note"):
+        lines.append(f"     note: {escape(str(run['note']))}")
+    newer = run.get("newer_run")
+    if isinstance(newer, dict):
+        why = newer.get("note") or newer.get("reason") or ""
+        lines.append(f"     a newer run ({escape(str(newer.get('measured_on') or newer.get('commit') or ''))}) ranks nothing: {escape(str(why))}")
+    if run.get("changed_since"):
+        # The functions it measured whose code changed since: their shares may be stale.
+        lines.append(f"     {len(run['changed_since'])} measured function(s) changed since this run")
+    if run.get("verify"):
+        head, *rest = str(run["verify"]).splitlines()
+        lines.append(f"     verify: {escape(head)}")
+        lines.extend(f"             {escape(line)}" for line in rest)
+    return lines

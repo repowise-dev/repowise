@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import threading
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -28,9 +29,12 @@ __all__ = [
     "BatchEmbeddingError",
     "VectorStore",
     "cap_embed_text",
+    "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
     "iter_embed_chunks",
+    "reset_truncated_embed_count",
+    "truncated_embed_count",
 ]
 
 EmbeddingItem = tuple[str, str, dict]
@@ -98,6 +102,36 @@ EMBED_TEXT_MAX_CHARS = 16_000
 STORED_SNIPPET_CHARS = 2_000
 
 
+_truncation_lock = threading.Lock()
+# Inputs whose embedding text exceeded EMBED_TEXT_MAX_CHARS this run.
+# Kept process-wide (same pattern as information_floor._pages_denied_a_vector)
+# so batched, single-item, and config-refresh embed paths all roll up to one
+# closing CLI summary without changing every VectorStore signature.
+_truncated_embed_count = 0
+
+
+def truncated_embed_count() -> int:
+    """How many inputs :func:`cap_embed_text` shortened in the current process."""
+    with _truncation_lock:
+        return _truncated_embed_count
+
+
+def reset_truncated_embed_count() -> None:
+    """Clear the truncation tally between runs and between tests."""
+    global _truncated_embed_count
+    with _truncation_lock:
+        _truncated_embed_count = 0
+
+
+def consume_truncated_embed_count() -> int:
+    """Return the truncation count accumulated so far and reset it to zero."""
+    global _truncated_embed_count
+    with _truncation_lock:
+        count = _truncated_embed_count
+        _truncated_embed_count = 0
+        return count
+
+
 def cap_embed_text(page_id: str, text: str) -> str:
     """Return text bounded for one embedding input and report any loss.
 
@@ -108,7 +142,10 @@ def cap_embed_text(page_id: str, text: str) -> str:
     """
     if len(text) <= EMBED_TEXT_MAX_CHARS:
         return text
-    logger.error(
+    global _truncated_embed_count
+    with _truncation_lock:
+        _truncated_embed_count += 1
+    logger.warning(
         # ``page_id`` is empty for the raw ``embed_texts`` path, which embeds
         # loose strings belonging to no page.
         "embed_text_truncated page_id=%s chars=%d chars_dropped=%d cap=%d",
@@ -229,10 +266,10 @@ def iter_embed_chunks(
     from a page that never said those words, so the only place the loss is
     observable is here.
 
-    Reported at ``error`` although the run continues, because the CLI pins
-    ``repowise.core`` to that level unless ``--verbose`` is passed. Anything
-    quieter would be discarded by the very commands that write the index,
-    which is a report that exists only in the tests for it.
+    Logged at ``warning`` per item so default ``init`` / ``update`` runs
+    (where ``repowise.core`` is pinned to ``ERROR``) stay clean and emit one
+    closing summary via :func:`truncated_embed_count`, while ``--verbose``
+    surfaces each truncated ``page_id``.
     """
     for start in range(0, len(items), EMBED_BATCH_MAX_ITEMS):
         chunk = items[start : start + EMBED_BATCH_MAX_ITEMS]
@@ -276,15 +313,27 @@ class VectorStore(ABC):
         for page_id, text, metadata in items:
             await self.embed_and_upsert(page_id, text, metadata)
 
-    async def embed_texts(self, texts: list[str]) -> list[list[float]] | None:
+    async def embed_texts(
+        self, texts: list[str], *, kind: str = "document"
+    ) -> list[list[float]] | None:
         """Embed *texts* in batched embedder requests, without upserting.
 
         Lets a caller that needs the raw vectors (e.g. decision dedup, which
-        searches *and* upserts the same text) pay for one batched embedding
-        instead of one round-trip per item. Returns ``None`` when the backend
-        holds no embedder — callers must fall back to the per-item text APIs.
-        Chunked so a large input can't blow the embedder's per-request token
-        cap; each text is capped at :data:`EMBED_TEXT_MAX_CHARS`.
+        searches *and* upserts the same text — pass ``kind="document"``, the
+        default, so both directions embed identically) pay for one batched
+        embedding instead of one round-trip per item. Returns ``None`` when
+        the backend holds no embedder — callers must fall back to the
+        per-item text APIs. Chunked so a large input can't blow the
+        embedder's per-request token cap; each text is capped at
+        :data:`EMBED_TEXT_MAX_CHARS`.
+
+        Args:
+            kind: ``"query"`` or ``"document"`` — forwarded to the embedder
+                so a directional model (see
+                :func:`repowise.core.providers.embedding.base.resolve_embed_prefix`)
+                applies the right framing. A caller embedding a natural-
+                language question to search against stored pages must pass
+                ``kind="query"``.
         """
         embedder = getattr(self, "_embedder", None)
         if embedder is None:
@@ -293,7 +342,7 @@ class VectorStore(ABC):
             return []
         out: list[list[float]] = []
         for _chunk, capped_texts in iter_embed_chunks([("", t, {}) for t in texts]):
-            out.extend(await embedder.embed(capped_texts))
+            out.extend(await embedder.embed(capped_texts, kind=kind))
         return out
 
     async def search_by_vector(
@@ -319,12 +368,45 @@ class VectorStore(ABC):
         """
         return False
 
+    async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
+        """Copy stored vectors and metadata to new IDs without embedding.
+
+        Each destination has one source. Snapshot all sources before writing
+        any destination so occupied-key chains work. Leave sources intact;
+        return the source IDs copied.
+        Unsupported backends return an empty set. Write failures propagate.
+        """
+        return set()
+
+    async def vectors_match(self, page_ids: set[str]) -> bool:
+        """Confirm all requested IDs hold the same vector and stored metadata."""
+        return False
+
+    async def preserve_vectors(self, page_ids: set[str]) -> Callable[[], Awaitable[None]] | None:
+        """Capture exact rows for restoring these keys if a caller rolls back."""
+        return None
+
     @abstractmethod
-    async def search(self, query: str, limit: int = 10) -> list[SearchResult]:
-        """Embed *query* and return the *limit* nearest pages."""
+    async def search(
+        self, query: str, limit: int = 10, *, kind: str = "query"
+    ) -> list[SearchResult]:
+        """Embed *query* and return the *limit* nearest pages.
+
+        Args:
+            kind: ``"query"`` or ``"document"``, forwarded to the embedder
+                (see :meth:`embed_texts`). The default matches what every
+                existing caller wants — *query* is a natural-language
+                question being matched against stored documents. Decision
+                near-duplicate lookup is the one caller that isn't: it is
+                comparing decision text to other decision text, symmetric by
+                construction, so it passes ``kind="document"`` to match the
+                prefix the candidate text was — or will be — stored under.
+        """
         ...
 
-    async def search_many(self, queries: list[str], limit: int = 10) -> list[list[SearchResult]]:
+    async def search_many(
+        self, queries: list[str], limit: int = 10, *, kind: str = "query"
+    ) -> list[list[SearchResult]]:
         """Batch variant of :meth:`search` — one result list per query, aligned
         by index.
 
@@ -334,13 +416,16 @@ class VectorStore(ABC):
         Backends override this to embed *all* queries in a single embedder
         call — the network round-trip dominates each search, so batching the
         embedding turns N round-trips into 1.
+
+        Args:
+            kind: See :meth:`search`; forwarded unchanged to every query.
         """
         import asyncio as _asyncio
 
         if not queries:
             return []
         results = await _asyncio.gather(
-            *(self.search(q, limit=limit) for q in queries), return_exceptions=True
+            *(self.search(q, limit=limit, kind=kind) for q in queries), return_exceptions=True
         )
         return [r if isinstance(r, list) else [] for r in results]
 
@@ -373,6 +458,19 @@ class VectorStore(ABC):
         inconsistencies.  Implementations may override for efficiency.
         """
         return set()  # default: empty (subclasses should override)
+
+    async def existing_page_ids(self, page_ids: set[str]) -> set[str]:
+        """Return which of the requested IDs currently have a stored vector."""
+        return page_ids & await self.list_page_ids() if page_ids else set()
+
+    async def holds_current_vectors(self) -> bool:
+        """Whether stored vectors have the width the running embedder writes.
+
+        False when it cannot tell, so a caller that would keep a stored vector
+        embeds again instead. A store whose embedder changed width is rebuilt
+        on its next write, which leaves nothing to keep.
+        """
+        return False
 
     async def get_page_summary_by_path(self, path: str) -> dict | None:
         """Return {'summary': str, 'key_exports': list[str]} for a previously-indexed page, or None.

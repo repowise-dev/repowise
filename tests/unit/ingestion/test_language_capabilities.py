@@ -19,10 +19,25 @@ Two kinds of test live here:
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.kg_curation import _CODE_SUFFIXES
 from repowise.core.entry_candidacy import non_code_entry_languages
 from repowise.core.generation.tour import _ENTRY_FILENAME_STEMS
 from repowise.core.ingestion.languages.registry import REGISTRY
+
+
+@pytest.mark.parametrize("extension", [".rb", ".rake", ".jbuilder", ".gemspec"])
+def test_ruby_extensions(extension: str) -> None:
+    assert REGISTRY.from_extension(extension) == "ruby"
+
+
+@pytest.mark.parametrize(
+    "filename", ["config.ru", "Rakefile", "Gemfile", "Capfile", "Guardfile", "Vagrantfile"]
+)
+def test_ruby_special_filenames(filename: str) -> None:
+    assert REGISTRY.from_filename(filename) == "ruby"
+
 
 # ---------------------------------------------------------------------------
 # Parity goldens — derived unions == historical literals
@@ -157,8 +172,14 @@ class TestParityGoldens:
 # ---------------------------------------------------------------------------
 
 _FULL = {
+    # arkts sanitizes struct declarations and declarative ArkUI blocks into
+    # byte-identical TypeScript, resolving relative .ets/.ts imports and local
+    # oh-package.json5 file: dependencies.
+    "arkts",
     # astro projects its frontmatter and <script> bodies to TypeScript
     # through the same SFC pass as svelte, so its imports are ordinary ESM.
+    # Markup <script src>/<link href> are imports too, via resolvers/astro.py:
+    # a /-rooted value under the nearest public/, then /src/... from the root.
     "astro",
     "c",
     # COPY members resolve to copybooks by stem, nearest first.
@@ -178,6 +199,8 @@ _FULL = {
     "java",
     "javascript",
     "kotlin",
+    # uses units resolve through .dpr in-paths and .dproj/.lpi search paths.
+    "pascal",
     # php + swift promoted after live validation (Slim, Alamofire).
     "php",
     "python",
@@ -209,6 +232,10 @@ _PARTIAL = {
     "sql",
     # source ./lib.sh + $SCRIPT_DIR / dirname idioms.
     "shell",
+    # use Foo::Bar by @INC-style suffix match; require "x.pl" by path.
+    "perl",
+    # source $dir/x.tcl by anchor-strip + unique suffix; package require by provide.
+    "tcl",
     # <script src>/<link href> as document-/root-relative asset paths. Partial
     # rather than full because template dialects (Django, Jinja, Go templates,
     # ERB, Handlebars) are invisible to an HTML grammar and yield nothing.
@@ -216,6 +243,9 @@ _PARTIAL = {
     # import QtQuick / import "components": module specs via the qmldir
     # index, quoted references relative to the importing file (#727).
     "qml",
+    # Ansible playbook/role wiring via the lightweight tier: real edges
+    # inside Ansible projects, nothing claimed for plain YAML config (#4397).
+    "yaml",
 }
 
 
@@ -330,9 +360,9 @@ class TestDriftManifests:
     def test_code_suffixes_are_the_non_infra_code_derivation(self) -> None:
         assert REGISTRY.non_infra_code_extensions() == _CODE_SUFFIXES
         # The 32 once-missing extensions are protected now …
-        assert {".dart", ".hs", ".clj", ".erl", ".nim", ".m", ".luau"} <= _CODE_SUFFIXES
-        # … infra languages stay promotable, and the perl orphan is gone.
-        assert {".sh", ".bash", ".zsh", ".tf", ".hcl", ".pl"} & _CODE_SUFFIXES == set()
+        assert {".dart", ".hs", ".clj", ".erl", ".nim", ".m", ".luau", ".pl", ".pm"} <= _CODE_SUFFIXES
+        # … and infra languages stay promotable.
+        assert {".sh", ".bash", ".zsh", ".tf", ".hcl"} & _CODE_SUFFIXES == set()
 
     def test_non_code_languages_are_config_plus_infra_plus_aliases(self) -> None:
         assert (
@@ -362,8 +392,10 @@ class TestDriftManifests:
         # hard-coded frozenset (run.py/server.py extras were redundant with the
         # run/server stems). The traverser now flags on this *unioned* with
         # conventional_entry_stems(); that union is pinned in
-        # tests/unit/generation/test_entry_points.py. ``entry`` moved here from
-        # the ranking stems, so the union (the traverser's flag) is unchanged.
+        # tests/unit/generation/test_entry_points.py. ``entry`` is the JS and TS
+        # specs' own stem, so a language's set holds it only there.
         assert REGISTRY.entry_flag_stems() == frozenset(
             {"main", "index", "app", "run", "server", "start", "entry", "wsgi", "asgi"}
         )
+        assert "entry" in REGISTRY.entry_flag_stems("typescript")
+        assert "entry" not in REGISTRY.entry_flag_stems("rust")

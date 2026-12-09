@@ -11,6 +11,7 @@ import { Button } from "@repowise-dev/ui/ui/button";
 import {
   AddRepoWizard,
   type AddRepoWizardAdapter,
+  type AddRepoWizardLabels,
 } from "@repowise-dev/ui/onboarding/add-repo-wizard";
 import { useTranslations } from "next-intl";
 
@@ -57,9 +58,16 @@ export function AddRepoDialog({
       startIndex: (repoId) => startIndexJob(repoId),
       getProviderStatus: async () => {
         const res = await getProviders();
-        return res.active;
+        if (res.active.provider) return res.active;
+        // No model: ask which agent CLIs are signed in (a short process per
+        // CLI), so the wizard can offer one for the docs.
+        const detected = await getProviders(undefined, { detect: true }).catch(() => null);
+        const signedIn = (detected?.providers ?? [])
+          .filter((p) => p.detected === "signed_in")
+          .map((p) => p.name);
+        return { ...res.active, signedIn };
       },
-      settingsHref: "/settings",
+      settingsHref: "/settings/models",
       onDone: (repoId, jobId) => {
         toast.success(
           jobId ? t("addDialog.toastStarted") : t("addDialog.toastAdded"),
@@ -70,6 +78,20 @@ export function AddRepoDialog({
     }),
     [mutate, router, t],
   );
+  const labels: AddRepoWizardLabels = {
+    title: t("addDialog.title"),
+    lede: t("addDialog.lede"),
+    name: t("addDialog.name"),
+    localPath: t("addDialog.localPath"),
+    localPathHint: t("addDialog.localPathHint"),
+    remoteUrl: t("addDialog.remoteUrl"),
+    optional: t("addDialog.optional"),
+    branch: t("addDialog.branch"),
+    docStyle: t("addDialog.docStyle"),
+    cancel: t("addDialog.cancel"),
+    submit: t("addDialog.submit"),
+    submitting: t("addDialog.submitting"),
+  };
 
   return (
     <>
@@ -89,7 +111,7 @@ export function AddRepoDialog({
         </Button>
       )}
 
-      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} />
+      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} labels={labels} />
     </>
   );
 }

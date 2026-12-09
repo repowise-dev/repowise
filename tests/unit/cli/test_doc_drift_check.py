@@ -52,6 +52,10 @@ def test_gate_fails_on_a_high_confidence_finding(monkeypatch, tmp_path):
     result = _invoke(monkeypatch, tmp_path, [_finding()])
     assert result.exit_code == 1
     assert "Gate failed" in result.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(result.exception, IntendedExit) and result.exception.status == "check_failed"
 
 
 def test_gate_passes_below_the_threshold(monkeypatch, tmp_path):

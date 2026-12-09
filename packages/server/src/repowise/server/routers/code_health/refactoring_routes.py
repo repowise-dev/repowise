@@ -6,10 +6,12 @@ not structured refactoring plans.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Depends, HTTPException, Query
+from sqlalchemy import extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.finding_registry import label_previews
@@ -23,6 +25,9 @@ from repowise.core.analysis.health.scope import parse_scope
 from repowise.core.analysis.health.scoring import ZERO_IMPACT_DIMENSIONS
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+from repowise.core.persistence.crud.analysis.health import health_exclude_spec
+from repowise.core.persistence.index_cache import IndexStampCache
+from repowise.core.persistence.models import HealthFinding
 from repowise.server.deps import get_db_session
 from repowise.server.schemas import HealthWorkQueueResponse, ImpactEffortResponse
 
@@ -124,14 +129,76 @@ async def _load_queue_rows(
     return {m.file_path: m for m in metrics if keep_metric(m)}, findings
 
 
-async def _queue_targets(
-    session: AsyncSession, repo_id: str, q: QueueFilters, *, history: str
-) -> tuple[list[dict], int]:
-    """Every work item the filters keep, unsorted, and the history-only count."""
-    repo = await crud.get_repository(session, repo_id)
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repository not found")
+# The work queue and its impact / effort plane ask for the same targets at
+# once (the Findings tab loads both), and each built them from every finding of
+# the repository. They are kept per index state and per state of the findings
+# table, which a triage or status change moves without moving the index.
+_targets = IndexStampCache(16)
+# One build per repository at a time, so the two concurrent asks build once.
+_locks: dict[str, asyncio.Lock] = {}
 
+
+def clear_queue_target_cache() -> None:
+    _targets.clear()
+    # A lock is bound to the loop that first waited on it.
+    _locks.clear()
+
+
+async def _findings_state(session: AsyncSession, repo_id: str) -> tuple[Any, ...]:
+    """What moves when any finding of *repo_id* is added, removed or changed.
+
+    A delete moves the count. Every update sets the row's ``updated_at``
+    (``onupdate``) later than it was, so the sum of those times grows even when
+    the newest time stays put (a write that commits after a later one, or two
+    writes inside one second). The open count and impact total move with a
+    triage or a judgement on their own.
+    """
+    f = HealthFinding
+    row = await session.execute(
+        select(
+            func.count(),
+            func.max(f.updated_at),
+            func.sum(_seconds(session, f.updated_at)),
+            func.count().filter(f.status == "open"),
+            func.sum(f.health_impact),
+        ).where(f.repository_id == repo_id)
+    )
+    return tuple(row.one())
+
+
+def _seconds(session: AsyncSession, column: Any) -> Any:
+    """*column* in seconds from a recent origin, sub-second on every backend.
+
+    SQLite's ``extract`` drops the fraction, so it reads ``julianday``. The
+    origin keeps the sum of ~20k rows inside a double's exact range.
+    """
+    if session.bind is not None and session.bind.dialect.name == "sqlite":
+        return (func.julianday(column) - _JULIAN_ORIGIN) * 86_400
+    return extract("epoch", column) - _EPOCH_ORIGIN
+
+
+#: 2026-01-01 as a Julian day and as Unix seconds.
+_JULIAN_ORIGIN = 2_461_041.5
+_EPOCH_ORIGIN = 1_767_225_600
+
+
+async def _state_key(
+    session: AsyncSession, repo_id: str, q: QueueFilters, history: str
+) -> tuple[Any, ...]:
+    state = (await _findings_state(session, repo_id), await _exclude_patterns(session, repo_id))
+    return await _targets.key(session, repo_id, *state, q, history)
+
+
+async def _exclude_patterns(session: AsyncSession, repo_id: str) -> tuple[str, ...]:
+    """The exclude rules the findings read applies: settings and config.yaml,
+    neither of which moves the index stamp."""
+    spec = await health_exclude_spec(session, repo_id)
+    return tuple(str(p.pattern) for p in spec.patterns) if spec is not None else ()
+
+
+async def _build_targets(
+    session: AsyncSession, repo_id: str, q: QueueFilters, history: str
+) -> tuple[list[dict], int]:
     metric_by_path, findings = await _load_queue_rows(session, repo_id, q)
     return work_queue_targets(
         metric_by_path,
@@ -142,6 +209,44 @@ async def _queue_targets(
         max_effort=q.max_effort,
         history=history,
     )
+
+
+async def _queue_targets(
+    session: AsyncSession, repo_id: str, q: QueueFilters, *, history: str
+) -> tuple[list[dict], int]:
+    """Every work item the filters keep, unsorted, and the history-only count.
+
+    The list is a fresh one per call; its rows are shared and never mutated.
+    """
+    repo = await crud.get_repository(session, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if q.only_hotspots:
+        # Git metadata decides it, which no part of the key follows.
+        return await _build_targets(session, repo_id, q, history)
+
+    key = await _state_key(session, repo_id, q, history)
+    if key in _targets:
+        return _served(_targets.get(key))
+    async with _locks.setdefault(repo_id, asyncio.Lock()):
+        if key in _targets:
+            return _served(_targets.get(key))
+        built = await _build_targets(session, repo_id, q, history)
+        # Kept only when nothing it read moved while it was built (a triage, an
+        # edited exclude rule); otherwise it answers this request alone.
+        # Ceiling: an exclude rule added and removed again inside one build is
+        # not seen; the next findings write or index run replaces the entry.
+        if await _state_key(session, repo_id, q, history) == key:
+            # Older states go; other filters over this state stay.
+            _targets.drop_repo_except(repo_id, key[: len(key) - 2])
+            _targets.remember(key, (tuple(built[0]), built[1]))
+        return built
+
+
+def _served(entry: tuple[tuple[dict, ...], int]) -> tuple[list[dict], int]:
+    """A fresh list over the kept rows, which no caller mutates."""
+    rows, history_only = entry
+    return list(rows), history_only
 
 
 _HISTORY_QUERY = Query(

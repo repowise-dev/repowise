@@ -12,10 +12,12 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from repowise.core.analysis.decisions.lifecycle import NO_DECISION_BLOCKER, NO_SCOPE_BLOCKER
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.authority import candidate_review_signals
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionAcceptance
+from repowise.server import auth, deps
 from tests.unit.server.conftest import create_test_repo
 
 
@@ -44,7 +46,8 @@ async def test_reason_falls_back_to_context_and_never_to_decision(
         repo["id"],
         title="Only the what is stated",
         context="",
-        decision="use an LRU",
+        # Not the first record's text: the same decision and files fold onto it.
+        decision="use an LFU",
         rationale="",
         affected_files=["src/cache.py"],
     )
@@ -62,17 +65,21 @@ async def test_a_file_less_agreement_governs_the_repository(
         repo["id"],
         title="Commit on feature branches",
         kind="agreement",
+        decision="commit on feature branches",
         rationale="main is protected",
     )
     architectural = await _create(
         client,
         repo["id"],
         title="No scope named",
+        decision="d",
         rationale="because",
     )
     assert agreement["status"] == "active"
     assert agreement["currency"] == "active"
     assert architectural["status"] == "proposed"
+    assert architectural["blockers"] == [NO_SCOPE_BLOCKER]
+    assert agreement["blockers"] is None
 
     async with get_session(app.state.session_factory) as session:
         row = (
@@ -97,12 +104,30 @@ async def test_blank_files_fall_through_to_modules(client: AsyncClient) -> None:
         client,
         repo["id"],
         title="Blank file, real module",
+        decision="d",
         rationale="why",
         affected_files=["   "],
         affected_modules=["pkg/core"],
     )
     assert rec["status"] == "active"
     assert rec["currency"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_typed_record_with_no_decision_text_says_why_it_stayed_a_candidate(
+    client: AsyncClient,
+) -> None:
+    repo = await create_test_repo(client)
+    rec = await _create(
+        client,
+        repo["id"],
+        title="Title only",
+        rationale="why",
+        affected_files=["src/a.py"],
+    )
+    assert rec["status"] == "proposed"
+    assert rec["currency"] is None
+    assert rec["blockers"] == [NO_DECISION_BLOCKER]
 
 
 @pytest.mark.asyncio
@@ -133,6 +158,7 @@ async def test_blockers_and_review_signals_over_extracted_records(
             session,
             repository_id=repo["id"],
             title="Mined agreement",
+            decision="commit on feature branches",
             kind="agreement",
             rationale="r",
             source="inline_marker",
@@ -151,3 +177,60 @@ async def test_blockers_and_review_signals_over_extracted_records(
         assert crud.record_blockers(agreement) == []
         assert candidate_review_signals(agreement) == (1.0, False)
         assert crud.names_a_scope(agreement) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential,signer", [
+    ("local", "web"),
+    ("token", "token:reviewer"),
+    ("shared", "shared-key"),
+])
+async def test_rest_acceptance_records_the_authenticated_signer(
+    client: AsyncClient, app, tmp_path, monkeypatch, credential: str, signer: str
+) -> None:
+    monkeypatch.setattr(deps, "_API_KEY", None)
+    tokens = tmp_path / "tokens.yaml"
+    monkeypatch.setenv(auth.TOKENS_FILE_ENV, str(tokens))
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        candidate = await crud.upsert_decision(
+            session, repository_id=repo["id"], title="Candidate",
+            decision="use a queue", rationale="avoid blocking",
+            affected_files=["src/queue.py"], source="cli",
+        )
+        candidate_id = candidate.id
+
+    if credential == "token":
+        tokens.write_text(json.dumps({"tokens": [{
+            "id": "reviewer", "sha256": auth.hash_token("test-token"),
+            "repos": [repo["id"]],
+        }]}), encoding="utf-8")
+        client.headers["Authorization"] = "Bearer test-token"
+    elif credential == "shared":
+        monkeypatch.setattr(deps, "_API_KEY", "test-shared-key")
+        client.headers["Authorization"] = "Bearer test-shared-key"
+
+    base = f"/api/repos/{repo['id']}/decisions"
+    created = await client.post(base, json={
+        "title": "Another decision", "decision": "use a cache",
+        "rationale": "avoid repeated work", "affected_files": ["src/cache.py"],
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["accepter"] == signer
+    url = f"{base}/{candidate_id}"
+    confirmed = await client.patch(url, json={"status": "active"})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["accepter"] == signer
+    for action in ("reaffirm", "pin", "unpin"):
+        response = await client.post(f"{url}/{action}")
+        assert response.status_code == 200, response.text
+
+    async with get_session(app.state.session_factory) as session:
+        rows = (await session.execute(
+            select(DecisionAcceptance)
+            .where(DecisionAcceptance.decision_id == candidate_id)
+            .order_by(DecisionAcceptance.seq)
+        )).scalars().all()
+    assert [(row.action, row.accepter, row.accepter_kind) for row in rows] == [
+        (action, signer, "person") for action in ("accepted", "reaffirmed", "pinned", "unpinned")
+    ]

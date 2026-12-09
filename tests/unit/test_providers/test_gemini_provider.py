@@ -5,6 +5,7 @@ All tests mock google.genai.Client — no real API calls are made.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -130,6 +131,7 @@ def _make_mock_response(
     usage.prompt_token_count = 100
     usage.candidates_token_count = 50
     usage.cached_content_token_count = 0
+    usage.thoughts_token_count = 0
     usage.total_token_count = 150
 
     response = MagicMock()
@@ -179,6 +181,48 @@ async def test_generate_token_counts():
     assert result.output_tokens == 50
     assert result.cached_tokens == 0
 
+
+async def test_generate_counts_thinking_tokens_as_output_and_reports_them():
+    provider = GeminiProvider(api_key="fake-key")
+    mock_response = _make_mock_response()
+    mock_response.usage_metadata.thoughts_token_count = 900
+    mock_response.usage_metadata.total_token_count = 1050
+
+    with patch("google.genai.Client") as mock_client:
+        mock_client.return_value.models.generate_content.return_value = mock_response
+        result = await provider.generate("sys", "user")
+
+    assert result.input_tokens == 100
+    assert result.output_tokens == 950
+    assert result.cached_tokens == 0
+    assert result.usage == {
+        "prompt_token_count": 100,
+        "candidates_token_count": 50,
+        "thoughts_token_count": 900,
+        "total_token_count": 1050,
+    }
+
+
+def test_usage_total_counts_thinking_tokens_and_ignores_invalid_values():
+    usage = gemini_module._UsageTotal()
+    usage.add(
+        SimpleNamespace(
+            prompt_token_count=100,
+            candidates_token_count=50,
+            thoughts_token_count=900,
+        )
+    )
+    usage.add(SimpleNamespace(prompt_token_count=0, candidates_token_count=0))
+    usage.add(
+        SimpleNamespace(
+            prompt_token_count=0,
+            candidates_token_count=0,
+            thoughts_token_count="900",
+        )
+    )
+
+    assert usage.input_tokens == 100
+    assert usage.output_tokens == 950
 
 async def test_generate_passes_max_tokens():
     """The shared documentation output limit reaches Gemini's request config."""
@@ -272,6 +316,7 @@ async def test_provider_error_message_includes_exception_type():
 async def test_stream_chat_ends_with_the_usage_of_its_calls():
     provider = GeminiProvider(api_key="fake-key")
     response = _make_mock_response()
+    response.usage_metadata.thoughts_token_count = 900
     response.candidates[0].content.parts = [MagicMock(text="hi", function_call=None)]
     provider._client = MagicMock()
     provider._client.models.generate_content.return_value = response
@@ -279,4 +324,35 @@ async def test_stream_chat_ends_with_the_usage_of_its_calls():
     events = [e async for e in provider.stream_chat([], [], "sys")]
 
     assert [e.type for e in events] == ["text_delta", "stop", "usage"]
-    assert (events[-1].input_tokens, events[-1].output_tokens) == (100, 50)
+    assert (events[-1].input_tokens, events[-1].output_tokens) == (100, 950)
+
+
+async def test_invalid_api_key_is_auth_and_not_retried():
+    from repowise.core.providers.llm.error_hints import describe_provider_error
+
+    provider = GeminiProvider(api_key="fake-key")
+
+    class ClientError(Exception):
+        code = 400
+
+    with patch("google.genai.Client") as mock_client:
+        generate = mock_client.return_value.models.generate_content
+        generate.side_effect = ClientError(
+            "400 INVALID_ARGUMENT. API key not valid. [reason: 'API_KEY_INVALID']"
+        )
+        with pytest.raises(ProviderError) as info:
+            await provider.generate("sys", "user")
+
+    assert generate.call_count == 1
+    assert info.value.status_code == 400
+    hint = describe_provider_error(info.value)
+    assert hint is not None
+    assert hint.kind == "auth"
+
+
+def test_other_gemini_400_stays_unclassified():
+    from repowise.core.providers.llm.error_hints import describe_provider_error
+
+    error = ProviderError("gemini", "400 INVALID_ARGUMENT. bad schema", status_code=400)
+
+    assert describe_provider_error(error) is None

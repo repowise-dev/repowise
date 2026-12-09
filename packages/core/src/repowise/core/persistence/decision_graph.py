@@ -292,6 +292,8 @@ async def get_governing_decisions(
     node_id: str,
 ) -> list[DecisionRecord]:
     """File/module → the decisions that govern it (reverse link traversal)."""
+    from .crud.host_authority import current_authority
+
     rows = (
         await session.execute(
             select(DecisionRecord)
@@ -302,6 +304,10 @@ async def get_governing_decisions(
             )
         )
     ).scalars()
+    if current_authority() is not None:
+        # The store's links predate the host's withdrawals; a withdrawal
+        # written to the store would have removed them (expected_node_links).
+        return [r for r in rows if not is_withdrawn(r.status)]
     return list(rows)
 
 

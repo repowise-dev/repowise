@@ -63,6 +63,18 @@ describe("CodeHealthLede — how many scores the first screen carries", () => {
   it("leads performance with the causes worth fixing now", () => {
     const { container } = render(<CodeHealthLede summary={summary()} />);
     expect(container.textContent).toContain("Performance, fix now4");
+    expect(container.textContent).not.toContain("to investigate");
+  });
+
+  it("names the measured hotspots to investigate beside a fix-now zero", () => {
+    const { container } = render(
+      <CodeHealthLede
+        summary={summary({
+          performance_causes: { now: 0, production: 7, all: 7, per_10k_loc: 3.02, investigate: 3 },
+        })}
+      />,
+    );
+    expect(container.textContent).toContain("Performance, fix now03 to investigate");
   });
 
   it("shows an older summary's open count instead of a fix-now zero", () => {

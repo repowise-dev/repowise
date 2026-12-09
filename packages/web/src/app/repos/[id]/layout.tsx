@@ -25,11 +25,16 @@ export default async function RepoLayout({ children, params }: RepoLayoutProps) 
   }
   return (
     <RepositoryChatProvider repoId={id} repoName={repoName}>
-      <ReindexHintBanner repoId={id} />
-      <ActiveJobBanner repoId={id} />
-      <RepoBreadcrumb repoName={repoName} docsMode={docsMode ?? "none"} />
+      {/* App chrome stays on screen: a printed page (the repo report) is the page alone. */}
+      <div className="contents print:hidden">
+        <ReindexHintBanner repoId={id} />
+        <ActiveJobBanner repoId={id} />
+        <RepoBreadcrumb repoName={repoName} docsMode={docsMode ?? "none"} />
+      </div>
       <PageTransition>{children}</PageTransition>
-      <RepositoryChatDock />
+      <div className="contents print:hidden">
+        <RepositoryChatDock />
+      </div>
     </RepositoryChatProvider>
   );
 }

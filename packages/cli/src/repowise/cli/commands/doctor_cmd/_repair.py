@@ -1,4 +1,4 @@
-"""``repowise doctor --repair``: store drift, agent refresh, Claude Code re-registration."""
+"""``repowise doctor --repair``: settings, store drift, agents, Claude Code registration."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from pathlib import Path as _DoctorPath
 from repowise.cli.helpers import console, run_async
 
 from ._checks.context import CheckContext, StoreDrift, open_store
-from ._checks.providers import _stale_page_guidance
 
 
 async def _repair_fts(engine, sf, drift: StoreDrift) -> int:
@@ -111,7 +110,7 @@ async def _embed_missing(sf, vs, missing: set[str]):
             yield page.id
 
 
-async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
+async def _repair_vectors(sf, repo_path: _DoctorPath) -> int:
     """Re-embed missing pages and delete orphans; returns entries repaired."""
     repaired = 0
     try:
@@ -120,11 +119,30 @@ async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
             build_vector_store,
             resolve_embedder_for_repo,
         )
+        from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+        from repowise.core.persistence.vector_store.numpy_store import (
+            has_pending_decision_rekey,
+            vectors_dir,
+        )
+
+        from ._checks.stores import _reconcile
 
         # Repair with the embedder that built this store, not a hardcoded
-        # mock: writing 8-wide mock vectors into a real table makes LanceDB
-        # drop it. build_vector_store refuses that combination and returns None.
+        # mock: writing 8-wide mock vectors into a real store rebuilds it at
+        # the mock's width. build_vector_store refuses that and returns None.
         embedder_name = resolve_embedder_for_repo(repo_path)
+        repowise_dir = repo_path / ".repowise"
+        if has_pending_decision_rekey(vectors_dir(repo_path)):
+            await recover_pending_decision_vectors(repo_path)
+            repaired += 1
+        # The diagnostic scan ran before we took the writer lock. An update
+        # in between can make a former orphan the only valid copy of a vector.
+        drift, _, error = await _reconcile(repo_path, repowise_dir)
+        if error is not None:
+            raise RuntimeError(error)
+        reindex_instead = _announce_embedding(drift, embedder_name)
+        if not drift.orphaned_vector and (reindex_instead or not drift.missing_from_vector):
+            return repaired
         embedder = build_embedder(embedder_name, repo_path)
         vs = build_vector_store(_DoctorPath(repo_path), embedder)
         if vs is None:
@@ -132,14 +150,16 @@ async def _repair_vectors(sf, repo_path: _DoctorPath, drift: StoreDrift) -> int:
                 "no embedder available that can write this store; "
                 "set an embedder key and run `repowise reindex`"
             )
-        reindex_instead = _announce_embedding(drift, embedder_name)
-        if drift.missing_from_vector and not reindex_instead:
-            async for _page_id in _embed_missing(sf, vs, drift.missing_from_vector):
-                repaired += 1
-        for pid in drift.orphaned_vector:
-            await vs.delete(pid)
-            repaired += 1
-        await vs.close()
+        try:
+            if drift.missing_from_vector and not reindex_instead:
+                async for _page_id in _embed_missing(sf, vs, drift.missing_from_vector):
+                    repaired += 1
+            if drift.orphaned_vector:
+                # One write for every orphan, not one per id.
+                await vs.delete_many(sorted(drift.orphaned_vector))
+                repaired += len(drift.orphaned_vector)
+        finally:
+            await vs.close()
     except Exception as exc:
         console.print(f"[yellow]Vector repair skipped: {exc}[/yellow]")
     return repaired
@@ -151,29 +171,50 @@ async def _repair_stores(ctx: CheckContext) -> int:
     repaired = 0
     if drift.missing_from_fts or drift.orphaned_fts:
         repaired += await _repair_fts(engine, sf, drift)
-    lance_dir = ctx.repowise_dir / "lancedb"
-    if lance_dir.exists() and (drift.missing_from_vector or drift.orphaned_vector):
-        repaired += await _repair_vectors(sf, ctx.repo_path, drift)
+    from repowise.core.persistence.database import VECTORS_DIRNAME
+
+    from ._checks.stores import _store_present
+
+    if (_store_present(ctx.repowise_dir / VECTORS_DIRNAME) or drift.vector_store_empty) and (
+        drift.missing_from_vector or drift.orphaned_vector or drift.decision_rekey_pending
+    ):
+        from repowise.core.update_lock import holding_update_lock
+
+        with holding_update_lock(ctx.repo_path) as locked:
+            if locked:
+                repaired += await _repair_vectors(sf, ctx.repo_path)
+            else:
+                console.print(
+                    "[yellow]Vector repair skipped: another update is writing this index.[/yellow]"
+                )
     await engine.dispose()
     return repaired
 
 
-def _report_store_repair(ctx: CheckContext) -> None:
+def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
     has_mismatches = ctx.drift.has_mismatches()
     if has_mismatches:
         console.print("\n[bold]Repairing store mismatches...[/bold]")
         repaired_count = run_async(_repair_stores(ctx))
         console.print(f"[bold green]Repaired {repaired_count} entries.[/bold green]")
-        if ctx.stale_count:
-            console.print(f"[yellow]{_stale_page_guidance(ctx.stale_counts)}[/yellow]")
-    elif not ctx.registration_wedged and not ctx.agents_need_refresh:
-        if ctx.stale_count:
-            console.print(
-                f"[yellow]No store drift to repair. "
-                f"{_stale_page_guidance(ctx.stale_counts)}[/yellow]"
-            )
-        else:
+        if ctx.stale_guidance:
+            console.print(f"[yellow]{ctx.stale_guidance}[/yellow]")
+    elif not (
+        ctx.registration_wedged
+        or ctx.agents_need_refresh
+        or ctx.invalid_settings
+        or ctx.retired_settings
+        or ctx.legacy_vector_dir is not None
+    ):
+        if ctx.stale_guidance:
+            console.print(f"[yellow]No store drift to repair. {ctx.stale_guidance}[/yellow]")
+        elif repo_ok:
             console.print("[green]Nothing to repair.[/green]")
+        else:
+            console.print(
+                "[yellow]Nothing here for --repair to fix; see the FAIL rows "
+                "above and run the fix each one names.[/yellow]"
+            )
 
 
 def _refresh_agents(repo_path: _DoctorPath) -> None:
@@ -208,9 +249,70 @@ def _reregister_claude(repo_path: _DoctorPath) -> None:
         )
 
 
-def run_repair(ctx: CheckContext) -> None:
-    """Store drift first, then agent integrations, then the Claude Code entry."""
-    _report_store_repair(ctx)
+def _reset_invalid_settings(ctx: CheckContext) -> None:
+    """Put each config.yaml value repowise ignores back to its default.
+
+    Only the file: an environment variable is the shell's to change. Each
+    reset says what moved and how to set the value again.
+    """
+    from repowise.core.settings.writers import reset_value
+
+    console.print("\n[bold]Resetting settings repowise could not use...[/bold]")
+    for key in ctx.invalid_settings:
+        try:
+            reset_value(ctx.repo_path, key)
+        except Exception as exc:
+            console.print(f"  [yellow]{key}: not reset ({exc})[/yellow]")
+            continue
+        console.print(
+            f"  [green]{key}[/green] is back to its default; "
+            f"set it again with 'repowise config set {key} <value>'"
+        )
+
+
+def _remove_retired_settings(ctx: CheckContext) -> None:
+    """Drop config.yaml keys repowise no longer reads; every other key is kept."""
+    from repowise.core.settings.writers import write_file_value
+
+    console.print("\n[bold]Removing settings repowise no longer reads...[/bold]")
+    for key in ctx.retired_settings:
+        try:
+            write_file_value(ctx.repo_path, key, None)
+        except Exception as exc:
+            console.print(f"  [yellow]{key}: not removed ({exc})[/yellow]")
+            continue
+        console.print(f"  [green]{key}[/green] removed from .repowise/config.yaml")
+
+
+def _remove_legacy_vector_store(legacy: _DoctorPath) -> None:
+    """Delete a converted LanceDB store. An older repowise holding it open keeps it."""
+    import shutil
+
+    try:
+        shutil.rmtree(legacy)
+    except OSError as exc:
+        console.print(
+            f"[yellow]Old vector store not removed ({exc}). Close any older repowise "
+            "process using it and run `repowise doctor --repair` again.[/yellow]"
+        )
+        return
+    console.print(f"[green]Removed the old vector store at {legacy}.[/green]")
+
+
+def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
+    """Invalid settings, then store drift, agent integrations and the Claude Code entry.
+
+    *repo_ok* is the repo's overall health. When it is False, the
+    "nothing to do" branch points at the failing rows instead of
+    reporting the repo clean.
+    """
+    if ctx.invalid_settings:
+        _reset_invalid_settings(ctx)
+    if ctx.retired_settings:
+        _remove_retired_settings(ctx)
+    _report_store_repair(ctx, repo_ok=repo_ok)
+    if ctx.legacy_vector_dir is not None:
+        _remove_legacy_vector_store(ctx.legacy_vector_dir)
     if ctx.agents_need_refresh:
         _refresh_agents(ctx.repo_path)
     if ctx.registration_wedged:

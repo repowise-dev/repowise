@@ -46,14 +46,14 @@ _TEMPLATES: dict[str, str] = {
         "dispatch dict."
     ),
     "complex_method": (
-        "Reduce cyclomatic complexity. Decompose the function along its "
-        "conditional axes; if it dispatches on a type tag, replace the "
-        "if/elif ladder with polymorphism or a lookup table."
+        "Split the function where its paths serve separate jobs. Each "
+        "independent path is a case to test; if it dispatches on a type tag, "
+        "a lookup table or polymorphism can replace the if/elif ladder."
     ),
     "repeated_nesting": (
-        "Several nested blocks side by side usually mean the function "
-        "does several jobs. Split it into stages so each stage stays at "
-        "a single level of abstraction."
+        "Split the function into stages. Several nested blocks side by side "
+        "usually mean it does several jobs; give each stage its own helper "
+        "at a single level of abstraction."
     ),
     "large_method": (
         "Shorten the function. Extract paragraphs (each comment block "
@@ -186,16 +186,16 @@ _TEMPLATES: dict[str, str] = {
         "to check against."
     ),
     "stale_governance": (
-        "The architectural decision governing this file has gone stale: "
-        "the code has changed but the decision hasn't been reviewed. "
-        "Update or supersede the decision via `repowise decision edit` "
-        "so the rationale reflects the current implementation."
+        "Files governed by this file's architectural decision have changed "
+        "since the decision was recorded. Review it: if it still holds, "
+        "`repowise decision reaffirm <id>`; if not, record the current "
+        "rationale with `repowise decision add` and retire the old one with "
+        "`repowise decision deprecate <id> --superseded-by <new-id>`."
     ),
     "contradictory_decision": (
         "Two active decisions make contradictory claims that affect this "
-        "file. Resolve the conflict by superseding one with the other "
-        "(`repowise decision supersede`) or by adding a 'relates_to' edge "
-        "with a clarifying rationale."
+        "file. Resolve the conflict by retiring one in favour of the other: "
+        "`repowise decision deprecate <id> --superseded-by <other-id>`."
     ),
     # Test quality, advisory.
     "assertion_free_test": (
@@ -353,6 +353,18 @@ def suggestion_for(biomarker_type: str) -> str:
         "Review this finding and decide whether the underlying smell is "
         "worth refactoring or suppressing via `.repowise/health-rules.json`.",
     )
+
+
+def hint_for(biomarker_type: str) -> str | None:
+    """The first sentence of the marker's template, for a one-line fix hint.
+
+    ``None`` when the marker has no template: the generic fallback is no hint.
+    """
+    template = _TEMPLATES.get(canonical_biomarker(biomarker_type))
+    if template is None:
+        return None
+    head, dot, _ = template.partition(". ")
+    return head + "." if dot else template
 
 
 def annotate_finding(finding: dict[str, Any]) -> dict[str, Any]:

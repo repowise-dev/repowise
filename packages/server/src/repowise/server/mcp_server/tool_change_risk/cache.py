@@ -2,10 +2,20 @@
 
 A revspec names commits, so the score, the delta and every block are fixed
 once the revisions, the request's filters, the index and the few live inputs
-the blocks read (riskignore, repo config, coverage ingests, branch tips) are.
-A repeat call or a ``finding_id`` drill-down is then served from here instead
-of rerunning the comparison. Uncommitted work is never cached: its revspec is
-``None`` and its content moves without any of those changing.
+the blocks read (riskignore, repo config, coverage ingests, the checkout's
+dirty state) are. A repeat call or a ``finding_id`` drill-down is then served
+from here instead of rerunning the comparison. Uncommitted work is never
+cached: its revspec is ``None`` and its content moves without any of those
+changing.
+
+Branch tips are kept out of the key: only the branch-overlap block reads them,
+so a stored payload carries the tips it saw and the scan's answer. When the
+tips move the scan runs again, and the payload is served only when the answer
+is unchanged.
+
+The scans themselves are kept too, keyed on the tips and the reviewed commit,
+so uncommitted work, which is never cached here, does not rescan every ref on
+each review either.
 """
 
 from __future__ import annotations
@@ -13,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import subprocess
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +36,20 @@ _TRANSIENT = frozenset({"unavailable", "timeout"})
 
 
 @dataclass
+class Stored:
+    """One served payload, its changed files, and the branch inputs it was built on.
+
+    ``overlap`` is the branch scan's whole answer before capping, ``None`` when
+    there was no scan or it failed.
+    """
+
+    payload: dict
+    targets: list[str] | None
+    branches: str | None
+    overlap: dict | None
+
+
+@dataclass
 class Scored:
     """One scored range: its ref and delta, and each payload served for it.
 
@@ -33,7 +58,7 @@ class Scored:
 
     ref: str
     delta: Any
-    payloads: dict[str, tuple[dict, list[str] | None]] = field(default_factory=dict)
+    payloads: dict[str, Stored] = field(default_factory=dict)
 
 
 _SCORED: OrderedDict[str, Scored] = OrderedDict()
@@ -82,6 +107,13 @@ async def cache_key(
     # stays off there; adding each member's state key is the upgrade.
     if not revspec or _state._registry is not None:
         return None
+    # A host's decision log or finding triage is not in the key either; the
+    # answer it shapes is not cached, and nothing it shapes is read back.
+    from repowise.core.persistence.crud.host_authority import current_authority
+    from repowise.core.persistence.finding_status import current_overlay
+
+    if current_authority() is not None or current_overlay() is not None:
+        return None
     root = str(Path(ctx.path).resolve())
     live = await asyncio.to_thread(_live_inputs, root, revspec)
     if live is None:
@@ -95,8 +127,21 @@ async def cache_key(
         repr(include_paths),
         str(baseline),
         await _index_inputs(ctx),
+        # The in-repo contract block reads this store; a rewrite is a new answer.
+        _contracts_stamp(root),
     )
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+
+
+def _contracts_stamp(root: str) -> str:
+    """``.repowise/contracts.json``'s mtime and size, or ``-`` without one."""
+    from repowise.core.workspace.repo_contracts import repo_contracts_path
+
+    try:
+        stat = repo_contracts_path(Path(root)).stat()
+    except OSError:
+        return "-"
+    return f"{stat.st_mtime_ns}:{stat.st_size}"
 
 
 def _live_inputs(root: str, revspec: str) -> tuple[str, ...] | None:
@@ -105,6 +150,7 @@ def _live_inputs(root: str, revspec: str) -> tuple[str, ...] | None:
     from repowise.core.analysis.change_risk.service import riskignore_patterns
     from repowise.core.analysis.git_cli import split_revspec
     from repowise.core.repo_config import health_rules_fingerprint
+    from repowise.server.mcp_server._test_selection import _tree_stamp
 
     parts = split_revspec(revspec)
     sides = (parts[0], parts[2]) if parts else (revspec, f"{revspec}^1")
@@ -113,28 +159,100 @@ def _live_inputs(root: str, revspec: str) -> tuple[str, ...] | None:
     # A root commit has no parent; any other unresolvable side is git's error to report.
     if not shas[0] or (parts and not shas[1]):
         return None
-    try:
-        tips = subprocess.run(
-            ["git", "for-each-ref", "--format=%(objectname) %(refname)"],
-            cwd=root,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=10,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
+    # The tests and fix blocks read tracked paths and conftests from the checkout.
+    tree = _tree_stamp(root)
+    if tree is None:
         return None
     return (
         *shas,
         head,
-        hashlib.sha256(tips).hexdigest(),
+        tree,
         repr(riskignore_patterns(root)),
         health_rules_fingerprint(root),
     )
 
 
+def branch_inputs(root: str) -> str | None:
+    """A digest of what the branch-overlap scan reads, or ``None`` when git fails.
+
+    The scan lists local and remote branches, picks its base from
+    ``origin/HEAD`` or a trunk among them, and names the checked-out branch.
+    """
+    tips = _git_out(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(objectname) %(refname) %(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    # Exit 1 is a detached HEAD, which is an answer, not a failure.
+    branch = _git_out(root, ["symbolic-ref", "-q", "HEAD"], ok=(0, 1))
+    if tips is None or branch is None:
+        return None
+    return hashlib.sha256(tips + b"\n" + branch).hexdigest()
+
+
+#: Branch scans kept per process. Uncommitted work is never in the range cache,
+#: so without these every review of it walks every ref again.
+_SCANS: OrderedDict[tuple, Any] = OrderedDict()
+_SCAN_CAPACITY = 16
+_SCANS_LOCK = threading.Lock()
+
+
+def scan_key(
+    root: str, files: list[str], current: str, branches: str | None = None
+) -> tuple | None:
+    """What a branch scan's answer depends on, or ``None`` when git cannot say.
+
+    The scan reads the branch tips, the remotes' default branches and the
+    checked-out branch (all in :func:`branch_inputs`), and *current*'s commit.
+    Everything else it reads is fixed by those commits. *branches* is that
+    digest when the caller already read it, before the scan.
+    """
+    from repowise.core import git_refs
+
+    branches = branches or branch_inputs(root)
+    head = git_refs.resolve(root, current)
+    if branches is None or not head:
+        return None
+    return (str(Path(root).resolve()), branches, current, head, tuple(sorted(files)))
+
+
+def remembered_scan(key: tuple | None) -> Any:
+    """The scan kept for *key*, or ``None``."""
+    if key is None:
+        return None
+    with _SCANS_LOCK:
+        hit = _SCANS.get(key)
+        if hit is not None:
+            _SCANS.move_to_end(key)
+        return hit
+
+
+def remember_scan(key: tuple | None, scan: Any) -> None:
+    if key is None:
+        return
+    with _SCANS_LOCK:
+        _SCANS[key] = scan
+        _SCANS.move_to_end(key)
+        while len(_SCANS) > _SCAN_CAPACITY:
+            _SCANS.popitem(last=False)
+
+
+def _git_out(root: str, args: list[str], ok: tuple[int, ...] = (0,)) -> bytes | None:
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode in ok else None
+
+
 async def _index_inputs(ctx: Any) -> str:
-    """The index state and the newest coverage ingest; ``""`` without an index."""
+    """The index state and the newest coverage and evidence ingests; ``""`` without an index."""
     from sqlalchemy import func, select
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -159,4 +277,30 @@ async def _index_inputs(ctx: Any) -> str:
             ).one()
     except (LookupError, SQLAlchemyError):
         return ""
-    return f"{index_state_key(repository)}|{newest or ''}|{count}"
+    return f"{index_state_key(repository)}|{newest or ''}|{count}|{await _evidence_inputs(ctx)}"
+
+
+async def _evidence_inputs(ctx: Any) -> str:
+    """The newest evidence ingest and the run count, which the measured block
+    reads and an ingest writes without an index stamp; ``""`` when unreadable
+    (an index older than the evidence tables), which keeps the rest of the key."""
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import EvidenceRun
+    from repowise.server.mcp_server import tool_change_risk as _pkg
+
+    try:
+        async with get_session(ctx.session_factory) as session:
+            repository = await _pkg._get_repo(session)
+            newest, count = (
+                await session.execute(
+                    select(func.max(EvidenceRun.ingested_at), func.count()).where(
+                        EvidenceRun.repository_id == repository.id
+                    )
+                )
+            ).one()
+    except (LookupError, SQLAlchemyError):
+        return ""
+    return f"{newest or ''}|{count}"

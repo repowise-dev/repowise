@@ -29,11 +29,12 @@
  * their care avoiding.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type {
   HealthCoverageResponse,
   HealthFinding,
   InferredTestMap,
+  ReachedFileRow,
 } from "@repowise-dev/types/health";
 
 import { OverviewSection } from "../overview/section";
@@ -53,17 +54,58 @@ const AT_RISK_SCORE = 6;
 /** The floor statement the hero and the list share. */
 export const UNREACHED_TITLE = "No test reaches these through the graph";
 
+/** A file no test reaches that owes one: generated, vendored, build, tooling,
+ * example and migration code never does. */
+function isGap(f: ReachedFileRow): boolean {
+  return !f.reached && !f.not_applicable;
+}
+
+/** Says how many files owe no test, so the two counts above read as the whole. */
+/** The one line under the figure: where the counts come from and what they leave out. */
+function ReachLine({ map }: { map: InferredTestMap }) {
+  const left = map.files_not_applicable ?? 0;
+  return (
+    <p>
+      Inferred from the dependency graph. A test reaches{" "}
+      <strong className="font-semibold text-[var(--color-text-primary)]">
+        {formatNumber(map.files_reached)} of {formatNumber(map.files_total)} files
+      </strong>
+      {left > 0
+        ? `, and ${formatNumber(left)} ${left === 1 ? "file that owes no test is" : "files that owe no test are"} left out.`
+        : "."}
+    </p>
+  );
+}
+
+/** The longer account of a figure, one click away so the page reads in a line. */
+function HowCounted({ children }: { children: ReactNode }) {
+  return (
+    <details className="group mt-2 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+      <summary className="w-fit cursor-pointer list-none text-[var(--color-text-tertiary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] [&::-webkit-details-marker]:hidden">
+        How this is counted
+      </summary>
+      <div className="mt-2 flex max-w-[62ch] flex-col gap-2 [text-wrap:pretty]">{children}</div>
+    </details>
+  );
+}
+
 export function InferredTestsView({
   data,
   untestedFindings,
   onOpenFile,
   unreachedTitle = UNREACHED_TITLE,
+  coverageCommand,
+  addReportShown = true,
 }: {
   data: HealthCoverageResponse;
   untestedFindings: HealthFinding[];
   onOpenFile: (path: string) => void;
   /** Localised {@link UNREACHED_TITLE}. */
   unreachedTitle?: string | undefined;
+  coverageCommand?: string | undefined;
+  /** The closing "add a coverage report" section; a host whose page already
+   *  shows the coverage setup step turns it off so the ask is made once. */
+  addReportShown?: boolean | undefined;
 }) {
   const map = data.inferred as InferredTestMap;
   const PAGE = 25;
@@ -72,7 +114,7 @@ export function InferredTestsView({
   const points = useMemo(
     () =>
       map.files
-        .filter((f) => f.health_score != null)
+        .filter((f) => f.health_score != null && !f.not_applicable)
         .map((f) => ({
           file_path: f.file_path,
           health_score: f.health_score!,
@@ -89,7 +131,7 @@ export function InferredTestsView({
   const atRisk = useMemo(
     () =>
       map.files.filter(
-        (f) => !f.reached && f.health_score != null && f.health_score < AT_RISK_SCORE,
+        (f) => isGap(f) && f.health_score != null && f.health_score < AT_RISK_SCORE,
       ).length,
     [map.files],
   );
@@ -99,7 +141,7 @@ export function InferredTestsView({
   const ranked = useMemo(() => {
     const rank = new Map(untestedFindings.map((f, i) => [f.file_path, i]));
     return map.files
-      .filter((f) => !f.reached)
+      .filter(isGap)
       .sort((a, b) => {
         const ra = rank.get(a.file_path);
         const rb = rank.get(b.file_path);
@@ -163,38 +205,47 @@ export function InferredTestsView({
         unit={atRisk === 1 ? "weak file" : "weak files"}
         layout="beside"
       >
-        <p>
-          No coverage report has been ingested, so this reads the dependency
-          graph instead: a file is <strong className="font-semibold text-[var(--color-text-primary)]">reached</strong>{" "}
-          when a test calls into it or imports it, directly or through a chain
-          of imports. Your{" "}
-          {formatNumber(map.test_file_count)} test files reach{" "}
-          <strong className="font-semibold text-[var(--color-text-primary)]">
-            {formatNumber(map.files_reached)} of {formatNumber(map.files_total)} files
-          </strong>
-          . The graph finds no test for the other{" "}
-          {formatNumber(map.files_not_reached)}.
-        </p>
-
-        <p className="mt-2.5">
-          The figure beside this counts those files that also score as weak.
-          Treat the list as a floor: it misses code a framework invokes rather
-          than your code calling it, such as route handlers, CLI commands and
-          plugin registries. Reaching is not executing either, so &ldquo;a test
-          reaches this&rdquo; is safe to trust and &ldquo;this much is
-          tested&rdquo; is something it cannot tell you.
-        </p>
+        {/* One block, so the line and its account stay in one column of the lede. */}
+        <div className="break-inside-avoid">
+          <ReachLine map={map} />
+          <HowCounted>
+            <p>
+              A file is reached when a test calls into it or imports it, directly or
+              through a chain of imports. Your {formatNumber(map.test_file_count)} test
+              files reach {formatNumber(map.files_reached)} files, and the graph finds no
+              test for the other {formatNumber(map.files_not_reached)}. Generated,
+              vendored, build, tooling, example and migration code owes no test, so it is
+              not counted as unreached.
+            </p>
+            <p>
+              The figure counts the unreached files that also score as weak. Treat the
+              list as a floor. It misses code a framework invokes rather than your code
+              calling it, such as route handlers, CLI commands and plugin registries.
+              Reaching is not executing either, so &ldquo;a test reaches this&rdquo; is
+              safe to trust and &ldquo;this much is tested&rdquo; is something it cannot
+              tell you.
+            </p>
+          </HowCounted>
+        </div>
       </PageLede>
 
       <OverviewSection
         title="Health against tests"
-        description="Every file placed by its 0–10 defect-health score (higher is healthier), split by whether any test reaches it, sized by lines of code. There is no percentage axis here because there is no line-level evidence to build one from. The left column is the page: weak code no test reaches through the graph. Click a file to open it."
+        description="Each file by its health score, split by whether a test reaches it. Click a file to open it."
       >
         <RiskCoverageScatter
           basis="inferred"
           points={points}
           onSelect={(p) => onOpenFile(p.file_path)}
         />
+        <HowCounted>
+          <p>
+            Each file sits at its 0 to 10 defect-health score (higher is healthier),
+            sized by lines of code. There is no percentage axis because there is no
+            line-level evidence to build one from. The left column, weak code no test
+            reaches through the graph, is what this page lists below.
+          </p>
+        </HowCounted>
       </OverviewSection>
 
       <OverviewSection
@@ -229,7 +280,7 @@ export function InferredTestsView({
         ) : null}
       </OverviewSection>
 
-      <AddResolutionSection />
+      {addReportShown && <AddResolutionSection coverageCommand={coverageCommand} />}
     </div>
   );
 }
@@ -243,7 +294,13 @@ export function InferredTestsView({
  * than what its absence costs. The X axis spreading from two positions into a
  * continuum is the most honest one-line version of that.
  */
-function AddResolutionSection() {
+function AddResolutionSection({
+  coverageCommand,
+}: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
+  coverageCommand?: string | undefined;
+}) {
   return (
     <OverviewSection
       title="Sharpen this with a coverage report"
@@ -256,13 +313,16 @@ function AddResolutionSection() {
           list narrows from &ldquo;no test reaches this&rdquo; to the lines no test
           executed. Reaching becomes measuring.
         </p>
-        <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-          pytest --cov --cov-report=lcov{"\n"}
-          repowise coverage add coverage.lcov
-        </pre>
-        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-          {COVERAGE_REPORT_FORMATS_LABEL}
-        </p>
+        {coverageCommand ? (
+          <>
+            <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+              {coverageCommand}
+            </pre>
+            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+              {COVERAGE_REPORT_FORMATS_LABEL}
+            </p>
+          </>
+        ) : null}
         <CiHint command="repowise coverage check" checks="the lines each change touched" />
       </div>
     </OverviewSection>

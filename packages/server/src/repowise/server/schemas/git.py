@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from repowise.core.attribution import file_share
 from repowise.core.co_change import parse_partners
+from repowise.server.schemas._datetime import UTCDateTime
 from repowise.server.schemas.history import HealthDeltaSummaryResponse
 from repowise.server.schemas.pagination import Paginated
 from repowise.server.schemas.risk_semantics import RiskAuthority
@@ -20,8 +20,8 @@ class GitMetadataResponse(BaseModel):
     commit_count_total: int
     commit_count_90d: int
     commit_count_30d: int
-    first_commit_at: datetime | None
-    last_commit_at: datetime | None
+    first_commit_at: UTCDateTime | None
+    last_commit_at: UTCDateTime | None
     primary_owner_name: str | None
     primary_owner_email: str | None
     primary_owner_commit_pct: float | None
@@ -55,7 +55,7 @@ class GitMetadataResponse(BaseModel):
     # the same at two weeks and two years. Empty/None on a pre-rollup index.
     fix_symbol_counts: dict = {}
     bug_magnet: bool = False
-    last_fix_at: datetime | None = None
+    last_fix_at: UTCDateTime | None = None
     temporal_hotspot_score: float | None = None
     commit_count_capped: bool = False
     # Rename lineage: the file's path before its most recent move, if any.
@@ -165,7 +165,7 @@ class HotspotResponse(BaseModel):
     merge_commit_count_90d: int = 0
     commit_count_capped: bool = False
     age_days: int = 0
-    last_commit_at: datetime | None = None
+    last_commit_at: UTCDateTime | None = None
     # Change-complexity + defect-history signals.
     change_entropy: float = 0.0
     change_entropy_pct: float = 0.0
@@ -174,7 +174,7 @@ class HotspotResponse(BaseModel):
     # age describes "fixed 4x last month" and "fixed 4x two years ago"
     # identically. Consumers drop the flag when the timestamp is missing.
     bug_magnet: bool = False
-    last_fix_at: datetime | None = None
+    last_fix_at: UTCDateTime | None = None
     original_path: str | None = None
     #: Changing faster over the last 30 days than over the last 90, on a file
     #: older than that window (see ``services.hotspots.is_accelerating``).
@@ -228,7 +228,7 @@ class CommitResponse(BaseModel):
     short_sha: str
     author_name: str
     author_email: str
-    committed_at: datetime | None
+    committed_at: UTCDateTime | None
     subject: str
     lines_added: int
     lines_deleted: int
@@ -242,10 +242,12 @@ class CommitResponse(BaseModel):
     #: Absolute per-commit compatibility band; prefer ``review_priority``.
     change_risk_level: str | None
     # Repo-relative normalization (the portable signal).
-    #: Repo-relative percentile rank, 0-100.
-    risk_percentile: float
+    #: Repo-relative percentile rank, 0-100, among the commits before this
+    #: one. ``None`` when it is unscored or too few scored commits precede it.
+    risk_percentile: float | None
     #: Repo-relative tercile of the diff-size percentile; size, not danger.
-    review_priority: str
+    #: ``None`` exactly when ``risk_percentile`` is.
+    review_priority: str | None
     # The dominant risk driver, surfaced on rows so reviewers don't have to
     # open every detail sheet. Recomputed deterministically from the stored
     # Kamei features; None when the commit was never risk-scored.
@@ -432,6 +434,8 @@ class ChangeFeaturesResponse(BaseModel):
     ns: int
     entropy: float
     exp: int | None
+    #: Changed lines ``la``/``ld`` leave out, by kind (``docs``, ``test``, ``generated``...).
+    lines_set_aside: dict[str, int] = Field(default_factory=dict)
 
 
 class CommitFileResponse(BaseModel):
@@ -472,15 +476,15 @@ class FixHistoryResponse(BaseModel):
 
 
 class RiskRangeResponse(BaseModel):
-    """Change-risk report for a live ``base..head`` git range.
+    """Change-risk report for a live ``base..head`` git range, or one commit.
 
-    Scored on demand from the working tree rather than the indexed commit
-    table, so it works for ranges that haven't been indexed yet (an open PR
-    branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
-    field.
+    Scored on demand from the checkout rather than the indexed commit table,
+    so it works for ranges that haven't been indexed yet (an open PR branch).
+    Mirrors ``repowise risk <base>..<head> --format json`` field for field.
     """
 
-    base: str
+    #: ``None`` when *head* was scored as a single commit.
+    base: str | None
     head: str
     #: Separate historical evidence about where the change lands; it is not
     #: folded into the diff-size percentile.
@@ -501,6 +505,15 @@ class RiskRangeResponse(BaseModel):
     is_fix: bool
     features: ChangeFeaturesResponse
     drivers: list[RiskDriverResponse]
+    #: Recent commits the percentiles were ranked against.
+    baseline_sample_size: int = 0
+    #: Paths left out of the score: the repository's ``.riskignore``, then the
+    #: request's ``exclude``.
+    exclude_patterns: list[str] = []
+    #: The ref the fix history and baseline sample were read at, before the change.
+    history_ref: str | None = None
+    #: The commit the baseline sample ran back from; ``None`` when none was walked.
+    baseline_as_of: str | None = None
 
 
 class RiskHistogramBucket(BaseModel):

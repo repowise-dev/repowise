@@ -80,11 +80,16 @@ Per file:
 1. **Walk** (`_walk`, `walk_file`): each `FunctionComplexity` carries name, line range,
    nloc, ccn, max nesting, cognitive complexity, bumps and params; each
    `ClassComplexity` carries method count and list, total nloc, LCOM4, max method ccn and
-   field count. A nested function gets its own entry; a lambda counts toward its holder.
+   field count. A nested function gets its own entry, as does a JS/TS arrow function
+   bound to a name (`const f = () => { ... }`, `const f = (x) => x ? a : b`, an
+   assignment; an object property with a block body); other lambdas, and an object of
+   one-line handlers, count toward their holder. A function's nloc
+   leaves out the lines only its nested entries cover.
 2. **Symbol complexity** (`_populate_symbol_complexity`): `max(ccn)` into
    `Symbol.complexity_estimate` for the `ContextAssembler` ranker.
 3. **Evaluate** (`FileEvaluator.evaluate`): a `FileContext` (nloc, `has_test_file`,
-   module, metrics, `git_meta`, in-degree as `dependents_count`, the repo p80 in-degree,
+   module, metrics, `git_meta`, in-degree as `dependents_count` (`co_changes` and
+   `documents` edges not counted), the repo p80 in-degree,
    coverage, the clone slice), then `detect_all()`, `score_file()` and per-finding
    impacts.
 
@@ -110,11 +115,11 @@ divide by what each is permitted to affect:
 
 | Group | Count | Scores into |
 |---|---:|---|
-| Defect-scoring | 24 | `defect` (10 of them also `maintainability`) |
+| Defect-scoring | 22 | `defect` (8 of them also `maintainability`) |
 | Performance | 22 | `performance` only |
 | SQL | 3 | `maintainability` only |
 | Governance | 3 | nothing: the finding surfaces, the score is untouched |
-| Advisory | 10 | nothing: measured by construction, out of impact-ranked lists unless requested |
+| Advisory | 12 | nothing: measured by construction, out of impact-ranked lists unless requested |
 
 The authority is `scoring._BIOMARKER_DIMENSIONS`. An unlisted biomarker defaults into
 `defect`, so every `sql_*` and performance name is listed explicitly: an omission would
@@ -127,16 +132,16 @@ the defect weight (§6.1), "maint" the maintainability and "perf" the performanc
 | `id` | Category | Flags | Threshold | Scoring |
 |---|---|---|---|---|
 | `brain_method` | Structural | A long, complex, central function | NLOC 70, judged CCN 9, file dependents ≥ min(8, max(repo p80, 3)); high at CCN 14 or NLOC 120; critical at CCN 20 and NLOC 150 | Advisory |
-| `low_cohesion` | Structural | A class split into unrelated method groups | LCOM4 2 and 5 methods; high at LCOM4 3 or 20 methods; critical at LCOM4 4 and 15 methods | 0.5; maint 1.0 |
+| `low_cohesion` | Structural | A class split into unrelated method groups | LCOM4 2 and 5 methods; high at LCOM4 3 or 20 methods; critical at LCOM4 4 and 15 methods | Advisory |
 | `god_class` | Structural | A large class hiding a brain method | 200 NLOC, 15 methods, one method at NLOC 70 and CCN 9; high at 300 NLOC or 20 methods; critical at 400 and 25 | 1.13; maint 1.0 |
 | `nested_complexity` | Structural | Deep nesting in a function | Judged depth 4; high at 5; critical at 7 | 1.34; maint 1.0 |
-| `repeated_nesting` | Structural | Several blocks at one nesting depth | 3 bumps (low) and judged CCN 5; medium at 4 bumps, high at 5 | 0.5; maint 1.0 |
-| `complex_conditional` | Structural | A boolean expression with many operators | 3 operators (low); medium 4, high 5, critical 6; a flat chain stays low | 1.33; maint 1.0 |
+| `repeated_nesting` | Structural | Several blocks at one nesting depth | 3 bumps (low) and judged CCN 5; medium at 4 bumps, high at 5 | Advisory |
+| `complex_conditional` | Structural | A boolean expression with many operators | 3 operators (low); medium 4, high 5, critical 6; a flat chain (one operator, no negation) is not flagged | 1.33; maint 1.0 |
 | `complex_method` | Size | High cyclomatic complexity | Judged CCN 9; high 15; critical 25 | 1.21; maint 1.0 |
 | `large_method` | Size | A long function | 60 code lines (low) and judged CCN 3; medium 90, high 120, critical 200 | 1.25; maint 1.0 |
 | `primitive_obsession` | Size | A long list of scalar parameters | 5 parameters (constructors 7), over half the typed ones primitive, file at 60 NLOC, not a test (low); medium at threshold + 2, high at + 4 | 0.5; maint 1.0 |
-| `dry_violation` | Duplication | A cross-file clone | File duplication 8% and a clone of 6 lines (low); medium with active co-change (3) or 25% duplication; high with both | 0.5; maint 1.0; hidden by default |
-| `error_handling` | Error handling | Swallowed or catch-all handler, Rust `unwrap`/panic, discarded Go error | Low, one per occurrence | 0.5; maint 1.0 |
+| `dry_violation` | Duplication | A cross-file clone | File duplication 8% and a clone of 6 lines (low); medium with active co-change (3) or 25% duplication; high with both | 0.5; maint 1.0 in TypeScript, advisory elsewhere (§5.4); hidden by default |
+| `error_handling` | Error handling | Swallowed or catch-all handler, Rust `unwrap`/panic, discarded Go error | Low, one per occurrence | 0.5; maint 1.0 in Python, advisory elsewhere (§5.4) |
 | `untested_hotspot` | Test coverage | A depended-on hotspot with weak test evidence | Hotspot, 4 dependents, coverage under 40% (no report: no paired or reaching test); high at ≤ 15% or 10 dependents; critical at both | 1.3 |
 | `coverage_gap` | Test coverage | A large uncovered surface (needs a report) | Under 30% with 50 coverable lines (high at 100 uncovered); under 60% with 25 uncovered is low | 1.0 |
 | `untested_complexity` | Test coverage | A complex function tests barely run | CRAP 30; high 50 and critical 100 on measured coverage only | Advisory |
@@ -167,22 +172,22 @@ the defect weight (§6.1), "maint" the maintainability and "perf" the performanc
 | `apex_hardcoded_id` | Apex | A record Id as a string literal | Medium; 18 chars with a valid checksum or 15 on a standard prefix; non-test Apex | Advisory |
 | `apex_see_all_data` | Apex | `@IsTest(SeeAllData=true)` | Low | Advisory |
 | `cobol_unstructured_flow` | COBOL | A paragraph or section with `ALTER`, `GO TO ... DEPENDING ON`, or a `GO TO` that is not a forward jump to an `...EXIT` paragraph of its own `PERFORM THRU` range | Low; one finding per paragraph | Advisory |
-| `io_in_loop` | Performance | I/O per loop iteration (N+1), across functions | Medium | perf 1.0 |
-| `string_concat_in_loop` | Performance | `+=` of a provable string in a loop | Low | perf 0.7 |
+| `io_in_loop` | Performance | I/O per loop iteration (N+1), across functions | Medium | Listed, never scored |
+| `string_concat_in_loop` | Performance | `+=` of a provable string in a loop | Low | Listed, never scored |
 | `blocking_sync_in_async` | Performance | A sync blocking call in `async def` | Medium; Python, Rust, C#, Kotlin, Scala | perf 0.7 |
 | `regex_compile_in_loop` | Performance | A static regex compiled per iteration | Medium; Java, Go, Rust, C++, Kotlin, Ruby, Scala | perf 0.6 |
 | `defer_in_loop` | Performance | `defer` inside a loop | Medium; Go | perf 0.6 |
 | `resource_construction_in_loop` | Performance | A client built per iteration | Medium | perf 0.7 |
-| `lock_in_loop` | Performance | A lock taken each iteration | Low | perf 0.5 |
+| `lock_in_loop` | Performance | A lock taken each iteration | Low | Listed, never scored |
 | `serial_await_in_loop` | Performance | Awaited I/O run serially in a loop | Low | perf 0.4 |
-| `membership_test_against_list_in_loop` | Performance | `x in list` (or `.includes`) on a provable list in a loop | Low | perf 0.7 |
+| `membership_test_against_list_in_loop` | Performance | `x in list` (or `.includes`) on a provable list in a loop | Low | Listed, never scored |
 | `unbounded_read_reduced_in_memory` | Performance | An unlimited query reduced per key in code | Low; Python | perf 0.4 |
 | `lazy_load_in_loop` | Performance | An ORM lazy relation read per iteration | Low; SQLAlchemy, Django | perf 0.4 (Django 0.7) |
-| `nested_loop_with_io` | Performance | I/O in a loop nested two deep | Medium | perf 0.5 |
+| `nested_loop_with_io` | Performance | I/O in a loop nested two deep | Medium | Listed, never scored |
 | `nested_loop_quadratic` | Performance | A quadratic nested loop, widely called | Low; centrality gated | perf 0.4 |
 | `hot_path_sync_io` | Performance | Sync I/O in a widely called function | Low; centrality gated | perf 0.5 |
 | `blocking_io_under_lock` | Performance | Blocking I/O while holding a lock | Medium | perf 0.6 |
-| `list_insert_zero_in_loop` | Performance | `list.insert(0, x)` in a loop | Medium; Python | perf 0.6 |
+| `list_insert_zero_in_loop` | Performance | `list.insert(0, x)` in a loop | Medium; Python | Listed, never scored |
 | `pd_concat_in_loop` | Performance | `pd.concat` accumulating in a loop | Medium; Python | perf 0.6 |
 | `pandas_iterrows_in_loop` | Performance | `df.iterrows()` | Medium; Python | perf 0.6 |
 | `json_parse_in_loop` | Performance | A `JSON.parse(JSON.stringify(x))` deep clone per iteration | Low; JavaScript, TypeScript | perf 0.4 |
@@ -238,7 +243,9 @@ Notes:
 - **`prior_defect`** counts non-merge fix commits in the trailing ~6 months, classified by
   the **same keyword rule the defect benchmark labels with** (`_constants.is_fix_commit`)
   and anchored to the index's `as_of` (the indexed commit's date), so a T0 checkout never
-  sees post-T0 fixes. Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
+  sees post-T0 fixes. The count also includes commits that an `issue-source` plugin
+  linked to a `bug` or `incident` issue.
+  Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
   `change_entropy` and +0.38 with churn, coefficient ≈ +0.02, Popt gain within noise. It
   ships for its **explanatory** value and catches a few files the others miss.
 - **`coverage_gradient`** makes coverage **continuous**: the binary gates fire only below
@@ -261,7 +268,10 @@ Notes:
   the judged CCN, plus the raw CCN when they differ.
 - **`error_handling`** (advisory maintainability) flags empty or comment-only `catch` /
   `except: pass`, Python `except:` / `except Exception:`, Rust `.unwrap()` / `.expect()` /
-  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. A
+  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. An
+  empty handler whose comment gives a reason (three words or more, not a pragma or to-do)
+  is not reported; an `except Exception` that supplies a fallback or states its reason is
+  listed with that label and deducts nothing, so it never leads Fix first. A
   whole-tree walker pass (module code included) reuses the catch kinds of the seven
   catch-shaped languages plus Rust and Go recognizers; unsupported or unparsable is "no
   signal". One LOW finding per occurrence (0.15 after the 0.5 floor); its 0.5-cap
@@ -323,17 +333,58 @@ language because it does not transfer:
   repositories no earlier health study used found the score non-inferior without it.
 - `brain_method`: fires only where `complex_method` and `large_method` already charge;
   dropping it left defect AUC unchanged on the 66-repo corpus.
+- `repeated_nesting`: 29% in a blind study (7 of 24 findings), mostly short functions
+  with a few simple loops; dropping it with four other weak markers cost 0.004 defect AUC.
+- `low_cohesion`: 18% (7 of 39) worth acting on in a blind study of 705 findings on 64
+  repositories; defect AUC as a flag 0.527.
 - `untested_complexity`: complexity and coverage already deduct elsewhere
   ([user guide](../layers/TEST_INTELLIGENCE.md#untested-complexity)).
 - The four `apex_*` markers: every finding on 13 Salesforce repos hand-read, none
   wrong; no defect corpus covers Apex yet.
 
+A marker can also be advisory in some languages only: `scoring._ADVISORY_BY_LANGUAGE`
+maps a marker to the languages where it is listed but never scored, for a cell whose
+measured precision falls short there alone. Within those languages it behaves like an
+advisory marker, and its stored findings carry the `advisory` dimension, so an entry
+takes effect on a repository's next re-score. Only markers without defect signal are
+listed; `complex_method`, `nested_complexity` and `large_method` keep their weight in
+every language. An entry is a cell judged under 80% worth acting on with at least 5
+findings decided (TP / (TP + FP), unsure left out), from its latest blind judging:
+
+| marker | language: worth acting on / decided |
+|---|---|
+| `primitive_obsession` | c 0/5, cpp 0/7, csharp 4/8, java 5/7, javascript 0/5, php 2/5, python 0/8, rust 2/6, scala 3/5, swift 0/5, typescript 4/8 |
+| `complex_conditional` | c 2/5, cpp 3/8, csharp 2/8, dart 1/5, fsharp 3/5, go 3/8, java 3/8, javascript 2/5, kotlin 2/8, objectivec 3/5, php 3/5, python 3/8, ruby 2/5, rust 1/8, typescript 1/8 |
+| `god_class` | csharp 3/8, kotlin 1/5, python 3/6, scala 3/5, typescript 2/7 |
+
+Languages are file tags: `.tsx` files are `typescript`, `.jsx` files `javascript`. Vue and
+Svelte files keep their own tags but are parsed as TypeScript buffers (their `<script>`
+blocks sit at byte-identical offsets in a valid TS buffer), so their cells are aliased to
+the `typescript` cells: a `.vue` or `.svelte` file never scores differently from the `.ts`
+it contains. Astro and Razor files keep their own tags and are not listed.
+
+The inverse, `scoring._SCORED_ONLY_IN`, maps a marker to the only languages where it
+scores; in every other language it behaves like an `_ADVISORY_BY_LANGUAGE` cell. It holds
+markers whose findings are mostly not worth acting on but whose flag still ranks defects
+in one language, measured per language on the keyword-labelled defect corpus:
+
+| marker | worth acting on (blind, all languages) | flag AUC, prevalence where scored | weight there |
+|---|---|---|---|
+| `dry_violation` | 11% (7 of 64), pooled flag AUC 0.498 | typescript 0.571, 32% of files | 0.5; maint 1.0 |
+| `error_handling` | 11% (6 of 54), pooled flag AUC 0.579 | python 0.641, 28% of files | 0.5; maint 1.0 |
+
+Each keeps the floored weight it had when it scored everywhere. Listing them advisory in
+those languages too dropped file-level keyword AUC on nest (0.790 to 0.687), typeorm
+(0.754 to 0.683), zod (0.790 to 0.753), scrapy (0.727 to 0.706) and litestar (0.690 to
+0.661).
+
 ### 5.5 Worked example: the dispatch rule
 
-`nested_complexity` adds a level per `if` / `for` / `while` / `try` / `switch`. A
+`nested_complexity` adds a level per `if` / `for` / `while` / `try` / `switch`; a `case`
+arm adds none. A
 function mostly one dispatch on one value (a `switch`, `match` or same-subject `if` chain
 with ≥ 60% of its decision points) is judged by the code around it plus its heaviest arm:
-`nested_complexity` skips the `switch` and `case` levels, and `complex_method`,
+`nested_complexity` skips the dispatch's level and the loop it usually sits in, and `complex_method`,
 `brain_method` and `repeated_nesting` read the outer CCN plus the worst arm's.
 
 <details>
@@ -370,10 +421,9 @@ NLOC as a control fits each marker's lift beyond size, and only the constants sh
   `ownership_risk`, `nested_complexity` (strongest structural).
 - **Prior weights kept:** `untested_hotspot`, `churn_risk`, `code_age_volatility`, which
   are coverage-dependent or rare, so the corpus could not fairly measure them.
-- **Floored at 0.5:** `developer_congestion`, `dry_violation`, `low_cohesion`,
-  `primitive_obsession`, `repeated_nesting` fire widely but proved weak under
-  leakage-free scoring; `knowledge_loss` is de-rated to 0.4, the weakest.
-  `error_handling` is not fitted.
+- **Floored at 0.5:** `developer_congestion`, `dry_violation` and `primitive_obsession`
+  fire widely but proved weak under leakage-free scoring; `knowledge_loss` is de-rated to
+  0.4, the weakest. `error_handling` is not fitted.
 
 Maintainability uses an independent expert-set table (floored smells at full weight) and
 performance its own bounded category; the three share one kernel and never feed each
@@ -384,7 +434,7 @@ would need a written rationale and a recalibration corpus.
 ### 6.2 Validation and calibration
 
 Headline results (jEdit 4.0 / 4.1 held out with no git history, structural markers only): [layer page](../layers/CODE_HEALTH.md#accuracy-and-limits) and
-[BENCHMARKS.md](../BENCHMARKS.md#code-health-predicts-defects).
+[BENCHMARKS.md](../BENCHMARKS.md#code-health-that-predicts-bugs).
 
 - **Protocol.** Files scored at a commit T0 before the bug window, in a detached worktree
   whose history stops at T0; labels are the next six months of fix commits;
@@ -429,7 +479,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 
 | Reason | What it leaves out |
 |---|---|
-| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below) |
+| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below); `test` also covers a Rust `#[test]` or `#[cfg(test)]` function in a production file (`test_code` on its findings) |
 | `unknown`, `expected`, `no_strategy`, `no_plan` | Performance causes: no classified context, expected repetition, no strategy, no safe plan ([PERFORMANCE.md](../layers/PERFORMANCE.md)) |
 | `below_min_worth` | Under `MIN_WORTH` (0.5) recovered, or no steps |
 | `unmeasured_cost`, `cold_role`, `background_unproven`, `unconfirmed_cost` | Dropped by the default queue, or not confirmed by `perf_confident_verdict` (registry or cold-path growth only, or no role and no reaching entry point) |
@@ -448,6 +498,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 <details>
 <summary>Path-role and dormant-function details</summary>
 
+- Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
+  scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
+  any depth; a lower-case nested `tools/` is often a product package and stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -455,7 +508,19 @@ decided with the performance queue's in `analysis/health/queue/`:
   product's `app/docs/` route is production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
-  say how many they left out and why.
+  say how many they left out and why. So is a file that opens with the comment terser
+  leaves when it moves the licenses out (`/*! For license information please see
+  x.js.LICENSE.txt */`), even when it was reformatted onto short lines afterwards.
+- Vendored includes a library copied in under its release below a `lib/` or `libs/`
+  folder (`libs/reveal.js/6.0.1/`, `lib/jquery-3.6.0/`), a project with its own license
+  or package manifest right below a root `vendors/` folder, and a file whose
+  `SPDX-License-Identifier` names the license a file beside it is named for
+  (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
+  not a package of its own. The last two read the checkout. A file named for the repository
+  stays production inside a copied release folder when the repository's name is known.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -472,7 +537,8 @@ decided with the performance queue's in `analysis/health/queue/`:
    importers). A performance fix's value is its cost; production, entry-reachable,
    data-growing DB or network calls are the top band.
 2. **Tier** `now` / `next` / `later`; at most `HEAD_PER_KIND` (3) of the first `HEAD` (5)
-   per kind.
+   per kind. A measured hotspot with no next step ranks by its value tier but is labelled
+   `investigate` (`fix_first.model.INVESTIGATE_TIER`), which is never due.
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead
@@ -491,11 +557,15 @@ runs it over growing data).
 
 - A "Break up" reason says what splitting buys: smaller, easier parts, and less
   duplication when part is a copy. "Due" means `now` or `next`.
+- A function-size finding borrows a stored Extract Method plan as its step only when the
+  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller
+  (a staged plan counts every stage; `plan_steps._meaningful_step`). With no such plan
+  the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
-- An Extract Method step finds its lines by their start and end text (line numbers move
-  with the first edit); if that text repeats in the file, it says to stay inside the
-  function.
+- An Extract Method step names its span by its lines and the helper it becomes, in one
+  line with no source quoted. The stored plan and its agent prompt keep the span's start
+  and end text for a string-matching edit, since line numbers move with the first edit.
 - An Extract Method step carries the plan's `notes`. A stage that takes the shared parameter
   object shows the object's declaration above its helper and the line building it above
   its call. A plan missing either is not offered as a Fix first step, since its call would
@@ -536,6 +606,13 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   cross-file model index and a lazy relation the query does not eager-load. Its weight
   comes from `details.orm` (`_PERFORMANCE_ORM_WEIGHT`): Django 0.7 (29/32, 90.6% held
   out), SQLAlchemy 0.4 (under 30 labels).
+  A Django manager read that filters, excludes, orders or `get`s per row names
+  `prefetch_related(Prefetch(..., to_attr=...))`, since a plain prefetch cache does not
+  serve it. No finding when no eager load serves the read or would break the query: a
+  filter on the row or a name the loop binds, a per-row `values`, `values_list` or
+  `iterator()`, a key read on rows loaded with `only`/`defer`, a manager read on rows
+  from `iterator()` without `chunk_size`, or one row (a one-row slice, a filter on the
+  primary key).
 - **Dialects.** `perf/dialects/` has 12 dialects over 19 language tags (TS/JS also cover
   Vue, Svelte and Astro scripts; C# covers Razor); C shares the C++ grammar but has no
   dialect, so it emits nothing.
@@ -715,11 +792,13 @@ counts split-less rows in `unscored_files`, and writes nothing.
 
 `packages/web/src/app/repos/[id]/code-health/page.tsx`: a map whose lens shows health,
 maintainability, performance or churn (paired with `ChurnComplexityQuadrant` from
-`churn-complexity`), `scope` and `counts` controls, and four tabs by `?tab=` (`tabs.ts`): Map
+`churn-complexity`), `scope` and `counts` controls, and three tabs by `?tab=` (`tabs.ts`): Map
 (default, leads with Fix first; `triage`, `heatmap`, `hotspots`, `modules`, `trend` alias
-to it), Findings, Performance, Dead code. Tests and Security are pages, Doc drift a Docs
+to it), Findings, Dead code. Tests, Security and Production (`/repos/[id]/production`,
+performance causes, runtime evidence and production errors) are pages, Doc drift a Docs
 view and blast radius the Commits page's "Review a change"; old tab ids (`coverage`,
-`security`, `doc-drift`, `impact`) and `/repos/[id]/health/*` redirect. Sub-pages:
+`security`, `doc-drift`, `impact`, `performance`, and `?pillar=performance`) and
+`/repos/[id]/health/*` redirect. Sub-pages:
 `coverage`, `refactoring-targets`, `trend`. The file Health tab has the "Functions by
 churn" table. Primitives in `packages/ui/src/health/` let the hosted `frontend/` repo
 reuse them.

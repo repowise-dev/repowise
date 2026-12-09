@@ -268,4 +268,7 @@ def emit_refusal(code: str, message: str, fmt: str, **extra: Any) -> None:
         notices.print(f"[red]{escape(message)}[/red]")
         if extra.get("remedy"):
             notices.print(f"[dim]{escape(str(extra['remedy']))}[/dim]")
-    raise click.exceptions.Exit(1)
+    from repowise.cli.errors import with_reason
+
+    # *code* is the document's fixed ``error`` slug, so it doubles as the reason.
+    raise with_reason(click.exceptions.Exit(1), code)

@@ -57,10 +57,16 @@ class FunctionComplexity:
     # Of ``param_count``, the ones a framework binds by annotation
     # (``@PathVariable``); they are in neither count above.
     bound_param_count: int = 0
+    # Of ``param_count``, the ones every call site must pass by name (Python
+    # parameters after ``*`` or ``*args``, Dart ``{named}`` parameters).
+    keyword_only_param_count: int = 0
+    # Of ``param_count``, Kotlin and Scala ones with a default value, which
+    # call sites leave out or pass by name.
+    defaulted_param_count: int = 0
     # A constructor, by node kind, conventional name, or its type's name.
     is_constructor: bool = False
     # The parameter list is set by another declaration (an override, an
-    # interface or trait implementation, a native binding).
+    # interface or trait implementation, a native binding, a CLI command).
     signature_fixed: bool = False
     # Per-condition boolean-operator counts collected during the walk.
     # Empty when no branch/loop carries compound boolean expressions.
@@ -125,6 +131,13 @@ class FunctionComplexity:
     # CCN points inside that dispatch's heaviest arm, its own case point not
     # counted: a switch of one-line cases has 0.
     dispatch_arm: int = 0
+    # CCN points of early-exit guards (Go ``if err != nil { return err }``, C
+    # ``if (rc) goto cleanup;``, shell ``cmd || die``, plain ``if (!x)
+    # return;``) past the first of each run. The complexity markers count a
+    # run once. ``complexity/dispatch.py``.
+    exit_guards: int = 0
+    # The same for guarded copies (``if (m.containsKey(k)) o.f = m.get(k);``).
+    copy_guards: int = 0
     # Calls on the terminal (print, prompt, console, stdout) over all calls in
     # the body, nested bodies included, to two decimals. ``complexity/terminal.py``.
     terminal_share: float = 0.0
@@ -134,6 +147,11 @@ class FunctionComplexity:
     # True when the body returns at once behind, or sits wholly inside, a
     # module constant that is ``False`` in this file. ``complexity/gating.py``.
     gated_off: bool = False
+    # True when the function is Rust test-only code in any file: it carries
+    # ``#[test]`` (or a kin) or sits in a ``#[cfg(test)]`` item
+    # (``FileComplexity.rust_test_line_ranges``). A production file's inline
+    # tests are test code, though the file's origin is production.
+    test_code: bool = False
     # 1-indexed (start, end) lines of the first block that reaches
     # ``max_nesting``, when the function nests at all: the concrete place to
     # start flattening it. ``cyclomatic._walk_function_body``.
@@ -142,8 +160,17 @@ class FunctionComplexity:
     # function symbol by the health writer. ``dataflow.slice.function_facts``;
     # None means not computed (a language with no map, or a failed read).
     facts: FunctionFacts | None = None
-    # Of ``nloc``, the lines holding only JSX markup. ``complexity/markup.py``.
+    # Of ``nloc``, the lines holding only JSX markup or literal data. ``complexity/markup.py``.
     markup_nloc: int = 0
+    # The normalized body's digest and token count (``analysis.symbol_body``)
+    # over this walk's span (decorators excluded), stored so a later walk can
+    # tell the same body under a new name or path. Compare it only with other
+    # walk digests. None where the file yields no token rows.
+    body_digest: str | None = None
+    body_tokens: int | None = None
+    # ``(callee, line)`` of each value built as an eager ``setdefault`` default
+    # (``perf.eager_defaults``), stored per function symbol; Python only.
+    eager_defaults: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.complex_conditions is None:
@@ -162,6 +189,24 @@ class FunctionComplexity:
             "nloc": self.nloc,
             "params": self.param_count or None,
             "max_nesting": self.max_nesting,
+        }
+
+    def fact_row(self, symbol_id: str) -> dict[str, Any]:
+        """This function's ``function_facts`` row, keyed on its graph *symbol_id*:
+        what ``write_function_facts`` stores and ``stored_fact_row`` reads back."""
+        facts = self.facts
+        return {
+            "symbol_id": symbol_id,
+            "awaits": facts.awaits if facts else None,
+            "is_generator": facts.is_generator if facts else None,
+            "uses_receiver": facts.uses_receiver if facts else None,
+            "receiver_assigns": facts.receiver_assigns if facts else None,
+            "receiver_assigns_known": (facts.receiver_assigns is not None if facts else None),
+            "early_exits": facts.early_exits if facts else None,
+            **self.stored_metrics(),
+            "body_digest": self.body_digest,
+            "body_tokens": self.body_tokens,
+            "eager_defaults": self.eager_defaults,
         }
 
 
@@ -235,6 +280,10 @@ class ClassComplexity:
     # implicit-receiver languages, so a service method using its one injected
     # repository is only visible here; Move Method reads it.
     field_readers: frozenset[str] = frozenset()
+    # The grammar node type of the declaration (``class``, ``module``, ...):
+    # a Ruby ``module`` is never instantiated, so it is a mixin or a function
+    # bag, not a class.
+    kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -264,9 +313,10 @@ class ErrorHandlingHit:
 
     kind: str
     line: int  # 1-indexed
-    # Rust only: the idiomatic invariant assertion this hit is (``lock_poison``,
-    # ``thread_join``, ``invariant_expect``, ``unreachable``), see
-    # ``complexity.rust_unwrap``. ``None`` for a plain occurrence.
+    # The idiom this hit is: a Rust invariant assertion (``lock_poison``,
+    # ``thread_join``, ``invariant_expect``, ``unreachable``, see
+    # ``complexity.rust_unwrap``) or a deliberate Python ``except Exception``
+    # (``fallback``, ``explained``). ``None`` for a plain occurrence.
     idiom: str | None = None
 
 

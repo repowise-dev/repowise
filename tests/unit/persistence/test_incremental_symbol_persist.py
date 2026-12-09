@@ -121,3 +121,91 @@ async def test_incremental_update_leaves_unchanged_files_untouched(async_session
     # SQLite drops tzinfo on read; compare against the naive UTC wall clock.
     assert other.updated_at.replace(tzinfo=None) == old_ts.replace(tzinfo=None)
     assert other.start_line == 10  # untouched by the scoped refresh
+
+
+async def test_unchanged_files_keep_their_measured_complexity(async_session, tmp_path):
+    """An update measures complexity on changed files only; the rest keep the stored value.
+
+    Left at the parser default, a symbol write widened to every file stored the
+    default over every measured value, and the spotlight sweep ranked the parse
+    unlike init did.
+    """
+    from repowise.core.pipeline.persist import restore_stored_complexity
+
+    repo = await insert_repo(async_session)
+    (tmp_path / "a.py").write_text("def foo():\n    return 1\n")
+    (tmp_path / "b.py").write_text("def bar():\n    return 2\n")
+    measured = _parse(tmp_path)
+    for pf in measured:
+        for sym in pf.symbols:
+            sym.complexity_estimate = 7
+    await persist_incremental_symbols(async_session, repo.id, measured, ["a.py", "b.py"])
+    await async_session.commit()
+
+    # The next update re-parses both (parser defaults) and measures only b.py.
+    fresh = _parse(tmp_path)
+    for sym in next(pf for pf in fresh if pf.file_info.path == "b.py").symbols:
+        sym.complexity_estimate = 3
+    await restore_stored_complexity(async_session, repo.id, fresh, ["b.py"])
+    await persist_incremental_symbols(async_session, repo.id, fresh, ["a.py", "b.py"])
+    await async_session.commit()
+
+    assert (await _symbol_row(async_session, repo.id, "a.py::foo")).complexity_estimate == 7
+    assert (await _symbol_row(async_session, repo.id, "b.py::bar")).complexity_estimate == 3
+
+
+async def test_full_reindex_prunes_removed_symbols_and_preserves_unparsed_files(
+    async_session, tmp_path
+):
+    """Full re-index drops removed symbols in parsed files without touching unparsed files."""
+    from types import SimpleNamespace
+
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.pipeline.persist import persist_ingestion, prune_absent_symbol_rows
+
+    repo = await insert_repo(async_session, local_path=str(tmp_path), name="target")
+    other = await insert_repo(async_session, local_path=str(tmp_path / "other"), name="other")
+    (tmp_path / "a.hpp").write_text("struct Old {};\nstruct Keep {};\n")
+    (tmp_path / "b.hpp").write_text("struct Stay {};\n")
+
+    def _view(parsed):
+        gb = GraphBuilder(tmp_path)
+        for pf in parsed:
+            gb.add_file(pf)
+        gb.build()
+        return SimpleNamespace(
+            parsed_files=parsed,
+            graph_builder=gb,
+            external_systems=[],
+            execution_flow_report=None,
+            source_map={},
+        )
+
+    parsed_v1 = _parse(tmp_path)
+    for rid in (repo.id, other.id):
+        await persist_ingestion(_view(parsed_v1), async_session, rid)
+    await async_session.commit()
+
+    (tmp_path / "a.hpp").write_text("struct Keep {};\n")
+    await persist_ingestion(_view(_parse(tmp_path)), async_session, repo.id)
+    await async_session.commit()
+    assert await _symbol_row(async_session, repo.id, "a.hpp::Old") is None
+    assert await _symbol_row(async_session, repo.id, "a.hpp::Keep") is not None
+    assert await _symbol_row(async_session, repo.id, "b.hpp::Stay") is not None
+    assert await _symbol_row(async_session, other.id, "a.hpp::Old") is not None
+
+    (tmp_path / "a.hpp").write_text("// empty\n")
+    only_a = [pf for pf in _parse(tmp_path) if pf.file_info.path == "a.hpp"]
+    await persist_ingestion(_view(only_a), async_session, repo.id)
+    await async_session.commit()
+    assert await _symbol_row(async_session, repo.id, "a.hpp::Keep") is None
+    assert await _symbol_row(async_session, repo.id, "b.hpp::Stay") is not None
+
+    # A grammar-missing placeholder must not wipe stored symbols for that file.
+    missing_b = [pf for pf in _parse(tmp_path) if pf.file_info.path == "b.hpp"]
+    missing_b[0].symbols = []
+    missing_b[0].grammar_missing = True
+    await persist_ingestion(_view(missing_b), async_session, repo.id)
+    await async_session.commit()
+    assert await _symbol_row(async_session, repo.id, "b.hpp::Stay") is not None
+    assert await prune_absent_symbol_rows(async_session, repo.id, set(), set()) == 0

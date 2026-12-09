@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
 import click
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console
 
-from . import _advisory, _embedder, _frontend, _lock, _ports
+from . import _advisory, _browser, _embedder, _frontend, _lock, _ports
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
@@ -20,8 +24,10 @@ def _import_uvicorn() -> ModuleType:
     try:
         import uvicorn
     except ImportError:
-        console.print("[red]uvicorn is not installed. Install it with: pip install repowise[/red]")
-        raise SystemExit(1) from None
+        raise reasoned_error(
+            "uvicorn is not installed. Install it with: pip install repowise",
+            reason="uvicorn_missing",
+        ) from None
     return uvicorn
 
 
@@ -35,10 +41,19 @@ def _resolve_db_url() -> None:
     """
     from repowise.core.workspace.config import find_workspace_root
 
-    if os.environ.get("REPOWISE_DB_URL") or find_workspace_root() is not None:
+    if (
+        os.environ.get("REPOWISE_DB_URL")
+        or os.environ.get("REPOWISE_DATABASE_URL")
+        or find_workspace_root() is not None
+    ):
         return
     local_repowise = Path.cwd() / ".repowise"
     if not local_repowise.exists():
+        console.print(
+            f"[dim]No index in {Path.cwd()}: the dashboard lists only repos added from it. "
+            "Run serve from a repo indexed with 'repowise init', or index one with "
+            "'repowise init <path>'.[/dim]"
+        )
         return
     local_db = local_repowise / "wiki.db"
     os.environ["REPOWISE_DB_URL"] = f"sqlite+aiosqlite:///{local_db.as_posix()}"
@@ -61,6 +76,58 @@ def _configure_host_env(host: str) -> None:
     )
 
 
+#: Bind errors that mean the port is held: in use, or (Windows WSAEACCES) in a
+#: reserved range. POSIX EACCES is a privileged port, so it stays a bind error.
+_PORT_TAKEN_ERRNOS = frozenset({errno.EADDRINUSE, 10013})
+
+
+def _startup_error(exc: SystemExit, *, host: str, port: int) -> click.ClickException:
+    """Name why uvicorn exited before serving, as one line the user can act on.
+
+    uvicorn logs the cause and then calls ``sys.exit``: 1 from inside the
+    ``except OSError`` of a failed bind, 3 when the app's startup failed.
+    """
+    cause = exc.__context__
+    if isinstance(cause, OSError):
+        if cause.errno in _PORT_TAKEN_ERRNOS:
+            return reasoned_error(
+                f"Port {port} on {host} was taken before the API server could bind it. "
+                "Stop the other server or pick a port with --port.",
+                reason="port_in_use",
+            )
+        return reasoned_error(
+            f"The API server could not bind {host}:{port} ({cause.strerror or cause}).",
+            reason="bind_failed",
+        )
+    return reasoned_error(
+        "The API server failed to start; the cause is logged above. "
+        "Run repowise doctor to check this repo's index and provider.",
+        reason="startup_failed",
+    )
+
+
+def _stop_like_ctrl_c() -> dict[int, object]:
+    """Make SIGTERM, and Ctrl-Break on Windows, stop serve the way Ctrl-C does.
+
+    uvicorn catches these to shut down gracefully, then raises the signal again
+    under the handler it found. Left at the default, that kills the process on
+    the spot, so the web UI child is orphaned on its port, the lockfile stays
+    behind and the run is never recorded. Python's Ctrl-C handler turns it into
+    ``KeyboardInterrupt`` instead, which uvicorn treats as a normal stop.
+    Returns the handlers it replaced, for the caller to put back.
+    """
+    replaced: dict[int, object] = {}
+    for name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None or signal.getsignal(sig) is not signal.SIG_DFL:
+            continue
+        try:
+            replaced[sig] = signal.signal(sig, signal.default_int_handler)
+        except ValueError:  # not the main thread: leave the defaults alone
+            break
+    return replaced
+
+
 def _run_api(
     uvicorn: ModuleType,
     *,
@@ -71,10 +138,15 @@ def _run_api(
     frontend_proc: subprocess.Popen | None,
 ) -> None:
     """Run uvicorn with the discovery lockfile held; clean up on exit."""
+    if ui_port is not None:
+        # The setup routes accept browser writes only from the UI's own origin,
+        # and the UI proxies /api here, so the API has to be told its port.
+        os.environ["REPOWISE_UI_PORT"] = str(ui_port)
     lock_path = _lock._serve_lock_path()
     if lock_path:
         _lock._write_serve_lock(lock_path, host=host, port=port, ui_port=ui_port)
 
+    replaced = _stop_like_ctrl_c()
     try:
         uvicorn.run(
             "repowise.server.app:create_app",
@@ -84,12 +156,32 @@ def _run_api(
             workers=workers,
             log_level="info",
         )
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            raise
+        raise _startup_error(exc, host=host, port=port) from None
     finally:
         if lock_path:
             _lock._remove_serve_lock(lock_path)
         if frontend_proc:
-            frontend_proc.terminate()
-            frontend_proc.wait(timeout=5)
+            _frontend._stop_frontend(frontend_proc)
+        for sig, handler in replaced.items():
+            signal.signal(sig, handler)
+
+
+def _maybe_open_browser(
+    frontend_proc: subprocess.Popen | None, ui_port: int, *, no_open: bool
+) -> None:
+    from repowise.cli.platform.telemetry.environment import is_ci
+
+    if _browser.should_open_browser(
+        ui_started=frontend_proc is not None,
+        no_open=no_open,
+        interactive=sys.stdin.isatty() and sys.stdout.isatty(),
+        ci=is_ci(),
+        has_display=_browser.has_display_for_browser(),
+    ):
+        _browser.open_when_ready(ui_port, frontend_proc)
 
 
 @click.command("serve")
@@ -104,19 +196,32 @@ def _run_api(
 )
 @click.option("--no-ui", is_flag=True, help="Start API server only, skip the web UI.")
 @click.option(
+    "--no-open",
+    is_flag=True,
+    envvar="REPOWISE_NO_OPEN",
+    help="Don't open the web UI in a browser. Env: REPOWISE_NO_OPEN.",
+)
+@click.option(
     "--refresh-ui",
     is_flag=True,
     help="Force re-download of the web UI tarball, ignoring any cache.",
 )
 def serve_command(
-    port: int, host: str, workers: int, ui_port: int, no_ui: bool, refresh_ui: bool
+    port: int,
+    host: str,
+    workers: int,
+    ui_port: int,
+    no_ui: bool,
+    no_open: bool,
+    refresh_ui: bool,
 ) -> None:
     """Start the repowise server with the web UI.
 
     Starts the API backend and automatically launches the web frontend.
     The web UI is downloaded and cached on first run (~50 MB, one-time).
 
-    Use --no-ui to start only the API server.
+    In an interactive terminal the web UI opens in your browser once it
+    answers. Use --no-open to skip that, --no-ui to start only the API server.
     """
     uvicorn = _import_uvicorn()
     _advisory._start_update_advisory()
@@ -138,6 +243,7 @@ def serve_command(
         # The UI takes the same bind as the API, so probe there.
         ui_port = _ports._find_free_port(host, ui_port, "web UI")
         frontend_proc = _frontend._launch_web_ui(host, port, ui_port, refresh_ui=refresh_ui)
+    _maybe_open_browser(frontend_proc, ui_port, no_open=no_open)
 
     console.print(f"[green]API server starting on http://{host}:{port}[/green]")
     _run_api(

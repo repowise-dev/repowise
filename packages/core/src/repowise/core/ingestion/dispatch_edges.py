@@ -17,19 +17,33 @@ parents of every same-named class in the repo, which is the error
 ``heritage_ancestors`` refuses in terms.
 
 **What it deliberately cannot see.** ``has_method`` is emitted per file, so a
-method declared away from its type — a Go method set spread over a package, a
-C++ class whose bodies live in the ``.cc``, a C# partial class — is invisible
-here. That is a missed edge, never a wrong one.
+method declared away from its type — a C++ class whose bodies live in the
+``.cc``, a C# partial class — is invisible here. That is a missed edge, never a
+wrong one. Go is the exception: its type's methods are read from every file of
+the type's package.
+
+**Go and Rust.** A Go type names no interface, so its parent is a
+``method_implements`` edge, and only one the satisfaction pass marked exact
+(:data:`GO_METHOD_SET_HINT`): an interface whose whole method set the repo
+spells out, answered with the same parameter and result counts. A Go
+``extends`` edge counts only between interfaces: a struct embed promotes its
+methods, and a same-named method of the outer type shadows rather than
+overrides. A Rust method answers for a trait only when it is written inside
+that trait's ``impl Trait for Type`` block (``explicit_interface``), never an
+inherent method that shares its name.
 """
 
 from __future__ import annotations
 
+import posixpath
 from collections import defaultdict
 
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
+from .type_names import bare_type_name
 
 log = structlog.get_logger(__name__)
 
@@ -40,7 +54,7 @@ log = structlog.get_logger(__name__)
 # class-scoped boilerplate macro is extracted as a method every subtype
 # "overrides".
 DISPATCH_LANGUAGES: frozenset[str] = frozenset(
-    {"java", "csharp", "kotlin", "swift", "python"}
+    {"java", "csharp", "kotlin", "swift", "python", "pascal", "go", "rust"}
 )
 
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
@@ -72,7 +86,7 @@ _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "constructor"})
 # `_name` / `private` are conventions the runtime does not enforce. Found by
 # the C# precision audit, where four of six wrong edges were a `private` test
 # helper that happened to share a name with a `virtual` base.
-_PRIVATE_IS_NOT_DISPATCHED = frozenset({"java", "csharp", "kotlin", "swift", "cpp"})
+_PRIVATE_IS_NOT_DISPATCHED = frozenset({"java", "csharp", "kotlin", "swift", "cpp", "pascal"})
 
 
 def _methods_by_name(graph, type_id: str) -> dict[str, list[str]]:
@@ -99,6 +113,57 @@ def _methods_by_name(graph, type_id: str) -> dict[str, list[str]]:
     return out
 
 
+def _is_parent_edge(graph, child: str, parent: str, data: dict) -> bool:
+    """Whether *child* -> *parent* is a relation a call through *parent* dispatches over."""
+    edge_type = data.get("edge_type")
+    if graph.nodes[child].get("language") != "go":
+        return edge_type in _HERITAGE_EDGE_TYPES
+    if edge_type == "method_implements":
+        return (
+            data.get("hint_source") == GO_METHOD_SET_HINT
+            and graph.nodes[parent].get("kind") == "interface"
+        )
+    return (
+        edge_type == "extends"
+        and graph.nodes[child].get("kind") == "interface"
+        and graph.nodes[parent].get("kind") == "interface"
+    )
+
+
+def _go_package_methods(graph) -> dict[tuple[str, str, bool], dict[str, list[str]]]:
+    """``{(package dir, receiver type, in tests): {method name: [symbol ids]}}`` for Go.
+
+    A Go method may sit in any file of its type's package, and ``has_method``
+    only joins the ones in the type's own file. A name holds several ids when
+    build-constrained files each declare it; each is a target. Test files are
+    kept apart: ``package p_test`` shares p's directory, and the satisfaction
+    pass certified the type against the methods of its own side only.
+    """
+    out: dict[tuple[str, str, bool], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for node_id, node in graph.nodes(data=True):
+        if node.get("language") != "go" or node.get("kind") != "method":
+            continue
+        owner, name, path = node.get("parent_name"), node.get("name"), node.get("file_path")
+        if owner and name and path:
+            out[(posixpath.dirname(path), owner, path.endswith("_test.go"))][name].append(node_id)
+    return out
+
+
+def _answers_for(graph, impl: str, ancestor: str) -> bool:
+    """False for a Rust method written outside *ancestor*'s ``impl`` block.
+
+    The trait is compared by bare name: a type implementing two different
+    traits that share a name (``a::Store``, ``b::Store``) would have each
+    method answer for both. Deliberate ceiling; the written path could be
+    resolved through the file's ``use`` items if that ever shows up.
+    """
+    node = graph.nodes[impl]
+    if node.get("language") != "rust":
+        return True
+    written = node.get("explicit_interface")
+    return bool(written) and bare_type_name(written) == graph.nodes[ancestor].get("name")
+
+
 def _is_constructor(name: str, type_id: str) -> bool:
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
 
@@ -123,27 +188,40 @@ def resolve_override_dispatch(
     """Emit ``dispatches_to`` edges. Returns the number added."""
     parents: dict[str, set[str]] = defaultdict(set)
     for child, parent, data in graph.edges(data=True):
-        if data.get("edge_type") not in _HERITAGE_EDGE_TYPES:
-            continue
         if (
             graph.nodes[child].get("node_type") == "symbol"
             and graph.nodes[parent].get("node_type") == "symbol"
+            and _is_parent_edge(graph, child, parent, data)
         ):
             parents[child].add(parent)
 
     methods: dict[str, dict[str, list[str]]] = {}
+    go_methods: dict[tuple[str, str, bool], dict[str, list[str]]] | None = None
 
     def methods_of(type_id: str) -> dict[str, list[str]]:
+        nonlocal go_methods
         got = methods.get(type_id)
         if got is None:
-            got = _methods_by_name(graph, type_id)
+            node = graph.nodes[type_id]
+            if node.get("language") == "go" and node.get("kind") != "interface":
+                if go_methods is None:
+                    go_methods = _go_package_methods(graph)
+                path = node.get("file_path") or ""
+                key = (posixpath.dirname(path), node.get("name"), path.endswith("_test.go"))
+                got = go_methods.get(key) or {}
+            else:
+                got = _methods_by_name(graph, type_id)
             methods[type_id] = got
         return got
 
     # base method id -> the implementations that could answer for it
     candidates: dict[str, set[str]] = defaultdict(set)
     for child in sorted(parents):
-        if graph.nodes[child].get("language") not in languages:
+        node = graph.nodes[child]
+        if node.get("language") not in languages:
+            continue
+        if node.get("language") == "go" and node.get("kind") == "interface":
+            # An interface's own methods implement nothing: it is an ancestor only.
             continue
         child_methods = methods_of(child)
         if not child_methods:
@@ -162,7 +240,11 @@ def resolve_override_dispatch(
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl for impl in impls if impl != base and _same_overload(base, impl)
+                        impl
+                        for impl in impls
+                        if impl != base
+                        and _same_overload(base, impl)
+                        and _answers_for(graph, impl, ancestor)
                     )
 
     added = 0

@@ -15,6 +15,7 @@ from repowise.core.persistence.crud import get_health_finding_by_public_id, get_
 from repowise.core.persistence.crud.analysis.actions import load_action
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
 from repowise.core.persistence.models import HealthFinding
+from repowise.server.mcp_server._helpers import _cross_repo_cut
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server.tool_health.analysis_meta import _attach_repository_analysis_meta
 from repowise.server.mcp_server.tool_health.pillars import (
@@ -56,7 +57,7 @@ async def _detail_response(
     refuses two before any read.
     """
     if fix_id:
-        return await _fix_detail_response(session, repository, fix_id)
+        return await _fix_detail_response(session, repository, fix_id, reference_repository)
     if finding_id:
         return await _finding_detail_response(
             session, repository, reference_repository, finding_id
@@ -167,14 +168,16 @@ _FIX_NOT_FOUND = (
 )
 
 
-async def _fix_detail_response(session: Any, repository: Any, fix_id: str) -> dict[str, Any]:
+async def _fix_detail_response(
+    session: Any, repository: Any, fix_id: str, alias: str | None = None
+) -> dict[str, Any]:
     """One Fix-first item in full: action steps, verify, risk, context.
 
     An ``act_`` id is a Do next action, the same one the REST actions route
     reads: its evidence rows and commands.
     """
     if fix_id.startswith(_ACTION_ID_PREFIX):
-        return await _action_detail_response(session, repository, fix_id)
+        return await _action_detail_response(session, repository, fix_id, alias)
     item = (await load_fix_first(session, repository.id, item_id=fix_id)).find(fix_id)
     result = {
         "mode": "fix_item",
@@ -192,10 +195,18 @@ async def _fix_detail_response(session: Any, repository: Any, fix_id: str) -> di
 
 
 async def _action_detail_response(
-    session: Any, repository: Any, action_id: str
+    session: Any, repository: Any, action_id: str, alias: str | None = None
 ) -> dict[str, Any]:
     """One Do next action in full, serialized as the REST actions route does."""
-    action = await load_action(session, repository.id, action_id)
+    from repowise.server.mcp_server.tool_overview.actions import setup_facts
+
+    action = await load_action(
+        session,
+        repository.id,
+        action_id,
+        setup=await setup_facts(session, repository),
+        **_cross_repo_cut(alias),
+    )
     result = {
         "mode": "action",
         "fix_id": action_id,
@@ -354,7 +365,9 @@ async def _performance_detail_response(
             **evidence_block(rows, total, cursor),
             "_meta": _build_meta(repository=repository),
         }
-    detail = await service.detail(opportunity_id, evidence_limit=evidence_limit)
+    detail = _without_test_evidence(
+        await service.detail(opportunity_id, evidence_limit=evidence_limit)
+    )
     file_path = detail.get("file_path")
     result = {
         "mode": "performance_opportunity",
@@ -365,6 +378,25 @@ async def _performance_detail_response(
     }
     await _attach_repository_analysis_meta(session, repository, result["_meta"])
     return result
+
+
+def _without_test_evidence(detail: dict[str, Any]) -> dict[str, Any]:
+    """*detail* without the facets a unit-test run gave.
+
+    Measured-in-tests evidence is shown to people (CLI, web) and not yet to
+    agents, until an agent benchmark shows it helps; its effect on which
+    causes are queued is not hidden.
+    """
+    facets = detail.get("facets")
+    if not facets:
+        return detail
+    kept = {
+        key: value
+        for key, value in facets.items()
+        if key != "measured_in_tests"
+        and not (key == "confirmed" and value == "measured_in_tests")
+    }
+    return detail if kept == facets else {**detail, "facets": kept}
 
 
 async def _refactoring_detail_response(

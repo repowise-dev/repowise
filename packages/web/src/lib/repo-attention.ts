@@ -1,3 +1,4 @@
+import { formatScore } from "@repowise-dev/types/health";
 import type { RepoSummaryRow } from "@repowise-dev/types/repos";
 import en from "../../messages/en.json";
 
@@ -100,7 +101,7 @@ export function attentionSentence(
     );
     parts.push(
       t("lowestScore", {
-        score: (worst.average_health as number).toFixed(1),
+        score: formatScore(worst.average_health as number),
         name: worst.name,
       }),
     );

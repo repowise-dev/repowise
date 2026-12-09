@@ -23,6 +23,7 @@ Two jobs that make ingested coverage *actually line up* with the repo:
 
 from __future__ import annotations
 
+import json
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -35,8 +36,12 @@ from typing import Any
 import pathspec
 
 from repowise.core.fs_walk import PRUNED_DIRS, WalkSnapshot, iter_glob
+from repowise.core.settings.model import flag, parse_flag
+from repowise.core.test_paths import dotted_module_paths, nodeid_test_file
 
+from .alignment import Alignment, drop_misaligned
 from .contexts import COVERAGE_DATA_FILE_NOTE, is_coverage_data_file, read_report_text
+from .detector import detect_format
 from .detector import parse as parse_coverage
 from .model import (
     ContextCoverageReport,
@@ -75,6 +80,8 @@ DEFAULT_DISCOVERY_GLOBS: tuple[str, ...] = (
     # ``sf apex run test --code-coverage --output-dir``.
     ".sfdx/tools/testresults/apex/test-result-codecoverage.json",
     "**/test-result-codecoverage.json",
+    # DelphiCodeCoverage: ``-od <dir> -xml -xmllines``.
+    "**/CodeCoverage_Summary.xml",
 )
 
 # Directories we never descend into when expanding ``**`` patterns — heavy,
@@ -82,7 +89,8 @@ DEFAULT_DISCOVERY_GLOBS: tuple[str, ...] = (
 # NOT ``coverage``/``target`` (that is where the reports live). Applied at
 # traversal time via the shared pruned walk, and post-hoc as a safety net
 # for the non-recursive glob paths. A pruned name spelled literally in a
-# pattern (``build/reports/...``) is an explicit opt-in and is not pruned.
+# pattern (``build/reports/...``, ``**/build/reports/...``) is an explicit
+# opt-in and is not pruned for that pattern.
 _PRUNE_DIRS = PRUNED_DIRS | frozenset({"dist", "build"})
 
 # Hard cap on discovered artifacts — a sane upper bound that still covers
@@ -171,7 +179,7 @@ class CoverageConfig:
         paths, path_prefixes = _report_entries(block.get("paths"))
         gates, gate_errors = _path_gates(block.get("gates"))
         return cls(
-            auto_discover=bool(block.get("auto_discover", True)),
+            auto_discover=flag(block.get("auto_discover"), True),
             artifacts=_strs(block.get("artifacts")),
             paths=paths,
             path_prefixes=path_prefixes,
@@ -179,11 +187,7 @@ class CoverageConfig:
             format=block.get("format") or None,
             strip_prefix=block.get("strip_prefix") or None,
             path_prefix=block.get("path_prefix") or None,
-            reingest_on_update=(
-                None
-                if block.get("reingest_on_update") is None
-                else bool(block["reingest_on_update"])
-            ),
+            reingest_on_update=_optional_flag(block.get("reingest_on_update")),
             fail_under=_percent(block.get("fail_under")),
             min_coverable_lines=_line_count(block.get("min_coverable_lines")),
             gates=gates,
@@ -477,6 +481,14 @@ class ResolvedCoverage:
     withheld: bool = False
     # With ``mapping_partial``, the :func:`suggest_prefixes` answer (``None``: abstained).
     suggested_prefixes: tuple[str, str] | None = None
+    # When the reports actually read were written, as the oldest of their mtimes.
+    # A report found on disk is a measurement from the last time the suite ran,
+    # which can be long before the commit now at HEAD; the writers stamp the
+    # ingest against this rather than live HEAD so drift reads forward from the
+    # right commit (#3901). ``None`` when nothing was read from disk.
+    measured_at: datetime | None = None
+    # Files dropped because the report's lines no longer match the source, and why.
+    alignment: Alignment = field(default_factory=Alignment)
 
     @property
     def matched(self) -> int:
@@ -497,19 +509,29 @@ class ResolvedCoverage:
             unmatched_sample=tuple((self.unmatched + self.ambiguous)[:UNMATCHED_SAMPLE_CAP]),
             mapping_partial=self.mapping_partial,
             scope=self.scope,
+            measured_at=self.measured_at,
         )
 
     @property
     def scope(self) -> CoverageScope:
         return CoverageScope(
             report_formats=tuple(sorted(self.report_formats)),
-            ignore=tuple(sorted(self.ignore)),
+            ignore=_in_order(self.ignore),
             mapping_partial=self.mapping_partial,
         )
 
 
 #: Unmatched report paths kept for the diagnostic; the counts stay exact.
 UNMATCHED_SAMPLE_CAP = 10
+
+
+def _in_order(patterns: Iterable[str]) -> tuple[str, ...]:
+    """*patterns* in order with repeats dropped, each kept at its last place.
+
+    The last pattern that matches a path decides it, so an earlier copy of a
+    pattern never decides anything and the result matches the same paths.
+    """
+    return tuple(reversed(dict.fromkeys(reversed(list(patterns)))))
 
 
 @dataclass(frozen=True)
@@ -529,6 +551,11 @@ class CoverageProvenance:
     mapping_partial: bool = False
     # ``None`` when the writer did not resolve the reports itself.
     scope: CoverageScope | None = None
+    # When the reports were written (the oldest of their mtimes), so the writer
+    # can stamp the ingest at the commit the measurement describes instead of
+    # the one that happens to be HEAD now (#3901). Transient: the stored columns
+    # keep their shapes, and ``ingested_at`` stays the ingest time.
+    measured_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -536,8 +563,9 @@ class CoverageScope:
     """What makes two coverage measurements comparable.
 
     *report_formats* has one entry per report read (``("lcov", "lcov")`` for
-    two lcov reports), sorted; *ignore* is the ``coverage.ignore`` applied,
-    sorted. A base and head that differ in either measured different things,
+    two lcov reports), sorted; *ignore* is the ``coverage.ignore`` applied, in
+    the order written, since a ``!`` exception only re-includes what a pattern
+    above it left out. A base and head that differ in either measured different things,
     and a partial mapping measured a fragment, so neither delta means anything
     (``patch_coverage.delta.incomparable_reasons``).
     """
@@ -563,7 +591,7 @@ class CoverageScope:
             return None
         return cls(
             report_formats=tuple(sorted(str(f) for f in formats)),
-            ignore=tuple(sorted(str(g) for g in ignore)),
+            ignore=_in_order(str(g) for g in ignore),
             mapping_partial=bool(data.get("mapping_partial", False)),
         )
 
@@ -615,65 +643,54 @@ def _expand_pattern(
     literal pattern is a direct file check; single-level wildcards are a
     bounded plain glob; ``**`` is served from a pruned walk of *root*
     (*snapshots* caches one per root), so it never enters dependency, cache
-    or build trees, nested repositories, or symlinks. A pruned name spelled
-    literally before the first wildcard is an explicit opt-in.
+    or build trees, nested repositories, or symlinks. A pruned name the
+    pattern spells literally as a directory, before or after a wildcard
+    (``build/reports/**``, ``**/build/reports/**``), is an explicit opt-in to
+    that name only; every other pruned name stays pruned.
     """
     if not _has_magic(pattern):
         direct = root / pattern
         if direct.is_file():
             yield direct
         return
+    prune = _PRUNE_DIRS - {seg for seg in pattern.split("/")[:-1] if not _has_magic(seg)}
     if "**" in pattern:
-        matches = _recursive_matches(root, pattern, snapshots)
+        matches = _recursive_matches(root, pattern, snapshots, prune)
     else:
         # Single-level wildcards cannot recurse; a plain glob is bounded.
         matches = root.glob(pattern)
-    literal = _literal_depth(pattern)
     for match in matches:
         # Safety net for the plain-glob paths, which do not prune.
-        if match.is_file() and not _under_pruned(match, root, literal):
+        if match.is_file() and not _under_pruned(match, root, prune):
             yield match
 
 
 def _recursive_matches(
-    root: Path, pattern: str, snapshots: dict[Path, WalkSnapshot]
+    root: Path, pattern: str, snapshots: dict[Path, WalkSnapshot], prune: frozenset[str]
 ) -> Iterable[Path]:
     """A ``**`` pattern split at its first ``**``: a fixed (or shallow-globbed)
     root, and a tail served from the shared snapshot."""
     prefix, _, tail = pattern.partition("**")
     prefix = prefix.rstrip("/")
     tail = tail.lstrip("/") or "*"
-    if _has_magic(prefix):
-        roots = [d for d in root.glob(prefix) if d.is_dir()]
-    elif any(part in _PRUNE_DIRS for part in Path(prefix).parts):
-        # The snapshot never enters a pruned dir, so a root spelled under
-        # one is walked live (still pruning below it).
-        return iter_glob(root / prefix, tail, prune_dirs=_PRUNE_DIRS)
-    else:
-        roots = [root / prefix]
+    roots = [d for d in root.glob(prefix) if d.is_dir()] if _has_magic(prefix) else [root / prefix]
+    if prune != _PRUNE_DIRS:
+        # The snapshot never enters a pruned dir, so a pattern that opts into
+        # one is walked live, entering only the names it spells.
+        return chain.from_iterable(iter_glob(r, tail, prune_dirs=prune) for r in roots)
     if root not in snapshots:
         snapshots[root] = WalkSnapshot(root, prune_dirs=_PRUNE_DIRS)
     snap = snapshots[root]
     return chain.from_iterable(snap.iter_glob(r, tail) for r in roots)
 
 
-def _literal_depth(pattern: str) -> int:
-    """How many leading directory segments of *pattern* are spelled literally."""
-    depth = 0
-    for seg in pattern.split("/")[:-1]:
-        if _has_magic(seg):
-            break
-        depth += 1
-    return depth
-
-
-def _under_pruned(match: Path, root: Path, literal: int) -> bool:
-    """Whether *match* sits in a pruned dir below its pattern's literal part."""
+def _under_pruned(match: Path, root: Path, prune: frozenset[str]) -> bool:
+    """Whether *match* sits in a dir its pattern leaves pruned."""
     try:
         rel_parts = match.relative_to(root).parts
     except ValueError:
         rel_parts = match.parts
-    return any(part in _PRUNE_DIRS for part in rel_parts[literal:-1])
+    return any(part in prune for part in rel_parts[:-1])
 
 
 def normalize_report_path(
@@ -749,12 +766,22 @@ def _apex_names(norm_path: str) -> tuple[str, ...]:
     return tuple(name + ext for ext in _APEX_EXTS)
 
 
+def _match_apex_package(hits: Sequence[str], package_dirs: Sequence[str]) -> tuple[str | None, bool]:
+    """Select a unique Apex hit from the first package directory with matches."""
+    for package_dir in package_dirs:
+        in_package = [key for key in hits if key.startswith(package_dir.rstrip("/") + "/")]
+        if in_package:
+            return (in_package[0], False) if len(in_package) == 1 else (None, True)
+    return (hits[0], False) if len(hits) == 1 else (None, bool(hits))
+
+
 def _match_key(
     norm_path: str,
     repo_keys: set[str],
     suffix_index: dict[str, list[str]],
     *,
     prefer_dir: str | None = None,
+    apex_package_dirs: Sequence[str] = (),
 ) -> tuple[str | None, bool]:
     """Resolve a normalized report path to a canonical key.
 
@@ -774,10 +801,11 @@ def _match_key(
     if norm_path in repo_keys:
         return norm_path, False
 
-    # An Apex name is unique in an org, so two files of that name are copies: refuse.
+    # Apex basenames can be duplicated across Salesforce packages. The project
+    # manifest can disambiguate them by package directory priority.
     hits = [k for name in _apex_names(norm_path) for k in suffix_index.get(name, ())]
     if hits:
-        return (hits[0], False) if len(hits) == 1 else (None, True)
+        return _match_apex_package(hits, apex_package_dirs)
 
     base = norm_path.rsplit("/", 1)[-1]
     candidates = suffix_index.get(_index_name(base))
@@ -805,7 +833,7 @@ def _match_key(
 
 
 #: Directories whose files belong to a dependency or environment, not the repo.
-_VENDORED_DIRS = PRUNED_DIRS | frozenset({"site-packages", "dist-packages", "vendor"})
+VENDORED_DIRS = PRUNED_DIRS | frozenset({"site-packages", "dist-packages", "vendor"})
 
 
 def _common_run(a: Iterable[str], b: Iterable[str]) -> int:
@@ -826,7 +854,7 @@ def _agreed_overlap(report_segs: list[str], cand_segs: list[str]) -> int | None:
     overlap = _common_run(reversed(report_segs), reversed(cand_segs))
     if not (overlap >= 2 or overlap == len(cand_segs) or len(report_segs) == 1):
         return None
-    if _VENDORED_DIRS.intersection(report_segs[: len(report_segs) - overlap]):
+    if VENDORED_DIRS.intersection(report_segs[: len(report_segs) - overlap]):
         return None
     return overlap
 
@@ -857,6 +885,7 @@ def _resolve_path(
     origin_dir: str | None = None,
     source_roots: Sequence[str] = (),
     go_modules: Sequence[tuple[str, str]] = (),
+    apex_package_dirs: Sequence[str] = (),
 ) -> tuple[str | None, bool, bool]:
     """``(key, ambiguous, exact)`` for one report path, aggregate or per-test.
 
@@ -884,13 +913,23 @@ def _resolve_path(
     norm = normalize_report_path(raw, strip_prefix=strip_prefix, path_prefix=path_prefix)
     origin = origin_dir
     relative = not _is_absolute(raw)
+
+    def match_path(path: str) -> tuple[str | None, bool]:
+        return _match_key(
+            path,
+            repo_keys,
+            suffix_index,
+            prefer_dir=origin,
+            apex_package_dirs=apex_package_dirs,
+        )
+
     if relative and source_roots:
         found: dict[str, bool] = {}  # key -> matched a path exactly
         for root in source_roots:
             joined = normalize_report_path(
                 f"{root.rstrip('/')}/{raw}", strip_prefix=strip_prefix, path_prefix=path_prefix
             )
-            key, _ = _match_key(joined, repo_keys, suffix_index, prefer_dir=origin)
+            key, _ = match_path(joined)
             if key is not None:
                 found[key] = found.get(key, False) or key in (joined, norm)
         if found:
@@ -899,7 +938,7 @@ def _resolve_path(
         key = _under_origin(norm, origin, repo_keys)
         if key is not None:
             return key, False, True
-    key, ambiguous = _match_key(norm, repo_keys, suffix_index, prefer_dir=origin)
+    key, ambiguous = match_path(norm)
     return key, ambiguous, key is not None and norm == key
 
 
@@ -981,11 +1020,19 @@ def _merge_into(dst: FileCoverage, src: FileCoverage) -> None:
     covered = set(dst.covered_lines) | set(src.covered_lines)
     coverable = set(dst.coverable_lines) | set(src.coverable_lines)
     total = max(dst.total_coverable_lines, src.total_coverable_lines, len(covered))
+    # A counts-only report (a deploy result) states how many lines were hit but
+    # not which, so its line set is empty. Keep the larger stated count rather
+    # than recounting from the sets alone. A count of None means the source
+    # stated only a percentage, so it adds nothing here.
+    hit = min(
+        max(len(covered), dst.covered_line_count or 0, src.covered_line_count or 0),
+        total,
+    )
     dst.covered_lines = sorted(covered)
     dst.coverable_lines = sorted(coverable)
     dst.total_coverable_lines = total
-    dst.covered_line_count = len(covered)
-    dst.line_coverage_pct = round(len(covered) / total * 100.0, 2) if total else 0.0
+    dst.covered_line_count = hit
+    dst.line_coverage_pct = round(hit / total * 100.0, 2) if total else 0.0
     if src.branch_coverage_pct is not None:
         dst.branch_coverage_pct = (
             src.branch_coverage_pct
@@ -1035,6 +1082,7 @@ def resolve_reports(
     path_prefix: str | None = None,
     ignore: Sequence[str] = (),
     go_modules: Sequence[tuple[str, str]] = (),
+    apex_package_dirs: Sequence[str] = (),
 ) -> ResolvedCoverage:
     """Resolve one or more parsed reports against the indexed tree.
 
@@ -1071,6 +1119,7 @@ def resolve_reports(
                 origin_dir=report.origin_dir,
                 source_roots=report.source_roots,
                 go_modules=modules,
+                apex_package_dirs=apex_package_dirs,
             )
             # An entry that resolves is ignored by its key; one that does not,
             # by the path the report wrote.
@@ -1205,25 +1254,6 @@ class ResolvedTestCoverage:
         return mostly_unmapped(mapped, mapped + missed)
 
 
-# Extensions that make a test-id prefix look like a real source path (rather
-# than a bare suite name), so we only try to resolve path-shaped ids.
-_CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rb", ".java", ".scala")
-
-
-def _extract_test_file(test_id: str) -> str | None:
-    """Pull a resolvable source path out of a raw test id, or ``None``.
-
-    coverage.py contexts look like ``path/to/test_x.py::Class::test|run``:
-    the file lives before ``::`` (and any ``|phase`` suffix). lcov ``TN:``
-    names are often bare suite labels with no path, which we skip.
-    """
-    head = test_id.split("::", 1)[0].split("|", 1)[0].strip()
-    if not head:
-        return None
-    looks_pathy = "/" in head or "\\" in head or head.endswith(_CODE_EXTS)
-    return head if looks_pathy else None
-
-
 def resolve_test_reports(
     report: ContextCoverageReport,
     repo_keys: set[str],
@@ -1270,12 +1300,25 @@ def resolve_test_reports(
             out.matched_suffix += 1
 
         test_key: str | None = None
-        head = rec.test_file or _extract_test_file(rec.test_id)
+        head = rec.test_file or nodeid_test_file(rec.test_id)
         if head:
             tkey, _, _ = _resolve_path(head, repo_keys, suffix_index, **resolve_kw)
             if tkey is not None:
                 test_key = tkey
                 out.test_files_resolved += 1
+        elif report.source_format == "coverage.py":
+            raw_id = rec.test_id.split("|", 1)[0].strip()
+            for module, _ in dotted_module_paths(raw_id, min_parts=2):
+                tnorm = normalize_report_path(
+                    module + ".py", strip_prefix=strip_prefix, path_prefix=path_prefix
+                )
+                tkey, ambiguous = _match_key(tnorm, repo_keys, suffix_index)
+                if ambiguous:
+                    break
+                if tkey is not None:
+                    test_key = tkey
+                    out.test_files_resolved += 1
+                    break
 
         out.records.append(
             TestCoverage(
@@ -1289,6 +1332,10 @@ def resolve_test_reports(
     return out
 
 
+#: Sentinel error note for a recognized coverage report that measured zero files.
+EMPTY_COVERAGE_REPORT_NOTE = "measured no files, skipped"
+
+
 def build_coverage_map(
     repo_root: Path,
     report_paths: list[Path],
@@ -1300,6 +1347,7 @@ def build_coverage_map(
     report_prefixes: Mapping[Path, str | None] | None = None,
     ignore: Sequence[str] = (),
     allow_partial: bool = False,
+    check_alignment: bool = True,
 ) -> tuple[ResolvedCoverage, list[tuple[Path, str]]]:
     """Read + parse + resolve coverage reports end-to-end.
 
@@ -1315,9 +1363,14 @@ def build_coverage_map(
     A partial mapping (:func:`mostly_unmapped`) keeps no coverage unless
     *allow_partial*; it comes back ``withheld`` so nothing stores or scores a
     fragment as the repository's coverage.
+
+    With *check_alignment*, a file whose report lines no longer match its
+    source on disk is dropped (:func:`.alignment.drop_misaligned`) and listed in
+    ``alignment``; pass ``False`` when the reports describe another commit.
     """
     prefixes = report_prefixes or {}
     parsed: list[CoverageReport] = []
+    parsed_paths: list[Path] = []
     errors: list[tuple[Path, str]] = []
     for path in report_paths:
         if is_coverage_data_file(path):
@@ -1333,17 +1386,24 @@ def build_coverage_map(
             continue
         report = parse_coverage(text, format=coverage_format)
         if not report.files:
-            errors.append((path, f"no coverage entries (detected={report.source_format})"))
+            msg = (
+                EMPTY_COVERAGE_REPORT_NOTE
+                if report.source_format != "unknown" and detect_format(text) == report.source_format
+                else f"no coverage entries (detected={report.source_format})"
+            )
+            errors.append((path, msg))
             continue
         report.origin_dir = report_origin_dir(path, repo_root)
         report.path_prefix = prefixes.get(path)
         parsed.append(report)
+        parsed_paths.append(path)
     resolved = resolve_reports(
         parsed,
         repo_keys,
         strip_prefix=strip_prefix,
         path_prefix=path_prefix,
         ignore=ignore,
+        apex_package_dirs=_salesforce_package_dirs(repo_root),
         # The walk only when a coverprofile needs it.
         go_modules=(
             _go_modules(repo_root)
@@ -1353,7 +1413,57 @@ def build_coverage_map(
     )
     if resolved.mapping_partial and not allow_partial:
         resolved.coverage_map, resolved.files, resolved.withheld = {}, [], True
+    if check_alignment and resolved.files:
+        resolved.files, resolved.alignment = drop_misaligned(Path(repo_root), resolved.files)
+        for key in resolved.alignment.reasons:
+            del resolved.coverage_map[key]
+    # Only the reports that were actually read: one unreadable or empty
+    # artifact must not drag the whole measurement back to its own date. A
+    # withheld mapping contributed no rows at all, so it reports no time.
+    resolved.measured_at = None if resolved.withheld else oldest_report_time(parsed_paths)
     return resolved, errors
+
+
+def _salesforce_package_dirs(repo_root: Path) -> tuple[str, ...]:
+    """Package directory priority from ``sfdx-project.json``, if usable."""
+    try:
+        manifest = json.loads((repo_root / "sfdx-project.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ()
+    directories = manifest.get("packageDirectories") if isinstance(manifest, dict) else None
+    if not isinstance(directories, list):
+        return ()
+    prepared: list[tuple[str, bool]] = []
+    for entry in directories:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        path = entry["path"].strip().strip("/")
+        if path:
+            prepared.append((path, entry.get("default") is True))
+    defaults = tuple(path for path, default in prepared if default)
+    default_paths = set(defaults)
+    remaining = tuple(
+        path for path, default in prepared if not default and path not in default_paths
+    )
+    return defaults + remaining
+
+
+def oldest_report_time(paths: Iterable[Path]) -> datetime | None:
+    """The oldest mtime among *paths*, as an aware UTC datetime.
+
+    A coverage report is written when the suite runs, not when repowise reads
+    it, so the oldest of several merged reports is the one whose lines have had
+    the most chance to move since. ``None`` when *paths* is empty or none of
+    them can be stat'ed: the caller then stamps with live HEAD, which is what a
+    report written just now is anyway.
+    """
+    times: list[float] = []
+    for path in paths:
+        try:
+            times.append(path.stat().st_mtime)
+        except OSError:
+            continue
+    return datetime.fromtimestamp(min(times), UTC) if times else None
 
 
 def report_origin_dir(path: Path, repo_root: Path) -> str | None:
@@ -1363,3 +1473,11 @@ def report_origin_dir(path: Path, repo_root: Path) -> str | None:
     except (OSError, ValueError):
         return None
     return rel if rel not in ("", ".") else None
+
+
+def _optional_flag(value: object) -> bool | None:
+    """A switch whose absence means something of its own: unset or unreadable is ``None``."""
+    try:
+        return parse_flag(value)
+    except ValueError:
+        return None

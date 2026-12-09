@@ -47,6 +47,7 @@ from repowise.cli.ci import (
     repo_root,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, repo_index_session, run_async
 from repowise.cli.output import emit_json, format_option
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
@@ -196,7 +197,7 @@ def coverage_check(
         cannot_evaluate(fmt, exc.code, str(exc))
     _emit(pc, fmt)
     if pc.gate == "fail":
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _evaluate(
@@ -507,6 +508,9 @@ class _Reports:
             ignore=self.cfg.ignore,
             # The check stores nothing, so a fragment is judged, flagged partial.
             allow_partial=True,
+            # A base report describes another commit than the files on disk,
+            # so its lines cannot be checked against them.
+            check_alignment=False,
         )
 
 
@@ -604,6 +608,7 @@ def _emit(pc, fmt: str) -> None:
         emit_json(pc.to_dict())
     elif fmt == "markdown":
         click.echo(render_markdown(pc), nl=False)
+        write_gate_summary(gate_summary(pc))
     elif fmt == "github":
         for line in github_annotations(pc):
             click.echo(line)

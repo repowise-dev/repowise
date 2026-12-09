@@ -121,6 +121,10 @@ _BCL_COMMON_TYPES = frozenset({
 
 _GLOBAL_USING_HINT = "global_using"
 
+#: Edge hint for the file's explicit ``using Foo.Bar;`` namespaces — the tier
+#: between the own-namespace and global-using scopes.
+_EXPLICIT_USING_HINT = "explicit_using"
+
 
 def build_namespace_type_index(
     cs_texts: dict[str, str],
@@ -148,6 +152,7 @@ def resolve_csharp_same_namespace_refs(
     dotnet_index: DotNetProjectIndex | None,
     cs_texts: dict[str, str],
     repo_path: Path | None,
+    scan_paths: set[str] | None = None,
 ) -> int:
     """Emit same-namespace / global-using ``imports`` edges for C# files.
 
@@ -166,7 +171,16 @@ def resolve_csharp_same_namespace_refs(
 
     def plan(path: str, text: str) -> FileScope | None:
         own_namespaces = list(dict.fromkeys(declared_namespaces(text)))
-        explicit_ns = [m.group(1) for m in _USING_NS_RE.finditer(text)]
+        # Explicit per-file namespace usings (``using Foo.Bar;`` — not
+        # ``global using``): the tier between the file's own namespace and
+        # the project's global usings. Only namespaces that exist locally
+        # matter here; a NuGet namespace has no declaring file.
+        explicit_ns = [
+            m.group(1)
+            for m in _USING_NS_RE.finditer(text)
+            if not m.group(0).lstrip().startswith("global")
+            and m.group(1) in ns_types
+        ]
 
         # Project-wide usings (``global using`` files + csproj <Using>
         # items + SDK implicit sets), restricted to namespaces that
@@ -183,7 +197,7 @@ def resolve_csharp_same_namespace_refs(
                     if ns in ns_types and ns not in own_namespaces
                 )
 
-        if not own_namespaces and not global_ns:
+        if not own_namespaces and not global_ns and not explicit_ns:
             return None
 
         # Types declared in namespaces this file explicitly ``using``s —
@@ -202,6 +216,19 @@ def resolve_csharp_same_namespace_refs(
                     lookup=lambda ident: _declarers(own_namespaces, ident),
                 )
             )
+        if explicit_ns:
+            # A namespace ``using`` no longer imports one arbitrary file of
+            # the namespace (the resolver refuses it), so the per-type edges
+            # it implies are emitted here: an identifier named in this file
+            # links to the single file declaring it in an explicitly-used
+            # namespace, under the same unique-declarer rule as the other
+            # tiers.
+            tiers.append(
+                ScopeTier(
+                    hint=_EXPLICIT_USING_HINT,
+                    lookup=lambda ident: _declarers(explicit_ns, ident),
+                )
+            )
         if global_ns:
             tiers.append(
                 ScopeTier(
@@ -216,9 +243,10 @@ def resolve_csharp_same_namespace_refs(
             shadowed=frozenset(m.group(1) for m in _USING_ALIAS_RE.finditer(text)),
         )
 
+    paths = set(cs_texts) if scan_paths is None else set(cs_texts) & scan_paths
     return emit_scope_edges(
         graph,
-        ((path, cs_texts[path]) for path in sorted(cs_texts)),
+        ((path, cs_texts[path]) for path in sorted(paths)),
         plan,
         skip_names=_BCL_COMMON_TYPES,
     )

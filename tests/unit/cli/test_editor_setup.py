@@ -10,6 +10,7 @@ import pytest
 from rich.console import Console
 
 from repowise.cli import mcp_config
+from repowise.cli.agent_targets.types import FileAction, FileWrite
 from repowise.cli.commands import init_cmd, update_cmd
 from repowise.cli.commands.update_cmd.command import run_update
 from repowise.cli.editor_integrations import claude as claude_integration
@@ -626,9 +627,9 @@ def test_claude_project_setup_writes_root_mcp_and_claude_md(
 ) -> None:
     calls: list[tuple[str, object, object | None]] = []
 
-    def fake_save_root_mcp_config(repo_path: Path) -> Path:
+    def fake_sync_project_mcp_config(repo_path: Path) -> FileWrite:
         calls.append(("root-mcp", repo_path, None))
-        return repo_path / ".mcp.json"
+        return FileWrite(path=repo_path / ".mcp.json", action=FileAction.CREATED)
 
     def fake_maybe_generate_claude_md(
         console_obj: object,
@@ -638,7 +639,9 @@ def test_claude_project_setup_writes_root_mcp_and_claude_md(
     ) -> None:
         calls.append(("claude-md", repo_path, no_claude_md))
 
-    monkeypatch.setattr(mcp_config, "save_root_mcp_config", fake_save_root_mcp_config)
+    monkeypatch.setattr(
+        claude_integration.claude_target, "sync_project_mcp_config", fake_sync_project_mcp_config
+    )
     monkeypatch.setattr(
         claude_integration,
         "maybe_generate_claude_md",
@@ -994,13 +997,24 @@ def test_codex_refresh_project_files_delegates_to_agents_generator(
         EditorSetupOptions(project_file_overrides={"agents_md": True}),
     )
 
-    assert calls == [(tmp_path, True, False)]
+    assert calls == [(tmp_path, True, True)]
+
+
+def _managed_file(path: Path, generator: Any) -> None:
+    """*path* as setup leaves it: the user's text and repowise's section."""
+    start = generator.MARKER_START_FMT.format(tag=generator.marker_tag)
+    end = generator.MARKER_END_FMT.format(tag=generator.marker_tag)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# mine\n{start}\nold\n{end}\n", encoding="utf-8")
 
 
 def test_claude_refresh_project_files_writes_when_enabled(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
+    from repowise.core.generation.editor_files import ClaudeMdGenerator
+
+    _managed_file(tmp_path / ".claude" / "CLAUDE.md", ClaudeMdGenerator)
     calls: list[Path] = []
 
     async def fake_write_claude_md(repo_path: Path) -> None:
@@ -1072,6 +1086,28 @@ def test_claude_refresh_project_files_skips_when_options_disable_file(
     )
 
     assert calls == []
+
+
+@pytest.mark.parametrize("claude_md", [None, "# my own rules\n"])
+def test_claude_refresh_never_creates_claude_md(
+    tmp_path: Path, monkeypatch: Any, claude_md: str | None
+) -> None:
+    """An update leaves a repo whose setup wrote no CLAUDE.md section without one."""
+    if claude_md is not None:
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
+    calls: list[Path] = []
+
+    async def fake_write_claude_md(repo_path: Path) -> None:
+        calls.append(repo_path)
+
+    monkeypatch.setattr(claude_integration, "_write_claude_md_async", fake_write_claude_md)
+
+    ClaudeCodeSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
+
+    assert calls == []
+    if claude_md is None:
+        assert not (tmp_path / ".claude").exists()
 
 
 def test_update_command_uses_editor_refresh_abstraction() -> None:
@@ -1259,7 +1295,7 @@ def test_lean_tool_surface_skips_tool_search_recommendation(
     ClaudeCodeSetup().register_client(console, tmp_path)
 
     assert calls == []
-    assert "Lean MCP tool surface configured" in output.getvalue()
+    assert "Small MCP tool surface configured" in output.getvalue()
 
 
 def test_uses_lean_tool_surface_shapes(tmp_path: Path) -> None:
@@ -1426,3 +1462,176 @@ def test_project_file_optouts_are_recorded_even_when_setup_is_off(
     editor_files = load_config(tmp_path).get("editor_files", {})
     assert editor_files.get("claude_md") is False
     assert editor_files.get("agents_md") is False
+
+
+def test_update_leaves_editor_files_alone_after_init_without_editor_setup(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """``init --no-editor-setup`` is remembered: ``update`` writes no editor file
+    until a later ``init`` turns editor setup back on."""
+    from repowise.cli.helpers import load_config
+
+    refreshed: list[Path] = []
+
+    class FakeIntegration:
+        integration_id = "fake"
+
+        def write_project_files(self, c: Any, p: Path, o: Any) -> list[Path]:
+            return []
+
+        def refresh_project_files(self, c: Any, p: Path, o: Any) -> None:
+            refreshed.append(p)
+
+    integrations: tuple[Any, ...] = (FakeIntegration(),)
+    (tmp_path / ".repowise").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(mcp_config, "save_mcp_config", lambda p: p / ".repowise" / "mcp.json")
+    monkeypatch.delenv("REPOWISE_SKIP_EDITOR_SETUP", raising=False)
+
+    def init(no_editor_setup: bool) -> None:
+        write_editor_project_files(
+            _silent_console(),
+            tmp_path,
+            integrations=integrations,
+            no_editor_setup=no_editor_setup,
+        )
+
+    def update() -> None:
+        refresh_editor_project_files(
+            _silent_console(),
+            tmp_path,
+            integrations=integrations,
+        )
+
+    init(no_editor_setup=True)
+    assert load_config(tmp_path)["editor_setup"] is False
+    update()
+    assert refreshed == []
+
+    init(no_editor_setup=False)
+    assert load_config(tmp_path)["editor_setup"] is True
+    update()
+    assert refreshed == [tmp_path]
+
+
+def test_the_env_var_alone_is_not_remembered(tmp_path: Path, monkeypatch: Any) -> None:
+    """``REPOWISE_SKIP_EDITOR_SETUP`` describes the machine, so config is left alone."""
+    from repowise.cli.helpers import load_config
+
+    (tmp_path / ".repowise").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(mcp_config, "save_mcp_config", lambda p: p / ".repowise" / "mcp.json")
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    write_editor_project_files(_silent_console(), tmp_path, integrations=())
+    assert "editor_setup" not in load_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("agents_md", "expected"),
+    [
+        ("# Mine\n\n<!-- REPOWISE_AGENTS:START — Do not edit below this line. "
+         "Auto-generated by Repowise. -->\nold\n<!-- REPOWISE_AGENTS:END -->\n", True),
+        ("# Mine, no repowise section\n", False),
+        (None, False),
+    ],
+)
+def test_refresh_keeps_an_existing_agents_section_current(
+    tmp_path: Path, monkeypatch: Any, agents_md: str | None, expected: bool
+) -> None:
+    """Update never creates AGENTS.md, but a section it wrote is not left to go stale."""
+    if agents_md is not None:
+        (tmp_path / "AGENTS.md").write_text(agents_md, encoding="utf-8")
+    calls: list[bool | None] = []
+    monkeypatch.setattr(
+        codex_integration,
+        "maybe_generate_agents_md",
+        lambda _console, _repo, *, agents_md=None, default=True: calls.append(agents_md),
+    )
+
+    CodexSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
+
+    assert calls == ([None] if expected else [])
+
+
+def test_refresh_never_creates_agents_md_from_config_alone(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """``editor_files.agents_md: true`` keeps a section current; it does not create one."""
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "editor_files:\n  agents_md: true\n", encoding="utf-8"
+    )
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        codex_integration, "maybe_generate_agents_md", lambda _c, repo, **_kw: calls.append(repo)
+    )
+
+    refresh_editor_project_files(
+        _silent_console(), tmp_path, integrations=(CodexSetup(),), heal_hooks=False
+    )
+
+    assert calls == []
+
+
+def _rows(*present: str) -> list[dict]:
+    ids = {"claude-code": "Claude Code", "codex": "Codex CLI", "vscode": "VS Code"}
+    ids["cursor"] = "Cursor"
+    return [
+        {"id": i, "display_name": n, "present": i in present, "registrations": []}
+        for i, n in ids.items()
+    ]
+
+
+def test_the_plan_names_codex_only_when_this_run_writes_it(monkeypatch) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.agent_targets import registry
+
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: _rows("vscode", "codex", "cursor"))
+    plain = editor_setup.EditorSetupOptions()
+    flagged = plain.with_integration_override("codex", True)
+
+    assert editor_setup.planned_agents(Path("."), plain) == ("Claude Code", "VS Code")
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), plain)] == [
+        "codex",
+        "cursor",
+    ]
+    assert "Codex CLI" in editor_setup.planned_agents(Path("."), flagged)
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), flagged)] == ["cursor"]
+
+    wired = _rows("vscode", "codex", "cursor")
+    wired[3]["registrations"] = ["project"]
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: wired)
+    assert [a["id"] for a in editor_setup.unplanned_agents(Path("."), plain)] == ["codex"]
+
+
+def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) -> None:
+    from repowise.cli.agent_targets.targets import claude_code, vscode
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr(claude_code, "desktop_config_path", lambda: None)
+    home = Path.home()
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".vscode").mkdir(parents=True)
+    (repo / ".vscode" / "mcp.json").write_text("{}", encoding="utf-8")
+
+    assert not claude_code.TARGET.is_present()
+    assert not vscode.TARGET.is_present(repo)
+
+    (home / ".claude" / "projects").mkdir()
+    (repo / ".vscode" / "settings.json").write_text("{}", encoding="utf-8")
+    assert claude_code.TARGET.is_present()
+    assert vscode.TARGET.is_present(repo)
+
+
+def test_the_plan_names_vscode_where_init_writes_it_without_detecting_it(monkeypatch) -> None:
+    from repowise.cli import editor_setup
+    from repowise.cli.agent_targets import registry
+
+    monkeypatch.setattr(registry, "describe_agents", lambda _r: _rows())
+    plain = editor_setup.EditorSetupOptions()
+    unticked = plain.with_integration_override("vscode", False)
+
+    assert editor_setup.planned_agents(Path("."), plain) == ("Claude Code", "VS Code")
+    assert editor_setup.planned_agents(Path("."), unticked) == ("Claude Code",)
