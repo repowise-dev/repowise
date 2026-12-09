@@ -1574,6 +1574,7 @@ Keys resolve in order:
 | `REPOWISE_OPENCODE_CONCURRENCY` | `4` | >= 1 (clamped) | How many OpenCode CLI calls run at once. |
 | `REPOWISE_OLLAMA_NUM_CTX` | unset | > 0 | Context window for Ollama. Unset uses the model's own. |
 | `REPOWISE_CONFIG_DIR` | `~/.repowise` |  | Folder holding the saved global provider choice (provider_config.json). |
+| `REPOWISE_ALLOW_PRIVATE_BASE_URL` | off | `1`, `on`, `true`, `yes` | Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may). |
 <!-- END GENERATED settings:env-providers -->
 
 `REPOWISE_OLLAMA_NUM_CTX` sizes page material to it. Unset: the Modelfile's

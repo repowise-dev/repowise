@@ -74,4 +74,10 @@ SETTINGS: tuple[Setting, ...] = (
         env_false=frozenset({"0"}),
         internal=True,
     ),
+    _e(
+        "REPOWISE_ALLOW_PRIVATE_BASE_URL",
+        "bool",
+        False,
+        "Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may).",
+    ),
 )
