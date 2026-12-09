@@ -649,11 +649,12 @@ repowise next --horizon quarter --all
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--horizon` | `week` or `quarter` (90 days). | week, or quarter if the week holds no work |
-| `--all` | Up to 20 rows instead of 5. | off |
+| `--all` | Up to 20 rows instead of 5, every setup row listed. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--prompt setup` | Print the one prompt that hands every setup step to your agent. | |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root, the workspace form: the indexed members whose last setup answer has steps left, one after another (with `--repo`, that member). | |
 | `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
+| `--undismiss setup` | Offer the setup pass here again after `--dismiss setup`. | |
 | `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
@@ -686,6 +687,14 @@ repowise next --horizon quarter --all
   `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
   `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
+  Setup rows sit under their rung in plain words (Map the code, Written answers, Test coverage, Connect the running
+  system, Tune). The default list keeps the top 5 rows as ranked and adds the first row of every other rung with a
+  step left, so a running-system step never hides behind other work. Depth rows fold into one line
+  (`N ways to tune it: repowise next --all`); `--all` lists them.
+- `--prompt setup` hands the agent the `--format json` loop: it builds the pages from code first when that step
+  is open (no key, no spend), then works the setup rows in order. It asks you once before anything that spends,
+  sends code to a model or installs a plugin, fills a `<value>` only with what you give it, and hands you each
+  `repowise config set-secret` command to run in your own terminal, never asking for the token in chat.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
   holds an entry point, benchmark or test suite to profile and no run is stored (or the newest run is that stale).

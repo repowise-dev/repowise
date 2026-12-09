@@ -70,6 +70,18 @@ RUNGS: dict[str, int] = {
     "depth": 7,
 }
 
+#: Each rung in plain words, by key: the headings ``repowise next`` groups
+#: setup rows under, in the words the web Setup page uses for them.
+RUNG_LABELS: dict[str, str] = {
+    "map": "Map the code",
+    "agent": "Connect your agent",
+    "answers": "Written answers",
+    "coverage": "Test coverage",
+    "running_system": "Connect the running system",
+    "team": "Team",
+    "depth": "Tune",
+}
+
 #: The rung each ``improve_signal`` rule's rows belong to. Setup completes per
 #: rung (``.repowise/setup.json`` ``rungs_done``), so a row on a rung not done
 #: yet offers the finish-setup pass again.

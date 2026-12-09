@@ -569,3 +569,141 @@ def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
     assert "repowise agents add" not in out
     step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
     assert step["title"] == "Ask your agent about this repo" and step["command"] is None
+
+
+# -- the head keeps every open rung in view ----------------------------------------
+
+
+def _setup_row(n: int, rule: str, rung: int, title: str) -> dict[str, Any]:
+    return _action(n, "improve_signal", title, rule=rule, rung=rung, command=f"repowise step {n}")
+
+
+def test_the_head_keeps_the_first_row_of_every_open_rung(canned, tmp_path: Path) -> None:
+    """Five findings fill the head as ranked; the running system still shows, depth folds."""
+    work = [_action(i, "plan", f"Task number {i}") for i in range(1, 7)]
+    setup = [
+        _setup_row(10, "sync_hook_missing", 1, "Keep the index in sync on commit"),
+        _setup_row(11, "coverage_found", 4, "Add the coverage report at `lcov.info`"),
+        _setup_row(12, "coverage_stale", 4, "Refresh the test coverage report"),
+        _setup_row(13, "plugin_suggested", 5, "Connect production errors from Sentry"),
+        _setup_row(14, "settings_suggested", 7, "Apply suggested settings"),
+        _setup_row(15, "distill_suggested", 7, "Turn on distill"),
+    ]
+    rows = work + setup
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    # The sync row leads; the findings keep their places in the head.
+    assert out.startswith("Finish setup first\n  - Keep the index in sync on commit\n")
+    assert "Task number 5" in out and "Task number 6" not in out
+    # One row for each other open rung, under its rung in plain words.
+    assert "Test coverage\n  - Add the coverage report at lcov.info" in out
+    assert "Refresh the test coverage report" not in out
+    assert "Connect the running system\n  - Connect production errors from Sentry" in out
+    # Depth rows are one line.
+    assert "Apply suggested settings" not in out and "Turn on distill" not in out
+    assert "Tune · 2 ways to tune it: repowise next --all" in out
+    assert out.index("Test coverage") < out.index("Connect the running system") < out.index("Tune")
+    assert "Showing 8 of 12. --all shows up to 20." in out
+
+    # --all lists every row, depth included, under its rung.
+    out = _run(str(tmp_path), "--all").output
+    assert "Refresh the test coverage report" in out
+    assert "Tune\n  - Apply suggested settings" in out
+    assert "ways to tune it" not in out
+
+
+def test_the_head_still_fills_with_setup_rows_when_there_is_no_other_work(
+    canned, tmp_path: Path
+) -> None:
+    setup = [
+        _setup_row(1, "sync_hook_missing", 1, "Keep the index in sync on commit"),
+        _setup_row(2, "docs_model_ready", 3, "Write the docs with a model"),
+        _setup_row(3, "provider_missing", 3, "Set up answers"),
+        _setup_row(4, "coverage_found", 4, "Add the coverage report"),
+        _setup_row(5, "coverage_stale", 4, "Refresh the coverage report"),
+        _setup_row(6, "plugin_suggested", 5, "Connect Postgres"),
+        _setup_row(7, "plugin_suggested", 5, "Connect GitHub"),
+    ]
+    canned(_view(setup, setup))
+
+    out = _run(str(tmp_path)).output
+    for title in ("Set up answers", "Refresh the coverage report", "Connect Postgres"):
+        assert title in out
+    assert "Connect GitHub" not in out
+    assert "Showing 6 of 7." in out
+
+
+def test_json_rows_carry_rung_view_and_plugin(canned, tmp_path: Path) -> None:
+    """The served row fields reach --format json unchanged."""
+    row = {**_setup_row(1, "plugin_suggested", 5, "Connect Sentry"), "view": "repo.production"}
+    row["plugin"] = "sentry"
+    canned(_view([row], [row]))
+    served = json.loads(_run(str(tmp_path), "--format", "json").stdout)
+    first = served["horizons"]["week"]["actions"][0]
+    assert (first["rung"], first["view"], first["plugin"]) == (5, "repo.production", "sentry")
+
+
+# -- undo a dismissed pass, the workspace prompt -----------------------------------
+
+
+def test_undismiss_offers_the_pass_again(tmp_path: Path) -> None:
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+    state = repo_path / ".repowise" / "setup.json"
+
+    assert "--undismiss setup" in _run(str(repo_path), "--dismiss", "setup").output
+    assert json.loads(state.read_text(encoding="utf-8"))["dismissed"] is True
+
+    result = _run(str(repo_path), "--undismiss", "setup")
+    assert result.exit_code == 0 and "offer the setup pass here again" in result.output
+    assert json.loads(state.read_text(encoding="utf-8"))["dismissed"] is False
+    view = json.loads(_run(str(repo_path), "--format", "json").stdout)
+    assert view["setup"]["dismissed"] is False
+
+    result = _run(str(repo_path), "--undismiss", "setup", "--format", "json")
+    assert json.loads(result.stdout) == {"repo": str(repo_path), "setup": {"dismissed": False}}
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert "No readable index" in _run(str(empty), "--undismiss", "setup").output
+    result = _run(str(empty), "--undismiss", "setup", "--format", "json")
+    assert json.loads(result.stdout)["status"] == "unavailable"
+
+
+def test_dismiss_and_undismiss_together_is_refused(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        next_command, [str(tmp_path), "--dismiss", "setup", "--undismiss", "setup"]
+    )
+    assert result.exit_code == 2 and "not both" in result.output
+
+
+def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.agent_prompts import render_finish_setup_workspace
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    WorkspaceConfig(
+        repos=[
+            RepoEntry(path="api", alias="api", is_primary=True),
+            RepoEntry(path="web", alias="web"),
+            RepoEntry(path="docs", alias="docs"),
+        ],
+        default_repo="api",
+    ).save(tmp_path)
+    for name, open_steps in (("api", 0), ("web", 3)):
+        (tmp_path / name / ".repowise").mkdir(parents=True)
+        (tmp_path / name / ".repowise" / "setup.json").write_text(
+            json.dumps({"open": open_steps}), encoding="utf-8"
+        )
+    (tmp_path / "docs").mkdir()  # not indexed
+    monkeypatch.chdir(tmp_path)
+
+    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
+    assert out == render_finish_setup_workspace(["web"]) + "\n"
+    # --repo names that member alone, so the agent still goes into its directory.
+    out = CliRunner().invoke(
+        next_command, ["--prompt", "setup", "--repo", "api"], catch_exceptions=False
+    ).output
+    assert out == render_finish_setup_workspace(["api"]) + "\n"

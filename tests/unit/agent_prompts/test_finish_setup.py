@@ -53,6 +53,21 @@ def test_the_prompt_runs_the_next_loop_and_asks_at_most_once(flavor: str) -> Non
         assert stack_command not in prompt
 
 
+def test_the_pass_covers_the_running_system_and_the_free_docs_step() -> None:
+    # The free docs build runs; spending steps wait for the one question.
+    assert "`stage` `build_docs`, run that `command` first" in FINISH_SETUP
+    assert "needs no key and spends nothing" in FINISH_SETUP
+    # Plugins install after a yes; a secret is the person's to run, never asked for in chat.
+    assert "`repowise plugins add <id>` installs the plugin once I agree" in FINISH_SETUP
+    assert (
+        "`repowise config set-secret <VAR>` step is mine to run in my own terminal" in FINISH_SETUP
+    )
+    assert "never ask for the token in chat" in FINISH_SETUP
+    # A placeholder is filled by the person, not run as printed.
+    assert "`<value>` is filled in with what I give you, never run as printed" in FINISH_SETUP
+    assert "exactly as printed" not in FINISH_SETUP
+
+
 def test_the_copy_keeps_the_house_style() -> None:
     from repowise.core.setup_state import MCP_SETUP_LINE, session_setup_line
 

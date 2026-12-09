@@ -294,7 +294,7 @@ running system, then depth.
     settings worth changing here, each with its command. Ask the person before
     applying any, as with the model. `repowise next --prompt setup` prints one
     prompt for any step left. If the person declines it, run `repowise next
-    --dismiss setup`. Then run `repowise doctor` again and report.
+    --dismiss setup` (`repowise next --undismiss setup` offers it again). Then run `repowise doctor` again and report.
     `.repowise/` (the local index) and the coverage report show as untracked;
     to keep the index out of git, add `/.repowise/*` and
     `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
