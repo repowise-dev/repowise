@@ -468,6 +468,10 @@ describe("setup steps on the rows", () => {
     });
     const r = row(deriveSetup(setupFixture({ setup: stepsFixture([step]) }), OPTS), "plugin-sentry");
     expect(r.steps?.map((s) => s.kind)).toEqual(["fill", "fill", "secret", "run"]);
+    // A payload with only the lead command still keeps its placeholder behind the toggle.
+    const bare = { ...step, commands: [] };
+    const lone = row(deriveSetup(setupFixture({ setup: stepsFixture([bare]) }), OPTS), "plugin-sentry");
+    expect(lone.steps).toEqual([{ kind: "fill", command: "repowise config set plugins.sentry.org '<value>'" }]);
   });
 
   it("falls back to core's words for a plugin the payload carries no catalog entry for", () => {
@@ -480,7 +484,6 @@ describe("setup steps on the rows", () => {
       text: "Database time per function.",
     });
     expect(r.mark).toBeUndefined();
-    expect(r.steps).toBeUndefined();
   });
 
   it("builds depth rows from the unlocked steps, in a fixed order, with core's words", () => {

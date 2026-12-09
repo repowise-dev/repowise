@@ -718,9 +718,9 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
     const item = catalog[step.plugin];
     const title = item?.title ?? plainTitle(step.title);
     const found = whyValue(step, "found");
-    const steps = pluginSteps(
-      (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c)),
-    );
+    const clis = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
+    // A server that sends only the lead command still gets the same treatment.
+    const steps = pluginSteps(clis.length > 0 ? clis : step.command ? [step.command] : []);
     const secret = steps.find((s): s is Extract<PluginStep, { kind: "secret" }> => s.kind === "secret");
     // The secret is the person's to set: the agent runs the other steps and waits for it.
     const agentSteps = steps.filter((s) => s.kind !== "secret").map((s) => s.command);
