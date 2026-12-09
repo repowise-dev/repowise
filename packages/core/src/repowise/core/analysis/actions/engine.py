@@ -51,8 +51,8 @@ RULES: tuple[Rule, ...] = (
 #: the total is always the full count.
 KEEP_PER_HORIZON = 20
 
-#: In the head of each tier, no rule takes more than this many places before
-#: every other rule with something to say has had one.
+#: In the head of each tier but the setup ladder's, no rule takes more than
+#: this many places before every other rule with something to say has had one.
 PER_RULE_HEAD = 2
 
 
@@ -122,7 +122,9 @@ def _order(actions: list[Ranked]) -> list[Ranked]:
         taken: dict[str, int] = {}
         for r in in_tier:
             rule = r.action["rule"]
-            if taken.get(rule, 0) < PER_RULE_HEAD:
+            # Setup rows keep ladder order: only the plugin rule has more than
+            # one row, one per catalog entry, and they sit together on rung 5.
+            if tier == "improve_signal" or taken.get(rule, 0) < PER_RULE_HEAD:
                 head.append(r)
                 taken[rule] = taken.get(rule, 0) + 1
             else:
@@ -236,15 +238,7 @@ def rank_actions(
     # shows on and that payoff in one short line (``None`` off the ladder);
     # added here so a view stored before rows carried them reads the same.
     actions = [
-        Ranked(
-            weight,
-            {
-                **action,
-                "rung": RULE_RUNG.get(action["rule"]),
-                "view": RULE_VIEW.get(action["rule"]),
-                "payoff": RULE_PAYOFF.get(action["rule"]),
-            },
-        )
+        Ranked(weight, {**action, "rung": RULE_RUNG.get(action["rule"]), **_landing(action)})
         for weight, action in ruled["actions"]
     ]
     states = states or {}
@@ -286,6 +280,18 @@ def rank_actions(
     )
     view["summary"] = summarize(horizons, _anchor(ruled["anchor"]), steps)
     return view
+
+
+def _landing(action: Mapping[str, Any]) -> dict[str, str | None]:
+    """*action*'s ``view`` and ``payoff``: a plugin row's from its catalog entry
+    (issue history lands on Commits, not Production), any other from its rule."""
+    from repowise.core.plugins.catalog import entry
+
+    view, payoff = RULE_VIEW.get(action["rule"]), RULE_PAYOFF.get(action["rule"])
+    item = entry(action.get("plugin") or "")
+    if item is not None:
+        return {"view": item.view, "payoff": item.payoff or payoff}
+    return {"view": view, "payoff": payoff}
 
 
 def _horizon(

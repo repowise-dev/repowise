@@ -802,3 +802,46 @@ def test_the_setup_count_is_rungs_with_a_row_and_the_agent_until_it_calls() -> N
     assert ladder_left({1, 5, 7}, agent_called=False) == [1, 2, 5]
     assert ladder_left({1, 5, 7}, agent_called=True) == [1, 5]
     assert ladder_left(set(), agent_called=True) == []
+
+
+def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:
+    """Rung 5's rows as ``(rule, plugin)`` in ranked order, with a stored row
+    for each rule in *stored*, worded as the setup rows are (low, S, high)."""
+    ruled = rule_actions(RepoFacts(anchor=None))
+    for rule in stored:
+        row = rules._row(
+            rule, title=rule, impact="", why=(), surface="performance",
+            done_when="", command="repowise evidence setup", marks=(rule,),
+        )  # fmt: skip
+        ruled["actions"].append((0.0, row.as_dict()))
+    rows = rank_actions(ruled, {}, now=NOW, setup=facts, keep_setup=True)
+    week = rows["horizons"]["week"]["actions"]
+    return [(a["rule"], a["plugin"]) for a in week if a["rung"] == RUNGS["running_system"]]
+
+
+def test_rung_five_leads_with_the_plugins_and_profiles_a_run_last() -> None:
+    # Error tracker, database, issue tracker, then the generic profiling ask,
+    # even past two rows of one rule (the head's per-rule cap is not for setup).
+    facts = replace(FRESH, evidence_files=(), plugins=(_SENTRY, _POSTGRES, _FORGE))
+    assert _ranked_rung5(facts, "runtime_missing") == [
+        ("plugin_suggested", "sentry"),
+        ("plugin_suggested", "postgres"),
+        ("plugin_suggested", "forge"),
+        ("runtime_missing", None),
+    ]
+    # Profiles on disk lead: they are the running system's data already here.
+    found = replace(facts, evidence_files=FRESH.evidence_files)
+    assert _ranked_rung5(found)[0] == ("evidence_found", None)
+
+
+def test_each_plugin_row_carries_its_own_payoff_and_view() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _POSTGRES, _FORGE))
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
+    rows = {a["plugin"]: a for a in view["horizons"]["week"]["actions"] if a["plugin"]}
+    for plugin, row in rows.items():
+        item = catalog_entry(plugin)
+        assert (row["view"], row["payoff"]) == (item.view, item.payoff)
+    assert rows["sentry"]["view"] == rows["postgres"]["view"] == "repo.production"
+    # Issue history is not production data: it lands where commits are marked fixes.
+    assert rows["forge"]["view"] == catalog_entry("linear").view == "repo.commits"
+    assert len({r["payoff"] for r in rows.values()}) == 3
