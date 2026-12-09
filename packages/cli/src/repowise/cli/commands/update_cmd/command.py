@@ -1955,6 +1955,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+    dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
         run.graph_builder,
@@ -1966,9 +1967,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         timings=run.timings,
-        dead_code=not _dead_code_unchanged(run),
+        dead_code=dead_code,
         base_ref=run.base_ref,
     )
+    run.dead_code_failed = dead_code and run.dead_code_report is None
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -2249,6 +2251,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         unchecked_repair=run.unchecked_repair,
         content_snapshot=run.content_snapshot,
         content_docs_pending=pages.docs_mode == "llm" and not pages.docs_deferred,
+        dead_code_failed=run.dead_code_failed,
         # Only a history-window change invalidates mined decisions.
         history_window_changed=config.git_changed,
         reconcile_full_scope=config.traversal_changed,
@@ -2511,6 +2514,7 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
             provider=docs.provider,
             partial_health_report=run.partial_health_report,
             dead_code_report=run.dead_code_report,
+            dead_code_failed=run.dead_code_failed,
             graph_builder=run.graph_builder,
             knowledge_graph_result=run.knowledge_graph_result,
             degraded=run.degraded,

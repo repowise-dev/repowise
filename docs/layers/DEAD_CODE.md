@@ -350,6 +350,9 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 
 The CLI reads stored findings when the index is at `HEAD` and the request fits
 what was stored; otherwise it analyzes the working tree live, and says which.
+When the last index run did not finish the dead-code pass, the stored rows are
+not a clean result: the CLI analyzes live, and `get_dead_code` says so in its
+headline. Both name `repowise init` to rerun the pass.
 JSON rows carry `kind`, `file_path`, `symbol_name`, `confidence`, `reason`,
 `safe_to_delete`, `risk_factors`, `lines` and `primary_owner`. Full command
 reference: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-dead-code-path).

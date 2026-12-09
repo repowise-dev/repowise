@@ -204,12 +204,36 @@ def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str
     repo.settings_json = json.dumps(settings)
 
 
-async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: str) -> None:
+async def stamp_analysis_ran(
+    session: AsyncSession, repository_id: str, stage: str, *, whole_repo: bool = True
+) -> None:
     """Record that *stage* ("security" or "dead_code") just persisted a result.
 
     Called only on the success path of the stage's own write, so the stamp
-    proves the stage ran, which a completed index job does not.
+    proves the stage ran, which a completed index job does not. A write for
+    the whole repository clears the stage's failure stamp; one scoped to some
+    files leaves it, as the rest still hold what the failed run left.
     """
+    clear = failed_stage(stage) if whole_repo else None
+    await _write_stamp(session, repository_id, stage, clear=clear)
+
+
+def failed_stage(stage: str) -> str:
+    """The stamp key that records *stage* failing on the last run that tried it."""
+    return f"{stage}_failed"
+
+
+async def stamp_analysis_failed(session: AsyncSession, repository_id: str, stage: str) -> None:
+    """Record that *stage* raised on this run, so its stored result is not served as current.
+
+    The success stamp stays: it still says when the stage last finished.
+    """
+    await _write_stamp(session, repository_id, failed_stage(stage))
+
+
+async def _write_stamp(
+    session: AsyncSession, repository_id: str, key: str, *, clear: str | None = None
+) -> None:
     repo = await session.get(Repository, repository_id)
     if repo is None:
         return
@@ -217,7 +241,9 @@ async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: s
     stamps = settings.get(ANALYSIS_RAN_KEY)
     if not isinstance(stamps, dict):
         stamps = {}
-    stamps[stage] = datetime.now(UTC).isoformat()
+    stamps[key] = datetime.now(UTC).isoformat()
+    if clear:
+        stamps.pop(clear, None)
     settings[ANALYSIS_RAN_KEY] = stamps
     repo.settings_json = json.dumps(settings)
     await session.flush()
