@@ -19,8 +19,9 @@ def declared_return_type(signature: str) -> str | None:
     parameter (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
-    opened = signature.find("(")
-    arrow = signature.find(" -> ")
+    scan_from = _after_type_parameters(signature)
+    opened = signature.find("(", scan_from)
+    arrow = signature.find(" -> ", scan_from)
     if 0 <= opened < arrow:
         depth = 0
         for index in range(opened, len(signature)):
@@ -30,6 +31,50 @@ def declared_return_type(signature: str) -> str | None:
                 break
     value = signature[arrow + 4 :].strip() if arrow >= 0 else ""
     return value or None
+
+
+_TYPE_PARAMETER_CLOSERS = {"<": ">", "[": "]"}
+
+
+def _after_type_parameters(signature: str, start: int = 0) -> int:
+    """The index past a type-parameter list that sits before the parameter list.
+
+    Go writes type parameters as ``[Q any]``, TypeScript and Rust as ``<T>``,
+    right after the callable name. A bound inside them can hold parentheses or
+    an arrow (``fn apply<F: Fn(i32) -> i32>(f: F, x: i32)``), so the readers
+    of the parameter list start here instead of at the first ``(``. Returns
+    *start* when the parameter list, a Go receiver, or ``operator()`` comes
+    first. Nested ``<>`` and ``[]`` are balanced, and the ``>`` of ``->`` and
+    ``=>`` closes no ``<``.
+    """
+    index = start
+    while index < len(signature):
+        char = signature[index]
+        if char == "(":
+            return start
+        if char in _TYPE_PARAMETER_CLOSERS:
+            end = _matching_closer(signature, index)
+            return start if end is None else end + 1
+        index += 1
+    return start
+
+
+def _matching_closer(signature: str, opened: int) -> int | None:
+    """The index of the bracket that closes the ``<`` or ``[`` at *opened*."""
+    closer = _TYPE_PARAMETER_CLOSERS[signature[opened]]
+    depth = 0
+    previous = ""
+    for index in range(opened, len(signature)):
+        char = signature[index]
+        arrow = char == ">" and previous in ("-", "=")
+        previous = char
+        if char == signature[opened]:
+            depth += 1
+        elif char == closer and not arrow:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
 
 
 _PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
@@ -43,7 +88,8 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    start = signature.find("(", 0 if operator < 0 else operator + len("operator()"))
+    search_from = 0 if operator < 0 else operator + len("operator()")
+    start = signature.find("(", _after_type_parameters(signature, search_from))
     if start < 0:
         return None
     pieces: list[str] = []
