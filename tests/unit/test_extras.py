@@ -313,6 +313,7 @@ def _plugin(method: str, tmp_path: Path, **kwargs: Any) -> InstallPlan:
     kwargs.setdefault("has_pip", True)
     kwargs.setdefault("writable", True)
     kwargs.setdefault("externally_managed", False)
+    kwargs.setdefault("installed", ())
     return plan_plugin("repowise-sentry", method=method, python=PY, prefix=tmp_path, **kwargs)
 
 
@@ -357,15 +358,19 @@ def test_a_uv_tool_with_no_receipt_names_no_keep_line(tmp_path: Path) -> None:
     assert _plugin(UV_TOOL, tmp_path).keep == ""
 
 
-def test_a_pipx_plugin_is_injected_so_pipx_keeps_it(tmp_path: Path) -> None:
+def test_a_pipx_plugin_goes_in_with_the_venvs_own_pip(tmp_path: Path) -> None:
+    # Its own pip targets exactly this interpreter; `pipx inject` finds a venv by
+    # name in pipx's home, which may be another one.
     plan = _plugin(PIPX, tmp_path)
     assert plan.runnable and plan.keep == ""
-    assert plan.argv == ("pipx", "inject", "repowise", "repowise-sentry")
-
-
-def test_a_pipx_plugin_without_pipx_on_path_uses_the_venvs_pip(tmp_path: Path) -> None:
-    plan = _plugin(PIPX, tmp_path, which=_which())
     assert plan.argv == (PY, "-m", "pip", "install", "repowise-sentry")
+
+
+def test_a_uv_keep_line_carries_the_plugins_added_in_place_before(tmp_path: Path) -> None:
+    _receipt(tmp_path, '[tool]\nrequirements = [{ name = "repowise" }]\n')
+    # Linear was added in place earlier, so it is in the environment and not the receipt.
+    plan = _plugin(UV_TOOL, tmp_path, installed=("repowise_linear", "repowise-sentry"))
+    assert plan.keep == "uv tool install repowise --with repowise_linear --with repowise-sentry"
 
 
 @pytest.mark.parametrize("method", [VENV, CONDA, SYSTEM])
@@ -381,6 +386,9 @@ def test_a_source_checkout_never_takes_a_plugin(tmp_path: Path) -> None:
 
 class _Dist:
     version = "0.2.0"
+
+    def __init__(self, name: str = "repowise-sentry") -> None:
+        self.metadata = {"Name": name}
 
 
 def test_install_plugin_is_proven_by_its_entry_point(
@@ -398,15 +406,22 @@ def test_install_plugin_is_proven_by_its_entry_point(
 
     monkeypatch.setattr(plugins, "plugin_distributions", lambda: dict(installed))
     plan = _plugin(VENV, tmp_path)
-    assert extras.install_plugin("sentry", plan=plan, run=run) == "0.2.0"
+    assert extras.install_plugin("sentry", "repowise-sentry", plan=plan, run=run) == "0.2.0"
     assert ran == [list(plan.argv)]
 
 
 def test_an_install_that_left_no_entry_point_is_a_failure(monkeypatch, tmp_path) -> None:
     from repowise.core.registry import plugins
 
+    plan = _plugin(VENV, tmp_path)
     monkeypatch.setattr(plugins, "plugin_distributions", dict)
     with pytest.raises(ExtraInstallError, match="no repowise plugin named sentry"):
         extras.install_plugin(
-            "sentry", plan=_plugin(VENV, tmp_path), run=lambda *_a, **_k: _done(0)
+            "sentry", "repowise-sentry", plan=plan, run=lambda *_a, **_k: _done(0)
+        )
+    # Another project's entry point of the same name is not this plugin.
+    monkeypatch.setattr(plugins, "plugin_distributions", lambda: {"sentry": _Dist("other")})
+    with pytest.raises(ExtraInstallError, match="from repowise-sentry"):
+        extras.install_plugin(
+            "sentry", "repowise-sentry", plan=plan, run=lambda *_a, **_k: _done(0)
         )

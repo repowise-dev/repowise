@@ -2928,12 +2928,12 @@ repowise plugins add sentry --yes    # installs without asking
 repowise plugins add sentry --format json   # the plan only: method and command, nothing installed
 ```
 
-- The installer follows how repowise was installed. A virtualenv, conda or a writable system Python:
-  `<python> -m pip install repowise-<id>` (`uv pip install --python <python>` when the environment has no pip).
-  pipx: `pipx inject <venv> repowise-<id>`, so pipx keeps it through a reinstall. uv tool:
+- The installer follows how repowise was installed. A virtualenv, conda, pipx or a writable system Python:
+  `<python> -m pip install repowise-<id>` with repowise's own interpreter (`uv pip install --python <python>` when
+  the environment has no pip, `pipx inject` when a pipx venv has neither), so `pipx upgrade` keeps it. uv tool:
   `uv pip install --python <python> repowise-<id>`, added in place, plus the `uv tool install ... --with
-  repowise-<id>` line (rebuilt from the tool's own receipt, every `--with` kept) that keeps it across
-  `uv tool upgrade`.
+  repowise-<id>` line that keeps it across `uv tool upgrade`. That line is rebuilt from the tool's own receipt with
+  every `--with` and every plugin added in place before, since it replaces the tool's list.
 - Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
   and no uv), it prints the command for a person to run and exits 3; `--format json` prints
   `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.

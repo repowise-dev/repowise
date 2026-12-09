@@ -47,6 +47,7 @@ __all__ = [
     "detect_install_method",
     "install",
     "install_plugin",
+    "is_distribution",
     "is_installed",
     "missing_message",
     "plan_install",
@@ -344,33 +345,36 @@ def _run(plan: InstallPlan, run) -> None:
 
 
 def plan_plugin(
-    package: str, *, prefix: str | os.PathLike[str] | None = None, **overrides: Any
+    package: str,
+    *,
+    prefix: str | os.PathLike[str] | None = None,
+    installed: tuple[str, ...] | None = None,
+    **overrides: Any,
 ) -> InstallPlan:
-    """The command that adds the plugin *package* here, kept by the installer where it can be.
+    """The command that adds the plugin *package* here, as :func:`plan_packages` adds any package.
 
-    As :func:`plan_packages` adds any package, except where the installer keeps
-    its own list of what the environment holds:
+    pipx keeps its own pip (``pipx upgrade`` keeps the plugin): ``pipx inject``
+    finds the venv by name in pipx's home, which may not be this one. A uv tool
+    gets it in place too, with ``uv pip install``. ``uv tool install`` run from
+    inside a running repowise fails on Windows, which locks the tool's
+    interpreter, and leaves the tool's environment half removed.
+    :attr:`InstallPlan.keep` then holds the ``uv tool install`` line, rebuilt
+    from the tool's receipt plus every plugin already added in place
+    (*installed*, default every installed plugin's package), that keeps them
+    across ``uv tool upgrade``.
 
-    * pipx: ``pipx inject`` when pipx is on PATH, so pipx records the plugin
-      and ``pipx reinstall`` (after a Python upgrade) keeps it too.
-    * uv tool: still added in place, with ``uv pip install``. ``uv tool
-      install`` run from inside a running repowise fails on Windows, which
-      locks the tool's interpreter, and leaves the tool's environment half
-      removed. :attr:`InstallPlan.keep` holds the ``uv tool install`` line,
-      rebuilt from the tool's receipt, that keeps it across ``uv tool upgrade``.
-
-    *prefix* (the environment, default ``sys.prefix``) and *overrides*
-    (:func:`plan_packages`'s keyword arguments) exist for tests.
+    *prefix* (the environment, default ``sys.prefix``), *installed* and
+    *overrides* (:func:`plan_packages`'s keyword arguments) exist for tests.
     """
     plan = plan_packages(package, (package,), **overrides)
-    which = overrides.get("which", shutil.which)
-    if plan.method == PIPX and plan.argv[0] != "pipx" and which("pipx") is not None:
-        venv = Path(overrides.get("python") or sys.executable or "python").parent.parent.name
-        return replace(plan, argv=("pipx", "inject", venv, package), runnable=True, reason="")
-    if plan.method == UV_TOOL:
-        receipt = Path(prefix if prefix is not None else sys.prefix) / "uv-receipt.toml"
-        return replace(plan, keep=_uv_tool_keep(receipt, package))
-    return plan
+    if plan.method != UV_TOOL:
+        return plan
+    if installed is None:
+        from repowise.core.registry.plugins import plugin_distributions
+
+        installed = tuple(_dist_name(d) for d in plugin_distributions().values())
+    receipt = Path(prefix if prefix is not None else sys.prefix) / "uv-receipt.toml"
+    return replace(plan, keep=_uv_tool_keep(receipt, (*installed, package)))
 
 
 #: Receipt fields :func:`_uv_tool_keep` writes back; a requirement with any
@@ -379,8 +383,8 @@ _RECEIPT_REQUIREMENT = frozenset({"name", "specifier", "extras"})
 _RECEIPT_TOOL = frozenset({"requirements", "entrypoints", "python"})
 
 
-def _uv_tool_keep(receipt: Path, package: str) -> str:
-    """``uv tool install`` with every requirement *receipt* holds, plus *package*.
+def _uv_tool_keep(receipt: Path, packages: tuple[str, ...]) -> str:
+    """``uv tool install`` with every requirement *receipt* holds, plus *packages*.
 
     Every ``--with`` is repeated, since the command replaces the tool's list.
     Empty when the receipt cannot be read or holds what this does not write back
@@ -404,8 +408,10 @@ def _uv_tool_keep(receipt: Path, package: str) -> str:
     ):
         return ""
     names = {_canonical(r["name"]) for r in reqs}
-    if _canonical(package) not in names:
-        specs.append(package)
+    for package in packages:
+        if package and _canonical(package) not in names:
+            names.add(_canonical(package))
+            specs.append(package)
     argv = ["uv", "tool", "install", specs[0]]
     for spec in specs[1:]:
         argv += ["--with", spec]
@@ -426,9 +432,22 @@ def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def install_plugin(entry_point: str, *, plan: InstallPlan, run=subprocess.run) -> str:
+def _dist_name(dist: Any) -> str:
+    """A distribution's project name, as its metadata spells it; empty when it has none."""
+    try:
+        return str(dist.metadata.get("Name") or "")
+    except Exception:  # unreadable metadata
+        return ""
+
+
+def is_distribution(dist: Any, package: str) -> bool:
+    """Whether *dist* is the project *package* (names compared as PyPI compares them)."""
+    return _canonical(_dist_name(dist)) == _canonical(package)
+
+
+def install_plugin(entry_point: str, package: str, *, plan: InstallPlan, run=subprocess.run) -> str:
     """Run *plan*, then find the ``repowise.plugins`` entry point *entry_point*
-    in this environment; returns the installed version.
+    of the project *package* in this environment; returns the installed version.
 
     Proven by the entry point the plugin loads from, not by importing it: an
     import would run its code in this process before ``repowise plugins`` loads
@@ -439,10 +458,10 @@ def install_plugin(entry_point: str, *, plan: InstallPlan, run=subprocess.run) -
 
     _run(plan, run)
     dist = plugin_distributions().get(entry_point)
-    if dist is None:
+    if dist is None or not is_distribution(dist, package):
         raise ExtraInstallError(
             f"{plan.command} finished, but no repowise plugin named {entry_point} "
-            "is installed where this repowise runs."
+            f"from {package} is installed where this repowise runs."
         )
     return dist.version
 

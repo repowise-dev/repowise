@@ -444,7 +444,7 @@ def add_command(plugin_id: str, yes: bool, fmt: str) -> None:
         _report_added(item, "built_in", fmt)
         return
     dist = plugin_distributions().get(item.id)
-    if dist is not None:
+    if dist is not None and extras.is_distribution(dist, item.package):
         _report_added(item, "already_installed", fmt, version=dist.version)
         return
     plan = extras.plan_plugin(item.package)
@@ -534,7 +534,7 @@ def _install_plugin(item, plan, fmt: str) -> str:
     spinner = nullcontext() if fmt == "json" else console.status(f"Installing {item.package}...")
     try:
         with spinner:
-            return extras.install_plugin(item.id, plan=plan)
+            return extras.install_plugin(item.id, item.package, plan=plan)
     except extras.ExtraInstallError as exc:
         emit_refusal(
             "install_failed",

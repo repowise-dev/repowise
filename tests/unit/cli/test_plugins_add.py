@@ -25,7 +25,7 @@ PY = "/envs/repowise/bin/python"
 class _Dist:
     def __init__(self, version: str = "0.2.0", summary: str | None = None) -> None:
         self.version = version
-        self.metadata = {"Summary": summary} if summary else {}
+        self.metadata = {"Name": "repowise-sentry", "Summary": summary}
 
 
 @pytest.fixture
@@ -52,6 +52,7 @@ def _method(monkeypatch: pytest.MonkeyPatch, method: str, **kwargs: Any) -> None
     kwargs.setdefault("has_pip", True)
     kwargs.setdefault("writable", True)
     kwargs.setdefault("externally_managed", False)
+    kwargs.setdefault("installed", ())
     planned = functools.partial(extras.plan_plugin, method=method, python=PY, **kwargs)
     monkeypatch.setattr(extras, "plan_plugin", planned)
 
@@ -126,7 +127,7 @@ def test_an_installed_plugin_shows_what_its_package_says_it_gives(repo, monkeypa
     ("method", "command"),
     [
         (extras.UV_TOOL, f"uv pip install --python {PY} repowise-sentry"),
-        (extras.PIPX, "pipx inject repowise repowise-sentry"),
+        (extras.PIPX, f"{PY} -m pip install repowise-sentry"),
         (extras.VENV, f"{PY} -m pip install repowise-sentry"),
         (extras.CONDA, f"{PY} -m pip install repowise-sentry"),
     ],
