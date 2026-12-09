@@ -686,12 +686,17 @@ repowise next --horizon quarter --all
   recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
   `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
   `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
+- The setup count is rungs, not rows: `setup.open`, the list's "N setup steps to finish", the SessionStart line
+  and `get_overview` all count the ladder rungs 1-5 with a step left (the agent rung until an agent has called),
+  as the web Setup page counts them. Team and depth are not counted.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
   Setup rows sit under their rung in plain words (Map the code, Written answers, Test coverage, Connect the running
   system, Tune). The default list keeps the top 5 rows as ranked and adds the first row of every other rung with a
   step left, so a running-system step never hides behind other work. Depth rows fold into one line
   (`N ways to tune it: repowise next --all`) and never lead the list; `--all` lists them.
-- `--prompt setup` hands the agent the `--format json` loop: it builds the pages from code first when that step
+- `--prompt setup` hands the agent the `--format json` loop: while no agent has called it connects one first
+  (`repowise agents add`, or the server in `.repowise/mcp.json` added to the client's MCP config, then a restart),
+  it builds the pages from code first when that step
   is open and no model is set up (no spend), then works the setup rows in order. It asks you once before anything that spends,
   sends code to a model or installs a plugin, fills a `<value>` only with what you give it, and hands you each
   `repowise config set-secret` command to run in your own terminal, never asking for the token in chat.

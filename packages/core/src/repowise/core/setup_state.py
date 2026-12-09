@@ -150,6 +150,49 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
         write_setup_state(root, **answer)
 
 
+def record_agent_call(root: str | Path, at: str) -> None:
+    """Store that an agent called the index at *at*, on the last answer, at once.
+
+    The answer ``init`` stored was read before any call, so it neither says
+    called nor offers the pass, and the full read that would (the MCP
+    server's background refresh) can be cut short when a one-shot session
+    ends right after its call. This applies the agent's half of the offer
+    rule (``analysis.actions.setup.setup_block``) to that answer with no index
+    read: the agent rung is done (it was counted in ``open``), and the pass is
+    offered while a rung has a row left, unless dismissed or completed. The
+    next full read rewrites all of it. Best-effort, like every write here.
+    """
+    state = read_setup_state(root)
+    agent = state.get("agent")
+    # An answer with no agent fact predates it: its count may not hold the
+    # agent rung, so the next full read rewrites it instead.
+    if not isinstance(agent, dict) or agent.get("state") == "called":
+        return
+    changes: dict[str, Any] = {
+        "agent": {
+            **agent,
+            "state": "called",
+            "first_call_at": at,
+        }
+    }
+    left = state.get("open")
+    left = left - 1 if isinstance(left, int) and left > 0 else 0
+    changes["open"] = left
+    # Never an offer with no step to count (a rung held open by a snooze only).
+    if left and has_setup_rows(state) and not state.get("dismissed") and not state.get("completed"):
+        changes["offer"] = FINISH_SETUP_OFFER
+    write_setup_state(root, **changes)
+
+
+def has_setup_rows(state: Mapping[str, Any]) -> bool:
+    """Whether the last answer has a row on a ladder rung (1-5).
+
+    Depth rows alone are tuning, not a setup step, as in ``setup_block``.
+    """
+    opened = state.get("rungs_open")
+    return isinstance(opened, list) and any(r in range(1, 6) for r in opened)
+
+
 def suggestions_unlocked(root: str | Path, view: Mapping[str, Any] | None = None) -> bool:
     """Whether enough commits synced for suggested settings (``SetupFacts.unlocks``).
 
@@ -180,8 +223,10 @@ __all__ = [
     "STATE_FILE",
     "STEPS_RAN",
     "docs_priced",
+    "has_setup_rows",
     "offered_steps",
     "read_setup_state",
+    "record_agent_call",
     "record_docs_priced",
     "record_setup",
     "record_step_ran",

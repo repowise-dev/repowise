@@ -843,7 +843,9 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     body = (await local.get(f"/api/repos/{repo['id']}/setup")).json()
     assert body["setup_available"] is True
     steps = body["setup"]
-    assert steps["open"] == len(steps["actions"]) >= 1
+    # Every step is listed; the count is their rungs, plus the agent rung until it calls.
+    rungs = {a["rung"] for a in steps["actions"] if a["rung"] in range(1, 6)}
+    assert steps["actions"] and steps["open"] == len(rungs | {2})
     assert "coverage_found" in {a["rule"] for a in steps["actions"]}
     assert {a["tier"] for a in steps["actions"]} == {"improve_signal"}
     # No agent call yet: steps are listed, the pass is not offered.

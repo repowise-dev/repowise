@@ -106,3 +106,10 @@ def test_an_evidence_row_hands_over_the_evidence_loop(rule: str) -> None:
     )
     action = {**rules.evidence_found(facts).actions[0].as_dict(), "rule": rule}
     assert render_action(action, "cursor") == render_connect_evidence("cursor")
+
+
+def test_the_pass_connects_an_agent_first_when_none_has_called() -> None:
+    connect = FINISH_SETUP.index("`stage` `connect_agent`")
+    assert connect < FINISH_SETUP.index("`stage` `build_docs`")
+    assert "`.repowise/mcp.json`" in FINISH_SETUP
+    assert "restart the agent so it loads them" in FINISH_SETUP

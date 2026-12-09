@@ -369,9 +369,27 @@ def _nothing_set_up(root: Path) -> bool:
     return keyed_model_source(root) is None and resolve_llm(root, autodetect=False).provider is None
 
 
+#: The time of the first call this process answered, per checkout, until the
+#: ledger records one: every response before then names the same time.
+_FIRST_CALL: dict[str, str] = {}
+
+
 def with_current_call(facts: SetupFacts) -> SetupFacts:
-    """*facts* as an agent's call sees them: that call is a call, ledger or not."""
-    return replace(facts, agent_calls=max(facts.agent_calls or 0, 1))
+    """*facts* as an agent's call sees them: that call is a call, ledger or not.
+
+    The ledger records a call after it answers, so the first call finds none:
+    it is the first call, made now, and ``setup.agent`` never reads called
+    with no time. The time is kept for the process, so two answers given
+    before the ledger catches up do not differ.
+    """
+    first = facts.first_call_at
+    if first is None:
+        from datetime import UTC, datetime
+
+        from repowise.core.savings.contracts import utc_text
+
+        first = _FIRST_CALL.setdefault(facts.root, utc_text(datetime.now(UTC)))
+    return replace(facts, agent_calls=max(facts.agent_calls or 0, 1), first_call_at=first)
 
 
 __all__ = ["checkout_facts", "dismiss_setup", "load_setup_facts", "with_current_call"]

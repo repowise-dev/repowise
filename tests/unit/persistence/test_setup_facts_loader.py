@@ -120,7 +120,8 @@ async def test_the_offer_is_made_once_per_rung(indexed) -> None:
             facts, sync_hook=True, background_records=0, provider_none=False, claude_code_calls=25
         )
         view = await load_actions_view(session, repo_id, setup=later)
-    assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None
+    # Depth rows show in the list but are tuning, not a setup step.
+    assert view["setup"]["open"] == 0 and view["setup"]["offer"] is None
     assert "always_load_suggested" in {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert offered_steps(root) == 0
     assert read_setup_state(root)["completed"] is True
@@ -331,3 +332,14 @@ async def test_a_token_saved_only_in_the_repo_env_yields_the_sync_row(indexed, m
     assert "forge" in facts.unsynced_sources
     (forge,) = [r for r in facts.plugins if r.entry.id == "forge"]
     assert forge.state == "not_synced"
+
+
+def test_the_first_call_is_timed_before_the_ledger_records_it() -> None:
+    from repowise.core.analysis.actions.setup import SetupFacts, agent_fact
+
+    first = with_current_call(SetupFacts(root=".", agent_calls=0))
+    assert first.agent_calls == 1 and first.first_call_at
+    assert agent_fact(first)["state"] == "called" and agent_fact(first)["first_call_at"]
+
+    ledger = with_current_call(SetupFacts(root=".", agent_calls=4, first_call_at="2026-12-01Z"))
+    assert ledger.first_call_at == "2026-12-01Z"
