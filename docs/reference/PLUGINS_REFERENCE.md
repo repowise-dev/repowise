@@ -541,9 +541,12 @@ Batches are stored with `ingest_batch`, and each source's cursor is kept in
 its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
 for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
-`--format json` the same numbers are in `counts`. Secrets are read from the environment on every run and
-are never written down. A secret that shows up in a failure message is printed
-as `***`.
+`--format json` the same numbers are in `counts`. Secrets are read on every
+run, from the environment or the git-ignored `.repowise/.env` that
+`repowise config set-secret` writes. A sync never adds them to a log, its
+output or the cursor file (the cursor a source returns is stored as given, so
+keep secrets out of it). A secret that shows up in a failure message
+is printed as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
 prints one line and the update carries on.
