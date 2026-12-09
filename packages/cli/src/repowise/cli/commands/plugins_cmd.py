@@ -326,8 +326,6 @@ def plugins_command(ctx: click.Context, show_seams: bool, fmt: str) -> None:
 
 
 def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
-    from rich.markup import escape
-
     from repowise.cli.helpers import console
     from repowise.core.registry.plugins import ENTRY_POINT_GROUP, ENV_VAR
 
@@ -352,6 +350,15 @@ def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
         if src["last_sync"] or catalog_next.get(src["source"]) != src["next_command"]:
             _print_source_row(src)
     _print_available(report["available"])
+    _print_seams(report, show_seams=show_seams)
+
+
+def _print_seams(report: dict, *, show_seams: bool) -> None:
+    """Each seam's implementations and the document extractors, else one line counting the seams."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import console
+
     if not show_seams:
         console.print(
             f"[dim]{len(report['seams'])} seams: "
