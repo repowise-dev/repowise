@@ -158,8 +158,8 @@ FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "build_output",
         re.compile(
             r"^(?:npm(?:\.cmd)? (?:run|run-script) "
-            r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)|"
-            r"pnpm (?:run )?build(?::[\w.-]+)?|yarn (?:run )?build(?::[\w.-]+)?|"
+            r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)(?=\s|$)|"
+            r"(?:pnpm|yarn) (?:run )?build(?::[\w.-]+)?(?=\s|$)|"
             r"tsc\b|cargo (?:build|check)\b|go (?:build|vet)\b|"
             r"make\b|vite build|webpack\b|next build|dotnet build\b|"
             r"gradle\b|mvn\b)"

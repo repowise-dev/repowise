@@ -16,8 +16,8 @@ from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
     r"^(?:npm(?:\.cmd)? (?:run|run-script) "
-    r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)|"
-    r"pnpm (?:run )?build(?::[\w.-]+)?|yarn (?:run )?build(?::[\w.-]+)?|"
+    r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)(?=\s|$)|"
+    r"(?:pnpm|yarn) (?:run )?build(?::[\w.-]+)?(?=\s|$)|"
     r"tsc\b|cargo(?:\.exe)? (?:build|check)\b|go(?:\.exe)? (?:build|vet)\b|"
     r"make\b|vite build|webpack\b|next(?:\.cmd)? build|dotnet(?:\.exe)? build\b|"
     r"gradle\b|mvn\b)"
