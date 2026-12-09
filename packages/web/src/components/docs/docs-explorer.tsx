@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import useSWR from "swr";
 import { useSearchParams, useRouter } from "next/navigation";
-import { BookOpen, PanelLeftClose, PanelLeft, Search } from "lucide-react";
+import { BookOpen, Search } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { usePages } from "@/lib/hooks/use-pages";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
@@ -21,6 +21,7 @@ import {
   personaFilteringApplies,
 } from "@repowise-dev/ui/docs/reader-persona";
 import { DocsHeader } from "./docs-header";
+import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
 import { AskAboutThis, AskAboutThisField } from "@repowise-dev/ui/chat";
 import {
@@ -47,9 +48,7 @@ interface DocsExplorerProps {
   repoId: string;
 }
 
-/** Where the pages tree becomes a column beside the reader: lg, the same
- *  breakpoint as the app sidebar's full width and every other side panel. */
-const TREE_COLUMN = "(min-width: 1024px)";
+
 
 export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const t = useTranslations("docs");
@@ -70,40 +69,9 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     // and retrying a 404 just delays the empty state.
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
-  // Both panels default to whether the layout can afford them, not to `true`:
-  // the tree from lg, where the app's side columns start (below it the tree is
-  // a drawer over the reader), the rail from the 2xl breakpoint the reader uses
-  // to place its sections. A manual toggle wins until the window crosses that
-  // breakpoint, which hands the panel back to the default, so a tree opened as
-  // a column never turns into a drawer over the reader on narrowing. The server
-  // cannot see the viewport, so the default is CSS until hydration: `null`
-  // renders the tree hidden below lg and as a column from lg (the rail is
-  // already `hidden 2xl:block`), and a phone never paints an open drawer. The
-  // layout effect then takes the breakpoint as state before paint; reading it
-  // during render failed hydration.
-  const [treeWide, setTreeWide] = useState<boolean | null>(null);
-  const [treeChoice, setTreeChoice] = useState<boolean | null>(null);
-  const treePanelOpen = treeChoice ?? treeWide;
-  const treeDrawerOpen = treePanelOpen === true && treeWide === false;
+  const { treePanelOpen, treeDrawerOpen, setTreeOpen, sidebarOpen, setSidebarOpen } =
+    useDocsPanels();
   const treeToggleRef = useRef<HTMLButtonElement>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  useLayoutEffect(() => {
-    const tree = window.matchMedia(TREE_COLUMN);
-    const rail = window.matchMedia("(min-width: 1536px)");
-    const onTree = () => {
-      setTreeWide(tree.matches);
-      setTreeChoice(null);
-    };
-    const onRail = () => setSidebarOpen(rail.matches);
-    onTree();
-    onRail();
-    tree.addEventListener("change", onTree);
-    rail.addEventListener("change", onRail);
-    return () => {
-      tree.removeEventListener("change", onTree);
-      rail.removeEventListener("change", onRail);
-    };
-  }, []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const searchParams = useSearchParams();
@@ -343,7 +311,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             // A drawer closes on a pick; the focused row goes with it, so
             // focus goes back to the toggle that opened it.
             if (treeDrawerOpen) {
-              setTreeChoice(false);
+              setTreeOpen(false);
               treeToggleRef.current?.focus();
             }
           }}
@@ -405,37 +373,12 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // that much of the list for a bar that says "Documentation" on a page whose
   // route is already /docs. The tree now starts at the top and the bar sits to
   // the right of it, over the reading column it actually acts on.
-  // The toggle is the first control in the docs bar, in the row's own flow:
-  // positioned over the bar it landed on the view switch at phone widths.
-  // It names the pages ("Pages") wherever the tree is not already a visible
-  // column, so a closed tree always has a labelled way back.
-  // Before hydration (`null`) the tree is open from lg and closed below it.
   const treeToggle = (
-    <button
-      type="button"
+    <TreeToggle
       ref={treeToggleRef}
-      onClick={() => setTreeChoice(!(treePanelOpen ?? window.matchMedia(TREE_COLUMN).matches))}
-      aria-label={treePanelOpen === false ? t("explorer.showTree") : t("explorer.hideTree")}
-      aria-expanded={treePanelOpen ?? undefined}
-      aria-controls="docs-pages-tree"
-      title={treePanelOpen === false ? t("explorer.showTree") : t("explorer.hideTree")}
-      className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-        treePanelOpen && "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
-      )}
-    >
-      {treePanelOpen === null ? (
-        <>
-          <PanelLeft className="h-3.5 w-3.5 lg:hidden" />
-          <PanelLeftClose className="hidden h-3.5 w-3.5 lg:block" />
-        </>
-      ) : treePanelOpen ? (
-        <PanelLeftClose className="h-3.5 w-3.5" />
-      ) : (
-        <PanelLeft className="h-3.5 w-3.5" />
-      )}
-      <span className={cn(treePanelOpen !== false && "lg:hidden")}>{t("explorer.pagesToggle")}</span>
-    </button>
+      open={treePanelOpen}
+      onToggle={() => setTreeOpen(!(treePanelOpen ?? window.matchMedia(TREE_COLUMN).matches))}
+    />
   );
 
   return (
