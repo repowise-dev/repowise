@@ -157,12 +157,29 @@ export function isSidebarItemActive(item: NavItem, pathname: string, setupHref: 
 }
 
 /**
+ * Repo settings tabs that report a view of their own rather than `settings`:
+ * each is a step of the setup ladder, so its visits are worth telling apart.
+ */
+export const REPO_SUB_VIEWS: readonly { path: string; labelKey: string }[] = [
+  { path: "settings/setup", labelKey: "setup" },
+  { path: "settings/plugins", labelKey: "plugins" },
+];
+
+/**
  * The anonymous view id for *pathname*: the nav entry it sits under, scoped by
  * the list it belongs to (`global.settings`, `workspace.contracts`,
- * `repo.codeHealth`). `null` off the nav. Never carries the repo id or a path.
+ * `repo.codeHealth`), or a repo sub-view (`repo.setup`). `null` off the nav.
+ * Never carries the repo id or a path.
  */
 export function viewIdFor(pathname: string): string | null {
   const repo = /^\/repos\/([^/]+)/.exec(pathname);
+  const sub = repo
+    ? REPO_SUB_VIEWS.find((v) => {
+        const href = `${repo[0]}/${v.path}`;
+        return pathname === href || pathname.startsWith(`${href}/`);
+      })
+    : undefined;
+  if (sub) return `repo.${sub.labelKey}`;
   const [scope, items] = repo
     ? ["repo", repoNavItems(repo[1]!)]
     : pathname === "/workspace" || pathname.startsWith("/workspace/")

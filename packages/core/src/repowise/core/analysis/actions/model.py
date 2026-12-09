@@ -121,6 +121,7 @@ RULE_VIEW: dict[str, str | None] = {
 RULE_PAYOFF: dict[str, str] = {
     "docs_model_ready": "Add a model to write how and why into every page.",
     "provider_missing": "Set a provider to get written answers, not only code.",
+    "provider_none": "Set up a model to get answers that explain how and why.",
     "coverage_found": "Add the report on disk to see what is tested, not guessed.",
     "coverage_missing": "Add a coverage report to see what is tested, not guessed.",
     "coverage_stale": "Refresh the coverage report so changed files read as measured.",

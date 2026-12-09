@@ -134,6 +134,12 @@ export interface NextAction {
   details: ActionDetail[];
   details_total: number;
   commands: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; null off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. `repo.tests`). */
+  view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (`sentry`, `postgres`). */
+  plugin?: string | null;
 }
 
 export interface ActionHorizon {

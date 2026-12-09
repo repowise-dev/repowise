@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo } from "react";
 import { useTranslations } from "next-intl";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import type { ActionsResponse, NextAction } from "@repowise-dev/types/actions";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
 import { NextActions } from "@repowise-dev/ui/overview/next-actions";
 import { actionHref, type NextActionsCopy } from "@repowise-dev/ui/overview";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { getActionPrompt, getActions, setActionState } from "@/lib/api/actions";
+import { setupKey } from "@/components/setup/use-setup";
 
 /** The list's own words in the active locale. The actions' text is the server's. */
 function useNextActionsCopy(): NextActionsCopy {
@@ -77,6 +78,7 @@ export function NextActionsPanel({ repoId, data }: { repoId: string; data: Actio
   useEffect(() => {
     void mutate(data, { revalidate: false });
   }, [data, mutate]);
+  const { mutate: mutateGlobal } = useSWRConfig();
   const base = `/repos/${repoId}`;
   const copy = useNextActionsCopy();
   const tNext = useTranslations("overview.next");
@@ -104,6 +106,8 @@ export function NextActionsPanel({ repoId, data }: { repoId: string; data: Actio
           fingerprint: action.fingerprint,
         });
         void mutate();
+        // A setup step answered here leaves Setup and its page band too.
+        if (action.tier === "improve_signal") void mutateGlobal(setupKey(repoId));
       }}
     />
   );

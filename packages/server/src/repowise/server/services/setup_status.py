@@ -407,7 +407,9 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
 
     ``setup`` is the same ranked view Do next reads (``load_actions_view``):
     the steps are its visible ``improve_signal`` actions, in its order, each
-    with its rung, and the onboarding step ``repowise next`` leads with.
+    with its rung, every one of them past the list's cap, and the onboarding
+    step ``repowise next`` leads with. ``plugins`` carries each plugin row's
+    catalog entry (title, payoff, mark), so no surface keeps its own copy.
     """
     from repowise.core.analysis.actions.setup import (
         AGENT_CALLS_UNLOCK,
@@ -421,7 +423,9 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
         async with session.begin_nested():
             facts = await setup_facts(session, repo)
             view = (
-                await load_actions_view(session, repo.id, setup=facts) if facts is not None else None
+                await load_actions_view(session, repo.id, setup=facts, keep_setup=True)
+                if facts is not None
+                else None
             )
         step = view_onboarding(view, repo.local_path) if view is not None else None
     except Exception:  # the rest of the page must not fail on its account
@@ -429,10 +433,12 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
         view = None
     if view is not None and view.get("setup") is not None:
         week = view["horizons"]["week"]["actions"]
+        steps = [a for a in week if a["tier"] == "improve_signal"]
         out["setup_available"] = True
         out["setup"] = {
             **view["setup"],
-            "actions": [a for a in week if a["tier"] == "improve_signal"],
+            "actions": steps,
+            "plugins": _plugin_entries(steps),
             "onboarding_step": step,
             "thresholds": {
                 "agent_calls": AGENT_CALLS_UNLOCK,
@@ -440,6 +446,23 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
             },
         }
     out["read_hooks_available"], out["read_hooks"] = _read_hooks(Path(repo.local_path))
+    return out
+
+
+def _plugin_entries(steps: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """The catalog entry of each plugin a step connects, by id."""
+    from repowise.core.plugins.catalog import entry
+
+    out: dict[str, dict[str, str]] = {}
+    for step in steps:
+        item = entry(step.get("plugin") or "")
+        if item is not None:
+            out[item.id] = {
+                "title": item.title,
+                "unlocks": item.unlocks,
+                "mark": item.mark,
+                "docs": item.docs,
+            }
     return out
 
 

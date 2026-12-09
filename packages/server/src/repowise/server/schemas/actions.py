@@ -226,14 +226,19 @@ class WorkspaceSetupRepo(BaseModel):
     first_call_at: str | None = None
     #: The post-commit sync hook; ``None`` when it could not be read.
     sync: bool | None = None
-    #: ``on`` = stored, ``found`` = a file on disk not yet read, ``none``.
-    coverage: Literal["on", "found", "none"] | None = None
-    evidence: Literal["on", "found", "none"] | None = None
+    #: ``on`` = stored, ``stale`` = stored but no longer counts (measured at
+    #: another commit, or long ago), ``found`` = a file on disk not yet read, ``none``.
+    coverage: Literal["on", "stale", "found", "none"] | None = None
+    evidence: Literal["on", "stale", "found", "none"] | None = None
     #: Setup steps left: the member's visible improve_signal actions.
     open: int = 0
     offer: Literal["finish_setup"] | None = None
     #: Index current, an agent call landed, and sync on.
     essentials_done: bool = False
+    #: The member's setup ladder rungs done, and those with a step left
+    #: (its Setup payload's ``rungs_done`` / ``rungs_open``).
+    rungs_done: list[int] = Field(default_factory=list)
+    rungs_open: list[int] = Field(default_factory=list)
 
 
 class WorkspaceSetupResponse(BaseModel):

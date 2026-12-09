@@ -63,6 +63,17 @@ export function repoSettingsHref(repoId: string, group: SettingsGroupId): string
   return `${repoSettingsBase(repoId)}/${group}`;
 }
 
+/** The repositories with settings of their own: indexed, and not a workspace. */
+export function setupRepos<R extends { id: string; workspace_status?: string | null }>(repos: R[]): R[] {
+  return repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
+}
+
+/** Where global Setup sends a single repository: only one whose checkout is here to read. */
+export function soleSetupRepo<R extends { id: string; workspace_status?: string | null }>(repos: R[]): R | null {
+  const indexed = setupRepos(repos);
+  return indexed.length === 1 && indexed[0]!.workspace_status !== "missing_dir" ? indexed[0]! : null;
+}
+
 /** A repo's Setup page. Here rather than beside the Setup entry so a server
  *  module can build the link without importing a client component's file. */
 export function setupHref(repoId: string): string {
