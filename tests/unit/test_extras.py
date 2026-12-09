@@ -21,6 +21,7 @@ from repowise.core.extras import (
     MissingExtraError,
     detect_install_method,
     plan_install,
+    plan_packages,
 )
 
 PY = "/envs/repowise/bin/python"
@@ -99,6 +100,14 @@ def test_uv_tool_without_uv_on_path_prints_the_command() -> None:
     plan = _plan(UV_TOOL)
     assert not plan.runnable
     assert "uv is not on PATH" in plan.reason
+
+
+def test_a_package_of_its_own_installs_the_way_an_extra_does() -> None:
+    plan = plan_packages(
+        "repowise-sentry", ("repowise-sentry",), method=UV_TOOL, python=PY, which=_which("uv")
+    )
+    assert plan.runnable and plan.extra == "repowise-sentry"
+    assert plan.argv == ("uv", "pip", "install", "--python", PY, "repowise-sentry")
 
 
 def test_pipx_uses_the_venvs_own_pip_so_the_target_is_this_interpreter() -> None:
