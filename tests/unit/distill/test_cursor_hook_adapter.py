@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -121,8 +122,20 @@ def _run_main(monkeypatch, payload: dict) -> str:
 
 
 class TestMain:
-    def test_default_allow_rewrites(self, monkeypatch, tmp_path) -> None:
+    def test_default_passes_through(self, monkeypatch, tmp_path) -> None:
+        # Cursor cannot prompt on a rewrite, and the default makes no
+        # decision, so only a user-level `allow` rewrites there.
         (tmp_path / ".repowise").mkdir()
+        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        assert _run_main(monkeypatch, payload) == ""
+
+    def test_user_allow_rewrites(self, monkeypatch, tmp_path) -> None:
+        (tmp_path / ".repowise").mkdir()
+        user_dir = Path.home() / ".repowise"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        (user_dir / "config.yaml").write_text(
+            "distill:\n  commands:\n    permission: allow\n", encoding="utf-8"
+        )
         payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
         out = json.loads(_run_main(monkeypatch, payload))
         assert out["permission"] == "allow"

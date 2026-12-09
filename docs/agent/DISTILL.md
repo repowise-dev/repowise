@@ -104,10 +104,11 @@ MCP clients without a shell resolve the same refs with
 ### 3. The command-rewrite hook (Claude Code + Codex)
 
 A PreToolUse hook rewrites noisy agent commands: `pytest -x` becomes
-`repowise distill pytest -x`. Rewrites run without a prompt by default
-(`permission: allow`). That is a bounded substitution, never a new command (see
-[Safety model](#safety-model-in-one-place)). Set `permission: ask` in
-`.repowise/config.yaml` to approve each rewrite. `repowise init` installs the
+`repowise distill pytest -x`. That is a bounded substitution, never a new
+command (see [Safety model](#safety-model-in-one-place)). A rewrite carries no
+permission decision by default, so your agent's own permission rules and prompt
+apply to it, and a command that one of your Claude Code deny or ask rules
+matches is never rewritten (see [Permissions](#permissions)). `repowise init` installs the
 Claude Code hook by default: an interactive run asks (default: yes), and `--yes`
 or a run with no terminal installs it and prints how to turn it off.
 `--no-distill-hook` and `--no-editor-setup` leave it off, and a repo that opted
@@ -130,8 +131,8 @@ limits its hook protocol imposes:
   builds the hook entry is skipped. `repowise hook rewrite status` reports what
   your build can do.
 - Codex cannot show a rewritten command for approval. Under Codex, rewrites fire
-  only for families resolving to `permission: allow` (the default); a family set
-  to `ask` passes through unchanged.
+  only for families resolving to `permission: allow`, which only
+  `~/.repowise/config.yaml` can set; anything else passes through unchanged.
 
 The Codex entry lands in `~/.codex/hooks.json`, so one install covers every
 repo. Codex asks you to review new hooks: run `/hooks` inside Codex to trust it.
@@ -168,10 +169,42 @@ rewritten. On Windows any `|`, `&`, `;`, `<`, `>` or backtick anywhere in the
 command passes it through untouched, because `cmd.exe` re-parses metacharacters
 that argv quoting does not cover. An unrecognized shape is always left alone.
 
-**Allow rules under `ask`.** A rewrite changes the command string. If you set
-`permission: ask`, an allow rule you already had, such as `Bash(git diff:*)`, no
-longer matches `repowise distill git diff ...`, and the prompt comes back. One
-extra rule covers the distill prefix:
+#### Permissions
+
+Claude Code matches its permission rules against the command a hook returns, not
+the one the agent wrote, so a rule written for `make` does not match
+`repowise distill make`. Three things keep a rewrite from loosening what you set:
+
+- **Deny and ask rules win.** Before rewriting, the hook checks the command as
+  written against the `deny` and `ask` rules in every settings file Claude Code
+  reads: `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), the project's
+  `.claude/settings.json` and `.claude/settings.local.json`, and the managed
+  policy. A match on any part of a chain leaves the command alone, so your rule
+  decides it.
+- **No decision by default.** A rewrite carries no `permissionDecision`, so
+  Claude Code's own permission flow applies to the rewritten command. Without an
+  allow rule for it, you are prompted.
+- **Only your own config grants `allow`.** `distill.commands.permission: allow`
+  (or a per-family `allow`) runs rewrites without a prompt, and is read only from
+  `~/.repowise/config.yaml`. A repo's `.repowise/config.yaml` arrives with every
+  clone, so there `allow` is ignored (`repowise doctor` warns) and only `ask`
+  and `off` apply. When both files speak, the stricter value wins.
+
+```yaml
+# ~/.repowise/config.yaml
+distill:
+  commands:
+    permission: allow     # rewrites run without a prompt in every repo
+```
+
+Deny and ask rules still apply under `allow`. Up to 0.63 the default was
+`allow`, read from the repo's config, so if you relied on rewrites running
+without a prompt, set it in `~/.repowise/config.yaml` as above.
+
+**Allow rules.** A rewrite changes the command string, so an allow rule you
+already had, such as `Bash(git diff:*)`, no longer matches
+`repowise distill git diff ...`, and the prompt comes back. One extra rule
+covers the distill prefix, and approves every rewrite:
 
 ```jsonc
 // ~/.claude/settings.json
@@ -183,9 +216,9 @@ extra rule covers the distill prefix:
 }
 ```
 
-`repowise hook rewrite install --allow-rule` adds these for you. Under the
-default `allow` posture they are not needed. `repowise distill` runs the
-wrapped command unchanged and never widens what it can do.
+`repowise hook rewrite install --allow-rule` adds these for you. Under
+`permission: allow` they are not needed. `repowise distill` runs the wrapped
+command unchanged and never widens what it can do.
 
 Per-repo behavior lives under `distill.commands` in `.repowise/config.yaml` (see
 [Configuration](#configuration)). Declining the `repowise init` prompt writes
@@ -389,16 +422,18 @@ failing install survives verbatim.
 
 ## Configuration
 
-The `distill:` block in `.repowise/config.yaml`:
+The `distill:` block in `.repowise/config.yaml` (the `commands` keys can also go
+in `~/.repowise/config.yaml`, the only place `allow` takes effect; see
+[Permissions](#permissions)):
 
 ```yaml
 distill:
   enabled: true                  # master switch for this repo
   commands:
     enabled: true                # the command path (CLI + hook rewrites)
-    permission: allow            # ask | allow | off: hook posture (default allow)
+    permission: ask              # ask | allow | off: hook posture (default: no decision)
     families:                    # per-filter overrides: ask | allow | off | deny
-      test_output: allow         # auto-allow rewrites for test runs
+      test_output: ask           # prompt on every rewritten test run
       git_diff: deny             # never rewrite git diff here
     disabled_filters: []         # filters to skip entirely, e.g. [logs]
   omission_store:
@@ -418,7 +453,7 @@ hook is installed. Full key reference: [CONFIG.md](../reference/CONFIG.md#the-di
 | Risk | Mitigation |
 |---|---|
 | A filter eats a critical line | errors-first invariant, fixture tests, `expand` recovery, fallback to raw |
-| Silent permission escalation | a rewrite is always `repowise distill <one recognized command>` from a closed family set, never an arbitrary command behind the wrapper. Set `permission: ask` to approve each one. Codex has no ask primitive, so only families resolving to `allow` rewrite there |
+| Silent permission escalation | a rewrite is always `repowise distill <one recognized command>` from a closed family set, never an arbitrary command behind the wrapper. It carries no permission decision unless `~/.repowise/config.yaml` sets `allow`, and a command your Claude Code deny or ask rules match is never rewritten. A repo's config can only make it stricter. Codex has no ask primitive, so only families resolving to `allow` rewrite there |
 | Marker with nothing behind it | content is stored before the marker prints; a store failure prints raw output |
 | Compound-command semantics | compound commands, substitution and redirects are never rewritten. The one pipe shape that is (macOS/Linux only) is passed as one quoted token and runs verbatim in distill's shell; anything that could break out of that quoting bails |
 | Unindexed or stale repo | filters work without an index; the index only improves ranking |

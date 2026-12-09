@@ -511,11 +511,20 @@ def _distill_config_row(repo_path: _DoctorPath) -> tuple[DoctorCheck, object]:
         from repowise.core.repo_config import load_repo_config
 
         distill_cfg = load_repo_config(repo_path).get("distill")
-        from repowise.core.distill.config import validate_distill_config
+        from repowise.core.distill.config import repo_allow_keys, validate_distill_config
 
         problems = validate_distill_config(distill_cfg)
         if problems:
             row = _check("Distill config", False, "; ".join(problems), check_id="distill-config")
+            return row, distill_cfg
+        ignored = repo_allow_keys(distill_cfg)
+        if ignored:
+            detail = (
+                f"{', '.join(ignored)}: allow is ignored in a repo config, so those "
+                "rewrites follow your agent's own permission rules. To keep them "
+                "unprompted, set it in ~/.repowise/config.yaml"
+            )
+            row = _check("Distill config", True, detail, check_id="distill-config", warn=True)
             return row, distill_cfg
         detail = "valid" if distill_cfg else "defaults (no block)"
         return _check("Distill config", True, detail, check_id="distill-config"), distill_cfg
@@ -641,7 +650,20 @@ def _installed_rewrite_detail(installed_names: list[str], distill_cfg: object) -
     if opted_out:
         return f"installed: {', '.join(installed_names)} (this repo opted out)", False
     off_path = _distill_off_path_note()
-    return f"installed: {', '.join(installed_names)}{off_path}", bool(off_path)
+    note = off_path or f"; {_rewrite_approval_note()}"
+    return f"installed: {', '.join(installed_names)}{note}", bool(off_path)
+
+
+def _rewrite_approval_note() -> str:
+    """Who approves a rewritten command, which changed in 0.64."""
+    from repowise.cli.rewrite_hook import _read_commands_config, _user_config_path
+
+    if _read_commands_config(_user_config_path())[1] == "allow":
+        return "rewrites run unprompted (~/.repowise/config.yaml), deny and ask rules still apply"
+    return (
+        "your agent's permission rules approve each rewrite "
+        "(distill.commands.permission: allow in ~/.repowise/config.yaml skips the prompt)"
+    )
 
 
 def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:

@@ -102,16 +102,14 @@ class ClaudeCodeAdapter(AgentAdapter):
         )
 
     def render_response(self, result: RewriteResult) -> str:
-        return json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": result.permission,
-                    "permissionDecisionReason": result.reason,
-                    "updatedInput": {"command": result.command},
-                }
-            }
-        )
+        output: dict[str, object] = {"hookEventName": "PreToolUse"}
+        # No decision: Claude Code runs its own permission flow on the
+        # rewritten command, prompting unless a rule or mode approves it.
+        if result.permission is not None:
+            output["permissionDecision"] = result.permission
+            output["permissionDecisionReason"] = result.reason
+        output["updatedInput"] = {"command": result.command}
+        return json.dumps({"hookSpecificOutput": output})
 
     def install_rewrite_hook(self) -> Path | None:
         from repowise.cli.editor_integrations.claude_config import (

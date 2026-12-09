@@ -23,7 +23,9 @@ _PERMISSION_PARSER = "repowise.core.distill.config:parse_permission"
 _DESCRIPTIONS: dict[str, str] = {
     "enabled": "Master switch for distill in this repo.",
     "commands.enabled": "Let the agent hook rewrite noisy shell commands through repowise distill.",
-    "commands.permission": "How a rewrite is approved: allow, ask each time, or off.",
+    "commands.permission": "How a rewrite is approved: unset leaves it to the agent's "
+    "permission rules, ask prompts each time, off stops rewrites. allow runs it unprompted, "
+    "and counts only in ~/.repowise/config.yaml.",
     "commands.families": "Per output family: allow, ask, off or deny.",
     "commands.disabled_filters": "Filters never applied, by name (for example logs).",
     "omission_store.ttl_days": "Days a dropped piece of output stays recoverable.",
@@ -35,7 +37,8 @@ def _settings() -> tuple[Setting, ...]:
     defaults = {
         "enabled": ("bool", True),
         "commands.enabled": ("bool", True),
-        "commands.permission": ("str", "allow"),
+        # No decision: the agent's own permission flow applies (#7019).
+        "commands.permission": ("str", None),
         "commands.families": ("mapping", {}),
         "commands.disabled_filters": ("list", []),
         "omission_store.ttl_days": ("float", DEFAULT_TTL_DAYS),

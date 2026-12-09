@@ -85,13 +85,13 @@ class RewriteResult:
 
     __slots__ = ("command", "permission", "reason")
 
-    def __init__(self, command: str, permission: str, reason: str) -> None:
+    def __init__(self, command: str, permission: str | None, reason: str) -> None:
         #: The replacement command (e.g. ``repowise distill pytest -x``).
         self.command = command
         #: ``"ask"`` surfaces the rewritten command for user approval;
-        #: ``"allow"`` executes it without a prompt (the default — see the
-        #: ``rewrite_hook`` module docstring for why auto-allowing a
-        #: bailout-filtered ``repowise distill`` wrap is not an escalation).
+        #: ``"allow"`` executes it without a prompt (only the user's own
+        #: ``~/.repowise/config.yaml`` can choose it); None (the default)
+        #: makes no decision, so the agent's own permission flow applies.
         self.permission = permission
         #: One-line human explanation shown in the agent's permission UI.
         self.reason = reason
@@ -204,8 +204,10 @@ class AgentAdapter(ABC):
     #: a rewritten command. Claude Code supports ask-with-mutation; an agent
     #: that can only allow-with-mutation (Codex) narrows this to
     #: ``{"allow"}`` and the hook passes ``ask`` decisions through untouched
-    #: rather than silently escalating them to an unprompted rewrite.
-    rewrite_permissions: ClassVar[frozenset[str]] = frozenset({"ask", "allow"})
+    #: rather than silently escalating them to an unprompted rewrite. None is
+    #: the no-decision rewrite, which only an agent that then applies its
+    #: own permission flow to the rewritten command can honor.
+    rewrite_permissions: ClassVar[frozenset[str | None]] = frozenset({"ask", "allow", None})
 
     #: Whether this agent's PostToolUse protocol has a field that *replaces*
     #: a tool result at all. Codex's carries a context string and nothing

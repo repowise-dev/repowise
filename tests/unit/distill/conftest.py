@@ -66,6 +66,20 @@ def _repowise_on_path(_repowise_stub_dir: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("PATH", f"{_repowise_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_claude_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the machine's Claude Code policy out of rewrite decisions.
+
+    The rewrite hook declines commands a Claude Code deny or ask rule matches,
+    and reads the managed policy from a system folder and project rules from
+    ``$CLAUDE_PROJECT_DIR``, neither of which the per-test home covers.
+    """
+    from repowise.cli import claude_rules
+
+    monkeypatch.setattr(claude_rules, "_managed_dir", lambda: str(tmp_path / "managed-claude"))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+
+
 @pytest.fixture()
 def store(tmp_path: Path) -> OmissionStore:
     s = OmissionStore(tmp_path / "omissions" / "omissions.db")

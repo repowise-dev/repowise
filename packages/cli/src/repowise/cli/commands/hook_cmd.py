@@ -151,13 +151,15 @@ def rewrite_group() -> None:
     ``repowise distill <command>`` so the agent sees a compact, errors-first
     rendering. Raw output stays recoverable via ``repowise expand <ref>``.
 
-    The default posture is ``allow``: rewrites run without a prompt, and only
-    ever wrap a command already recognized as one of the distill families.
-    Set ``permission: ask`` under ``distill.commands`` in
-    ``.repowise/config.yaml`` to approve each one instead. Codex hooks cannot
-    show a rewritten command for approval at all, so a family set to ``ask``
-    simply passes through there; every Codex install also maintains an
-    AGENTS.md awareness section that works without any hook.
+    A rewrite only ever wraps a command already recognized as one of the
+    distill families, and by default carries no permission decision: Claude
+    Code's own rules and prompt apply to it, and a command one of your deny
+    or ask rules matches is never rewritten. ``permission: allow`` under
+    ``distill.commands`` in ``~/.repowise/config.yaml`` runs rewrites without
+    a prompt; a repo's ``.repowise/config.yaml`` can only ask or turn
+    rewriting off. Codex hooks cannot show a rewritten command for approval
+    at all, so there only a user-level ``allow`` rewrites; every Codex install
+    also maintains an AGENTS.md awareness section that works without any hook.
     """
 
 
@@ -250,9 +252,8 @@ def _codex_capability_note(version, supports) -> str:
     default=None,
     help=(
         "Seed a Claude Code permission allow rule for `repowise distill` "
-        "commands. Only needed if you set `permission: ask` in "
-        ".repowise/config.yaml; the default `allow` posture rewrites without "
-        "a prompt and needs no allow rule."
+        "commands, so rewrites run without a prompt. Deny and ask rules still "
+        "apply to the command as written."
     ),
 )
 def rewrite_install(
@@ -277,19 +278,17 @@ def rewrite_install(
         return
     console.print(f"Rewrite hook: [green]installed[/green] ({hook_path})")
     console.print(
-        "  [dim]Per-repo behavior is configured under `distill.commands` "
-        "in .repowise/config.yaml (permission: allow | ask).[/dim]"
-    )
-    console.print(
-        "  [dim]Rewrites run without a prompt by default (for the main agent "
-        "and subagents alike); set `permission: ask` to review each one.[/dim]"
+        "  [dim]Your agent's permission rules approve each rewrite, and a command "
+        "your deny or ask rules match is never rewritten. To run rewrites without "
+        "a prompt, set `distill.commands.permission: allow` in "
+        "~/.repowise/config.yaml.[/dim]"
     )
 
-    # The default `allow` posture rewrites without a prompt, so no allowlist
-    # entry is needed. Seeding `Bash(repowise distill:*)` only helps users who
-    # set `permission: ask` and want their existing allowlist (e.g.
-    # `Bash(git diff:*)`) to keep matching the rewritten string — honor it
-    # only when explicitly requested via --allow-rule.
+    # A rewrite carries no decision by default, so Claude Code matches its
+    # allow rules against the rewritten string and the user's existing
+    # entries (e.g. `Bash(git diff:*)`) stop matching it. Seeding
+    # `Bash(repowise distill:*)` approves every rewrite, so it is only
+    # written when explicitly requested via --allow-rule.
     if allow_rule:
         from repowise.cli.editor_integrations.claude_config import (
             add_claude_code_distill_allow_rules,
