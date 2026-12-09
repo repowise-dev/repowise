@@ -32,6 +32,7 @@ import { VersionFooter } from "./version-footer";
 import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
+import { useSidebarCollapsed } from "./use-sidebar-collapsed";
 import {
   SetupProgressMark,
   SetupRingBadge,
@@ -80,7 +81,7 @@ export function Sidebar({
       });
     }
   }, [derivedActiveRepoId]);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, toggleCollapsed] = useSidebarCollapsed();
   // Read here, not only in the Setup row: its page decides which row is marked.
   const setup = useSetupEntry(repos, derivedActiveRepoId);
 
@@ -132,7 +133,7 @@ export function Sidebar({
           </span>
         )}
         <button
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={toggleCollapsed}
           className={cn(
             "shrink-0 rounded-md p-2.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors",
             !isIconOnly && "ml-auto",
