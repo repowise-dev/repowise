@@ -4,21 +4,16 @@ import { CODE_HEALTH_TABS, MOVED_TABS, movedTabHref, resolveCodeHealthTab } from
 const sp = (q: string) => new URLSearchParams(q);
 
 describe("resolveCodeHealthTab", () => {
-  it("opens the four tabs by id and the Map by default", () => {
-    for (const id of CODE_HEALTH_TABS) expect(resolveCodeHealthTab(id, null)).toBe(id);
-    expect(resolveCodeHealthTab(null, null)).toBe("map");
-    expect(resolveCodeHealthTab("nonsense", null)).toBe("map");
+  it("opens the three tabs by id and the Map by default", () => {
+    for (const id of CODE_HEALTH_TABS) expect(resolveCodeHealthTab(id)).toBe(id);
+    expect(resolveCodeHealthTab(null)).toBe("map");
+    expect(resolveCodeHealthTab("nonsense")).toBe("map");
   });
 
   it("keeps the Map's old names working", () => {
     for (const old of ["triage", "heatmap", "hotspots", "modules", "trend"]) {
-      expect(resolveCodeHealthTab(old, null)).toBe("map");
+      expect(resolveCodeHealthTab(old)).toBe("map");
     }
-  });
-
-  it("honours the overview card's pillar link", () => {
-    expect(resolveCodeHealthTab(null, "performance")).toBe("performance");
-    expect(resolveCodeHealthTab("findings", "performance")).toBe("findings");
   });
 });
 
@@ -28,6 +23,21 @@ describe("movedTabHref", () => {
     expect(movedTabHref("r1", sp("tab=security"))).toBe("/repos/r1/security");
     expect(movedTabHref("r1", sp("tab=doc-drift"))).toBe("/repos/r1/docs/drift");
     expect(movedTabHref("r1", sp("tab=impact"))).toBe("/repos/r1/review");
+    expect(movedTabHref("r1", sp("tab=performance"))).toBe("/repos/r1/production");
+  });
+
+  it("opens Production with every parameter the Performance tab read", () => {
+    expect(movedTabHref("r", sp("tab=performance&opportunity=x&scope=all"))).toBe(
+      "/repos/r/production?opportunity=x&scope=all",
+    );
+    // The overview card's pillar link predates the tab.
+    expect(movedTabHref("r", sp("pillar=performance"))).toBe("/repos/r/production");
+    expect(movedTabHref("r", sp("tab=&pillar=performance&opportunity=x"))).toBe(
+      "/repos/r/production?opportunity=x",
+    );
+    // A tab that stayed wins over the pillar.
+    expect(movedTabHref("r", sp("tab=findings&pillar=performance"))).toBeNull();
+    expect(movedTabHref("r", sp("pillar=maintainability"))).toBeNull();
   });
 
   it("carries the parameters the new home reads", () => {

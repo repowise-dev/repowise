@@ -2211,7 +2211,7 @@ rows leave it out (the `statements` group already lists the function's row).
 A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
-its `unattributed` split shows on the Performance tab, the REST route and MCP.
+its `unattributed` split shows on the Production page, the REST route and MCP.
 
 ### Route rows
 
@@ -2255,7 +2255,7 @@ rank. The rules for each field follow.
 
 ### Measured rows
 
-`repowise health`, the Performance tab and its REST view show one
+`repowise health`, the Production page and its REST view show one
 row per ranked function, built by `repowise.core.evidence.action_row`. It leads
 with the `next_step` from what the run measured inside the function (the same
 rule as the `functions` route), then the callers that drove it, the

@@ -38,7 +38,7 @@ CHIPS_SHOWN = 8
 #: Each route key's path under ``/repos/{id}/`` in the local web app.
 _SECTION_ROUTES = {
     "security": "security",
-    "performance": "code-health?tab=performance",
+    "performance": "production",
     "health": "code-health",
     "tests": "coverage",
     "dead_code": "code-health?tab=dead-code",
