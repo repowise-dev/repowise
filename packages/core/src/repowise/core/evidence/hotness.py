@@ -725,7 +725,7 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
     unit-test run never becomes the basis over a leading run that ranks the
     function.
     """
-    newest = run_age_key(row.run)[0]
+    measured, stored, _ = run_age_key(row.run)
     tier = TIERS.index(row.tier)
     if row.run.workload_class not in LEAD_CLASSES:
         tier = min(tier, TIERS.index("ranked"))
@@ -734,7 +734,8 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
         -tier,
         row.run.workload_class not in LEAD_CLASSES,
         row.rank if row.rank is not None else float("inf"),
-        -newest,
+        -measured,
+        -stored,
         row.run.id,
     )
 

@@ -700,3 +700,12 @@ def test_a_wait_owner_ranked_in_two_workloads_never_becomes_a_lead() -> None:
     owner = _waiter("a", total=900, wait=0.99)
     rows = _derive(runs, {"r1": [owner], "r2": [owner]})
     assert rows["src/m.py::a"]["tier"] == "ranked"
+
+
+def test_of_two_runs_measured_at_once_the_one_added_later_is_the_basis() -> None:
+    from dataclasses import replace
+
+    older = replace(_run("a-older", workload="status"), ingested_at=datetime(2026, 11, 2, tzinfo=UTC))
+    newer = replace(_run("z-newer", workload="status"), ingested_at=datetime(2026, 11, 3, tzinfo=UTC))
+    costs = {"a-older": [_cost("f", 1)], "z-newer": [_cost("f", 1)]}
+    assert _derive([older, newer], costs)["src/m.py::f"]["run_id"] == "z-newer"
