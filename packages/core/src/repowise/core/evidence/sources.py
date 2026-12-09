@@ -158,6 +158,10 @@ class SourceBatch:
     #: The directory the code in *data* ran from as the runtime saw it (a
     #: container's ``/app``), when not the checkout: ``evidence add --runtime-root``.
     runtime_root: str | None = None
+    #: ``(start, end)``, the wall-clock window *data* covers when its format
+    #: states none (a continuous profiler's merged profile): ``evidence add
+    #: --window``. Never set with a ``window`` in *document*.
+    window: tuple[datetime, datetime] | None = None
 
 
 @runtime_checkable

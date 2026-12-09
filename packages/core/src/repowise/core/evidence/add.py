@@ -844,6 +844,8 @@ def _with_window(doc: EvidenceDocument, window: tuple[datetime, datetime] | None
     if doc.window_start or doc.window_end:
         raise _bad_option("--window", "the file states its own window; leave --window out.")
     start, end = (as_utc(at) for at in window)
+    if start is None or end is None or start >= end:
+        raise _bad_option("--window", "a window names its start, then a later end.")
     return replace(doc, window_start=start, window_end=end)
 
 
@@ -1767,6 +1769,7 @@ async def ingest_evidence(
     runtime_root: str | None = None,
     history: CommitChain | None = None,
     read_text: Callable[[str], str | None] | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Read *data*, join it to the index of *repo* and store the run; what ``evidence add`` does.
 
@@ -1785,8 +1788,8 @@ async def ingest_evidence(
     *require_checkout* False takes a checkout that is not a directory as none
     (stored as no ``checkout_root``): only for v1 entries, which read no source,
     and error files, whose samples are then checked through *history*
-    (:func:`store_evidence`) or join no frame. *read_text* is
-    :func:`store_evidence`'s.
+    (:func:`store_evidence`) or join no frame. *read_text* and *window*
+    (``--window``) are :func:`store_evidence`'s.
     """
     commit = commit.lower() if commit is not None else None
     check_options(workload, workload_class, environment, commit, verified=verified, command=command)
@@ -1833,6 +1836,7 @@ async def ingest_evidence(
         verified=verified,
         measured_at=measured_at,
         command=command,
+        window=window,
         history=history,
         read_text=read_text,
     )
@@ -1918,6 +1922,7 @@ async def ingest_batch(
                 # prepare_evidence refuses profile bytes with no checkout itself.
                 require_checkout=False,
                 runtime_root=batch.runtime_root,
+                window=batch.window,
                 history=history,
                 read_text=read_text,
             )
@@ -1946,6 +1951,7 @@ _BATCH_FIELDS = {
     "--input-format": "format",
     "--runtime-root": "runtime_root",
     "--value-kind": "value_kind",
+    "--window": "window",
     "--workload": "workload",
 }
 

@@ -314,6 +314,100 @@ Each later sync (by hand, from cron, or at the end of `repowise update`) stores
 what ran since the one before. Its README has the role to create and every
 setting.
 
+### Continuous profilers
+
+A continuous profiler already holds production CPU time per function. Any of
+them that exports a merged profile as pprof works with no plugin:
+
+- **Pyroscope** (Grafana Pyroscope, Grafana Cloud Profiles): `profilecli query profile --output=pprof=<file>`, as below.
+- **Parca and Polar Signals Cloud**: download the merged profile of a query as pprof from the UI.
+- **Google Cloud Profiler**: the Download button on the profiler page saves the
+  selected profiles as gzipped pprof, which `evidence add` reads as it is.
+
+One window by hand, with the commit that was deployed while it ran:
+
+```bash
+profilecli query profile --profile-type=process_cpu:cpu:nanoseconds:cpu:nanoseconds \
+  --query='{service_name="api"}' --from=2026-12-09T09:00:00Z --to=2026-12-09T10:00:00Z \
+  --output=pprof=api.pprof
+repowise evidence add api.pprof --workload "pyroscope:api" --class load_test \
+  --environment production --window 2026-12-09T09:00:00Z/2026-12-09T10:00:00Z \
+  --commit <deployed sha> --runtime-root /app
+```
+
+`profilecli` reads the server from `PROFILECLI_URL` (Grafana Cloud also needs
+`PROFILECLI_USERNAME` and `PROFILECLI_PASSWORD`, a tenant `PROFILECLI_TENANT_ID`).
+Pass `--runtime-root` when the service ran from another directory than the
+checkout, a container's `/app`. A file added by hand is a `load_test` run,
+which ranks functions as a production run does.
+
+To store every window as `production`, with its window and deployed commit
+on each row, let repowise fetch it. `production` comes from a source you
+install, never from `--class`, so save this as `pyroscope_source.py`:
+
+```python
+"""Pyroscope as an evidence source: each sync stores the merged CPU profile since the last one."""
+
+import os
+import subprocess
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from repowise.core.evidence.sources import SourceBatch, SourceNotDue, evidence_sources
+
+SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
+PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+
+
+class PyroscopeSource:
+    name = "pyroscope"
+    kinds = ("profile",)
+    settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
+
+    def fetch(self, request):
+        until = datetime.now(UTC).replace(microsecond=0)
+        since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
+        if until - since < timedelta(minutes=15):
+            raise SourceNotDue("windows are 15 minutes or more", due_at=since + timedelta(minutes=15))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "window.pprof")
+            subprocess.run(
+                ["profilecli", "query", "profile", f"--profile-type={PROFILE_TYPE}",
+                 f'--query={{service_name="{SERVICE}"}}',
+                 f"--from={since.isoformat()}", f"--to={until.isoformat()}",
+                 f"--output=pprof={out}"],
+                check=True,
+            )
+            data = out.read_bytes()
+        yield SourceBatch(
+            kind="profile", workload=f"pyroscope:{SERVICE}", workload_class="production",
+            commit=os.environ["DEPLOYED_SHA"], measured_at=until, window=(since, until),
+            data=data, format="pprof", runtime_root=os.environ.get("RUNTIME_ROOT"),
+            next_cursor=until.isoformat(),
+        )
+
+
+def register():
+    evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
+```
+
+Then load it as a plugin and sync, by hand or from cron after each deploy:
+
+```bash
+export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
+export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
+repowise sources sync --source pyroscope
+```
+
+Each sync stores the window since the last one, and `repowise update` syncs it
+too while the variables are set. If the service labels its profiles with the
+commit it runs (Pyroscope's `service_git_ref`), add it to the query so a
+window that spans a deploy holds only the deployed commit's samples. Change
+the profile type for wall time or allocations, and run one source per
+service. Writing your own source for another profiler follows
+[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source).
+
 ### Production errors
 
 Each error group your error tracker holds for a window is one entry of an
