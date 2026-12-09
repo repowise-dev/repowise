@@ -157,7 +157,12 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     if name.lower().rsplit("$", 1)[-1] in _KEYWORD_EXCLUDED_NAMES:
         return False
     value = val.strip()
-    if _is_key_name_value(kind, value) or _is_own_name_value(value, name):
+    # Digits count toward a constant's own name only for secrets: a password
+    # such as ``ADMIN_PASSWORD2 = "password2"`` is still reported.
+    own_name = _is_own_name_value(value, name) and not (
+        kind == "hardcoded_password" and any(c.isdigit() for c in value)
+    )
+    if _is_key_name_value(kind, value) or own_name:
         return False
     # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (

@@ -1358,6 +1358,14 @@ class TestVendorShapeEdges:
     def test_uppercase_password_is_not_exempted(self) -> None:
         assert "hardcoded_password" in self._kinds('password = "SECRET_PHRASE"\n')
 
+    def test_a_password_holding_its_own_name_with_digits_is_reported(self) -> None:
+        from repowise.core.analysis.security.credentials import _is_secret_value
+
+        # Digits do not make a password value the constant's own name.
+        assert _is_secret_value("hardcoded_password", "password2", "ADMIN_PASSWORD2")
+        # A secret keeps the digit-tolerant own-name match (``S3_ACCESS_KEY``).
+        assert not _is_secret_value("hardcoded_secret", "s3_access_key", "S3_ACCESS_KEY")
+
     @pytest.mark.parametrize(
         ("path", "source"),
         [
