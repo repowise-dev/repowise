@@ -527,7 +527,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
+`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
 `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
@@ -692,6 +692,7 @@ migration.
 | `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
 
 | `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
+| `jest-json` | `jest --json --outputFile=jest.json`, `vitest run --reporter=json --outputFile=vitest.json` | each test's `ancestorTitles` and `title`, its `duration` in milliseconds and its `status`; a `pending`, `todo` or `skipped` test is stored as skipped with no duration |
 
 - A Maven or Gradle report directory, one file per test class, is one run:
   pass the directory (or several report files) as FILE. A multi-module build
@@ -700,6 +701,11 @@ migration.
   expands it from the current directory itself.
 - A run in which every test errored (a collection or session error) is
   refused: it timed no test.
+- **Jest and Vitest JSON.** A test is stored under `path::describe > title`
+  with its file, and is never linked to a function: an `it()` callback has no
+  name, so a title that matches a helper in the file would be a wrong link. It
+  keeps its timing and is counted under `unlinked`. A file outside the checkout
+  keeps its timings with no path.
 - **Go.** A test links to the `TestX` function in its package's `_test.go`
   file, found as for benchmarks; one outside the checkout keeps its timing
   under `<package>::<name>`. A `go test -json` file holding benchmark results

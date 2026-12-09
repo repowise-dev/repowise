@@ -21,6 +21,9 @@ from repowise.server.mcp_server._change_health import (
     health_delta_block as _health_delta_block,
 )
 from repowise.server.mcp_server._change_health import (
+    new_duplication_block as _new_duplication_block,
+)
+from repowise.server.mcp_server._change_health import (
     patch_coverage_action as _patch_coverage_action,
 )
 from repowise.server.mcp_server._helpers import (
@@ -150,10 +153,13 @@ def _attach_health(
         directive["next_actions"].append(action)
     if payload.get("patch_coverage") and not diagnostics:
         payload["patch_coverage"] = _compact_patch_coverage(payload["patch_coverage"])
-    ordered = {
-        "directive": directive,
-        "health_delta": block,
-    }
+    ordered = {"directive": directive, "health_delta": block}
+    # Default responses never grow: the block appears only when the change
+    # introduces clones. An empty or unavailable block is left out, so a repo
+    # without a clone index does not carry the key on every call.
+    duplication = _new_duplication_block(delta)
+    if duplication["pairs"]:
+        ordered["new_duplication"] = duplication
     for key, value in payload.items():
         ordered[key] = value
     payload.clear()

@@ -40,6 +40,9 @@ class TestClassify:
             ("npx vitest run", "test_output"),
             # builds
             ("npm run build", "build_output"),
+            ("npm run build:web", "build_output"),
+            ("pnpm build:prod", "build_output"),
+            ("yarn run build:docs", "build_output"),
             ("npm run type-check", "build_output"),
             ("tsc --noEmit", "build_output"),
             ("cargo build --release", "build_output"),
@@ -56,6 +59,8 @@ class TestClassify:
             ("golangci-lint run", "lint_output"),
             # install logs
             ("pip install flask", "install_output"),
+            ("pip3 install flask", "install_output"),
+            ("pipx install ruff", "install_output"),
             ("uv pip install requests rich", "install_output"),
             ("uv sync", "install_output"),
             ("npm ci", "install_output"),
@@ -67,6 +72,8 @@ class TestClassify:
             ("terraform plan", "infra_plan"),
             ("tofu plan -out plan.bin", "infra_plan"),
             ("helm diff upgrade myrel ./chart", "infra_plan"),
+            ("helm upgrade prod ./chart --dry-run", "infra_plan"),
+            ("helm upgrade --dry-run=server prod ./chart", "infra_plan"),
             # git
             ("git status", "git_status"),
             ("git log --oneline -20", "git_log"),
@@ -160,6 +167,17 @@ class TestClassify:
             # opted-out variants
             "git status --porcelain",
             "ruff format .",
+            # Mutating or arbitrary tasks must not match a prefix.
+            "pip uninstall -y requests",
+            "pipx run somepkg",
+            "npm run backup-prod",
+            "npm run build-and-publish",
+            "npm run buildx",
+            "npm run compile-and-push",
+            "pnpm build-and-deploy",
+            "./gradlew publish",
+            "helm upgrade prod ./chart",
+            "helm upgrade prod ./chart --dry-run=none",
             # non-table commands
             "docker compose up",
             "curl https://example.com",
