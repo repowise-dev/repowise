@@ -50,6 +50,21 @@ describe("wrapText (words)", () => {
     expect(wrapText("Big Infrastructure", 48, 2, "words", mono)).toEqual(["Big", "Infrast…"]);
   });
 
+  it("ends the ellipsis on a whole word when the cut would split one", () => {
+    expect(
+      wrapText("Orchestrates the analytical processing pipeline", 120, 2, "words", mono),
+    ).toEqual(["Orchestrates the", "analytical…"]);
+    expect(wrapText("Defines shared domain models and types", 120, 2, "words", mono)).toEqual([
+      "Defines shared",
+      "domain models and…",
+    ]);
+  });
+
+  it("still cuts a single over-wide word by character", () => {
+    const word = "x".repeat(40);
+    expect(wrapText(`ab ${word}`, 120, 2, "words", mono)).toEqual(["ab", "xxxxxxxxxxxxxxxxxxx…"]);
+  });
+
   it("returns nothing when no line fits", () => {
     expect(wrapText("abc", 0, 2, "words", mono)).toEqual([]);
     expect(wrapText("abc", 60, 0, "words", mono)).toEqual([]);

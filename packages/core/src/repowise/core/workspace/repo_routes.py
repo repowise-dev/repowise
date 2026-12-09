@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from repowise.core.ingestion.framework_routes import RouteMatch
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
@@ -112,8 +113,8 @@ def routes_from_contracts(
             continue
         framework = str(meta.get("framework") or "")
         expr = meta.get("handler")
-        if expr is None and framework in _JS_ROUTERS and read_file is not None:
-            expr = _js_handler_expression(read_file(c.file_path), c.line, str(path))
+        if expr is None and read_file is not None:
+            expr = _read_handler_expression(c, framework, str(path), str(method), read_file)
         symbol_id = _handler_symbol(c, framework, expr, index, go_walk)
         route = Route(
             method=str(method),
@@ -127,6 +128,19 @@ def routes_from_contracts(
         )
         rows.setdefault(route.key, route)
     return sorted(rows.values(), key=lambda r: (r.file_path, r.line, r.method, r.path))
+
+
+def _read_handler_expression(
+    c: Contract, framework: str, path: str, method: str, read_file: Any
+) -> str | None:
+    """The handler a JavaScript route's own text names, for the frameworks
+    whose dialect names none: a router call's last argument, or the local a
+    Next.js export list or alias exports as the verb."""
+    if framework in _JS_ROUTERS:
+        return _js_handler_expression(read_file(c.file_path), c.line, path, method)
+    if framework == "next-app":
+        return _next_listed_handler(read_file(c.file_path), c.line, method)
+    return None
 
 
 def _handler_symbol(
@@ -151,12 +165,22 @@ def _handler_symbol(
         # or a handler the repo names once); its line fallback lands elsewhere.
         if bound is not None and _names(bound, expr):
             return bound.symbol_id
-        found = _resolve_named(index, c.file_path, expr, framework)
+        found = _resolve_named(index, c.file_path, expr, framework, go_walk)
         return found.symbol_id if found is not None else None
+    return _line_bound_handler(c, framework, bound)
+
+
+def _line_bound_handler(c: Contract, framework: str, bound: IndexedSymbol | None) -> str | None:
+    """The symbol the contract bound by line, when the framework declares a
+    route on its handler; None when that symbol is the registering one."""
     if bound is None:
         return None
     if framework in _PYTHON_DECORATORS:
         return bound.symbol_id if bound.start_line >= c.line else None
+    if framework == "next-app":
+        # The route line is the handler's own `export`; a function below an
+        # export list (`export { GET } from "./x"`) is not the one it exports.
+        return bound.symbol_id if bound.start_line == c.line else None
     # An annotation stack is inside the span on the JVM and .NET, so the
     # symbol holding the line is the annotated one.
     return bound.symbol_id if framework in _DECLARATIVE else None
@@ -178,17 +202,28 @@ def _symbol_by_id(index: RepoIndex, symbol_id: str) -> IndexedSymbol | None:
 
 
 def _resolve_named(
-    index: RepoIndex, file_path: str, expr: str, framework: str
+    index: RepoIndex,
+    file_path: str,
+    expr: str,
+    framework: str,
+    go_walk: _GoIndexWalk | None = None,
 ) -> IndexedSymbol | None:
     """The one symbol *expr* names from *file_path*, nearest scope first.
 
     The registering file, then for JavaScript the relative module the name or
-    its qualifier is imported from, for Go the file's package (its directory),
-    and elsewhere the repo when the name is unique there. More than one
-    candidate at a level is no answer.
+    its qualifier is imported from, for Go the file's package (its directory)
+    or an imported package directory, and elsewhere the repo when the name is
+    unique there. More than one candidate at a level is no answer.
     """
     parts = _QUALIFIER_RE.split(expr)
     name = parts[-1]
+    if framework == "next-app":
+        # A name an export list binds is declared at the top of the route file
+        # itself, never a method or nested function that shares it.
+        top = (
+            s for s in index.symbols_for_file(file_path) if s.symbol_id == f"{file_path}::{name}"
+        )
+        return _named_in(top, name) if len(parts) == 1 else None
     if len(parts) == 1:
         local = _named_in(index.symbols_for_file(file_path), name)
         if local is not None:
@@ -208,15 +243,16 @@ def _resolve_named(
             )
         return _named_in(index.symbols_for_file(target), name) if exported == "default" else None
     if framework == "go":
-        # A bare name is the file's package (its directory); ``pkg.Fn`` is the
-        # package directory named ``pkg``.
+        # A bare name is the file's package (its directory); ``pkg.Fn`` must
+        # come from the directory *file_path* imports as ``pkg``.
         if len(parts) == 1:
             package = posixpath.dirname(file_path)
             return _named_in(_in_directories(index, lambda d: d == package), name)
         if len(parts) == 2:
-            return _named_in(
-                _in_directories(index, lambda d: posixpath.basename(d) == parts[0]), name
-            )
+            package = go_walk.package_named(file_path, parts[0]) if go_walk is not None else None
+            if package is None:
+                return None
+            return _named_in(_in_directories(index, lambda d: d == package), name)
         return None
     found = index.symbol_named(expr)
     # ``symbol_named`` returns a lone candidate whatever its qualifier says.
@@ -245,7 +281,7 @@ class _GoIndexWalk:
                 if f.endswith(".go"):
                     self._dirs.setdefault(posixpath.dirname(f), []).append(f)
             self._types = GoSelectorTypes(
-                self._package_files, self._text, self._imported_dir, self._method_of
+                self._package_files, self._text, self.imported_dir, self._method_of
             )
         return self._types
 
@@ -259,7 +295,7 @@ class _GoIndexWalk:
     def _text(self, rel_path: str) -> str:
         return _read(self._index.repo_path / rel_path) or ""
 
-    def _imported_dir(self, file_path: str, local: str) -> str | None:
+    def imported_dir(self, file_path: str, local: str) -> str | None:
         imported = self._walk().facts(file_path).imports.get(local)
         if imported is None:
             return None
@@ -273,6 +309,20 @@ class _GoIndexWalk:
                 package = posixpath.join(module_dir, rest) if module_dir else rest
                 return package if package in self._dirs else None
         return None
+
+    def package_named(self, file_path: str, local: str) -> str | None:
+        """The directory *file_path* imports as *local*, or ``None``.
+
+        An unaliased import's local name is guessed from its path, and more
+        than one import can claim the same guess (``api`` from ``…/api/v1``),
+        so a guessed name counts only once the directory's own package clause
+        says it, as :meth:`GoSelectorTypes.chain_type` requires.
+        """
+        package = self.imported_dir(file_path, local)
+        if package is None or local not in self._walk().facts(file_path).guessed_imports:
+            return package
+        names = {self._types.facts(f).package for f in self._dirs.get(package, ())}
+        return package if names == {local} else None
 
     def _method_of(self, package: str, type_name: str, method: str) -> IndexedSymbol | None:
         found = [
@@ -319,34 +369,91 @@ def _js_import(index: RepoIndex, file_path: str, local: str) -> tuple[str, str] 
     return (matches[0], spec[1]) if len(matches) == 1 else None
 
 
-def _js_handler_expression(content: str | None, line: int, path: str) -> str | None:
+def _js_handler_expression(content: str | None, line: int, path: str, method: str) -> str | None:
     """The last argument of the router call on *line*, when it names a function.
 
     Express runs a route's arguments as a middleware chain and the last one
     answers the request, so that is the handler. An inline function, a call
-    (``wrap(fn)``) or anything but a name or member chain gives None. Two calls
-    on one line are told apart by *path*, the contract's (mounted) path.
+    (``wrap(fn)``) or anything but a name or member chain gives None. A chained
+    ``router.route('/x').get(h)`` call carries no path argument, so its one
+    argument may be the handler.
     """
     if not content:
         return None
-    from repowise.core.ingestion.framework_routes import express_routes
-
-    from .extractors.base import line_at
-    from .extractors.http.paths import normalize_http_path
     from .extractors.strings import call_arguments
 
-    on_line = [r for r in express_routes(content) if line_at(content, r.offset) == line]
-    if len(on_line) > 1:
-        on_line = [r for r in on_line if r.path and path.endswith(normalize_http_path(r.path))]
-    if len(on_line) != 1:
+    found = _js_route_call(content, line, path, method)
+    if found is None:
         return None
-    args = call_arguments(content, on_line[0].paren_offset)
+    route, min_args = found
+    args = call_arguments(content, route.paren_offset)
     if args and not args[-1]:
         args = args[:-1]  # a trailing comma
-    if not args or len(args) < 2:
+    if not args or len(args) < min_args:
         return None
     last = args[-1].strip()
     return last if _HANDLER_EXPR_RE.fullmatch(last) else None
+
+
+def _js_route_call(
+    content: str, line: int, path: str, method: str
+) -> tuple[RouteMatch, int] | None:
+    """The one router call on *line* serving *method* *path*, with the fewest
+    arguments it must take to name a handler; None when it is not one call.
+
+    Two calls on one line are told apart by *method*, then by *path*, the
+    contract's (mounted) path: the call serving the route has both.
+    """
+    from .extractors.http.paths import normalize_http_path
+
+    calls = _js_route_calls_on(content, line)
+    if len(calls) > 1:
+        calls = [c for c in calls if _JS_VERB_ALIASES.get(c[0].verb, c[0].verb) == method]
+    if len(calls) > 1:
+        calls = [c for c in calls if c[0].path and path.endswith(normalize_http_path(c[0].path))]
+    return calls[0] if len(calls) == 1 else None
+
+
+def _js_route_calls_on(content: str, line: int) -> list[tuple[RouteMatch, int]]:
+    """Every router call on *line*, each with the arguments it needs to name a
+    handler: a path and the handler, or the handler alone for a chained verb."""
+    from repowise.core.ingestion.framework_routes import (
+        express_route_chains,
+        express_routes,
+    )
+
+    from .extractors.base import line_at
+
+    calls = [(r, 2) for r in express_routes(content) if line_at(content, r.offset) == line]
+    calls += [(r, 1) for r in express_route_chains(content) if line_at(content, r.offset) == line]
+    return calls
+
+
+#: koa-router's (and Express 3's) ``del`` registers DELETE.
+_JS_VERB_ALIASES = {"DEL": "DELETE"}
+
+
+def _next_listed_handler(content: str | None, line: int, method: str) -> str | None:
+    """The local name an ``export { handler as GET }`` list on *line* exports as
+    *method*, the App Router handler; None when the list names none or two."""
+    if not content:
+        return None
+    from repowise.core.ingestion.framework_routes import next_listed_handlers
+    from repowise.core.ingestion.framework_routes_js import js_imports
+
+    from .extractors.base import line_at
+
+    found = {
+        local
+        for verb, local, offset in next_listed_handlers(content)
+        if verb == method and line_at(content, offset) == line
+    }
+    if len(found) != 1:
+        return None
+    (local,) = found
+    # An imported local is another module's function, which the route file
+    # does not declare: a symbol of the same name here is not it.
+    return None if local in js_imports(content) else local
 
 
 def _read(path: Path) -> str | None:

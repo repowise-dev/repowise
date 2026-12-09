@@ -22,7 +22,8 @@ repeatable and prints numbers per operation, where a workload rerun measures
 everything else that ran too. Without one, the workload's own rerun
 (:func:`.next_step.verify_command`): ``perf measure`` for an entry point, the
 load again for a load test, the next window for production. A unit-test run
-has neither, so its rows have no verify command.
+has neither, so its rows have no verify command, except in a reply a
+question naming its tests leads (:func:`run_verify`).
 
 Silence holds as everywhere (PLAN section 2): no ``next_step`` without a
 dominant callee, no owner or last change without the function's own blame row
@@ -32,16 +33,23 @@ dominant callee, no owner or last change without the function's own blame row
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import (
+    constructed_class,
+    constructs_label,
+    file_of_symbol,
+)
 
-from .format_v1 import IMPORT_TIME, is_import_row
+from .format_v1 import IMPORT_TIME, is_import_row, template_row_line
 from .function_tests import PER_TEST_MAP, RowTests
-from .next_step import NextStep, next_step, verify_command
-from .payloads import file_language, weighted_callers
+from .next_step import DOMINANT, NextStep, Silence, explain, verify_command
+from .next_step import workload_command as rerun_command
+from .payloads import file_language, json_list, weighted_callers
+from .verdict import ACT, Verdict
 
 #: ``verify`` reruns the benchmarks that measure the function.
 VERIFY_BENCHMARK = "benchmark"
@@ -56,7 +64,11 @@ _UNMAPPED = RowTests(None, None)
 
 
 def row_verify(
-    benchmark: str | None, workload_name: str | None, workload_class: str | None
+    benchmark: str | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    tests: Sequence[str] | None = None,
+    workload_command: str | None = None,
 ) -> tuple[str | None, str | None]:
     """The row's one verify command and its basis (:data:`VERIFY_BENCHMARK` or
     :data:`VERIFY_WORKLOAD`); ``(None, None)`` when neither has one.
@@ -64,11 +76,46 @@ def row_verify(
     *benchmark* is the command that reruns the benchmarks measuring the
     function (:func:`.function_tests.benchmark_command`). It wins: it times the
     function alone, where a workload rerun times everything else that ran.
+    *tests* are the row's tests (:func:`.function_tests.row_tests`): a
+    workload rerun runs them as its behaviour check (:func:`row_check`).
+    *workload_command* is the run's stored command line, which an entry
+    point's rerun runs (:func:`.next_step.workload_command`).
     """
     if benchmark:
         return benchmark, VERIFY_BENCHMARK
-    command = verify_command(workload_name, workload_class)
+    command = verify_command(workload_name, workload_class, row_check(tests), workload_command)
     return (command, VERIFY_WORKLOAD) if command else (None, None)
+
+
+def row_check(tests: Sequence[str] | None) -> str | None:
+    """The one command that runs *tests*, for ``perf measure --check``.
+
+    ``None`` without tests, when one of them is not a Python test (the check
+    would leave it out), when a test id holds a space (the shell would split
+    it in two), or when the command holds anything but letters, digits,
+    spaces and ``_ . / : - [ ] = + ,``: a quote, ``$``, ``&``, ``%`` and the
+    like change the command in the quoted flag or in the shell that runs it. The verify text then stays as it was, never a check that runs
+    something else. Ceiling: only pytest tests get a check; other runners need
+    the stored run table :func:`commands_for_tests` takes.
+    """
+    if not tests:
+        return None
+    from repowise.core.analysis.health.refactoring.commands import commands_for_tests
+    from repowise.core.test_runners import PYTHON_SUFFIXES
+    from repowise.core.test_runners.packages import file_of_test
+
+    if not all(
+        file_of_test(t).endswith(PYTHON_SUFFIXES) and not any(c.isspace() for c in t) for t in tests
+    ):
+        return None
+    commands = commands_for_tests(list(tests))
+    if len(commands) != 1 or not _PLAIN_COMMAND.fullmatch(commands[0]):
+        return None
+    return commands[0]
+
+
+#: A check command every shell reads as typed, inside a double-quoted flag and when run.
+_PLAIN_COMMAND = re.compile(r"[\w ./:\-\[\]=+,]+")
 
 
 def row_step(
@@ -78,17 +125,48 @@ def row_step(
     workload_name: str | None,
     workload_class: str | None,
     findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
+    run_id: str | None = None,
 ) -> NextStep | None:
     """The next step for one measured function from its run's ``inside`` and
     ``drivers`` (:func:`.next_step.next_step`), in its file's language."""
+    found = row_explain(
+        symbol_id,
+        inside,
+        drivers,
+        workload_name,
+        workload_class,
+        findings,
+        workload_command,
+        run_id,
+    )
+    return found if isinstance(found, NextStep) else None
+
+
+def row_explain(
+    symbol_id: str,
+    inside: Sequence[Mapping[str, Any]] | None,
+    drivers: Sequence[Mapping[str, Any]] | None,
+    workload_name: str | None,
+    workload_class: str | None,
+    findings: Iterable[Mapping[str, Any]] = (),
+    workload_command: str | None = None,
+    run_id: str | None = None,
+) -> NextStep | Silence | None:
+    """:func:`row_step`, or why it is silent (:func:`.next_step.explain`), which
+    a run's verdicts read (:func:`.verdict.run_verdicts`). *workload_command*
+    is the run's stored command line, for the step's verify; *run_id* the
+    run's id, which a fact of that run only (``DRIVEN_ABOVE``) needs."""
     row = {
         "symbol_id": symbol_id,
+        "run_id": run_id,
         "inside": inside,
         "drivers": drivers,
         "workload_name": workload_name,
         "workload_class": workload_class,
+        "workload_command": workload_command,
     }
-    return next_step(row, file_language(file_of_symbol(symbol_id)), findings)
+    return explain(row, file_language(file_of_symbol(symbol_id)), findings)
 
 
 def row_slower(
@@ -145,6 +223,14 @@ class ActionRow:
     #: At most :data:`ROW_CALLERS`, the ones the run measured first.
     callers: list[str] = field(default_factory=list)
     caller_shares: dict[str, float] = field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn, as shares of this function's time
+    #: (``evidence.covering.pass_through_drivers``).
+    driven_through: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The listed callers that reach a Python ``__init__`` by constructing its
+    #: class (``Foo(...)`` binds to the class node), not by calling it.
+    constructed_by: list[str] = field(default_factory=list)
     owner: dict[str, Any] | None = None
     last_change: dict[str, Any] | None = None
     tests: list[str] | None = None
@@ -163,6 +249,26 @@ class ActionRow:
     #: the statements the function issues did in the run's window. ``share``
     #: is then of the window's statement time. ``None`` on a profile row.
     statements: dict[str, Any] | None = None
+    #: A production route row's numbers (:func:`route_facts`): what the
+    #: requests its routes served did in the run's window. ``share`` is then
+    #: of the window's request time. ``None`` on any other row.
+    routes: dict[str, Any] | None = None
+    #: Whether to act on it and why not when not (:mod:`.verdict`), for a row
+    #: of a run that leads; ``None`` on every other row.
+    verdict: Verdict | None = None
+    #: A production statement row whose statements an ORM relationship's own
+    #: load sent (:func:`relationship_facts`): ``symbol_id`` is then the
+    #: relationship's key, not a function. ``None`` on every other row.
+    relationship: dict[str, Any] | None = None
+    #: Most of its time ran in a closure it defines, outside its own run
+    #: (:func:`row_closure`): ``share`` and the closure's ``line`` and ``name``
+    #: when known. ``None`` on every other row.
+    closure: dict[str, Any] | None = None
+    #: A profile row's database time (:func:`.measured_fold.database_time`):
+    #: what the statements the join put on this function did in the newest
+    #: production statement window that names it. Beside ``share``, never in
+    #: it: a CPU profile does not see the wait. ``None`` on every other row.
+    database: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -202,18 +308,31 @@ class ActionRow:
             out["label"] = self.label
         if self.statements is not None:
             out["statements"] = self.statements
+        if self.routes is not None:
+            out["routes"] = self.routes
+        if self.verdict is not None:
+            out["verdict"] = self.verdict.as_dict()
+        if self.relationship is not None:
+            out["relationship"] = self.relationship
+        if self.driven_through:
+            out["driven_through"] = self.driven_through
+        if self.constructed_by:
+            out["constructed_by"] = self.constructed_by
+        if self.closure is not None:
+            out["closure"] = self.closure
+        if self.database is not None:
+            out["database"] = self.database
         out["sources"] = self._sources()
         return out
 
     def _sources(self) -> dict[str, str]:
         held = {
-            "share": (
-                "statement_stats" if self.statements is not None else "workload_hotness",
-                self.share is not None,
-            ),
+            "share": (self._share_source(), self.share is not None),
             "lines": ("symbols", self.lines is not None),
             "callers": ("call_graph", self.callers_total is not None),
             "caller_shares": ("run_drivers", bool(self.caller_shares)),
+            "driven_through": ("run_drivers", bool(self.driven_through)),
+            "constructed_by": ("call_graph", bool(self.constructed_by)),
             "owner": ("function_blame", self.owner is not None),
             "last_change": ("function_blame", self.last_change is not None),
             "tests": (self.tests_basis or "", self.tests is not None),
@@ -224,8 +343,17 @@ class ActionRow:
             "verify": (self.verify_basis or "", self.verify is not None),
             "on_static_findings": ("performance_findings", bool(self.on_static_findings)),
             "slower": ("compare", self.slower is not None),
+            "verdict": ("run_inside", self.verdict is not None),
+            "relationship": ("statement_sites", self.relationship is not None),
+            "closure": ("run_inside", self.closure is not None),
+            "database": ("statement_stats", self.database is not None),
         }
         return {key: source for key, (source, present) in held.items() if present}
+
+    def _share_source(self) -> str:
+        if self.statements is not None:
+            return "statement_stats"
+        return "route_latency" if self.routes is not None else "workload_hotness"
 
 
 def action_row(
@@ -234,6 +362,7 @@ def action_row(
     lines: Sequence[int] | None = None,
     workload_name: str | None = None,
     workload_class: str | None = None,
+    workload_command: str | None = None,
     next_step: NextStep | None = None,
     callers: Sequence[str] = (),
     callers_total: int | None = None,
@@ -244,12 +373,20 @@ def action_row(
     compare: Iterable[Any] = (),
     static_causes: Collection[str] = (),
     statements: Mapping[str, Any] | None = None,
+    routes: Mapping[str, Any] | None = None,
+    verdict: Verdict | None = None,
+    relationship: Mapping[str, Any] | None = None,
+    driven_through: Mapping[str, Mapping[str, Any]] | None = None,
+    constructors: Collection[str] = (),
+    inside_json: str | None = None,
+    database: Mapping[str, Any] | None = None,
 ) -> ActionRow:
     """The row for one ranked function.
 
     *measured* is its ``workload_hotness`` row (``symbol_id``, ``run_id``,
     ``rank``, ``self_share`` and its interval, ``total_share``, ``samples``,
-    ``freshness``); *workload_name* and *workload_class* are its run's.
+    ``freshness``); *workload_name*, *workload_class* and *workload_command*
+    (the command line stored with it, or None) are its run's.
     *next_step* is :func:`row_step` over the run's ``inside`` and ``drivers``.
     *callers* are the function's production callers by the call graph, best
     first, and *drivers_json* the callers its run measured
@@ -263,12 +400,32 @@ def action_row(
     slower (:func:`row_slower`). *static_causes* the
     open static performance causes on it. *statements* makes it a production
     statement row (:func:`statement_facts`); *measured* is then the
-    function's ``evidence.measured_fold.StatementCost``.
+    function's ``evidence.measured_fold.StatementCost``. *routes* makes it
+    a production route row (:func:`route_facts`); *measured* is then the
+    handler's ``evidence.measured_fold.RouteCost``. *verdict* is the row's
+    from :func:`.verdict.run_verdicts` over its run. *relationship*
+    (:func:`relationship_facts`) makes a statement row a relationship's.
+    *driven_through* is :func:`.covering.pass_through_drivers` over its run,
+    kept for the listed callers only. *constructors* are the *callers* that
+    reach a Python ``__init__`` only by constructing its class. *database*
+    (:func:`.measured_fold.database_time`) is a profile row's database time.
+    *inside_json* is what its run measured inside it, read for :func:`row_closure`.
     """
     symbol_id = measured.symbol_id
+    if not callers and template_row_line(symbol_id) is not None:
+        # A template is rendered by name, so no call graph edge reaches it: the
+        # code the run measured rendering it is its only caller.
+        callers = [
+            d["symbol"]
+            for d in json_list(drivers_json) or ()
+            if isinstance(d, Mapping) and isinstance(d.get("symbol"), str)
+        ]
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
-    verify, basis = row_verify(benchmark, workload_name, workload_class)
+    verify, basis = row_verify(
+        benchmark, workload_name, workload_class, tests.tests, workload_command
+    )
     history = history or {}
+    closure = row_closure(json_list(inside_json))
     return ActionRow(
         symbol_id=symbol_id,
         run_id=measured.run_id,
@@ -283,6 +440,8 @@ def action_row(
         callers_total=callers_total,
         callers=listed,
         caller_shares=shares,
+        driven_through=_listed_through(driven_through, shares),
+        constructed_by=[c for c in listed if c in constructors],
         owner=history.get("owner"),
         last_change=history.get("last_change"),
         tests=tests.tests,
@@ -292,9 +451,87 @@ def action_row(
         verify_basis=basis,
         on_static_findings=sorted(static_causes),
         slower=row_slower(symbol_id, compare, workload_name),
-        label=IMPORT_TIME if is_import_row(symbol_id) else None,
+        label=_row_label(symbol_id, closure),
         statements=dict(statements) if statements is not None else None,
+        routes=dict(routes) if routes is not None else None,
+        verdict=verdict,
+        relationship=dict(relationship) if relationship is not None else None,
+        closure=closure,
+        database=dict(database) if database is not None else None,
     )
+
+
+def row_closure(inside: Sequence[Any] | None) -> dict[str, Any] | None:
+    """The closures most of a row's time ran in, from its run's ``inside``: the
+    items' ``closure`` shares summed (time that reached each callee from a closure
+    the function defines, running while the function itself is not), when they hold
+    more than :data:`.next_step.DOMINANT` of it. The closure's ``line`` and
+    ``name`` when every item names the same one, ``several`` when the items
+    name more than one. None otherwise: the function's own run holds most of
+    its time.
+
+    Ceiling: shares of the function's time with callees, from the three
+    heaviest callees only, so closures spread over more read as less.
+    """
+    held = [
+        item["closure"]
+        for item in inside or ()
+        if isinstance(item, Mapping) and isinstance(item.get("closure"), Mapping)
+    ]
+    share = sum(float(c.get("share") or 0.0) for c in held)
+    if not held or share <= DOMINANT:
+        return None
+    out: dict[str, Any] = {"share": round(min(share, 1.0), 4)}
+    named = {(c.get("line"), c.get("name")) for c in held}
+    if any(c.get("several") for c in held) or len(named) > 1:
+        out["several"] = True
+    else:
+        ((line, name),) = named
+        out.update({k: v for k, v in (("line", line), ("name", name)) if v is not None})
+    return out
+
+
+def _row_label(symbol_id: str, closure: Mapping[str, Any] | None = None) -> str | None:
+    """How a row reads after its file when its function's name would mislead:
+    ``import time`` for a module body, ``template line 27`` for a template's
+    line, ``setState, a closure defined in createStore (line 66)`` for a row
+    whose time ran in a closure the function defines (:func:`row_closure`),
+    ``closures defined in createStore`` for one whose time ran in several."""
+    if is_import_row(symbol_id):
+        return IMPORT_TIME
+    line = template_row_line(symbol_id)
+    if line is not None:
+        return f"template line {line}"
+    if closure is None:
+        return None
+    path = file_of_symbol(symbol_id)
+    function = symbol_id[len(path) + 2 :] if symbol_id.startswith(path + "::") else symbol_id
+    function = function.replace("::", ".")
+    if closure.get("several"):
+        return f"closures defined in {function}"
+    name = f"{closure['name']}, " if closure.get("name") else ""
+    at = f" (line {closure['line']})" if closure.get("line") else ""
+    return f"{name}a closure defined in {function}{at}"
+
+
+def _closure_words(row: Mapping[str, Any]) -> str | None:
+    """``closure: 99% of its time runs in the closure after ...``; None on a row
+    whose own function holds most of its time."""
+    closure = row.get("closure")
+    if not closure:
+        return None
+    return (
+        f"closure: {_pct(closure.get('share'))} of its time runs in "
+        f"{'closures' if closure.get('several') else 'the closure'} while the function "
+        "that defines it is not running (after it returned, or on another thread or task)"
+    )
+
+
+def _listed_through(
+    driven_through: Mapping[str, Mapping[str, Any]] | None, shares: Mapping[str, float]
+) -> dict[str, dict[str, Any]]:
+    """*driven_through* kept for the callers the run measured among those listed."""
+    return {w: dict(by) for w, by in (driven_through or {}).items() if w in shares and by}
 
 
 def statement_facts(cost: Any) -> dict[str, Any]:
@@ -308,6 +545,55 @@ def statement_facts(cost: Any) -> dict[str, Any]:
         "total_ms": cost.total_ms,
         "mean_ms": cost.total_ms / calls if calls else None,
         "statements": cost.statements,
+    }
+
+
+def relationship_facts(
+    key: str, site: Any | None, shares: Mapping[str, float] | None = None
+) -> dict[str, Any]:
+    """What a relationship row says about the relationship whose own load sent
+    its statements, from *key* (``<file>::<Owner>::<attr>``) and its stored
+    statement site (``None`` when the index no longer holds it): its ``name``
+    as the code spells it (``Owner.attr``), where it is ``defined``
+    (``file:line``) and ``read_from``, the functions whose code reads the
+    attribute (context, not the issuer: a template or serializer may read it
+    too; ``None`` when the reader could not tell), at most
+    :data:`READ_FROM_LISTED` of them, ``read_from_total`` counting all.
+
+    *shares* (symbol id to the self share a leading run measured) puts the
+    readers a run measured first, largest first, so the one the measured
+    work goes through is named before an admin view that merely reads the
+    attribute too; the rest keep the order the index stored."""
+    from .statement_join import SiteRelationship
+
+    rel = site.relationship if site is not None else None
+    read_from = rel.read_from if rel is not None else None
+    if read_from is not None and shares:
+        read_from = tuple(sorted(read_from, key=lambda f: -(shares.get(f) or 0.0)))
+    return {
+        "name": SiteRelationship(key).name,
+        "defined": f"{site.file_path}:{site.line}" if site is not None else None,
+        "read_from": list(read_from[:READ_FROM_LISTED]) if read_from is not None else None,
+        "read_from_total": len(read_from) if read_from is not None else None,
+    }
+
+
+#: Functions a relationship row's JSON form lists as reading it (``read_from_total`` counts all).
+READ_FROM_LISTED = 10
+
+
+def route_facts(cost: Any) -> dict[str, Any]:
+    """A production route row's numbers from its
+    ``evidence.measured_fold.RouteCost``: ``requests``, ``total_ms``, the
+    ``mean_ms`` per request, the slowest route's ``p95_ms``, ``errors`` and
+    its ``routes`` (``METHOD template``, costliest first)."""
+    return {
+        "requests": int(cost.requests),
+        "total_ms": cost.total_ms,
+        "mean_ms": cost.mean_ms,
+        "p95_ms": cost.p95_ms,
+        "errors": cost.errors,
+        "routes": list(cost.routes),
     }
 
 
@@ -363,17 +649,24 @@ def _tests_words(row: Mapping[str, Any]) -> str:
 def _facts(row: Mapping[str, Any]) -> str:
     """The measurement and who and what stands behind it, on one line."""
     parts = []
+    if row.get("relationship"):
+        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
     if row.get("statements"):
         parts.extend(_statement_words(row))
+    elif row.get("routes"):
+        parts.extend(_route_words(row))
     elif row.get("share") is not None:
         interval = ""
         if row.get("share_low") is not None and row.get("share_high") is not None:
             interval = f" ({_pct(row['share_low'])} to {_pct(row['share_high'])})"
-        parts.append(f"self {_pct(row['share'])} of the run{interval}")
+        # The converter charges the libraries a function calls to it (profile_convert).
+        # Ceiling: a hand-written v1 document's self is taken as given; it carries no
+        # flag saying how it was counted, so it reads the same.
+        parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
     if row.get("samples") is not None:
-        parts.append(f"{row['samples']:,} samples")
+        parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
         parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
@@ -385,6 +678,11 @@ def _facts(row: Mapping[str, Any]) -> str:
     if row.get("on_static_findings"):
         parts.append(f"static cause {', '.join(row['on_static_findings'])}")
     return " · ".join(parts)
+
+
+def _samples_words(samples: int) -> str:
+    """``63 samples``; ``1 sample``."""
+    return f"{samples:,} sample{'s' if samples != 1 else ''}"
 
 
 def _statement_words(row: Mapping[str, Any]) -> list[str]:
@@ -402,6 +700,53 @@ def _statement_words(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def database_words(database: Mapping[str, Any]) -> str:
+    """``its statements took 67% of the "db" window's statement time (4
+    statements, 1,302 calls, 142 ms mean)``: a profile row's database time."""
+    calls, n = database["calls"], database["statements"]
+    counts = [
+        f"{n} statement{'s' if n != 1 else ''}",
+        f"{calls:,} call{'s' if calls != 1 else ''}",
+    ]
+    if database.get("mean_ms") is not None:
+        counts.append(f"{database['mean_ms']:.3g} ms mean")
+    return (
+        f'its statements took {_pct(database.get("share"))} of the "{database["workload_name"]}" '
+        f"window's statement time ({', '.join(counts)})"
+    )
+
+
+def _relationship_words(rel: Mapping[str, Any]) -> list[str]:
+    """``relationship Project.versions_obj (models.py:839)``, ``read from: f, g``:
+    whose own load sent a relationship row's statements, and the code reading it."""
+    defined = f" ({rel['defined']})" if rel.get("defined") else ""
+    parts = [f"loaded by relationship {rel['name']}{defined}"]
+    read_from = rel.get("read_from")
+    if read_from:
+        total = rel.get("read_from_total") or len(read_from)
+        more = f" and {total - ROW_CALLERS} more" if total > ROW_CALLERS else ""
+        parts.append(f"read from: {', '.join(map(_short, read_from[:ROW_CALLERS]))}{more}")
+    return parts
+
+
+def _route_words(row: Mapping[str, Any]) -> list[str]:
+    """``GET /users/{id}``, ``12% of the window's request time``, requests,
+    the mean and p95 per request and errors: a production route row's
+    measurement."""
+    facts = row["routes"]
+    parts = [", ".join(facts["routes"])]
+    if row.get("share") is not None:
+        parts.append(f"{_pct(row['share'])} of the window's request time")
+    parts.append(f"{facts['requests']:,} request{'s' if facts['requests'] != 1 else ''}")
+    if facts.get("mean_ms") is not None:
+        parts.append(f"{facts['mean_ms']:.3g} ms mean")
+    if facts.get("p95_ms") is not None:
+        parts.append(f"{facts['p95_ms']:.3g} ms p95")
+    if facts.get("errors"):
+        parts.append(f"{facts['errors']:,} error{'s' if facts['errors'] != 1 else ''}")
+    return parts
+
+
 def row_text(row: Mapping[str, Any]) -> list[str]:
     """The compact text form of a JSON-form *row*, plain text, one fact per
     line: the step first (``next``, ``why``), then what drove it, what got
@@ -411,29 +756,70 @@ def row_text(row: Mapping[str, Any]) -> list[str]:
     if step:
         lines.append(f"next: {step['next']}")
         lines.append(f"why: {step['why']}")
+    closure = _closure_words(row)
+    if closure:
+        lines.append(closure)
+    verdict = _verdict_words(row)
+    if verdict:
+        lines.append(verdict)
     driven = _driven_by(row, _short)
     if driven:
         lines.append(driven)
     if row.get("slower"):
         lines.append(f"slower: {_slower_words(row['slower'])}")
+    if row.get("database"):
+        lines.append(f"database: {database_words(row['database'])}")
     lines.append(_facts(row))
     if row.get("verify"):
-        lines.append(f"verify: {row['verify']}")
+        head, *rest = str(row["verify"]).splitlines()
+        lines.append(f"verify: {head}")
+        lines.extend(f"        {line}" for line in rest)
     return lines
 
 
 def _driven_by(row: Mapping[str, Any], name: Callable[[str], str]) -> str | None:
     """``driven by: <caller> 60%, ...``: each caller the run measured with the
-    share of the function's time it drove; ``None`` without one."""
+    share of the function's time it drove. A caller on one path with the
+    function names the callers driving it in turn (``driven_through``).
+    ``None`` without one."""
     shares = row.get("caller_shares") or {}
     if not shares:
         return None
-    return "driven by: " + ", ".join(f"{name(c)} {_pct(s)}" for c, s in shares.items())
+    through = row.get("driven_through") or {}
+
+    constructs = set(row.get("constructed_by") or ())
+    built = constructs_label(constructed_class(row["symbol_id"]) or "") if constructs else ""
+
+    def words(caller: str, share: float) -> str:
+        text = f"{name(caller)} {_pct(share)}"
+        notes = [built] if caller in constructs else []
+        held = through.get(caller) or {}
+        if held.get("drivers"):
+            via = held.get("via") or {}
+            by = ", ".join(
+                f"{name(c)} {_pct(s)}"
+                + (f" through {' and '.join(map(name, via[c]))}" if via.get(c) else "")
+                for c, s in held["drivers"].items()
+            )
+            notes.append(f"in turn driven by {by}")
+        return text + (f" ({'; '.join(notes)})" if notes else "")
+
+    return "driven by: " + ", ".join(words(c, s) for c, s in shares.items())
+
+
+def _verdict_words(row: Mapping[str, Any]) -> str | None:
+    """``waits: 72% of its time ...``: a row's verdict when it does not act;
+    ``None`` on a row that acts (its step says what) or has no verdict."""
+    verdict = row.get("verdict")
+    if not verdict or verdict["kind"] == ACT:
+        return None
+    return f"{verdict['kind']}: {verdict['reason']}"
 
 
 def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     """What ``get_context`` adds to a measured function's line, from a
-    JSON-form *row*: ``why: ...`` when its next step fired, and
+    JSON-form *row*: ``why: ...`` when its next step fired, ``closure: ...``
+    when most of its time ran in a closure it defines (named by ``label``), and
     ``driven by: ...`` with up to :data:`ROW_CALLERS` production callers the
     run measured, by full symbol id so each opens as a ``get_context``
     target. Empty when the row has neither: no part without data."""
@@ -441,6 +827,9 @@ def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     step = row.get("next_step")
     if step and step.get("why"):
         parts.append(f"why: {step['why']}")
+    closure = _closure_words(row)
+    if closure:
+        parts.append(f"{closure} - {row.get('label')}" if row.get("label") else closure)
     driven = _driven_by(row, str)
     if driven:
         parts.append(driven)
@@ -466,6 +855,12 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
     step = row.get("next_step")
     if step:
         out["next"] = step["next"]
+    verdict = _verdict_words(row)
+    if verdict:
+        # Only where it does not act: a row with a step says so by ``next``.
+        out["verdict"] = verdict
+        if row["verdict"].get("symbol"):
+            out["via"] = row["verdict"]["symbol"]
     if row.get("verify") and row.get("verify_basis") == VERIFY_BENCHMARK:
         out["verify"] = row["verify"]
     if row.get("slower"):
@@ -474,8 +869,31 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
         # Open with ``get_health(opportunity_id=...)``.
         out["on_static_findings"] = row["on_static_findings"]
     if row.get("label"):
-        out["label"] = row["label"]  # "import time": a module body's row
-    return out | _statements_compact(row.get("statements"))
+        out["label"] = row["label"]  # a module body's or a template line's row (_row_label)
+    return (
+        out
+        | _statements_compact(row.get("statements"))
+        | _routes_compact(row.get("routes"))
+        | _relationship_compact(row.get("relationship"))
+    )
+
+
+def _relationship_compact(rel: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A relationship row's ``relationship`` (``Owner.attr``), where it is
+    ``defined`` and up to :data:`ROW_CALLERS` functions it is ``read_from``
+    (the rest counted in ``read_from_total``); nothing on any other row."""
+    if not rel:
+        return {}
+    out: dict[str, Any] = {"relationship": rel["name"]}
+    if rel.get("defined"):
+        out["defined"] = rel["defined"]
+    read_from = rel.get("read_from")
+    if read_from:
+        out["read_from"] = read_from[:ROW_CALLERS]
+        total = rel.get("read_from_total") or len(read_from)
+        if total > ROW_CALLERS:
+            out["read_from_total"] = total
+    return out
 
 
 def _statements_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -489,18 +907,50 @@ def _statements_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def run_verify(run: Mapping[str, Any]) -> str | None:
-    """The workload rerun a run's rows verify with when no benchmark measures them."""
-    return verify_command(run.get("workload_name"), run.get("workload_class"))
+def _routes_compact(facts: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A production route row's costliest ``route``, ``requests``, ``mean_ms``
+    and ``p95_ms`` (its ``share`` is of the window's request time); nothing
+    on any other row."""
+    if not facts:
+        return {}
+    out: dict[str, Any] = {"route": facts["routes"][0], "requests": facts["requests"]}
+    for key in ("mean_ms", "p95_ms"):
+        if facts.get(key) is not None:
+            out[key] = facts[key]
+    return out
+
+
+def run_verify(run: Mapping[str, Any], *, tests_lead: bool = False) -> str | None:
+    """The workload rerun a run's rows verify with when no benchmark measures them.
+
+    A unit-test run has none, except with *tests_lead* (a reply whose rows are
+    that run's because the question names its tests): they then rerun under
+    ``perf measure`` as an entry point's command does, and a failing test fails
+    the measure. Only when the command is known (stored, or the name reads as
+    one): a placeholder is no command to rerun.
+    """
+    name, command = run.get("workload_name"), run.get("workload_command")
+    workload_class = run.get("workload_class")
+    if tests_lead and workload_class == "unit_test" and name:
+        if not command and rerun_command(name) != name:
+            return None
+        workload_class = "entry_point"
+    return verify_command(name, workload_class, command=command)
 
 
 __all__ = [
+    "READ_FROM_LISTED",
     "ROW_CALLERS",
     "VERIFY_BENCHMARK",
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "database_words",
+    "relationship_facts",
+    "route_facts",
+    "row_check",
     "row_compact",
+    "row_explain",
     "row_slower",
     "row_step",
     "row_text",

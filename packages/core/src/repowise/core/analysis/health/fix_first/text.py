@@ -97,7 +97,7 @@ PERF_SHAPE: dict[str, tuple[str, str, str]] = {
     "measured_hotspot": (
         "Speed up {name}",
         "a measured run spends a large share of its own time in {name}",
-        "self time a measured run spent here",
+        "self time a measured run spent here, with the libraries it calls",
     ),
 }
 

@@ -21,10 +21,20 @@ The contract:
   an opaque credentials object. Credentials are the host's: repowise passes
   the object through, never stores, logs or prints it, and a source must not
   copy it into a batch.
+* A source may declare ``settings``: the plugin settings it reads
+  (:func:`repowise.core.settings.plugins.plugin_setting`). ``repowise sources
+  sync`` then builds the request from the settings registry, plain values in
+  ``settings`` and secrets in ``credentials``, both keyed by setting key, and
+  runs the source only once every setting with no default has a value
+  (:mod:`repowise.core.source_sync`). A source with no ``settings`` is left
+  to a host that passes credentials of its own.
 * :class:`SourceBatch` is one run: its header (kind, workload, class,
   environment, commit, when it was measured), then either ``repowise-evidence-v1``
   entries or raw bytes in a ``profile-format`` format, and the cursor to
   resume from once it is stored.
+* Not due: raise :class:`SourceNotDue` when there is nothing to read yet (a
+  window shorter than the source's minimum). The cursor stays and the host
+  says when the next one is due, without a warning.
 * Failure: raise :class:`SourceUnavailable` when the far side is down or rate
   limits (retry later from the same cursor), :class:`SourceRefused` when it
   refuses the credentials or settings (the host shows the message to the
@@ -56,8 +66,32 @@ class SourceUnavailable(Exception):  # noqa: N818 - the seam contract names it
     """The far side is down, timed out or rate limited: retry later from the same cursor."""
 
 
+class SourceNotDue(SourceUnavailable):
+    """Nothing is due yet (the window since the cursor is too short): keep the cursor.
+
+    Not a failure: the host prints one quiet line saying when the next window
+    is due, and ``sources sync --source`` exits 0. *due_at* (timezone-aware)
+    is when it will be; without it the message is shown as given. A subclass
+    of :class:`SourceUnavailable`, so a host that only knows that one still
+    keeps the cursor.
+    """
+
+    def __init__(self, message: str = "", *, due_at: datetime | None = None) -> None:
+        super().__init__(message)
+        self.due_at = due_at
+
+
 class SourceRefused(Exception):  # noqa: N818 - the seam contract names it
-    """The far side refused the credentials or settings; the message is for the user."""
+    """The far side refused the credentials or settings; the message is for the user.
+
+    *reauth* says the credential itself was rejected (expired, revoked or
+    wrong), so the user has to give a new one; a host shows that as a
+    connection to reconnect rather than a setting to change.
+    """
+
+    def __init__(self, message: str = "", *, reauth: bool = False) -> None:
+        super().__init__(message)
+        self.reauth = reauth
 
 
 @dataclass(frozen=True)
@@ -79,6 +113,10 @@ class SourceRequest:
     #: The host's credentials object, passed through untouched. Left out of
     #: ``repr`` so a logged request never prints it.
     credentials: Any = field(default=None, repr=False, compare=False)
+    #: A :func:`time.monotonic` value after which the host stops waiting, or
+    #: None for no limit. A source that sends many requests stops sending once
+    #: it passes and raises :class:`SourceUnavailable`, keeping the cursor.
+    deadline: float | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +152,12 @@ class SourceBatch:
     value_kind: str | None = None
     #: Where the next fetch resumes once this batch is stored; None keeps the cursor as it was.
     next_cursor: str | None = None
+    #: One sentence for whoever ran the sync about this run, such as that it is
+    #: a baseline; printed after the line that says what was stored. Never a credential.
+    note: str | None = None
+    #: The directory the code in *data* ran from as the runtime saw it (a
+    #: container's ``/app``), when not the checkout: ``evidence add --runtime-root``.
+    runtime_root: str | None = None
 
 
 @runtime_checkable
@@ -124,6 +168,8 @@ class EvidenceSource(Protocol):
     name: str
     #: The kinds its batches carry, e.g. ``("statement_stats",)``.
     kinds: tuple[str, ...]
+    # Optional, so not declared here: ``settings``, the plugin settings it
+    # reads, which ``repowise sources sync`` resolves into the request.
 
     def fetch(self, request: SourceRequest) -> Iterable[SourceBatch]:
         """The runs in *request*'s window after its cursor, oldest first."""
@@ -139,7 +185,8 @@ evidence_sources: SeamRegistry[EvidenceSource] = SeamRegistry("evidence-source")
 class FetchOutcome:
     """What one fetch did, for the host to record and show."""
 
-    #: ``ok``, ``unavailable`` (retry later), ``refused`` (show the user) or ``failed``.
+    #: ``ok``, ``not_due`` (nothing to read yet), ``unavailable`` (retry later),
+    #: ``refused`` (show the user) or ``failed``.
     status: str
     #: The cursor to pass next time: the last stored batch's, else the request's.
     cursor: str | None
@@ -147,6 +194,12 @@ class FetchOutcome:
     stored: list[dict[str, Any]] = field(default_factory=list)
     #: Why the fetch stopped early; None when it read everything.
     error: str | None = None
+    #: The ``note`` of each batch stored as a run, in fetch order.
+    notes: list[str] = field(default_factory=list)
+    #: With ``not_due``: when the next window is due, if the source said.
+    due_at: datetime | None = None
+    #: With ``refused``: the credential was rejected and needs replacing.
+    reauth: bool = False
 
 
 def batch_v1(batch: SourceBatch) -> bytes:
@@ -206,15 +259,15 @@ async def run_fetch(
                 )
             if (batch.entries is None) == (batch.data is None):
                 raise ValueError("a batch carries exactly one of entries and data")
-            outcome.stored.append(await store(batch))
+            result = await store(batch)
+            outcome.stored.append(result)
+            # A run that joined nothing was not stored: its note would say otherwise.
+            if batch.note and result.get("stored") is not False:
+                outcome.notes.append(batch.note)
             if batch.next_cursor is not None:
                 outcome.cursor = batch.next_cursor
-    except SourceUnavailable as exc:
-        outcome.status, outcome.error = "unavailable", str(exc) or "the source is unavailable"
-    except SourceRefused as exc:
-        outcome.status, outcome.error = "refused", str(exc) or "the source refused the request"
     except Exception as exc:
-        outcome.status, outcome.error = "failed", f"{type(exc).__name__}: {exc}"
+        _stopped(outcome, exc)
     finally:
         # Let a generator's ``with`` blocks (a connection) close now, not at collection.
         close = getattr(batches, "close", None)
@@ -224,11 +277,28 @@ async def run_fetch(
     return outcome
 
 
+def _stopped(outcome: FetchOutcome, exc: Exception) -> None:
+    """Record on *outcome* why the fetch stopped, under the failure contract."""
+    if isinstance(exc, SourceNotDue):
+        # After a stored batch it only means the rest is not due: the fetch is ok.
+        if not outcome.stored:
+            outcome.status, outcome.error = "not_due", str(exc) or None
+            outcome.due_at = exc.due_at
+    elif isinstance(exc, SourceUnavailable):
+        outcome.status, outcome.error = "unavailable", str(exc) or "the source is unavailable"
+    elif isinstance(exc, SourceRefused):
+        outcome.status, outcome.error = "refused", str(exc) or "the source refused the request"
+        outcome.reauth = exc.reauth
+    else:
+        outcome.status, outcome.error = "failed", f"{type(exc).__name__}: {exc}"
+
+
 __all__ = [
     "SOURCE_COLUMN",
     "EvidenceSource",
     "FetchOutcome",
     "SourceBatch",
+    "SourceNotDue",
     "SourceRefused",
     "SourceRequest",
     "SourceUnavailable",

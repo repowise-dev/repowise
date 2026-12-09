@@ -117,7 +117,19 @@ disable the model calls themselves.
   change picked from `GET /api/repos/{repo_id}/blast-radius/changes`
   (uncommitted work, branches ahead of the default branch, recent indexed
   commits; `core/analysis/change_candidates.py`). A server without a checkout
-  offers the commits only.
+  offers the commits only. Listing starts reviewing the default change so the
+  page's next request finds it ready; `?warm=false` skips that, for a page
+  that opens another change. A first change page carries the change's score
+  and tests (`review`); with `"review": false` it answers without them, and
+  `POST /api/repos/{repo_id}/blast-radius/change/review` returns them on their
+  own (the same kept review), so the Review page shows the blast radius first.
+  Both replies page the reached files (`transitive_affected` from `offset`,
+  `limit` rows, with `transitive_total` and `next_offset`) and carry
+  `reach_summary`, counted over every reached file, not the page: `files`
+  (reached non-test files), `tests`, `direct` (one import away), `modules`,
+  `max_depth`, `imported` (the changed files the direct ones import) and
+  `by_depth`, the non-test file count at each import step from 1 to
+  `max_depth`. The Review page draws a wide change's reach from `by_depth`.
 - Every status update, deletion, settings write, and read-only report.
 
 ### 1.4 One data-leaving call
@@ -549,7 +561,7 @@ Verified by reading the routes and, where noted, by request:
 
 ## 6. Orientation: which part of `/docs` to open
 
-Swagger groups operations by tag. There are 36 tags in the published document,
+Swagger groups operations by tag. There are 46 tags in the published document,
 one per router area; this table maps an area to the tag to open there.
 
 | Area | OpenAPI tag | Router |
@@ -580,6 +592,7 @@ one per router area; this table maps an area to the tag to open there.
 | MCP tool surface per repo | `mcp` | `routers/mcp.py` |
 | Version freshness and changelog | `meta` | `routers/meta.py` |
 | Install identity and repowise.dev publishing | `platform` | `routers/platform.py` |
+| Installed plugins, their sources, and Sync now | `plugins` | `routers/plugins.py` |
 | Cost totals and distill savings | `costs` | `routers/costs.py` |
 | Ownership rollups | `owners` | `routers/owners.py` |
 | Module health | `modules` | `routers/modules.py` |

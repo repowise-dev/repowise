@@ -143,6 +143,85 @@ def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) ->
     assert (wrapped.handler, wrapped.handler_symbol_id) == (None, None)
 
 
+def _chain_routes(tmp_path: Path, files: dict[str, str]) -> list[Route]:
+    """Rows for *files* through the HTTP extractor and the handler read."""
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    return routes_from_contracts(contracts, None, lambda rel: (tmp_path / rel).read_text())
+
+
+def test_a_route_chain_serves_each_verb_under_the_routers_mount(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const express = require('express');\n"
+                "const app = express();\n"
+                "app.use('/v1/users', require('./routes/user.route'));\n"
+            ),
+            "routes/user.route.js": (
+                "const express = require('express');\n"
+                "const userController = require('../controllers/user');\n"
+                "const router = express.Router();\n"
+                "router\n"
+                "  .route('/')\n"
+                "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+                "  .get(auth('getUsers'), userController.getUsers);\n"
+                "router.route('/:userId').all(mw).get(userController.getUser).patch(\n"
+                "  (req, res) => res.send('x'));\n"
+                "// router.route('/old').get(userController.old);\n"
+                "/* router.route('/older').get(userController.older); */\n"
+                "module.exports = router;\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.line, r.handler) for r in rows] == [
+        ("POST", "/v1/users", 6, "userController.createUser"),
+        ("GET", "/v1/users", 7, "userController.getUsers"),
+        ("GET", "/v1/users/{param}", 8, "userController.getUser"),
+        # Two verbs on one line: each takes its own call's last argument, and
+        # an inline function names none.
+        ("PATCH", "/v1/users/{param}", 8, None),
+    ]
+    assert {r.framework for r in rows} == {"express"}
+
+
+def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Path) -> None:
+    rows = _chain_routes(
+        tmp_path,
+        {
+            "app.js": (
+                "const app = require('express')();\n"
+                "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
+                "app.route('/x', sub);\n"
+                "app.use('/users', require('./u'));\n"
+                # A chain in a string or a trailing comment is no route and
+                # leaves the live call's handler alone.
+                "const docs = \"app.route('/ghost').get(fake)\";\n"
+                "app.get('/d', live); // app.route('/d').get(dead);\n"
+            ),
+            # A mounted root GET beside a POST on the path the mount ends in.
+            "u.js": (
+                "const router = require('express').Router();\n"
+                "router.route('/').get(home); router.route('/users').post(create);\n"
+                "module.exports = router;\n"
+            ),
+        },
+    )
+    assert [(r.method, r.path, r.handler) for r in rows] == [
+        ("GET", "/a", "listA"),
+        ("GET", "/b", "listB"),
+        ("POST", "/a", "createA"),
+        ("GET", "/d", "live"),
+        ("GET", "/users", "home"),
+        ("POST", "/users/users", "create"),
+    ]
+
+
 def test_an_annotation_stack_binds_the_method_it_annotates() -> None:
     # Java and C# spans open at the first annotation, above the route's own.
     index = _index(_sym("api/Users.java", "list", 4, 12))
@@ -192,14 +271,82 @@ def test_a_qualified_handler_never_binds_a_lone_symbol_of_another_owner() -> Non
     assert route.handler_symbol_id is None
 
 
-def test_a_go_package_qualified_handler_resolves_in_that_package_directory() -> None:
+def test_a_go_package_qualified_handler_resolves_in_that_package_directory(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd/main.go").write_text(
+        'package main\n\nimport "example.com/app/internal/handlers"\n'
+    )
+    (tmp_path / "internal/handlers").mkdir(parents=True)
+    (tmp_path / "internal/handlers/users.go").write_text("package handlers\n")
     index = _index(
         _sym("cmd/main.go", "main", 1, 40),
         _sym("internal/handlers/users.go", "ListUsers", 3, 9),
         _sym("internal/admin/users.go", "ListUsers", 3, 9),
+        root=tmp_path,
     )
     (route,) = routes_from_contracts(
         [_provider("cmd/main.go", 12, framework="go", handler="handlers.ListUsers")], index
+    )
+    assert route.handler_symbol_id == "internal/handlers/users.go::ListUsers"
+
+
+def test_a_guessed_go_import_name_its_package_does_not_declare_binds_nothing(
+    tmp_path: Path,
+) -> None:
+    # ``…/api/v1`` is guessed as ``v1`` or ``api`` and claims ``api`` first, but
+    # its files say ``package v1``; ``billing/api`` never gets the name.
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd/main.go").write_text(
+        'package main\n\nimport (\n\t"example.com/app/api/v1"\n\t"example.com/app/billing/api"\n)\n'
+    )
+    for directory, package in (("api/v1", "v1"), ("billing/api", "api")):
+        (tmp_path / directory).mkdir(parents=True)
+        (tmp_path / directory / "handlers.go").write_text(f"package {package}\n")
+    index = _index(
+        _sym("cmd/main.go", "main", 1, 40),
+        _sym("api/v1/handlers.go", "Charge", 3, 9),
+        _sym("billing/api/handlers.go", "Charge", 3, 9),
+        root=tmp_path,
+    )
+    (route,) = routes_from_contracts(
+        [_provider("cmd/main.go", 12, framework="go", handler="api.Charge")], index
+    )
+    assert route.handler_symbol_id is None
+
+
+def test_an_unimported_go_package_qualifier_leaves_the_handler_unbound(tmp_path: Path) -> None:
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd/main.go").write_text("package main\n")
+    index = _index(
+        _sym("cmd/main.go", "main", 1, 40),
+        _sym("tools/legacy/handlers/users.go", "ListUsers", 3, 9),
+        root=tmp_path,
+    )
+    (route,) = routes_from_contracts(
+        [_provider("cmd/main.go", 12, framework="go", handler="handlers.ListUsers")], index
+    )
+    assert route.handler_symbol_id is None
+
+
+def test_an_aliased_go_import_resolves_package_qualified_handler(tmp_path: Path) -> None:
+    (tmp_path / "go.mod").write_text("module example.com/app\n")
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd/main.go").write_text(
+        'package main\n\nimport h "example.com/app/internal/handlers"\n'
+    )
+    index = _index(
+        _sym("cmd/main.go", "main", 1, 40),
+        _sym("internal/handlers/users.go", "ListUsers", 3, 9),
+        _sym("internal/h/users.go", "ListUsers", 3, 9),
+        root=tmp_path,
+    )
+    (route,) = routes_from_contracts(
+        [_provider("cmd/main.go", 12, framework="go", handler="h.ListUsers")], index
     )
     assert route.handler_symbol_id == "internal/handlers/users.go::ListUsers"
 
@@ -484,3 +631,84 @@ async def test_a_failed_write_keeps_the_rows_and_clears_the_stamp(
         assert await stored_routes_fingerprint(session, repo_id) is None
     finally:
         await index.close()
+
+
+def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) -> None:
+    from repowise.core.workspace.contracts import bind_symbol_ids
+    from repowise.core.workspace.extractors.http import HttpExtractor
+
+    files = {
+        "app/api/a/route.ts": (
+            "const handler = async (req: Request) => Response.json({});\n"
+            "export { handler as GET, handler as POST };\n"
+        ),
+        "app/api/c/route.ts": (
+            "const GET = withAuth(async () => Response.json({}));\n"
+            "export { GET };\n"
+            "export const { PUT } = handlers;\n"
+        ),
+        # The local is declared elsewhere: never bound by its name repo-wide,
+        # nor to a method here that shares it.
+        "app/api/d/route.ts": (
+            "import { other } from './x';\nclass Foo { other() {} }\nexport { other as GET };\n"
+        ),
+        "app/api/g/route.ts": "class Bar { handler() {} }\nexport { handler as GET };\n",
+        # A re-export with a comment before its `from` is still a re-export.
+        "app/api/h/route.ts": (
+            "const handler = () => {};\nexport { handler as GET } /* fwd */ from './o';\n"
+        ),
+        "app/api/e/route.ts": 'export { GET } from "../c/route";\n',
+        "lib/other.ts": "export function other() {}\n",
+        # An alias of another verb, and an export list above a function it
+        # does not export: never the function below.
+        "app/api/f/route.ts": (
+            "export async function PATCH() {}\n"
+            "export const PUT = PATCH;\n"
+            'export { GET } from "../c/route";\n'
+            "async function helper() {}\n"
+        ),
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    index = _index(
+        _sym("app/api/a/route.ts", "handler", 1, 1),
+        _sym("app/api/c/route.ts", "GET", 1, 1),
+        _sym("lib/other.ts", "other", 1, 1),
+        _sym("app/api/f/route.ts", "PATCH", 1, 1),
+        _sym("app/api/f/route.ts", "helper", 4, 4),
+        _method("app/api/d/route.ts", "Foo", "other", 2),
+        _method("app/api/g/route.ts", "Bar", "handler", 1),
+        _sym("app/api/h/route.ts", "handler", 1, 1),
+        root=tmp_path,
+    )
+    contracts = HttpExtractor().extract(tmp_path, "api")
+    bind_symbol_ids(contracts, index)
+    rows = routes_from_contracts(contracts, index, lambda rel: (tmp_path / rel).read_text())
+    assert [(r.method, r.path, r.handler, r.handler_symbol_id) for r in rows] == [
+        ("GET", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("POST", "/api/a", "handler", "app/api/a/route.ts::handler"),
+        ("GET", "/api/c", "GET", "app/api/c/route.ts::GET"),
+        ("PUT", "/api/c", None, None),
+        ("GET", "/api/d", None, None),
+        ("GET", "/api/e", None, None),
+        ("PATCH", "/api/f", None, "app/api/f/route.ts::PATCH"),
+        ("PUT", "/api/f", "PATCH", "app/api/f/route.ts::PATCH"),
+        ("GET", "/api/f", None, None),
+        ("GET", "/api/g", "handler", None),
+        ("GET", "/api/h", None, None),
+    ]
+
+
+def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
+    return IndexedSymbol(
+        symbol_id=f"{path}::{owner}.{name}",
+        name=name,
+        qualified_name=f"{owner}.{name}",
+        kind="method",
+        signature="",
+        file_path=path,
+        start_line=line,
+        end_line=line,
+        visibility="public",
+    )

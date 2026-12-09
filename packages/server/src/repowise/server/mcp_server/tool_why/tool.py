@@ -145,9 +145,9 @@ async def _without_question(
     # --- repo="all": search decisions across ALL repos ---
     if repo == "all":
         if not query:
-            response = _unsupported_repo_all("get_why (health dashboard)")
-            response["error"] += " To search all repositories, pass a query."
-            return response
+            return _unsupported_repo_all(
+                "get_why (health dashboard)", across="pass a query to search them all"
+            )
         return _stamp_answer_basis(_lean(await _why_workspace_search(query)))
 
     # --- Mode 1: No query → the targets, or the health dashboard ---

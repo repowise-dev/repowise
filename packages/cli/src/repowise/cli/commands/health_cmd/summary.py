@@ -43,6 +43,18 @@ def _render_fix_first(loaded: tuple[Any, Any] | None) -> None:
             console.print(line)
 
 
+def _render_agent_hidden_line(hidden: int) -> None:
+    """Name the measured hotspots this report counts and ``get_health`` does
+    not (``crud.agent_hidden``), so the two surfaces' totals read as different
+    things rather than a disagreement."""
+    if hidden:
+        console.print(
+            f"[dim]Fix first and the causes above count {hidden} measured hotspot"
+            f"{'s' if hidden != 1 else ''} with no next step yet (investigate: profile first); "
+            "get_health leaves those out.[/dim]"
+        )
+
+
 def _measure_lines(measure: dict[str, Any] | None) -> list[str]:
     """How a performance item is re-measured (``verify.measure``): the baseline
     before the edit, the comparison after it, from the directory it runs in."""
@@ -72,9 +84,12 @@ def _render_performance_section(report: Any, coverage: Any, causes: Any | None) 
 
     parts = []
     if causes is not None:
+        # Measured hotspots with no next step read as investigate, as Fix first labels them.
+        investigate = f" · {causes.investigate:,} to investigate" if causes.investigate else ""
         parts.append(
             f"[bold]{causes.now:,}[/bold] cause{'s' if causes.now != 1 else ''} worth "
-            f"fixing now · {causes.production:,} open in production code · {causes.all:,} overall"
+            f"fixing now{investigate} · {causes.production:,} open in production code · "
+            f"{causes.all:,} overall"
         )
         if causes.per_10k_loc is not None:
             parts.append(f"{causes.per_10k_loc}/10K covered LOC")
@@ -104,6 +119,7 @@ _MEASURED_GROUPS = (
     ("measured", "Measured"),
     ("measured_in_tests", "Measured in tests"),
     ("statements", "Production statements"),
+    ("routes", "Production routes"),
 )
 
 
@@ -114,8 +130,9 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
     Each block opens with its basis and where the run's time went, so a ranked
     function is never read without its workload. Each row is the compact text
     form of ``evidence.action_row``: the next step first, then what drove it,
-    the measurement with owner and tests, and the one verify command. Silent
-    without ranked evidence.
+    the measurement with owner and tests, and the one verify command. Stored
+    evidence that ranks nothing prints why (:func:`_render_unranked`). Silent
+    without runtime evidence.
     """
     from rich.markup import escape
 
@@ -123,16 +140,22 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
 
     if not view:
         return
+    if "status" in view:
+        _render_unranked(view)
+        return
     for key, title in _MEASURED_GROUPS:
         group = view.get(key)
         if not group:
             continue
-        basis = _statement_basis if key == "statements" else _run_basis
+        basis = _WINDOW_BASIS.get(key, _run_basis)
         for run in group["runs"]:
             console.print(f"\n[bold]{title}[/bold] [dim]({escape(basis(run))})[/dim]")
+            for line in _run_notes(run):
+                console.print(f"  [dim]{escape(line)}[/dim]")
             rows = [r for r in group["rows"] if r["run_id"] == run["run_id"]]
             for row in rows:
-                # An import row reads "<file> import time", not "<file>::<module>".
+                # An import row reads "<file> import time", not "<file>::<module>";
+                # a template line's "<file> template line 27".
                 name = row["symbol_id"]
                 if row.get("label"):
                     name = f"{row['file_path']} {row['label']}"
@@ -140,6 +163,20 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
                 for line in row_text(row):
                     console.print(f"     [dim]{escape(line)}[/dim]")
     _render_benchmarks(view.get("benchmarks"))
+
+
+def _render_unranked(view: dict[str, Any]) -> None:
+    """Why stored runtime evidence ranks no function: the ``status`` token, the
+    newest run's ``note`` and the ``command`` that moves it on, as
+    ``get_health`` gives them."""
+    from rich.markup import escape
+
+    status = escape(view["status"])
+    console.print(f"\n[bold]Measured[/bold] [dim](ranks no function, status {status})[/dim]")
+    if view.get("note"):
+        console.print(f"  [dim]{escape(view['note'])}[/dim]")
+    if view.get("command"):
+        console.print(f"  [dim]next: {escape(view['command'])}[/dim]")
 
 
 def _render_benchmarks(group: dict[str, Any] | None) -> None:
@@ -188,6 +225,20 @@ def _benchmark_numbers(row: dict[str, Any]) -> str:
     return ", ".join(parts) or "no numbers stored"
 
 
+def _run_notes(run: dict[str, Any]) -> list[str]:
+    """A run's ``note``, the functions that hold its time through one shared
+    helper, and the functions it measured whose code changed since."""
+    lines = [f"note: {run['note']}"] if run.get("note") else []
+    lines += [f"start at {c['symbol_id']}: {c['reason']}" for c in run.get("covering") or ()]
+    changed = run.get("changed_since")
+    if changed:
+        names = ", ".join(f"{c['symbol_id']} ({c['share']:.0%})" for c in changed)
+        lines.append(
+            f"changed since this run, so not ranked: {names}: run the workload again to measure them"
+        )
+    return lines
+
+
 def _run_basis(run: dict[str, Any]) -> str:
     """``entry_point "api" at abc1234, 3 days old: repo code itself 47%, waits 30%,
     libraries 12% of 5,300 samples``. A production run names its window and
@@ -219,16 +270,29 @@ def _run_basis(run: dict[str, Any]) -> str:
 def _statement_basis(run: dict[str, Any]) -> str:
     """``production "orders-db" at abc1234 over 2026-11-01 to 2026-11-26: 1,234 ms
     in 50 statements, 20% on no single function``."""
+    return _window_basis(run, f"{run['statements']:,} statements")
+
+
+def _route_basis(run: dict[str, Any]) -> str:
+    """``production "api" over 2026-11-01 to 2026-11-26: 9,876 ms in 1,200
+    requests to 12 routes, 5% on no single function``."""
+    return _window_basis(run, f"{run['requests']:,} requests to {run['routes']:,} routes")
+
+
+def _window_basis(run: dict[str, Any], what: str) -> str:
     parts = [f'{run["workload_class"]} "{run["workload_name"]}"']
     if run.get("commit"):
         parts.append(f"at {run['commit'][:7]}")
     if run.get("window_start") and run.get("window_end"):
         parts.append(f"over {run['window_start'][:10]} to {run['window_end'][:10]}")
-    where = f"{run['total_ms']:,.0f} ms in {run['statements']:,} statements"
+    where = f"{run['total_ms']:,.0f} ms in {what}"
     off = sum(v["share"] or 0.0 for v in run["unattributed"].values())
     if off:
         where += f", {off * 100:.0f}% on no single function"
     return f"{' '.join(parts)}: {where}"
+
+
+_WINDOW_BASIS = {"statements": _statement_basis, "routes": _route_basis}
 
 
 def _render_split_line(kpis: dict) -> None:

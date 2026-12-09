@@ -41,11 +41,19 @@ builds it. Every upgrade works in place, with no re-index from scratch.
 
 **Answers:** what is this repo, and what should I look at first?
 
-The landing view. Repo KPIs (files, symbols, entry points, dead exports, health
-averages), an attention panel that promotes whatever currently deserves it
-(declining health, a stale doc set, an at-risk file), a decisions timeline,
-quick actions, and a live banner while an index or generation job is running.
-If a job is in flight, the progress and log stream here.
+The landing view. It opens on a snapshot of where the codebase stands: the
+health score and band, with the measured proof as a caption (how many times
+the baseline rate the lowest-scoring files went on to need a bug fix), then
+hotspot health, security findings in shipped source, test coverage, files with
+a single author and documentation pages, each linking to its page. One line
+under it says what moved in the last 7 days: health against the daily trend,
+findings resolved and added, and the week's biggest single cleanup by name.
+While an essential setup step is open, one compact card follows (connect your
+agent, or ask it about the repo once it is connected, then turn on sync).
+Optional steps sit on the figure they would fill, such as "add one" beside a
+missing coverage report. Then the ask box, **Do next** with its top three
+items and a "Copy prompt" button on each, Show all for the rest, and Explore.
+A live banner shows while an index or generation job runs.
 
 ## Docs
 
@@ -251,8 +259,8 @@ anywhere.
 
 **Answers:** what has been happening in this repo, and which changes deserve review?
 
-The commit table led by repo-relative review priority, a supporting diff-shape
-score distribution, a
+The commit table led by each commit's health delta, with repo-relative size and
+spread as a supporting column, a diff-shape score distribution, a
 code-evolution chart, commit-category breakdowns, and AI-agent provenance
 badges plus their trend over time, shown as agent, human-attested and unknown
 commits with the agent share of covered commits beside its coverage (see
@@ -341,6 +349,22 @@ that needs attention rises to the top. Setup also reopens the welcome tour.
 `/repos/<id>/settings` for the repo (exclusions, generation options, sync),
 `/settings` globally (server connection, LLM provider and keys, webhook, MCP
 server config and tool toggles, display preferences).
+
+## Plugins
+
+`/repos/<id>/settings/plugins`
+
+**Answers:** which plugins are installed, are they set up, and when did each
+source last sync?
+
+Each plugin shows its state (ready, failed with the error, or not configured
+with the command that finishes setup) and the settings it declares. A secret
+shows only whether it is set. A plain setting links to its row under All
+settings, where you edit it. Each source a plugin or repowise itself fetches
+from shows its last sync and a Sync now button, which runs
+`repowise sources sync --source <name>` on the server. With no plugin
+installed, the page links the [plugin guide](../reference/PLUGINS.md) and shows
+`repowise plugins new <seam>`.
 
 ## Workspace views
 

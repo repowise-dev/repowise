@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import subprocess
 from datetime import UTC
@@ -37,6 +36,7 @@ from repowise.cli.ui.mode_names import (
 from repowise.cli.ui.subscription import upgrade_route
 from repowise.core.decision_lanes import lanes_label, pending_decision_lanes
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.fsutils import directory_bytes
 from repowise.core.index_scope import (
     answers_upgrade_line,
     fast_to_full_command,
@@ -49,18 +49,6 @@ from repowise.core.update_lock import stuck_update_line
 # ---------------------------------------------------------------------------
 # Workspace status
 # ---------------------------------------------------------------------------
-
-
-def _index_storage_bytes(repowise_dir: Path) -> int:
-    """Return total on-disk size of a repo's ``.repowise/`` directory."""
-    if not repowise_dir.is_dir():
-        return 0
-    total = 0
-    for path in repowise_dir.rglob("*"):
-        if path.is_file():
-            with contextlib.suppress(OSError):
-                total += path.stat().st_size
-    return total
 
 
 def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
@@ -374,7 +362,8 @@ def _answers_line(repo_path: Path, scope: dict[str, Any]) -> str | None:
 
 
 def _query_page_count(repo_path: Path) -> int:
-    """Return the number of generated wiki pages for a repo, or 0."""
+    """Return the number of wiki pages a repo holds (tombstones left out, as
+    the Docs tree and Overview count them), or 0."""
 
     async def _query() -> int:
         from sqlalchemy import func as sa_func
@@ -385,6 +374,7 @@ def _query_page_count(repo_path: Path) -> int:
             create_session_factory,
             get_session,
         )
+        from repowise.core.persistence.crud.tombstoned_pages import live_page
         from repowise.core.persistence.models import Page, Repository
 
         url = get_db_url_for_repo(repo_path)
@@ -402,7 +392,7 @@ def _query_page_count(repo_path: Path) -> int:
                 count_result = await session.execute(
                     sa_select(sa_func.count())
                     .select_from(Page)
-                    .where(Page.repository_id == repo_id)
+                    .where(Page.repository_id == repo_id, live_page())
                 )
                 return int(count_result.scalar_one() or 0)
         finally:
@@ -849,7 +839,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             pages=page_count,
             docs_mode=resolve_docs_mode(repo_state),
             index_scope=resolve_index_scope(repo_state, {}),
-            storage_bytes=_index_storage_bytes(repowise_dir),
+            storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
             stale=is_stale,
             commits_behind=behind,
@@ -1050,7 +1040,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
     state = load_state(repo_path)
     scope = resolve_index_scope(state, load_config(repo_path))
-    storage_bytes = _index_storage_bytes(repowise_dir)
+    storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
     git_history_is_stale = _refresh_git_history_coverage(
@@ -1222,10 +1212,14 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         )
 
     if stale_pages:
+        from repowise.cli.commands._page_freshness import WHOLE_WIKI_REMEDY, stale_remedy
         from repowise.cli.commands.update_cmd.catch_up import catch_up_command
 
+        remedy = (
+            WHOLE_WIKI_REMEDY if stale_remedy(state, repo_path) == "model" else "refreshes them"
+        )
         console.print(
-            f"[dim]{stale_pages} stale page(s): {catch_up_command(repo_path)} refreshes them.[/dim]"
+            f"[dim]{stale_pages} stale page(s): {catch_up_command(repo_path)} {remedy}.[/dim]"
         )
 
     if not has_db:

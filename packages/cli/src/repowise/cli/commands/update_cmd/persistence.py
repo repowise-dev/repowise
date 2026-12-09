@@ -29,8 +29,13 @@ from repowise.cli.helpers import (
 )
 from repowise.core.analysis.health import health_analyzer_changed
 from repowise.core.analysis.security.patterns import security_scanner_changed
-from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.ingestion.git_indexer import (
+    GIT_HISTORY_VERSION,
+    GIT_HISTORY_VERSION_KEY,
+    git_history_stale,
+)
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
@@ -576,6 +581,19 @@ async def _load_page_paths_and_hotspots(repo_path: Any) -> tuple[set[str], set[s
         await engine.dispose()
 
 
+def _hold_content_pointers(
+    new_state: dict, state: dict, content_snapshot: dict | None, *, clean: bool
+) -> None:
+    """Keep the null pointers of a content-synced run that left work behind.
+
+    No repair marker can name a range without a commit, so the old baseline and
+    the null pointers are what make the next update diff these files again.
+    """
+    if content_snapshot is not None and not clean:
+        new_state["last_sync_commit"] = state.get("last_sync_commit")
+        new_state["last_docs_commit"] = state.get("last_docs_commit")
+
+
 def _persist_index_only_update(
     repo_path: Any,
     graph_builder: Any,
@@ -609,8 +627,12 @@ def _persist_index_only_update(
     deferred_page_scope: str | None = None,
     deferred_page_paths: list[str] | None = None,
     stale_config_buckets: Collection[str] = (),
+    retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
+    content_snapshot: dict[str, str] | None = None,
+    content_docs_pending: bool = False,
+    dead_code_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -628,6 +650,11 @@ def _persist_index_only_update(
     are kept from the stored state so the next run sees exactly those buckets
     as changed, instead of the whole config (#5944).
 
+    ``retain_config_fingerprint`` keeps the stored broad config fingerprint
+    too: a config re-embed that failed leaves its work owed, so the next run
+    must still read the config as changed and embed again. Everything else
+    this run did, the sync pointer included, is saved.
+
     ``timings`` is the run's phase table. Its ``run`` row is closed here, at
     the state write, and the whole table lands in ``state.json`` as
     ``phase_timings`` the way ``init`` records its own run.
@@ -635,6 +662,11 @@ def _persist_index_only_update(
     DB persistence delegates to :mod:`repowise.core.pipeline.incremental`;
     state-file updates and console reporting stay here. Best-effort steps
     that fail land in ``degraded`` and surface in the completion panel.
+
+    ``content_snapshot`` is set on an index synced by file content (no commit
+    to diff from, see ``repowise.core.ingestion.content_baseline``).
+    ``content_docs_pending`` says model-written pages still owe this change, as
+    ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
 
@@ -658,6 +690,7 @@ def _persist_index_only_update(
             dead_code_report,
             partial_health_report,
             changed_paths,
+            dead_code_failed=dead_code_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -718,7 +751,11 @@ def _persist_index_only_update(
         "last_full_rescore_at": last_full_rescore_at,
         "health_analyzer_version": health_analyzer_version,
         "security_scanner_version": security_scanner_version,
-        "config_fingerprint": config_fingerprint(repo_path),
+        "config_fingerprint": (
+            state.get("config_fingerprint")
+            if retain_config_fingerprint
+            else config_fingerprint(repo_path)
+        ),
         "config_dependency_fingerprints": stamped_dependency_fps,
         # Record the renderer this run rendered with. Without this an index-only
         # update that regenerated stale file pages leaves the stored fingerprint
@@ -761,6 +798,8 @@ def _persist_index_only_update(
             "[yellow]Some data for this commit range was not persisted; "
             "the next update will re-cover it.[/yellow]"
         )
+    content_clean = not (failed_steps or prune_refusals or content_docs_pending)
+    _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     backfill_docs_pointer(new_state, state)
     if knowledge_graph_result is not None:
         try:
@@ -777,6 +816,9 @@ def _persist_index_only_update(
     _stamp_scope(repo_path, new_state, failed_steps)
     stamp_file_page_scope(repo_path, new_state, parsed_files, graph_builder, git_meta_map)
     save_state(repo_path, new_state)
+    from repowise.core.ingestion.content_baseline import advance_baseline
+
+    advance_baseline(repo_path, head, content_snapshot, clean=content_clean)
     elapsed = time.monotonic() - start
     from repowise.core.index_scope import upgrade_command
 
@@ -894,6 +936,7 @@ def _persist_full_update(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -939,6 +982,7 @@ def _persist_full_update(
             provider=provider,
             partial_health_report=partial_health_report,
             dead_code_report=dead_code_report,
+            dead_code_failed=dead_code_failed,
             graph_builder=graph_builder,
             knowledge_graph_result=knowledge_graph_result,
             degraded=degraded,
@@ -975,6 +1019,7 @@ async def _persist_full_update_async(
     graph_builder: Any,
     knowledge_graph_result: Any | None,
     degraded: list[str],
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     decay_paths: list[str] | None = None,
     parsed_files: list | None = None,
@@ -1003,6 +1048,7 @@ async def _persist_full_update_async(
         provider=provider,
         partial_health_report=partial_health_report,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         graph_builder=graph_builder,
         knowledge_graph_result=knowledge_graph_result,
         doc_drift_report=doc_drift_report,
@@ -1023,7 +1069,7 @@ async def _persist_full_update_async(
         changed_paths=(
             [parsed.file_info.path for parsed in parsed_files or []]
             if reconcile_full_scope
-            else [fd.path for fd in file_diffs]
+            else persisted_paths(file_diffs, graph_builder)
         ),
         log=console.print,
         degraded=degraded,
@@ -1273,10 +1319,14 @@ def rescan_security_if_changed(repo_path: Any, state: dict, exclude_patterns: li
 def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     """Whether a full health re-score is due this update.
 
-    Two independent triggers:
+    Three independent triggers:
 
     * the analyzer changed since these rows were written — re-score now, so a
       correction lands on the next update rather than waiting out the timer;
+    * this update re-reads the whole git history over rows a stamped walk
+      wrote (rules changed, or a linked bug issue came or went): every file's
+      git rows move, prior-defect counts among them, and a finding scored over
+      the old rows would outlive them;
     * the periodic idle-file cadence (#728).
 
     The version check is deliberately ahead of the ``head_ts`` guard: an
@@ -1287,6 +1337,8 @@ def full_rescore_due(state: dict, head_ts: float | None) -> bool:
     recovered baseline.
     """
     if health_analyzer_changed(state):
+        return True
+    if GIT_HISTORY_VERSION_KEY in state and git_history_stale(state):
         return True
     if head_ts is None:
         return False

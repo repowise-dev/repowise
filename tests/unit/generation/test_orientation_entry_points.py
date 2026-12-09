@@ -110,7 +110,12 @@ def test_repo_overview_entry_points_are_ranked(sample_config, sample_repo_struct
     ctx = ContextAssembler(sample_config).assemble_repo_overview(
         replace(sample_repo_structure, entry_points=RAW), {}, [], {}
     )
-    assert ctx.entry_points == RANKED
+    # Through the same production view get_overview's list passes, so the essay
+    # never names a tooling script the list leaves out.
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    assert ctx.entry_points == orientation_entry_points_view(RANKED)
+    assert "tools/scripts/run.py" not in ctx.entry_points
 
 
 def _onboarding_entry_points(slot: str) -> list[str]:
@@ -293,8 +298,33 @@ def test_orientation_view_sets_tooling_aside_unless_it_is_all_there_is():
     assert orientation_entry_points_view(["scripts/release.py"]) == ["scripts/release.py"]
 
 
+def test_orientation_view_drops_code_outside_production():
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    ranked = [
+        "litestar/__main__.py",
+        "test-app/src/main.py",
+        "samples/ping/Main.java",
+        "litestar/cli/main.py",
+    ]
+    assert orientation_entry_points_view(ranked) == ["litestar/__main__.py", "litestar/cli/main.py"]
+    # A repository of samples alone keeps its list.
+    assert orientation_entry_points_view(["examples/hello/main.go"]) == ["examples/hello/main.go"]
+
+
 def test_orientation_view_keeps_a_runtime_plugin_system():
     from repowise.core.generation.entry_points import orientation_entry_points_view
 
     ranked = ["src/plugins/main.py", "docker/entry.sh", "src/main.py"]
     assert orientation_entry_points_view(ranked) == ["src/plugins/main.py", "src/main.py"]
+
+
+def test_orientation_view_drops_hidden_directories():
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    ranked = [
+        "main.ts",
+        "e2e-vault/.obsidian/plugins/sync/main.ts",
+        ".github/scripts/check.js",
+    ]
+    assert orientation_entry_points_view(ranked) == ["main.ts"]

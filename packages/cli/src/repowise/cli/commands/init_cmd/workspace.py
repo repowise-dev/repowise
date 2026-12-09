@@ -77,6 +77,7 @@ from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.workspace.update import stamp_workspace_entry
 
 from ._exit import COST_UNCONFIRMED_BUILT, exit_on_gaps
@@ -238,9 +239,9 @@ def _run_workspace_deterministic_generation(
     # and semantic search can be built later with ``repowise reindex``.
     # A previously-persisted embedder on THIS repo counts as requested (re-init
     # case): silently dropping it to the mock would re-embed the store at a
-    # different vector width, which the LanceDB writer resolves by dropping the
-    # table. The workspace flag is computed once, before any repo config loads,
-    # so only the per-repo pin is folded in here — the flag already accounts for
+    # different vector width, which the vector store resolves by rebuilding at
+    # the new width. The workspace flag is computed once, before any repo config
+    # loads, so only the per-repo pin is folded in here: the flag already accounts for
     # the flag and env var, and re-reading them would override a caller that
     # decided otherwise. ``mock`` is not a pin anyone chose, so it does not count.
     from repowise.cli.providers.embedders import pin_names_an_embedder, template_run_embedder
@@ -333,6 +334,8 @@ class _WorkspaceCtx:
     #: The primary's agent config bytes before any repo's editor files were
     #: written, to name every host to restart, not only Claude Code.
     agent_configs_before: dict[str, Any] | None = None
+    #: Explicit spend consent (``--yes``), kept separate from ``--progress json``.
+    approve_spend: bool | None = None
 
 
 @dataclass
@@ -460,6 +463,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     from repowise.core.pipeline.modes import OrchestratorMode
 
     cost_tracker = run_cost_tracker(repo.path, repo_provider)
+    if not ctx.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -533,7 +541,7 @@ def _generate_repo_with_model(
             embedder_name_resolved=ctx.embedder_name_resolved,
             timings=index.callback.table,
             concurrency=ctx.concurrency,
-            yes=ctx.yes,
+            yes=ctx.yes if ctx.approve_spend is None else ctx.approve_spend,
             resume=ctx.resume,
             skip_tests=ctx.skip_tests,
             skip_infra=ctx.skip_infra,
@@ -559,7 +567,9 @@ def _generate_repo_with_model(
     except CostGateDeclined:
         # Declining only meant "not at that price": fall back to the free
         # template renderer rather than leave the repo with no wiki.
-        if not sys.stdin.isatty():
+        from repowise.cli.agent_events import active
+
+        if not sys.stdin.isatty() or active() is not None:
             ctx.gaps.append(f"{repo.alias}: {COST_UNCONFIRMED_BUILT}")
         console.print(
             "    [dim]Building this repo's documentation from code instead. Run "
@@ -649,11 +659,13 @@ def _repo_state(
         state["phase_timings"] = repo_phase_timings
     apply_git_history_coverage_state(state, result)
     # Same ledger write the single-repo paths make (#6031).
-    mining_state.record_extraction_report(
-        state, getattr(result, "decision_report", None), head
-    )
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
-    keep_prior_documentation(state, load_state(repo_path), ctx.run_mode)
+    prior = load_state(repo_path)
+    keep_prior_documentation(state, prior, ctx.run_mode)
+    # Where each source's sync stopped, the one before the walk included.
+    if LEDGER_KEY in prior:
+        state[LEDGER_KEY] = prior[LEDGER_KEY]
     kg = getattr(result, "knowledge_graph_result", None)
     if kg is not None:
         state["knowledge_graph"] = build_kg_state(kg)
@@ -842,6 +854,7 @@ def _workspace_init(
     test_run: bool = False,
     reasoning: str | None = None,
     yes: bool = False,
+    approve_spend: bool | None = None,
     dry_run: bool = False,
     resume: bool = False,
     force: bool = False,
@@ -943,6 +956,7 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
+        approve_spend=yes if approve_spend is None else approve_spend,
         resume=resume,
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,
@@ -1000,6 +1014,10 @@ def _workspace_init(
         cross_repo=None if dry_run else cross_repo_finding(root),
     )
     console.print()
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    if not dry_run:
+        warn_truncated_embed_pages()
     gaps = _workspace_gaps(ctx, totals)
     from repowise.cli.agent_events import active
 
@@ -1007,9 +1025,7 @@ def _workspace_init(
     if events is not None:
         from ._agent_summary import workspace_summary
 
-        events.summary(
-            workspace_summary(setup, completion.steps, completion.first_prompt, gaps)
-        )
+        events.summary(workspace_summary(setup, completion.steps, completion.first_prompt, gaps))
     exit_on_gaps(gaps)
 
 
@@ -1208,7 +1224,9 @@ def _resolve_workspace_provider(
             # Re-resolve: interactive provider selection may just have set the
             # provider's API key in os.environ.
             answers.embedder_name_resolved = resolve_embedder(
-                answers.embedder_name, repo_path=primary_repo.path
+                answers.embedder_name,
+                repo_path=primary_repo.path,
+                provider=provider.provider_name,
             )
             console.print(
                 f"  Provider: [{VALUE}]{provider.provider_name}[/] / "

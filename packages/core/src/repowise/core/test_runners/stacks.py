@@ -73,8 +73,8 @@ class CommandEdit:
 class Stack:
     """How one unit runs its tests with coverage.
 
-    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``,
-    ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
+    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``, ``c``,
+    ``cpp``, ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
     repowise cannot tell the command; ``notes`` then say why. ``reports`` are
     space-separated globs relative to ``root``.
     """
@@ -94,6 +94,9 @@ class Stack:
     notes: tuple[str, ...] = ()
     #: Commands to run once, from ``root``, before ``test`` works on a workstation.
     requires: tuple[str, ...] = ()
+    #: The command that installs the unit's dependencies, which its programs need
+    #: whatever its test runner; empty when Repowise does not know it. Node only for now.
+    install: str = ""
     #: ``""`` when ``test`` runs in any shell; ``github-actions`` when it needs its CI step.
     shell: str = ""
     #: The command a workstation runs instead, when ``test`` needs its CI step.
@@ -594,6 +597,10 @@ _PLAIN_SUITE = re.compile(r"(?:jest|vitest|mocha)(?:\s+(?!--(?:\s|$))[^\s'\"`$\\
 #: paths are relative to where Mocha runs from Mocha 11.6 on; older releases write them
 #: absolute, and those tests keep their timing without a file.
 _MOCHA_JUNIT = "--reporter xunit --reporter-option output=junit.xml,showRelativePaths=true"
+
+#: The flags that make RSpec write ``junit.xml`` through ``rspec_junit_formatter``;
+#: the first keeps the progress output on stdout, the second writes the report.
+_RSPEC_JUNIT = "--format progress --format RspecJunitFormatter --out junit.xml"
 _BARE_DASHES = re.compile(r"(?<!\S)--(?!\S)")
 #: The test script ``npm init`` writes, which runs nothing.
 _NO_TESTS = "no test specified"
@@ -1071,8 +1078,8 @@ def _node(root: set[str], files: dict[str, str]) -> Stack | None:
         notes=_node_notes(test, workspace, str(scripts.get("test") or ""), base,
                           reporter=bool(reporter), hooks=_hooks_note(pm, hooks)),
         # The install comes first: the runner and the coverage provider live in node_modules.
-        requires=(install, *_run_lines(prepare)) if test else (), pattern=_NODE, editor=editor,
-        suite=_suite(scripts, deps),
+        requires=(install, *_run_lines(prepare)) if test else (), install=install,
+        pattern=_NODE, editor=editor, suite=_suite(scripts, deps),
         **_node_junit(runner, _mocha_junit(pm, test) if _runs_mocha(scripts) else ""),
     )
 
@@ -1350,6 +1357,62 @@ def _dotnet(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
     )
 
 
+_DELPHI_PROJECTS = (".dproj", ".dpr")
+
+
+#: Build files that mark a C or C++ unit: autotools, CMake, Meson. Every
+#: CMake subdirectory carries one, so each is its own unit (like Delphi's
+#: ``.groupproj``), not a package root: the language registry keeps these as
+#: build config, never package manifests.
+_C_BUILD_FILES = ("configure.ac", "CMakeLists.txt", "meson.build")
+#: Extensions only C++ uses (``.h`` is shared with C): a unit with one is a C++ unit.
+_CPP_ONLY_EXTS = tuple(sorted(REGISTRY.extensions_for(("cpp",)) - {".h"}))
+
+
+def _c(names: set[str], paths: list[str], files: dict[str, str]) -> Stack:
+    """A C or C++ unit: no test command is guessed, the build is the project's own.
+
+    The language follows the sources (``.cpp`` and friends are C++; ``.c``
+    and ``.h`` alone are C); a root with only a build file reads as C. The
+    notes say to build first, then profile a binary: a C or C++ test run
+    has no single command repowise knows.
+    """
+    language = "cpp" if any(p.endswith(_CPP_ONLY_EXTS) for p in paths) else "c"
+    return Stack(
+        language,
+        notes=(
+            "Build it first (autotools: `./configure && make`; CMake: `cmake -S . -B build "
+            "&& cmake --build build`; Meson: `meson setup build && meson compile -C build`), "
+            "then profile a binary with `repowise perf profile -- <binary>`.",
+            "Repowise does not know how this project runs its tests.",
+        ),
+    )
+
+
+def _delphi(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
+    """DelphiCodeCoverage reads a built test program, so the build is the project's own.
+
+    The test program is a ``.dpr`` whose path names tests; with none the stack
+    only says where the report is read from.
+    """
+    tests = [p for p in paths if p.endswith(".dpr") and "test" in p.lower() and p.count("/") <= 3]
+    how = ("DelphiCodeCoverage measures a built test program: link it with a detailed map file "
+           "(project option Linking > Map file: Detailed, or `dcc32 -GD`), then run "
+           "`CodeCoverage.exe -e <Tests.exe> -m <Tests.map> -sp <source dir> -u <unit names> "
+           "-od coverage -xml -xmllines`. `-xmllines` is what puts per-line hits in "
+           "`CodeCoverage_Summary.xml`; without it only per-file percentages are read.")
+    if len(tests) == 1:
+        return Stack(
+            "delphi", "DelphiCodeCoverage", None, "**/CodeCoverage_Summary.xml",
+            notes=(f"{how} The test project is `{tests[0]}`.",),
+        )
+    reason = ("Repowise found several test projects; point DelphiCodeCoverage at the one that runs your tests."
+              if tests else "Repowise found no test project (a `.dpr` named for its tests) to run DelphiCodeCoverage on.")
+    return Stack(
+        "delphi", "DelphiCodeCoverage", None, "**/CodeCoverage_Summary.xml", notes=(how, reason),
+    )
+
+
 _RUBY = re.compile(r"(?<![\w-])(?:rspec|rake\s+(?:test|spec)|rails\s+test)(?![\w:-])")
 
 
@@ -1373,11 +1436,29 @@ def _ruby(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
         test, runner = "bin/rails test", "rails test"
     else:
         test, runner = "bundle exec rake test", "rake test"
+    if runner == "rspec":
+        # Minitest and `rake test` stay without timings for now.
+        if "rspec_junit_formatter" in gemfile:
+            junit_report, junit_flag = "junit.xml", _RSPEC_JUNIT
+        else:
+            # Without the gem RSpec cannot load the formatter and aborts the run,
+            # so the command stays plain and only the note says how to add it.
+            junit_report = junit_flag = ""
+            notes = (
+                *notes,
+                "RSpec writes test timings through `rspec_junit_formatter`, which the Gemfile "
+                'does not list. Add `gem "rspec_junit_formatter"` to the Gemfile\'s test group. '
+                "Until then the tests run without it and write no timings.",
+            )
+    else:
+        junit_report = junit_flag = ""
     version = () if root & {".ruby-version", ".tool-versions"} else ("    ruby-version: \"3.3\"   # adjust to your version",)
     return Stack(
         "ruby", runner, "bundler", reports,
         setup=("- uses: ruby/setup-ruby@v1", "  with:", *version, "    bundler-cache: true"),
         test=test, notes=notes, pattern=_RUBY, editor=lambda line, m: CommandEdit(line, reports),
+        junit_report=junit_report,
+        junit_flag=junit_flag,
     )
 
 
@@ -1410,6 +1491,8 @@ def _php(files: dict[str, str]) -> Stack:
         test=f"vendor/bin/{runner} --coverage-clover clover.xml",
         pattern=_PHPUNIT, job_requires=re.compile(r"coverage:\s*['\"]?(pcov|xdebug)|XDEBUG_MODE"),
         editor=_edit_phpunit,
+        junit_report="junit.xml",
+        junit_flag="--log-junit junit.xml",
     )
 
 # ---------------------------------------------------------------------------
@@ -1433,16 +1516,18 @@ _LANGUAGE_STACKS = {
     "typescript": "node",
 }
 #: Most specific first; node last, as a root ``package.json`` is often tooling.
-_ORDER = ("python", "go", "rust", "jvm", "dotnet", "ruby", "php", "node")
+_ORDER = ("python", "go", "rust", "c", "jvm", "dotnet", "delphi", "ruby", "php", "node")
 #: A builder returns None for a unit with nothing to test (a package with no test script).
 _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | None]] = {
     "python": _python,
     "go": lambda names, paths, files: _go(paths, files),
     "rust": lambda names, paths, files: _rust(names, files),
+    "c": _c,
     "jvm": lambda names, paths, files: (
         _maven(names, files) if "pom.xml" in names else _gradle(names, files)
     ),
     "dotnet": _dotnet,
+    "delphi": _delphi,
     "ruby": _ruby,
     "php": lambda names, paths, files: _php(files),
     "node": lambda names, paths, files: _node(names, files),
@@ -1451,6 +1536,8 @@ _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | Non
 _REQUIREMENTS = re.compile(r"requirements[^/]*\.txt", re.IGNORECASE)
 #: pip's own spelling, which alone lets the repository root keep its pytest guess without a suite.
 _PIP_REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
+#: A ``setup.py`` that builds a distribution names its builder.
+_SETUPTOOLS = re.compile(r"\b(?:setuptools|distutils)\b")
 _SOLUTIONS = (".sln", ".slnx")
 #: How many .csproj files detection reads at a .NET root.
 _DOTNET_PROJECTS = 20
@@ -1565,6 +1652,20 @@ class _Units:
     workspaces: frozenset[str] = frozenset()
 
 
+def _grouped_roots(
+    paths: list[str],
+    groups: str | tuple[str, ...],
+    projects: str | tuple[str, ...],
+    repo_root: str | None,
+) -> set[str]:
+    """The kept directories holding a *groups* file (a solution), else the root
+    of a repository with *projects* files near the top."""
+    grouped = {_dir(p) for p in paths if p.endswith(groups) and _kept(p, repo_root)}
+    if grouped:
+        return grouped
+    return {""} if any(p.endswith(projects) and p.count("/") <= 2 for p in paths) else set()
+
+
 def _units(
     paths: list[str], units: BuildUnitIndex | None, repo_root: str | None = None
 ) -> _Units:
@@ -1582,10 +1683,13 @@ def _units(
     if any("/" not in p and _PIP_REQUIREMENTS.fullmatch(p) for p in paths):
         roots.setdefault("", set()).add("python")
         workspaces.discard("")
-    solutions = {_dir(p) for p in paths if p.endswith(_SOLUTIONS) and _kept(p, repo_root)}
-    has_projects = any(p.endswith(".csproj") and p.count("/") <= 2 for p in paths)
-    for root in solutions or ({""} if has_projects else set()):
-        roots.setdefault(root, set()).add("dotnet")
+    for stack, groups, projects in (
+        ("dotnet", _SOLUTIONS, ".csproj"),
+        ("delphi", ".groupproj", _DELPHI_PROJECTS),
+        ("c", _C_BUILD_FILES, ()),
+    ):
+        for root in _grouped_roots(paths, groups, projects, repo_root):
+            roots.setdefault(root, set()).add(stack)
     return _Units(roots, frozenset(workspaces))
 
 
@@ -1684,6 +1788,12 @@ def _runs_python(root: str, found: _Units, paths: list[str], files: Mapping[str,
     # The repository root keeps its guess when pip's own spelling names its requirements.
     if not root and any(_PIP_REQUIREMENTS.fullmatch(n) for n in names):
         return True
+    setup = files.get(_join(root, "setup.py"))
+    if root and "__init__.py" in names and setup is not None and not _SETUPTOOLS.search(setup):
+        # A ``setup.py`` beside an ``__init__.py`` below the root that imports no
+        # setuptools is a module named setup (CTFd's ``CTFd/constants/setup.py``),
+        # not a project to install; an old flat layout keeps both at the root.
+        names -= {"setup.py"}
     return _has_pytest_suite(names, rel, {r: t for p, t in files.items() if (r := _under(root, p)) is not None})
 
 

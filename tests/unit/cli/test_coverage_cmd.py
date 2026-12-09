@@ -649,7 +649,7 @@ def test_coverage_add_reports_no_report_when_discovery_finds_nothing(
 
     CliRunner().invoke(cli, ["coverage", "add"])
 
-    assert seen == [{"outcome": "no_report"}]
+    assert seen == [{"outcome": "no_report"}, {"failure_reason": "no_report"}]
 
 
 def test_coverage_add_reports_an_ingest_and_a_bucket_of_matched_files(
@@ -679,7 +679,9 @@ def test_coverage_add_reports_a_partial_mapping(
 
     CliRunner().invoke(cli, ["coverage", "add", *args])
 
-    assert seen == [{"outcome": outcome, "files_matched_bucket": "1-9"}]
+    assert seen[0] == {"outcome": outcome, "files_matched_bucket": "1-9"}
+    # A run that stored nothing ends with the reason it stopped.
+    assert seen[1:] == ([] if outcome == "partial" else [{"failure_reason": outcome}])
 
 
 def test_coverage_add_reports_a_report_that_maps_nowhere(
@@ -692,7 +694,18 @@ def test_coverage_add_reports_a_report_that_maps_nowhere(
     result = CliRunner().invoke(cli, ["coverage", "add", "lcov.info"])
 
     assert result.exit_code == 1
-    assert seen == [{"outcome": "mostly_unmapped", "files_matched_bucket": "0"}]
+    assert seen == [
+        {"outcome": "mostly_unmapped", "files_matched_bucket": "0"},
+        {"failure_reason": "mostly_unmapped"},
+    ]
+
+
+def test_every_outcome_that_stores_nothing_has_a_failure_reason() -> None:
+    from repowise.cli.commands.coverage_cmd import _FAILURE_REASONS, _STORED, INGEST_OUTCOMES
+    from repowise.cli.errors import FAILURE_REASONS
+
+    assert set(_FAILURE_REASONS) == INGEST_OUTCOMES - _STORED
+    assert set(_FAILURE_REASONS.values()) <= FAILURE_REASONS.keys()
 
 
 def test_every_ingest_outcome_is_documented() -> None:
@@ -923,3 +936,69 @@ def test_the_per_test_map_hint_names_pytest_only_where_pytest_runs(
     (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
     python = CliRunner().invoke(cli, ["coverage", "status"])
     assert "No test-to-code map yet - record one with pytest --cov" in " ".join(python.output.split())
+
+
+def test_coverage_add_notes_empty_jacoco_report_by_relative_path_and_ingests_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    stored = _fake_ingest(monkeypatch, tmp_path, {"core/src/main/java/com/acme/App.java"})
+    empty_xml = tmp_path / "empty" / "target" / "site" / "jacoco" / "jacoco.xml"
+    empty_xml.parent.mkdir(parents=True)
+    empty_xml.write_text('<?xml version="1.0"?><report name="empty"/>', encoding="utf-8")
+
+    real_xml = tmp_path / "core" / "target" / "site" / "jacoco" / "jacoco.xml"
+    real_xml.parent.mkdir(parents=True)
+    real_xml.write_text(
+        '<?xml version="1.0"?><report name="core">'
+        '<package name="com/acme"><sourcefile name="App.java">'
+        '<line nr="1" mi="0" ci="1"/>'
+        "</sourcefile></package></report>",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(cli, ["coverage", "add", "**/target/site/jacoco/jacoco.xml"])
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "empty/target/site/jacoco/jacoco.xml: measured no files, skipped" in output
+    assert "no coverage entries" not in output
+    assert [f.file_path for f in stored] == ["core/src/main/java/com/acme/App.java"]
+
+
+def test_coverage_add_when_only_empty_or_unrecognized_reports_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    stored = _fake_ingest(monkeypatch, tmp_path, {"core/src/main/java/com/acme/App.java"})
+    empty_xml = tmp_path / "empty" / "target" / "site" / "jacoco" / "jacoco.xml"
+    empty_xml.parent.mkdir(parents=True)
+    empty_xml.write_text('<?xml version="1.0"?><report name="empty"/>', encoding="utf-8")
+    bad_report = tmp_path / "bad.xml"
+    bad_report.write_text("not a report", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["coverage", "add", str(empty_xml), str(bad_report)])
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert stored == []
+    assert "empty/target/site/jacoco/jacoco.xml: measured no files, skipped" in output
+    assert "bad.xml: no coverage entries (detected=unknown)" in output
+    assert "Nothing was stored." in output
+
+
+def test_coverage_add_forced_format_on_mismatched_content_keeps_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    stored = _fake_ingest(monkeypatch, tmp_path, {"src/a.py"})
+    bad_report = tmp_path / "mismatched.xml"
+    bad_report.write_text('<?xml version="1.0"?><report name="empty"/>', encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli, ["coverage", "add", "--format", "lcov", str(bad_report)]
+    )
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert stored == []
+    assert "mismatched.xml: no coverage entries (detected=lcov)" in output
+    assert "measured no files, skipped" not in output
+    assert "Nothing was stored." in output

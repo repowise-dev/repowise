@@ -151,6 +151,31 @@ def test_check_mcp_registered_does_not_crash(tmp_path: Path) -> None:
     _check_mcp_registered(tmp_path)
 
 
+def test_desktop_entry_with_forward_slashes_reads_as_registered(monkeypatch, tmp_path) -> None:
+    """The header reads Desktop's entry the way the per-repo row does.
+
+    init writes the path with forward slashes, so on Windows the old raw-text
+    match never found it and said "no entry" beside a row reporting it OK.
+    """
+    from rich.console import Console
+
+    from repowise.cli.commands.doctor_cmd import workspace_checks
+    from repowise.cli.editor_integrations import claude_config
+
+    cfg = tmp_path / "claude_desktop_config.json"
+    served = tmp_path / "ws"
+    served.mkdir()
+    entry = {"command": "repowise", "args": ["mcp", served.as_posix(), "--transport", "stdio"]}
+    cfg.write_text(json.dumps({"mcpServers": {"repowise": entry}}), encoding="utf-8")
+    monkeypatch.setattr(claude_config, "_claude_desktop_config_path", lambda: cfg)
+    out = Console(record=True, width=200)
+    monkeypatch.setattr(workspace_checks, "console", out)
+
+    _check_mcp_registered(served)
+
+    assert "Claude Desktop entry serves this workspace" in out.export_text()
+
+
 # ---------------------------------------------------------------------------
 # --repair: a missing member state.json is flagged (not silently rebuilt),
 # a dead entry that was the primary reports the default_repo move, and the

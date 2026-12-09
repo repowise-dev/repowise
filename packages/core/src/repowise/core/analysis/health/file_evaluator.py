@@ -36,13 +36,14 @@ if TYPE_CHECKING:
     from .engine import HealthAnalyzer
 
 #: Function facts a finding inside the function carries in its details.
-_FUNCTION_FACTS = ("deprecated", "gated_off")
+_FUNCTION_FACTS = ("deprecated", "gated_off", "test_code")
 
 
 def _mark_function_facts(
     findings: list[HealthFindingData], functions: list[FunctionComplexity]
 ) -> None:
-    """Stamp ``deprecated`` / ``gated_off`` on findings inside such a function; absent elsewhere."""
+    """Stamp ``deprecated`` / ``gated_off`` / ``test_code`` on findings inside
+    such a function; absent elsewhere."""
     spans = [
         (fact, fc.name, fc.start_line, fc.end_line)
         for fc in functions

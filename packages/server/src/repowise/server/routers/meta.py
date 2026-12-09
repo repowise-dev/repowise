@@ -26,6 +26,7 @@ from repowise.core.upgrade.release import (
     load_bundled_changelog,
     load_release_stats,
     newer_changelog_cached,
+    running_upgrade_command,
 )
 from repowise.server import __version__
 from repowise.server.deps import resolve_session_factory, verify_api_key
@@ -39,10 +40,6 @@ from repowise.server.schemas import (
 )
 
 router = APIRouter(prefix="/api/meta", tags=["meta"], dependencies=[Depends(verify_api_key)])
-
-#: Generic, install-method-agnostic upgrade hint for the web (the server can't
-#: know how the user installed the CLI). The CLI itself shows a tailored command.
-_UPGRADE_COMMAND = "pip install -U repowise"
 
 
 @router.get("/version", response_model=VersionResponse)
@@ -59,7 +56,7 @@ async def get_version(request: Request, repo_id: str | None = None) -> VersionRe
         server_version=__version__,
         latest_version=check.latest_version,
         update_available=check.update_available,
-        upgrade_command=_UPGRADE_COMMAND,
+        upgrade_command=running_upgrade_command(),
         highlights=[_highlight(h) for h in current.highlights] if current else [],
         latest_highlights=latest_titles,
     )

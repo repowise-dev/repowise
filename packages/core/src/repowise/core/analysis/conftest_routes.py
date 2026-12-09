@@ -587,23 +587,27 @@ class EntryNames:
         return self.own.union(*(n for origin, n in self.borrowed.items() if origin != target))
 
 
-def _reexports(source: str, here: tuple[str, ...]) -> dict[str, tuple[tuple[str, ...], str]]:
-    """``{bound name: (module, the name imported)}`` for each name *source* binds once,
+# Keyed on the text like local_names, so an unchanged entry is walked once per
+# process rather than once per selection.
+@lru_cache(maxsize=1024)
+def _reexports(source: str, here: tuple[str, ...]) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """``(bound name, module, the name imported)`` for each name *source* binds once,
     by a top-level ``from`` import."""
     try:
         tree = parse_python(source)
     except (SyntaxError, ValueError):
-        return {}
+        return ()
     counts = Counter(n for node in ast.walk(tree) for n in _bound_names(node))
     if "*" in counts:
-        return {}
-    return {
+        return ()
+    found = {
         alias.asname or alias.name: (_from_module(stmt, here), alias.name)
         for stmt in tree.body
         if isinstance(stmt, ast.ImportFrom)
         for alias in stmt.names
         if counts[alias.asname or alias.name] == 1
     }
+    return tuple((bound, module, name) for bound, (module, name) in found.items())
 
 
 def _module_file(
@@ -639,7 +643,7 @@ def entry_names(path: str, read: Callable[[str], str | None]) -> EntryNames:
     parts = module_parts(path)
     here = parts if PurePosixPath(path).name == "__init__.py" else parts[:-1]
     borrowed: dict[str, set[str]] = {}
-    for bound, (module, name) in _reexports(source, here).items():
+    for bound, module, name in _reexports(source, here):
         origin = _module_file(module, path, read)
         if origin is None or origin == path:
             continue
@@ -1245,7 +1249,7 @@ class _Scope:
         """The first runnable test file by path under *prefix*, asked once per conftest."""
         if prefix not in self._first:
             self._first[prefix] = min(
-                (t for t in self.test_files if t.startswith(prefix) and is_runnable_test(t)),
+                (t for t in self.test_files if t.startswith(prefix) and is_runnable_test(t, is_test=True)),
                 default=None,
             )
         return self._first[prefix]
@@ -1329,7 +1333,10 @@ def _test_importers(conf: str, scope: _Scope) -> set[str]:
 def _add_import_check(conf: str, result: dict[str, str], scope: _Scope) -> str | None:
     """Add a test under *conf* to import it when the selection holds none; the test added."""
     prefix = _dir_prefix(conf)
-    if any(t.startswith(prefix) and is_runnable_test(t) for t in result):
+    if any(
+        t.startswith(prefix) and is_runnable_test(t, is_test=True if t in scope.test_files else None)
+        for t in result
+    ):
         return None
     check = scope.first_test_under(prefix)
     if check:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from repowise.core.analysis.lineage import FunctionBody
@@ -23,10 +24,13 @@ RULES = HotnessRules(top_n=10, min_samples=30, lead_min_share=0.025, lead_min_lo
 
 def _run(run_id: str = "r1", *, cls: str = "entry_point", commit: str = HEAD, total: float | None = 1000,
          samples: int | None = None, unit: str = "samples", explained: float | None = 400,
-         day: int = 1, split: tuple[float, float, float] | None = None) -> RunFacts:
+         day: int = 1, split: tuple[float, float, float] | None = None,
+         workload: str | None = None, dirty: bool | None = None,
+         truncated: int | None = None) -> RunFacts:
     repo_self, waits, libraries = split or (None, None, None)
     return RunFacts(
-        id=run_id, workload_name=f"w-{run_id}", workload_class=cls, value_kind="wall", unit=unit,
+        id=run_id, workload_name=workload or f"w-{run_id}", workload_class=cls, value_kind="wall",
+        unit=unit, dirty=dirty, truncated=truncated,
         commit_sha=commit, measured_at=datetime(2026, 11, day, tzinfo=UTC), total_value=total,
         explained_value=explained, total_samples=samples, repo_self_value=repo_self,
         wait_value=waits, library_value=libraries,
@@ -399,3 +403,300 @@ def test_inside_comes_from_the_basis_run_and_a_caller_gone_from_the_index_keeps_
         {"name": "main", "share": 0.6, "symbol": "src/app.py::main"},
         {"name": "old", "path": "src/gone.py", "share": 0.4},
     ]
+
+
+# -- Each workload's newest run decides (F-L3-1) ---------------------------------
+
+
+def _status_runs(*, dirty: bool | None = None) -> list[RunFacts]:
+    """An older and a newer run of one workload, both ranking something."""
+    return [_run("old", day=1, workload="status"), _run("new", day=8, workload="status", dirty=dirty)]
+
+
+def test_a_newer_run_of_the_workload_replaces_an_older_rank() -> None:
+    # The older run ranked f first; the newer one measured it under the sample floor.
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150), _cost("f", 20)]}
+    f = _derive(_status_runs(), costs)["src/m.py::f"]
+    assert (f["run_id"], f["tier"], f["rank"], f["samples"]) == ("new", "measured", None, 20)
+    assert f["freshness"] == "current"
+    assert f["run_count"] == 2
+
+
+def test_a_function_the_newest_run_does_not_hold_is_superseded_history() -> None:
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)]}
+    rows = _derive(_status_runs(), costs)
+    f = rows["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["tier"], f["rank"]) == ("old", "superseded", "measured",
+                                                                   None)
+    # The older run's numbers stay as history; nothing to act on.
+    assert f["self_share"] == 0.2
+    assert (f["inside_json"], f["drivers_json"]) == (None, None)
+    assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
+
+
+def test_a_dropped_function_whose_older_row_is_stale_stays_stale() -> None:
+    runs = [_run("old", day=1, workload="status", commit=OLD), _run("new", day=8, workload="status")]
+    costs = {"old": [_cost("f", 200, digest="before")], "new": [_cost("g", 150)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "stale", None)
+
+
+def test_a_dirty_newest_run_decides_only_for_what_it_holds() -> None:
+    # Frames in uncommitted edits are not joined, so a dirty run's silence is no evidence.
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150), _cost("h", 90)]}
+    rows = _derive(_status_runs(dirty=True), costs)
+    f = rows["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "current", 1)
+    assert (rows["src/m.py::g"]["run_id"], rows["src/m.py::g"]["rank"]) == ("new", 1)
+
+
+def test_a_capped_newest_run_decides_only_for_what_it_holds() -> None:
+    runs = [_run("old", day=1, workload="status"),
+            _run("new", day=8, workload="status", truncated=40)]
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("old", "current", 1)
+
+
+def test_a_later_run_that_ranks_nothing_is_never_superseded_by_an_older_one() -> None:
+    # The older run ranks g only; the later one measured f under the floor and ranks nothing.
+    runs = [_run("old", day=1, workload="status"), _run("later", day=8, workload="status")]
+    costs = {"old": [_cost("g", 150)], "later": [_cost("f", 20)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["samples"]) == ("later", "current", 20)
+
+
+def test_every_ranking_run_dirty_and_silent_keeps_the_rows_as_before() -> None:
+    runs = [_run("old", day=1, workload="status", dirty=True),
+            _run("new", day=8, workload="status", dirty=True)]
+    costs = {"old": [_cost("g", 150), _cost("f", 20)], "new": [_cost("g", 160)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["samples"]) == ("old", "current", 20)
+
+
+def test_another_workload_still_ranks_a_function_one_workload_dropped() -> None:
+    runs = [*_status_runs(), _run("t", cls="unit_test", day=2, workload="tests")]
+    costs = {"old": [_cost("f", 200), _cost("g", 100)], "new": [_cost("g", 150)],
+             "t": [_cost("f", 50)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["freshness"], f["rank"]) == ("t", "current", 1)
+
+
+def test_a_newer_run_that_ranks_nothing_never_decides() -> None:
+    # Measured ahead of the index: every row stale, nothing ranked; the run before decides.
+    runs = [_run("old", day=1, workload="status"),
+            _run("ahead", day=9, workload="status", commit=OLD)]
+    costs = {"old": [_cost("f", 200)], "ahead": [_cost("f", 300, digest="other")]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["rank"], f["freshness"]) == ("old", 1, "current")
+
+
+def test_one_run_per_workload_keeps_the_basis_it_had() -> None:
+    # Runs of different workloads: none supersedes another (rows byte-identical to before).
+    costs = {"r1": [_cost("f", 200)], "r2": [_cost("f", 100)]}
+    f = _derive([_run("r1"), _run("r2", day=2)], costs)["src/m.py::f"]
+    # Both rank it first: the newer run is the basis, as before.
+    assert (f["run_id"], f["rank"], f["tier"]) == ("r2", 1, "lead_candidate")
+
+
+def test_older_runs_of_a_workload_never_count_toward_the_runs_rule() -> None:
+    # Ranked in two older runs of one workload and fifth in its newest: one deciding run.
+    runs = [_run("a", day=1, workload="status", total=4000),
+            _run("b", day=2, workload="status", total=4000),
+            _run("c", day=8, workload="status", total=4000)]
+    newest = [_cost(name, 60) for name in "ghij"]
+    costs = {"a": [_cost("f", 40)], "b": [_cost("f", 40)], "c": [*newest, _cost("f", 40)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["rank"], f["tier"], f["run_count"]) == ("c", 5, "ranked", 3)
+
+
+def test_the_deciding_runs_of_two_workloads_still_make_a_lead_candidate() -> None:
+    # An older run of the first workload is history; its newest run and the other workload count.
+    runs = [_run("a", day=1, workload="status", total=4000),
+            _run("b", day=2, workload="status", total=4000),
+            _run("t", day=3, workload="init", total=4000)]
+    costs = {"a": [_cost("f", 40)], "b": [_cost("f", 40)], "t": [_cost("f", 40)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["tier"]) == ("t", "lead_candidate")
+    one = _derive(runs[:2], {"a": costs["a"], "b": costs["b"]})["src/m.py::f"]
+    assert (one["run_id"], one["tier"]) == ("b", "ranked")
+
+
+def test_a_workload_that_dropped_the_function_lends_it_no_run() -> None:
+    # The newest status run ranks g and not f; only init still ranks f.
+    runs = [_run("old", day=1, workload="status", total=4000),
+            _run("init", day=2, workload="init", total=4000),
+            _run("new", day=8, workload="status", total=4000)]
+    costs = {"old": [_cost("f", 40)], "init": [_cost("f", 40)], "new": [_cost("g", 40)]}
+    f = _derive(runs, costs)["src/m.py::f"]
+    assert (f["run_id"], f["tier"], f["run_count"]) == ("init", "ranked", 2)
+    # A dirty newest run that does not hold f says nothing: the run before still decides.
+    dirty = [*runs[:2], _run("new", day=8, workload="status", total=4000, dirty=True)]
+    assert _derive(dirty, costs)["src/m.py::f"]["tier"] == "lead_candidate"
+
+
+def test_a_run_stored_without_a_measurement_time_orders_by_ingest_and_claims_no_date() -> None:
+    # Two equal runs of different workloads, neither stored with a measurement time:
+    # the later-added one is the newest basis, and the row says no date it ran.
+    runs = [
+        RunFacts(**{**_run(rid).__dict__, "measured_at": None,
+                    "ingested_at": datetime(2026, 11, day, tzinfo=UTC)})
+        for rid, day in (("r1", 2), ("r2", 1))
+    ]
+    row = _derive(runs, {"r1": [_cost("parse", 200)], "r2": [_cost("parse", 200)]})["src/m.py::parse"]
+    assert (row["run_id"], row["measured_at"]) == ("r1", None)
+
+
+# Wait owners: a function whose own waits hold the run takes a place.
+
+
+def _waiter(name: str, *, total: float, wait: float, cost: float = 0.0,
+            samples: int | None = None) -> CostFacts:
+    """A row blocked *wait* of its *total* directly below it (its ``inside``)."""
+    inside = [{"name": "subprocess.run", "kind": "wait", "share": wait,
+               "leaf": {"name": "poll.poll", "kind": "wait", "share": wait}}]
+    if wait < 1.0:
+        inside.append({"name": "(own code)", "kind": "own", "share": round(1.0 - wait, 4)})
+    return CostFacts(
+        symbol_id=f"src/m.py::{name}", lineage_id=None, body_digest="d", total_value=total,
+        self_value=cost, total_samples=None, call_count=None, self_samples=samples,
+        inside_json=json.dumps(inside),
+    )
+
+
+def _workloads(runs, costs):
+    ids = {c.symbol_id for rows in costs.values() for c in rows}
+    return derive_hotness(
+        runs, costs, _current(*ids), _origins("src/m.py"), head_commit=HEAD, rules=RULES
+    ).workloads
+
+
+def test_the_function_owning_the_runs_waits_ranks_when_no_self_time_does() -> None:
+    # `hermes --version`: 90% waits, 66% of the run blocked in `_run_git`'s subprocess.
+    run = _run(total=1000, samples=1890, split=(10, 900, 80))
+    owner = _waiter("_run_git", total=660, wait=0.99, samples=1)
+    caller = _waiter("_git_version_info", total=780, wait=0.14, samples=2)
+    rows = _workloads([run], {"r1": [owner, caller]})
+    assert [(w["symbol_id"], w["rank"], w["tier"]) for w in rows] == [
+        ("src/m.py::_run_git", 1, "ranked")
+    ]
+
+
+def test_the_wait_owner_follows_the_self_ranked_rows() -> None:
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    hot = _cost("hot", 200, samples=400)
+    owner = _waiter("waits", total=400, wait=0.95)
+    rows = _workloads([run], {"r1": [hot, owner]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [
+        ("src/m.py::hot", 1), ("src/m.py::waits", 2)
+    ]
+    # Never a lead: its cost is a wait, not its own code.
+    assert rows[1]["tier"] == "ranked"
+
+
+def test_no_wait_owner_under_a_quarter_of_the_run_or_mostly_busy() -> None:
+    run = _run(total=1000, samples=2000, split=(10, 900, 80))
+    cases = {
+        # Under a quarter of the run.
+        "small": [_waiter("a", total=240, wait=1.0)],
+        # Mostly its own work, not waiting.
+        "busy": [_waiter("a", total=1000, wait=0.4)],
+    }
+    for name, costs in cases.items():
+        assert _workloads([run], {"r1": costs}) == [], name
+
+
+def test_a_wait_owner_owns_no_more_than_the_runs_waits() -> None:
+    # py-spy: a caller blocked 60% of the run on a future whose work a sampled
+    # thread ran, which the run's waits leave out, and 10% on a real lock.
+    run = _run(total=1000, samples=2000, split=(300, 100, 0))
+    caller = _waiter("submit", total=700, wait=0.99)
+    assert _workloads([run], {"r1": [caller]}) == []
+    # The same caller in a run whose waits hold it ranks as before.
+    held = _run(total=1000, samples=2000, split=(300, 700, 0))
+    assert [w["symbol_id"] for w in _workloads([held], {"r1": [caller]})] == ["src/m.py::submit"]
+
+
+def test_two_functions_sharing_the_waits_both_rank_most_waits_first() -> None:
+    # A cold `hermes --version`: `git status` in one function, the update check in another.
+    run = _run(total=6.0, samples=290, unit="s", split=(0.02, 5.8, 0.15))
+    status = _waiter("_git_version_info", total=3.45, wait=0.76)
+    update = _waiter("_git_run", total=2.36, wait=0.99)
+    small = _waiter("_run_git", total=0.81, wait=0.99)
+    rows = _workloads([run], {"r1": [small, update, status]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [
+        ("src/m.py::_git_version_info", 1), ("src/m.py::_git_run", 2)
+    ]
+
+
+def test_the_wait_owner_needs_the_sample_floor_in_its_share_of_counted_ticks() -> None:
+    owner = _waiter("a", total=600, wait=1.0)
+    few = _run(total=1000, samples=40, split=(10, 900, 80))  # 60% of 40 samples: 24 < 30
+    assert _workloads([few], {"r1": [owner]}) == []
+    enough = _run(total=1000, samples=60, split=(10, 900, 80))
+    assert [w["rank"] for w in _workloads([enough], {"r1": [owner]})] == [1]
+    # A timed sampler (pyinstrument, seconds): a long wait is a few samples
+    # carrying its measured length, so the waits' own count is no floor...
+    timed = _run(total=1.8, samples=40, unit="s", split=(0.02, 1.6, 0.15))
+    owner = _waiter("a", total=1.19, wait=0.99, samples=1)
+    assert [w["rank"] for w in _workloads([timed], {"r1": [owner]})] == [1]
+    # ...but a run holding fewer samples than one function needs to rank ranks
+    # no wait owner either (`pre-commit run`: 1 sample of 27).
+    short = _run(total=0.72, samples=27, unit="s", split=(0.01, 0.55, 0.1))
+    owner = _waiter("cmd_output_b", total=0.42, wait=0.99, samples=1)
+    assert _workloads([short], {"r1": [owner]}) == []
+
+
+def test_a_run_without_its_wait_split_ranks_no_wait_owner() -> None:
+    run = _run(total=1000, samples=2000)
+    assert _workloads([run], {"r1": [_waiter("a", total=900, wait=1.0)]}) == []
+
+
+def test_a_wait_owner_past_the_top_keeps_its_place_but_is_not_ranked() -> None:
+    rules = HotnessRules(top_n=1, min_samples=30, lead_min_share=0.025,
+                         lead_min_lower_bound=0.02, lead_min_runs=2)
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    costs = {"r1": [_cost("hot", 200, samples=400), _waiter("waits", total=400, wait=0.95)]}
+    ids = {c.symbol_id for c in costs["r1"]}
+    hotness = derive_hotness([run], costs, _current(*ids), _origins("src/m.py"),
+                             head_commit=HEAD, rules=rules)
+    rows = {r["symbol_id"]: r for r in hotness.symbols}
+    assert (rows["src/m.py::waits"]["rank"], rows["src/m.py::waits"]["tier"]) == (2, "measured")
+    assert [w["symbol_id"] for w in hotness.workloads] == ["src/m.py::hot"]
+
+
+def test_a_function_ranked_by_its_self_time_is_not_placed_again_as_a_wait_owner() -> None:
+    run = _run(total=1000, samples=2000, split=(300, 500, 100))
+    both = _waiter("both", total=500, wait=0.6, cost=200, samples=400)
+    rows = _workloads([run], {"r1": [both]})
+    assert [(w["symbol_id"], w["rank"]) for w in rows] == [("src/m.py::both", 1)]
+
+
+def test_a_wait_bucket_counts_only_the_time_its_stacks_end_blocked() -> None:
+    # A library call holding 70% of the function, of which 40 points end in a
+    # wait and 30 in active work: 40% of the function is known to block.
+    inside = [{"name": "client.fetch", "kind": "wait", "share": 0.7,
+               "leaf": {"name": "select.select", "kind": "wait", "share": 0.4}},
+              {"name": "(own code)", "kind": "own", "share": 0.3}]
+    cost = CostFacts(symbol_id="src/m.py::fetch", lineage_id=None, body_digest="d",
+                     total_value=1000, self_value=0.0, total_samples=None, call_count=None,
+                     inside_json=json.dumps(inside))
+    run = _run(total=1000, samples=2000, split=(300, 600, 100))
+    assert _workloads([run], {"r1": [cost]}) == []  # 40% < half its own time
+    # An item whose heaviest leaf is not a wait, or that names none, counts nothing.
+    for leaf in ({"name": "parse", "kind": "library", "share": 0.9}, None):
+        item = {"name": "client.fetch", "kind": "wait", "share": 1.0}
+        if leaf:
+            item["leaf"] = leaf
+        quiet = CostFacts(symbol_id="src/m.py::fetch", lineage_id=None, body_digest="d",
+                          total_value=1000, self_value=0.0, total_samples=None,
+                          call_count=None, inside_json=json.dumps([item]))
+        assert _workloads([run], {"r1": [quiet]}) == []
+
+
+def test_a_wait_owner_ranked_in_two_workloads_never_becomes_a_lead() -> None:
+    runs = [_run("r1", total=1000, samples=2000, split=(10, 900, 80)),
+            _run("r2", total=1000, samples=2000, split=(10, 900, 80), day=2)]
+    owner = _waiter("a", total=900, wait=0.99)
+    rows = _derive(runs, {"r1": [owner], "r2": [owner]})
+    assert rows["src/m.py::a"]["tier"] == "ranked"

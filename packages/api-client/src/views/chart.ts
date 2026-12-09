@@ -76,6 +76,31 @@ function chartRules(v: Rec, p: string, e: string[]): void {
 
   if (typeof v.x === "string" && !keys.has(v.x)) e.push(`${p}.x: not a column of data`);
   treemapRules(v, keys, series, p, e);
+  seriesRules(v, keys, series, type, p, e);
+
+  if (rows.length > VIEW_LIMITS.chart_points) {
+    e.push(`${p}.data.rows: a chart plots at most ${VIEW_LIMITS.chart_points} rows`);
+  }
+
+  const columns = new Map(
+    (data.columns as unknown[]).filter(isRec).map((c) => [c.key, c] as const),
+  );
+  unitRules(columns, plotted, p, e);
+
+  const sorted = v.sort === "asc" || v.sort === "desc";
+  const total = cellRules(v, rows, plotted, type, sorted, p, e);
+  donutRules(type, rows, data, total, p, e);
+  sortRules(v, rows, plotted, sorted, p, e);
+}
+
+function seriesRules(
+  v: Rec,
+  keys: Set<string>,
+  series: string[],
+  type: ChartType,
+  p: string,
+  e: string[],
+): void {
   series.forEach((s, i) => {
     if (!keys.has(s)) e.push(`${p}.series[${i}]: not a column of data`);
     else if (s === v.x) e.push(`${p}.series[${i}]: is the x column`);
@@ -87,17 +112,22 @@ function chartRules(v: Rec, p: string, e: string[]): void {
     const want = bounds[0] === bounds[1] ? `${bounds[0]}` : `${bounds[0]} to ${bounds[1]}`;
     e.push(`${p}.series: a ${type} chart plots ${want} series`);
   }
-  if (rows.length > VIEW_LIMITS.chart_points) {
-    e.push(`${p}.data.rows: a chart plots at most ${VIEW_LIMITS.chart_points} rows`);
-  }
+}
 
-  const columns = new Map(
-    (data.columns as unknown[]).filter(isRec).map((c) => [c.key, c] as const),
-  );
+function unitRules(columns: Map<unknown, Rec>, plotted: string[], p: string, e: string[]): void {
   const units = new Set(plotted.map((s) => columns.get(s)?.unit ?? null));
   if (units.size > 1) e.push(`${p}.series: plotted columns must share one unit`);
+}
 
-  const sorted = v.sort === "asc" || v.sort === "desc";
+function cellRules(
+  v: Rec,
+  rows: Rec[],
+  plotted: string[],
+  type: ChartType,
+  sorted: boolean,
+  p: string,
+  e: string[],
+): number {
   let total = 0;
   rows.forEach((r, i) => {
     if (typeof v.x === "string" && r[v.x] === null) e.push(`${p}.data.rows[${i}].${v.x}: x is null`);
@@ -119,7 +149,10 @@ function chartRules(v: Rec, p: string, e: string[]): void {
       }
     }
   });
+  return total;
+}
 
+function donutRules(type: ChartType, rows: Rec[], data: Rec, total: number, p: string, e: string[]): void {
   if (PARTS_OF_A_WHOLE.has(type) && rows.length > 0 && total <= 0) {
     e.push(`${p}.data.rows: a ${type} needs a positive total`);
   }
@@ -130,15 +163,16 @@ function chartRules(v: Rec, p: string, e: string[]): void {
     }
     if (data.truncated === true) e.push(`${p}.data.truncated: a donut must show the whole`);
   }
+}
 
-  if (sorted) {
-    const totals = rows.map((r) =>
-      plotted.reduce((sum, s) => sum + (isFiniteNumber(r[s]) ? (r[s] as number) : 0), 0),
-    );
-    const sign = v.sort === "asc" ? 1 : -1;
-    if (totals.some((t, i) => i > 0 && sign * (t - totals[i - 1]!) < 0)) {
-      e.push(`${p}.sort: rows are not in ${v.sort} order of their series total`);
-    }
+function sortRules(v: Rec, rows: Rec[], plotted: string[], sorted: boolean, p: string, e: string[]): void {
+  if (!sorted) return;
+  const totals = rows.map((r) =>
+    plotted.reduce((sum, s) => sum + (isFiniteNumber(r[s]) ? (r[s] as number) : 0), 0),
+  );
+  const sign = v.sort === "asc" ? 1 : -1;
+  if (totals.some((t, i) => i > 0 && sign * (t - totals[i - 1]!) < 0)) {
+    e.push(`${p}.sort: rows are not in ${v.sort} order of their series total`);
   }
 }
 

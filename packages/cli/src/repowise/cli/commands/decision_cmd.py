@@ -16,6 +16,7 @@ from rich.table import Table
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.decision_batch import (
+    ID_REMEDY,
     _emit_batch,
     _emit_single,
     _open_store,
@@ -27,6 +28,8 @@ from repowise.cli.commands.decision_batch import (
     _signing_options,
     _split_ids_and_path,
 )
+from repowise.cli.errors import reasoned_error
+from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -101,7 +104,7 @@ def _checkout_with_index(repo_path: Path, fmt: str) -> Path:
         fmt,
         remedy="Run `repowise init` first.",
     )
-    raise click.exceptions.Exit(1)  # emit_refusal already exits; keeps the return type honest
+    raise AssertionError("unreachable")  # emit_refusal exits; keeps the return type honest
 
 
 def _describe_signature(acceptance) -> dict | None:
@@ -518,6 +521,7 @@ def _refuse_partial_flags(fmt: str, *given) -> None:
                 "guidance": guidance,
             },
             fmt,
+            reason="invalid_args",
         )
 
 
@@ -725,7 +729,9 @@ async def _accept_answered_prompts(session, rec, repo_path: Path) -> None:
     try:
         await accept_decision(session, rec, accepter=resolve_accepter(repo_path))
     except AcceptanceRefusedError as exc:
-        raise click.ClickException(f"Cannot accept this decision: {exc}.") from exc
+        raise reasoned_error(
+            f"Cannot accept this decision: {exc}.", reason="acceptance_refused"
+        ) from exc
 
 
 async def _embed_decision(
@@ -981,13 +987,14 @@ def _print_decision_table(decisions: list, delivered=None) -> None:
 def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
     """Show full details of a decision record."""
     repo_path = _resolve_decision_repo(path, fmt)
-    rec, signed, accepted_at = run_async(_load_decision(repo_path, decision_id))
+    rec, signed, accepted_at, issues = run_async(_load_decision(repo_path, decision_id))
     if rec is None:
         emit_refusal(
             "decision_not_found",
             f"Decision not found: {decision_id}",
             fmt,
             query=decision_id,
+            remedy=ID_REMEDY,
         )
 
     # Asked of git at read time: affordable for one record on demand, never on
@@ -1002,9 +1009,12 @@ def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
     delivered = run_async(_deliveries(repo_path, [rec.id]))
     if fmt == "json":
         payload = _decision_json(rec, signed, currency) | _delivery_json(delivered, rec.id)
+        if issues:
+            payload["linked_issues"] = issues
         emit_json({"query": decision_id, "decision": payload})
         return
     lines = _decision_header_lines(rec, signed, currency) + _decision_body_lines(rec)
+    lines.extend(_issue_lines(issues))
     shown_line = _delivery_line(delivered, rec.id)
     if shown_line:
         lines.insert(lines.index(""), shown_line)
@@ -1012,13 +1022,15 @@ def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
 
 
 async def _load_decision(repo_path: Path, decision_id: str):
-    """The record *decision_id* names, its signature and its last grant time.
+    """The record *decision_id* names, its signature, its last grant time and
+    the tracker issues its evidence commits link to.
 
-    ``(None, None, None)`` when nothing resolves.
+    ``(None, None, None, [])`` when nothing resolves.
     """
     from repowise.core.persistence import get_decision, get_session
     from repowise.core.persistence.crud.authority import is_pinned, latest_acceptance
     from repowise.core.persistence.crud.decision_staleness import latest_grant_times
+    from repowise.core.persistence.crud.issue_links import decision_issues
     from repowise.core.persistence.models import DecisionCandidateMeta
 
     async with _open_store(repo_path) as sf, get_session(sf) as session:
@@ -1032,9 +1044,37 @@ async def _load_decision(repo_path: Path, decision_id: str):
             # A candidate's dismissal is signed on its review row, not the log.
             signed = _describe_review(rec, await session.get(DecisionCandidateMeta, rec.id))
         if rec is None:
-            return None, None, None
+            return None, None, None, []
         grants = await latest_grant_times(session, rec.repository_id, [rec.id])
-        return rec, signed, grants.get(rec.id)
+        issues = await decision_issues(
+            session, rec.repository_id, {rec.id: _evidence_commits(rec)}
+        )
+        return rec, signed, grants.get(rec.id), issues.get(rec.id, [])
+
+
+def _evidence_commits(rec) -> list:
+    """The record's evidence commits, or none when the column does not parse."""
+    try:
+        commits = json.loads(rec.evidence_commits_json or "[]")
+    except ValueError:
+        return []
+    return commits if isinstance(commits, list) else []
+
+
+def _issue_lines(issues: list[dict[str, str]]) -> list[str]:
+    """``Linked issues:`` and one line per issue, or nothing without a stored link."""
+    if not issues:
+        return []
+    lines = ["[cyan]Linked issues:[/cyan]"]
+    for issue in issues:
+        facts = ", ".join(v for v in (issue.get("type"), issue.get("status")) if v)
+        text = f"  - {issue['key']} ({facts})"
+        if issue.get("title"):
+            text += f": {issue['title']}"
+        if issue.get("url"):
+            text += f"  {issue['url']}"
+        lines.append(escape(text))
+    return lines
 
 
 def _describe_review(rec, meta) -> dict[str, str] | None:
@@ -1393,10 +1433,14 @@ def decision_dismiss(
 def _refuse_agent_force(force: bool, signer: _Signer) -> None:
     """``--force`` retires a pinned decision, which is a person's call, never an agent's."""
     if force and signer.agent:
-        raise click.ClickException(
+        refusal = reasoned_error(
             "--force is for a person: a pinned decision is replaced only by one. "
-            "Ask them, or have them unpin it with `repowise decision unpin <id>`."
+            "Ask them, or have them unpin it with `repowise decision unpin <id>`.",
+            reason="agent_cannot_force",
         )
+        # The next step is a person's, so an agent hands it over, not retries.
+        refusal.exit_code = EXIT_NEEDS_HUMAN
+        raise refusal
 
 
 def _dismissal_confirmed(ids: list[str], *, yes: bool, preview: bool, fmt: str) -> bool:

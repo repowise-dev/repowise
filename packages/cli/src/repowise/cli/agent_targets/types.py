@@ -45,8 +45,8 @@ class Scope(StrEnum):
     ``USER`` is per-machine config outside the repo (``~/.claude/settings.json``,
     ``~/.codex/hooks.json``); ``PROJECT`` is repo-local and may be committed.
     The distinction drives more than paths: a repo-shared file keeps the bare
-    ``repowise`` command because one contributor's absolute path would break
-    everyone else's checkout, while a per-user file pins the absolute path of
+    ``repowise`` command whenever it launches, so every contributor's own
+    install answers it, while a per-user file pins the absolute path of
     the install that wrote it so a PATH shadow cannot hijack the server.
     """
 

@@ -30,6 +30,7 @@ from typing import Any
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from .hotness import SUPERSEDED
 from .next_step import next_step
 from .status import evidence_status, run_status
 
@@ -60,14 +61,57 @@ def runs_payload(runs: Iterable[Any], head_commit: str | None) -> dict[str, Any]
     }
 
 
+def view_ranks(view: Mapping[str, Any] | None) -> bool:
+    """Whether a ``measured_costs`` *view* measured anything: a statement
+    window that joined no function lists its run, and ranks nothing."""
+    if view is None:
+        return False
+    statements = view.get("statements") or {}
+    return bool(
+        view.get("measured")
+        or view.get("measured_in_tests")
+        or view.get("benchmarks")
+        or view.get("routes")
+        or statements.get("total")
+    )
+
+
+#: Groups of a ``measured_costs`` view whose rows a speed answer leads with,
+#: in that order: never unit-test runs or benchmarks alone.
+LEAD_ROW_GROUPS = ("measured", "routes", "statements")
+
+
+def newer_run_brief(newer: Mapping[str, Any]) -> dict[str, Any]:
+    """A ``measured_costs`` run's ``newer_run`` as the agent surfaces show it:
+    the commit (twelve characters), the day it was measured, why it ranks
+    nothing and, when one is known, its ``note`` (most of its time outside
+    repo code, or too few samples), so rows of the older run read as such."""
+    commit = newer.get("commit")
+    out: dict[str, Any] = {"commit": commit[:12] if commit else None}
+    measured_at = newer.get("measured_at")
+    if measured_at:
+        out["measured_on"] = str(measured_at)[:10]
+    out["reason"] = newer["reason"]
+    if newer.get("note"):
+        out["note"] = newer["note"]
+    return out
+
+
+def view_leads(view: Mapping[str, Any] | None) -> bool:
+    """Whether a ``measured_costs`` *view* ranks a function a speed answer leads with."""
+    return any(((view or {}).get(group) or {}).get("rows") for group in LEAD_ROW_GROUPS)
+
+
 def measured_payload(view: Mapping[str, Any] | None, status: str) -> dict[str, Any]:
     """The ``measured`` route from a ``measured_costs`` *view*.
 
-    With no view, *status* (the repository's ``measured_status``) says why;
-    ``measured`` then reads ``not_ranked``: something is ranked, just not in
-    the asked run (an older run of its workload, or one that ranks nothing).
+    With no view, or one that ranks nothing (:func:`view_ranks`), *status*
+    (the repository's ``measured_status``) says why; ``measured`` then reads
+    ``not_ranked``: something is ranked, just not in the asked run (an older
+    run of its workload, or one that ranks nothing). A statement window that
+    joined no function still lists its run under ``statements``.
     """
-    if view is None:
+    if not view_ranks(view):
         if status == "measured":
             status = "not_ranked"
         return {
@@ -76,9 +120,10 @@ def measured_payload(view: Mapping[str, Any] | None, status: str) -> dict[str, A
             "command": _command(status),
             "measured": None,
             "measured_in_tests": None,
-            "statements": None,
+            "statements": (view or {}).get("statements"),
             "benchmarks": None,
         }
+    assert view is not None
     return {
         "basis": "measured",
         "status": "measured",
@@ -86,6 +131,8 @@ def measured_payload(view: Mapping[str, Any] | None, status: str) -> dict[str, A
         "measured": view.get("measured"),
         "measured_in_tests": view.get("measured_in_tests"),
         "statements": view.get("statements"),
+        # Only when a route run names a handler, so every other payload is unchanged.
+        **({"routes": view["routes"]} if view.get("routes") else {}),
         "benchmarks": view.get("benchmarks"),
     }
 
@@ -143,7 +190,13 @@ def functions_payload(
 def function_payload(row: Any, findings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """One ``symbol_hotness`` row as the route lists it, with its next step."""
     payload = _function_fields(row)
-    step = next_step(payload, file_language(payload["file_path"]), findings)
+    # A function the newest run no longer measures has nothing to act on.
+    if row.freshness == SUPERSEDED:
+        payload["next_step"] = None
+        return payload
+    # The run's command reaches the step's verify, not the route's fields.
+    facts = {**payload, "workload_command": getattr(row, "workload_command", None)}
+    step = next_step(facts, file_language(payload["file_path"]), findings)
     payload["next_step"] = step.as_dict() if step else None
     return payload
 
@@ -222,13 +275,17 @@ def json_list(text: str | None) -> list[Any] | None:
 
 
 __all__ = [
+    "LEAD_ROW_GROUPS",
     "file_language",
     "function_payload",
     "functions_payload",
     "json_list",
     "measured_payload",
+    "newer_run_brief",
     "owner_history_payload",
     "runs_payload",
     "status_payload",
+    "view_leads",
+    "view_ranks",
     "weighted_callers",
 ]

@@ -115,8 +115,8 @@ though someone had written it.
   several wrong edges for each right one.
 - **Against compiler indexes for more languages.** Java reads 0.898 to
   1.000 precision against javac across seven repositories. C on git,
-  a repository held out from all tuning, reads 0.979 precision at
-  0.837 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
+  a repository held out from all tuning, reads 0.974 precision at
+  0.920 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
   static analyser) are in the same table.
 
 Unused methods are not reported for any language because method-level precision
@@ -465,7 +465,7 @@ Think of it as automated "package detection." Even if your code doesn't use clea
 
 `detect_file_communities()` in `core/analysis/communities.py` tries three partitioners in order:
 
-1. **Leiden** (`graspologic_native.leiden`, seed 42, called directly for the same partition as `graspologic.partition.leiden` without importing the full graspologic package). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`), so a default install skips this step.
+1. **Leiden** (`graspologic_native.leiden`, seed 42, called directly for the same partition as `graspologic.partition.leiden` without importing the full graspologic package). graspologic ships in the optional `graph-extra` extra (`pip install "repowise[graph-extra]"`, Python 3.11 and 3.12, as graspologic requires), so a default install, or Python 3.13 and later, skips this step.
 2. **Louvain** (`networkx.community.louvain_communities`, `seed=42`, `threshold=1e-4`, `max_level=10`). This is what a default install runs.
 3. **Directory grouping**: if Louvain raises, files are grouped by their first path segment.
 

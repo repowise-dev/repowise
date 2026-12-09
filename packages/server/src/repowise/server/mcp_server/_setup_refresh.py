@@ -28,6 +28,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from repowise.core.repo_config import has_repo_index
+
 logger = logging.getLogger(__name__)
 
 #: Refreshes one checkout may start in a process before it gives up.
@@ -85,7 +87,7 @@ def schedule_setup_refresh(result: Any) -> None:
     if tried >= MAX_ATTEMPTS or last_session == live.session_id:
         return
     _attempts[root] = (tried + 1, live.session_id)
-    if not (Path(root) / ".repowise").is_dir() or not _needed(root):
+    if not has_repo_index(root) or not _needed(root):
         _settled.add(root)
         return
     # The task must not write into the finished call's interaction.

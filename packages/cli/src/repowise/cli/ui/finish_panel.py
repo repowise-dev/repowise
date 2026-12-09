@@ -1,8 +1,11 @@
 """The one panel ``repowise init`` ends on.
 
 Read top to bottom it answers, in order: what did I get, can my agent reach it
-and what needs a restart, what do I ask it first, what do I run next, and what
-did init leave in my repo. The rest waits in ``repowise next`` and the dashboard.
+and what needs a restart, the one thing to do next, and what init left in the
+repo. The next thing is the first layer not reached yet (connect an agent,
+then documentation a model writes, then the ranked list), picked by
+``core.analysis.actions.setup.onboarding_step``, the same step ``repowise next``
+leads with. The rest waits in ``repowise next`` and the dashboard.
 """
 
 from __future__ import annotations
@@ -19,8 +22,19 @@ from rich.text import Text
 
 from repowise.cli.ui import mascot
 from repowise.cli.ui.brand import BRAND, INFO, WARN, key_value_table
-from repowise.cli.ui.mode_names import INDEX_ONLY, completion_title, mode_label, scope_line
-from repowise.cli.ui.result_panels import build_completion_panel, print_completion_panel
+from repowise.cli.ui.mode_names import (
+    BUILT_FROM_CODE,
+    INDEX_ONLY,
+    completion_title,
+    mode_label,
+    scope_line,
+)
+from repowise.cli.ui.result_panels import (
+    SERVE_GLOSS,
+    build_completion_panel,
+    print_completion_panel,
+)
+from repowise.core.analysis.actions.setup import CONNECT_COMMAND, OnboardingStep, onboarding_step
 
 
 @dataclass(frozen=True)
@@ -133,6 +147,8 @@ class FinishFacts:
     pr_bot_url: str | None = None
     #: The repo report this run wrote; None when it wrote none.
     first_look: FirstLook | None = None
+    #: The one step to take next; None reads as no agent connected yet.
+    next_step: OnboardingStep | None = None
 
 
 def _n(count: int, noun: str) -> str:
@@ -141,6 +157,15 @@ def _n(count: int, noun: str) -> str:
 
 def _no_pages(scope: Mapping[str, Any]) -> str:
     return f"none ({INDEX_ONLY})" if mode_label(scope) == INDEX_ONLY else "none"
+
+
+def _documentation(facts: FinishFacts) -> str:
+    """The page count, saying when the pages were built from code rather than written."""
+    if not facts.pages:
+        return _no_pages(facts.scope)
+    if mode_label(facts.scope) == BUILT_FROM_CODE:
+        return f"{facts.pages} built from code, not written by a model"
+    return facts.pages
 
 
 def _search_label(facts: FinishFacts) -> str:
@@ -158,7 +183,7 @@ def _metrics(facts: FinishFacts) -> list[tuple[str, str]]:
             "Indexed",
             f"{_n(facts.files, 'file')} · {_n(facts.symbols, 'symbol')} · {facts.languages}",
         ),
-        ("Documentation", facts.pages or _no_pages(facts.scope)),
+        ("Documentation", _documentation(facts)),
     ]
     if facts.spend:
         rows.append(("Cost", facts.spend))
@@ -263,6 +288,26 @@ def dim_line(markup: str, indent: int = 2) -> Padding:
 _AGENT_LABEL = 14
 
 
+def _is_present(setup: Any, agent_id: str) -> bool:
+    """Whether *agent_id* was detected on this machine; True when nobody probed."""
+    present = getattr(setup, "present", None)
+    return present is None or agent_id in present
+
+
+def _connected_names(setup: Any) -> list[str]:
+    """The wired agents this machine has. Config written for an absent one is not a connection."""
+    connected = [
+        s["name"] for s in getattr(setup, "tool_surfaces", ()) if _is_present(setup, s["id"])
+    ]
+    if (
+        not connected
+        and getattr(setup, "claude_code_connected", False)
+        and _is_present(setup, "claude-code")
+    ):
+        connected = ["Claude Code"]
+    return connected
+
+
 def connected_lines(setup: Any) -> list[RenderableType]:
     """Which agent can reach the index, and the restart it needs to see it.
 
@@ -278,13 +323,44 @@ def connected_lines(setup: Any) -> list[RenderableType]:
             )
         ]
 
-    surfaces = getattr(setup, "tool_surfaces", ())
-    connected = [s["name"] for s in surfaces]
-    if not connected and getattr(setup, "claude_code_connected", False):
-        connected = ["Claude Code"]
+    connected = _connected_names(setup)
     lines: list[RenderableType] = []
-    restart = [h["name"] for h in getattr(setup, "restart_hosts", ())]
-    if connected:
+    restart = [
+        h["name"] for h in getattr(setup, "restart_hosts", ()) if _is_present(setup, h["id"])
+    ]
+    if not connected:
+        # Config was written, but for agents this machine does not have: a
+        # headless box, a container, a WSL shell whose editors run on Windows.
+        wired = [s["name"] for s in getattr(setup, "tool_surfaces", ())]
+        found = bool(getattr(setup, "present", None))
+        lines.append(
+            key_value_table(
+                [
+                    (
+                        "Connected",
+                        "none of the agents found here yet"
+                        if found
+                        else "no coding agent found on this machine",
+                    )
+                ],
+                label_width=_AGENT_LABEL,
+            )
+        )
+        written = (
+            f"Config for {escape(and_join(wired))} is written and loads once installed. "
+            if wired
+            else ""
+        )
+        lines.append(
+            dim_line(
+                f"{written}To wire another agent later: "
+                "[bold]repowise agents add --target=<id> --yes[/bold]"
+            )
+        )
+        from repowise.core.setup_state import SETUP_RUNBOOK_URL
+
+        lines.append(dim_line(f"Or have your agent read {SETUP_RUNBOOK_URL} and finish setup."))
+    else:
         lines.append(
             key_value_table([("Connected", escape(", ".join(connected)))], label_width=_AGENT_LABEL)
         )
@@ -317,13 +393,8 @@ def connected_lines(setup: Any) -> list[RenderableType]:
                 label_width=_AGENT_LABEL,
             )
         )
-    # The interactive run offered this hook live; a --yes run skipped the offer.
-    if not getattr(setup, "interactive", False) and not getattr(
-        setup, "rewrite_hook_installed", False
-    ):
-        lines.append(
-            dim_line("[bold]repowise hook rewrite install[/bold] compresses noisy command output.")
-        )
+    # The rewrite hook is not offered here: it is a setup row in repowise next
+    # once Claude Code has used the index enough for it to pay off.
     return lines
 
 
@@ -338,6 +409,48 @@ def ask_lines(prompt: str) -> list[RenderableType]:
     ]
 
 
+def _agent_wired(setup: Any) -> bool:
+    """This run left at least one agent able to reach the index."""
+    if setup is None or getattr(setup, "editor_setup_disabled", False):
+        return False
+    return bool(_connected_names(setup))
+
+
+def _connect_action(setup: Any, prompt: str) -> str:
+    """Connect-stage wording: ask a wired agent, or connect one and then ask it."""
+    if _agent_wired(setup):
+        return "Ask your agent" if prompt else "Use your agent with the repowise tools"
+    command = f"[bold]{escape(_connect_command(setup))}[/bold]"
+    return f"{command} connects your coding agent" + ("; then ask it" if prompt else "")
+
+
+def _connect_command(setup: Any) -> str:
+    """``repowise agents add``, or the exact command for the agents installed and not wired."""
+    unconnected = getattr(setup, "unconnected", ()) if setup is not None else ()
+    if unconnected and not getattr(setup, "editor_setup_disabled", False):
+        from repowise.cli.editor_setup import connect_command
+
+        return connect_command(a["id"] for a in unconnected)
+    return CONNECT_COMMAND
+
+
+def next_lines(facts: FinishFacts, setup: Any) -> list[RenderableType]:
+    """The one next action, then one ``Also`` line for the dashboard."""
+    step = facts.next_step or onboarding_step(facts.scope, 0)
+    rows: list[tuple[str, str]]
+    if step.stage == "connect_agent":
+        rows = [("Next", _connect_action(setup, facts.first_prompt))]
+        if facts.first_prompt:
+            rows.append(("", f'[dim]"{escape(facts.first_prompt)}"[/dim]'))
+    else:
+        rows = [
+            ("Next", f"{escape(step.title)}: [bold]{escape(step.command)}[/bold]"),
+            ("", f"[dim]{escape(step.impact)}[/dim]"),
+        ]
+    rows.append(("Also", f"[bold]repowise serve[/bold] [dim]to {SERVE_GLOSS}[/dim]"))
+    return [Text(""), key_value_table(rows, label_width=_AGENT_LABEL)]
+
+
 def _relative(repo_path: Path, paths: list[Path]) -> list[str]:
     out = []
     for path in paths:
@@ -348,46 +461,17 @@ def _relative(repo_path: Path, paths: list[Path]) -> list[str]:
     return out
 
 
-def _search_lines(facts: FinishFacts, *, server: bool = False) -> list[RenderableType]:
-    """The command that turns semantic search on, when documentation exists without it.
-
-    A *server* run keeps only the embedding-failed warning: the reindex hint is
-    a command for someone at the machine.
-    """
-    search = facts.scope.get("search") or {}
-    if facts.embed_failed:
-        return [
-            line(
-                f"[{WARN}]Semantic search is unavailable:[/] embedding failed for "
-                f"{facts.embed_failed} page(s). See the warning above, then run "
-                "[bold]repowise reindex[/bold]."
-            )
-        ]
-    if server or not facts.pages or search.get("semantic") == "available":
+def _embed_failed_lines(facts: FinishFacts) -> list[RenderableType]:
+    """The warning for pages the embedder failed on; the search row says the rest."""
+    if not facts.embed_failed:
         return []
-    command = search.get("next_command") or "repowise reindex"
     return [
-        dim_line(
-            f"Semantic search is off: [bold]{command}[/bold] turns it on "
-            f"({_embed_cost(command)})."
+        line(
+            f"[{WARN}]Semantic search is unavailable:[/] embedding failed for "
+            f"{facts.embed_failed} page(s). See the warning above, then run "
+            "[bold]repowise reindex[/bold]."
         )
     ]
-
-
-def _embed_cost(command: str) -> str:
-    """Who pays for the embedder the command names; Ollama is the keyless option."""
-    from repowise.cli.providers import is_free_embedder
-    from repowise.core.providers.llm.specs import PROVIDER_SPECS
-
-    args = command.split()
-    name = args[args.index("--embedder") + 1] if "--embedder" in args[:-1] else None
-    if name is None:
-        return "Ollama needs no key"
-    if is_free_embedder(name):
-        return "runs locally with Ollama, no key"
-    # Hosted embedders share their provider's name, so its catalog label names the key.
-    spec = PROVIDER_SPECS.get(name)
-    return f"uses your {spec.label if spec else name} key"
 
 
 def _footer(
@@ -397,7 +481,7 @@ def _footer(
     *,
     server: bool = False,
 ) -> list[RenderableType]:
-    lines = _search_lines(facts, server=server)
+    lines = _embed_failed_lines(facts)
     if facts.first_look is not None and not server:
         lines.insert(0, dim_line(escape(facts.first_look.line())))
     if files_written:
@@ -421,27 +505,23 @@ def _footer(
 def build_finish_panel(
     facts: FinishFacts,
     *,
-    steps: list[tuple[str, str]],
     setup: Any = None,
     repo_path: Path | None = None,
     files_written: list[Path] | None = None,
     owl: str = mascot.DONE,
 ) -> Any:
-    """The init completion panel: counts, Connected, the first question, steps, receipt.
+    """The init completion panel: counts, Connected, the one next step, receipt.
 
     *owl* is the title owl's state: how the run finished.
     """
     title, metrics, body, footer = _panel_parts(facts, setup, repo_path, files_written)
-    return build_completion_panel(
-        title, metrics, next_steps=steps, body=body, footer=footer, owl=owl
-    )
+    return build_completion_panel(title, metrics, body=body, footer=footer, owl=owl)
 
 
 def print_finish_panel(
     console: Any,
     facts: FinishFacts,
     *,
-    steps: list[tuple[str, str]],
     setup: Any = None,
     repo_path: Path | None = None,
     files_written: list[Path] | None = None,
@@ -450,16 +530,14 @@ def print_finish_panel(
     """The finish panel on a terminal; the same rows as plain lines off one.
 
     A server run (no terminal and editor setup off: a stack worker, a CI job)
-    prints no next steps, agent questions or reindex hint: they are commands
-    for someone at the machine, and its log has no one reading them there.
+    prints no next step or agent question: they are for someone at the
+    machine, and its log has no one reading them there.
     """
     server = not console.is_terminal and bool(getattr(setup, "editor_setup_disabled", False))
     title, metrics, body, footer = _panel_parts(
         facts, setup, repo_path, files_written, server=server
     )
-    print_completion_panel(
-        console, title, metrics, [] if server else steps, body=body, footer=footer, owl=owl
-    )
+    print_completion_panel(console, title, metrics, body=body, footer=footer, owl=owl)
 
 
 def _panel_parts(
@@ -476,6 +554,6 @@ def _panel_parts(
         body.append(Text(""))
         body += connected
     if not server:
-        body += ask_lines(facts.first_prompt)
+        body += next_lines(facts, setup)
     footer = _footer(facts, repo_path or Path("."), files_written or [], server=server)
     return escape(completion_title(facts.scope)), _metrics(facts), body, footer

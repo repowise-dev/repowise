@@ -32,6 +32,45 @@ MCP_SETUP_LINE = (
 )
 
 
+#: The agent runbook every first-run surface points at when it cannot finish
+#: setup itself: the README, init's panel on a box with no agent, the MCP
+#: server's no-index reply.
+SETUP_RUNBOOK_URL = "https://docs.repowise.dev/setup.md"
+
+#: Set once a person has seen the plan for model-written documentation
+#: (``repowise generate --dry-run``, priced or, with no model, unpriced; or a
+#: cost prompt they answered): the onboarding step moves past writing the docs
+#: whether or not they ran it.
+DOCS_PRICED = "docs_priced"
+
+#: Setup steps whose command ran, with what the step saw then. A step whose
+#: end state cannot be observed ("left as background", "left as it is") is
+#: done once its command ran, until it finds more than it saw.
+STEPS_RAN = "ran"
+
+
+def docs_priced(root: str | Path) -> bool:
+    """Whether the cost of model-written docs was shown for the checkout at *root*."""
+    return bool(read_setup_state(root).get(DOCS_PRICED))
+
+
+def record_docs_priced(root: str | Path) -> None:
+    """Remember that the docs were priced; best-effort, like every write here."""
+    write_setup_state(root, **{DOCS_PRICED: True})
+
+
+def record_step_ran(root: str | Path, rule: str, seen: Any) -> None:
+    """Remember that *rule*'s command ran over *seen*; best-effort, like every write here."""
+    ran = read_setup_state(root).get(STEPS_RAN)
+    write_setup_state(root, **{STEPS_RAN: {**(ran if isinstance(ran, dict) else {}), rule: seen}})
+
+
+def steps_ran(root: str | Path) -> dict[str, Any]:
+    """What each step saw when its command last ran, by rule."""
+    ran = read_setup_state(root).get(STEPS_RAN)
+    return ran if isinstance(ran, dict) else {}
+
+
 def session_setup_line(steps: int) -> str:
     """The SessionStart line while the pass is offered."""
     noun = "step" if steps == 1 else "steps"
@@ -104,12 +143,19 @@ def offered_steps(root: str | Path | None) -> int:
 
 
 __all__ = [
+    "DOCS_PRICED",
     "FINISH_SETUP_OFFER",
     "MCP_SETUP_LINE",
+    "SETUP_RUNBOOK_URL",
     "STATE_FILE",
+    "STEPS_RAN",
+    "docs_priced",
     "offered_steps",
     "read_setup_state",
+    "record_docs_priced",
     "record_setup",
+    "record_step_ran",
     "session_setup_line",
+    "steps_ran",
     "write_setup_state",
 ]

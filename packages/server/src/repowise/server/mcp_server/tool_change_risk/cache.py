@@ -12,6 +12,10 @@ Branch tips are kept out of the key: only the branch-overlap block reads them,
 so a stored payload carries the tips it saw and the scan's answer. When the
 tips move the scan runs again, and the payload is served only when the answer
 is unchanged.
+
+The scans themselves are kept too, keyed on the tips and the reviewed commit,
+so uncommitted work, which is never cached here, does not rescan every ref on
+each review either.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import subprocess
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +107,13 @@ async def cache_key(
     # stays off there; adding each member's state key is the upgrade.
     if not revspec or _state._registry is not None:
         return None
+    # A host's decision log or finding triage is not in the key either; the
+    # answer it shapes is not cached, and nothing it shapes is read back.
+    from repowise.core.persistence.crud.host_authority import current_authority
+    from repowise.core.persistence.finding_status import current_overlay
+
+    if current_authority() is not None or current_overlay() is not None:
+        return None
     root = str(Path(ctx.path).resolve())
     live = await asyncio.to_thread(_live_inputs, root, revspec)
     if live is None:
@@ -180,6 +192,53 @@ def branch_inputs(root: str) -> str | None:
     if tips is None or branch is None:
         return None
     return hashlib.sha256(tips + b"\n" + branch).hexdigest()
+
+
+#: Branch scans kept per process. Uncommitted work is never in the range cache,
+#: so without these every review of it walks every ref again.
+_SCANS: OrderedDict[tuple, Any] = OrderedDict()
+_SCAN_CAPACITY = 16
+_SCANS_LOCK = threading.Lock()
+
+
+def scan_key(
+    root: str, files: list[str], current: str, branches: str | None = None
+) -> tuple | None:
+    """What a branch scan's answer depends on, or ``None`` when git cannot say.
+
+    The scan reads the branch tips, the remotes' default branches and the
+    checked-out branch (all in :func:`branch_inputs`), and *current*'s commit.
+    Everything else it reads is fixed by those commits. *branches* is that
+    digest when the caller already read it, before the scan.
+    """
+    from repowise.core import git_refs
+
+    branches = branches or branch_inputs(root)
+    head = git_refs.resolve(root, current)
+    if branches is None or not head:
+        return None
+    return (str(Path(root).resolve()), branches, current, head, tuple(sorted(files)))
+
+
+def remembered_scan(key: tuple | None) -> Any:
+    """The scan kept for *key*, or ``None``."""
+    if key is None:
+        return None
+    with _SCANS_LOCK:
+        hit = _SCANS.get(key)
+        if hit is not None:
+            _SCANS.move_to_end(key)
+        return hit
+
+
+def remember_scan(key: tuple | None, scan: Any) -> None:
+    if key is None:
+        return
+    with _SCANS_LOCK:
+        _SCANS[key] = scan
+        _SCANS.move_to_end(key)
+        while len(_SCANS) > _SCAN_CAPACITY:
+            _SCANS.popitem(last=False)
 
 
 def _git_out(root: str, args: list[str], ok: tuple[int, ...] = (0,)) -> bytes | None:

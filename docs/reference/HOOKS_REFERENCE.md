@@ -50,8 +50,10 @@ POSIX (`command -v` plus `exec`), forwards stdin unchanged, and behaves
 identically when the script is present. An install carrying the bare name is
 rewritten on the next `repowise init`.
 
-Codex hooks keep the bare command name, because a Codex hook command is not
-documented to run through a shell.
+Codex hooks carry no shell guard, because a Codex hook command is not
+documented to run through a shell. The repo's `.codex/hooks.json` names
+`repowise-augment` bare when it is on PATH and by the absolute path of the
+install that wrote it when it is not.
 
 ## Other settings `init` writes
 

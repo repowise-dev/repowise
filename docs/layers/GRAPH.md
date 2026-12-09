@@ -10,7 +10,7 @@ an optional upgrade for wiki prose, so the graph is reproducible.
 <p>
   <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
   <img src="https://img.shields.io/badge/40-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="40 resolution origins" />
-  <img src="https://img.shields.io/badge/29-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="29 full-AST languages" />
+  <img src="https://img.shields.io/badge/30-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="30 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
 
@@ -163,6 +163,26 @@ The other eleven are `imports`, `defines`, `has_method`, `extends`,
 registration layers out of dead-code reports, and a `framework_binds` hop counts
 as a use without appearing in an execution flow as a call.
 
+### Calls across a native boundary
+
+A managed declaration with no body binds to a C/C++ function by a name the
+interop ABI fixes, and repowise draws that binding as a `framework_binds` edge
+(confidence 0.90) from the declaration to every in-repo definition of the name.
+Its `hint_source` names the bridge, and the file pair gets a `framework` edge
+listing the functions, so callers, blast radius and dead code follow the call
+into native code.
+
+| Bridge | Declaration | Bound to | `hint_source` |
+|---|---|---|---|
+| P/Invoke | C# `[DllImport]` or `[LibraryImport]` method | The C/C++ function named by `EntryPoint`, else by the method name | `native_bridge:pinvoke` |
+| JNI | Java `native` or Kotlin `external` method | The `Java_<package>_<class>_<method>` C/C++ function, mangled as the JNI spec says (`_1`, `_00024` for a nested class, `_0xxxx`); an overload binds its own `__<signature>` export | `native_bridge:jni` |
+
+Platform backends that define one export in several files are all linked, since
+the build picks one. A declaration that loads an operating-system library
+(`user32`, `kernel32`, `libc` and the like) never links to a repo function of
+the same name. Natives registered at run time through `RegisterNatives`, and
+C/C++ calls back into Java through `GetMethodID`, are not linked.
+
 ### Flows that say why they stopped
 
 An execution flow walks the call graph from an entry point, and every flow ends
@@ -187,7 +207,7 @@ walk, the flow reports which origins it declined.
 |---|---|---|
 | Compiler (Go RTA call graph, `tsc`) | Go and TypeScript, 7 cells over 5 repositories, 37,853 compiler edges | Precision 0.976 to 0.995 |
 | javac | Java, 7 repositories (3 held out) | Precision 0.898 to 1.000 |
-| Compiler index | C on git, held out from all tuning | Precision 0.979 at 0.837 recall |
+| Compiler index | C on git, held out from all tuning | Precision 0.974 at 0.920 recall |
 
 In all seven Go and TypeScript cells, no tool in the five-tool comparison that
 finds as much of the call graph gets more of it right; two tools post higher
@@ -199,17 +219,31 @@ Per-language figures, the five-tool table and sample sizes:
 [BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
 and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compiler-five-tools).
 
-- Statically typed languages with explicit declarations resolve best;
-  dynamically typed and reflective code falls back to the low-confidence origins.
+- Statically typed languages with explicit declarations resolve best. Python,
+  JavaScript and TypeScript code rarely gets a guessed edge. On eight measured
+  repositories, 95% or more of the production call edges in each repository
+  and language sat at 0.85 or above. The gap there is missing edges. Most calls on a receiver nothing
+  declares a type for get no edge, so an empty caller or callee list means
+  none were found.
 - Receiver typing reads declarations with per-language patterns, not a full
   type checker, so a declaration the patterns cannot see leaves a weaker origin.
+- A Python `Foo(...)` is a `calls` edge to the class `Foo`, not to
+  `Foo.__init__`, as a type checker names it. The callers of `Foo.__init__`
+  that `get_context`, `get_answer` and measured perf rows list add the calls
+  constructing `Foo` after its direct ones, marked `via: "constructs Foo"`.
+  A subclass with no `__init__` of its own runs `Foo.__init__` too, and its
+  constructions are not added. A call that never runs `__init__` (an Enum
+  value lookup, a `__new__` returning a cached instance) is listed all the same.
 - `dispatches_to` compares no signature: a possible target, not a proven override.
-- `global_unique` at 0.50 is a labelled guess, kept for reachability.
+- `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
+  the method names of a language's built-in types where its spec lists them
+  (Python's `str.encode`, JavaScript's `Array.prototype.map`), and never lands
+  a production caller in test, tooling or docs-example code.
 - Unused methods are not reported for any language, because method-level
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.
 - The graph keeps one node per overload set, so on Java and C# a call can land
-  on the wrong overload. C# reads 0.780 to 0.942 against
+  on the wrong overload. C# reads 0.885 to 0.978 against
   the compiler.
 - Precision is published for eleven languages. Go, TypeScript, Dart, Python, C,
   C++, Java, Kotlin, C# and Rust are graded against a compiler or analyser;

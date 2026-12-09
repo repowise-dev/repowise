@@ -188,7 +188,10 @@ selects the tests whose fixtures use it, plus one import check.
 Each index keeps the few test functions nearest every function in the call graph, which
 refactoring plans quote as runnable selectors; they are inferred like the rest. A
 function with no resolved caller, or in a language whose tests cannot be told apart by
-name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested.
+name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested. C++ `TEST(...)` /
+`TEST_CASE(...)` bodies have no function of their own, so the test file is the selector, as
+for a JavaScript `it` callback. A C++ function only gets a positive answer: one no test
+reaches stays unknown, since C++ calls resolve less often than the tests run them.
 
 ## The `impacted_tests` payload
 

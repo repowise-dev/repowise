@@ -654,6 +654,18 @@ def test_snapshot_file_maps_round_trips_into_the_reader():
     assert t.unclamped_delta == 2.0
 
 
+def test_snapshot_file_maps_deduction_is_order_independent():
+    # Float addition is not associative: naive running sums of these impacts
+    # land on opposite sides of the half-cent (7.93 vs 7.94) when reversed.
+    metrics = [_Metric("a.py", SCORE_FLOOR)]
+    forward = [_Finding("a.py", v) for v in (3.174, 3.331, 1.43)]
+    backward = list(reversed(forward))
+    scores_fwd, ded_fwd = snapshot_file_maps(metrics, forward)
+    scores_bwd, ded_bwd = snapshot_file_maps(metrics, backward)
+    assert scores_fwd == scores_bwd == {"a.py": 1.0}
+    assert ded_fwd == ded_bwd == {"a.py": 7.93}
+
+
 # --------------------------------------------------------------------------- #
 # The per-snapshot parse memo
 # --------------------------------------------------------------------------- #

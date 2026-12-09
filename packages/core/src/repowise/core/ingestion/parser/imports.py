@@ -9,6 +9,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ..extractors import node_text
+from ..extractors.tcl import is_tcl_switch_arm, unwrap_word
 from ..language_configs import LanguageConfig
 from ..models import FileInfo, Import, combine_load_kinds
 from ..parser_helpers import (
@@ -57,12 +58,21 @@ def _extract_imports(
             continue
 
         stmt_node = stmt_nodes[0]
+        # A Tcl switch arm parses as a command named by its pattern.
+        if language == "tcl" and is_tcl_switch_arm(stmt_node):
+            continue
+        if language == "tcl" and module_nodes[0].type == "quoted_word" and module_nodes[0].named_children:
+            continue
         if rules.deduped is not None:
             imports.extend(rules.deduped(stmt_node, module_nodes[0], src, seen_own))
             continue
 
         raw = node_text(stmt_node, src).strip()
         dedup_key = rules.dedup_key(stmt_node, raw, src) if rules.dedup_key else raw
+        if rules.per_module:
+            # The module's offset in the statement tells ``import a, b``'s two
+            # matches apart while a repeat of the statement still folds.
+            dedup_key += f"\0{module_nodes[0].start_byte - stmt_node.start_byte}"
         kind = import_load_kind(
             stmt_node, language, src, type_checking_aliases=type_checking_aliases
         )
@@ -82,6 +92,8 @@ def _extract_imports(
         seen_imports[dedup_key] = []
 
         module_text = node_text(module_nodes[0], src).strip().strip("\"'` ")
+        if language == "tcl" and module_nodes[0].type == "braced_word":
+            module_text = unwrap_word(module_text)
         if not module_text:
             continue
 

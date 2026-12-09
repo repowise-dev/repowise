@@ -10,7 +10,7 @@ from repowise.core.analysis.health.perf.serving import parse_query
 from repowise.core.analysis.health.refactoring.serving import parse_query as parse_refactoring_query
 from repowise.core.analysis.next_call import ActionCommand
 from repowise.core.evidence.action_row import row_compact, run_verify
-from repowise.core.persistence.crud import measured_costs, unranked_command, unranked_reason
+from repowise.core.persistence.crud import measured_costs, unranked_status
 from repowise.server.mcp_server.tool_health.paging import Pager
 from repowise.server.mcp_server.tool_health.request import HealthRequest
 from repowise.server.services.performance_health import (
@@ -89,6 +89,7 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
     One run per workload, its newest. Each group (``rows`` from workload
     classes that may lead, ``in_tests`` from unit-test runs, ``statements``
     from production statement runs with the function that issues them,
+    ``routes`` from production route runs with the handler that serves them,
     ``benchmarks`` from benchmark results with the function each measures) lists
     :data:`_MEASURED_CAP` rows per run, or ``limit`` up to
     :data:`_MEASURED_PAGE_CAP`, beside its total. A row an open static cause
@@ -106,15 +107,8 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
     # leads or in ``unit_test``.
     slower = [comparison_line(c) for c in comparisons if c.verdict == "slower"]
     if view is None:
-        status = await unranked_reason(session, repository_id)
-        block: dict[str, Any] = {"basis": "unknown", "status": status}
-        command = unranked_command(status)
-        if command:
-            block["command"] = command
-        if slower:
-            block["slower"] = slower
-        return block
-    block = {"basis": "measured", "runs": []}
+        return await _unranked_block(session, repository_id, slower)
+    block: dict[str, Any] = {"basis": "measured", "runs": []}
     runs: dict[str, dict[str, Any]] = {}
     for group, key in (("measured", "rows"), ("measured_in_tests", "in_tests")):
         found = view.get(group)
@@ -129,15 +123,21 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
         for run in found["runs"]:
             if run["run_id"] in shown:
                 runs.setdefault(run["run_id"], _measured_run(run))
-    statements = view.get("statements")
-    if statements:
-        rows = statements["rows"] if cap else []
-        block["statements"] = [row_compact(row) for row in rows]
-        block["statements_total"] = statements["total"]
+    for key in ("statements", "routes"):
+        found = view.get(key)
+        if not found:
+            continue
+        rows = found["rows"] if cap else []
+        if found["total"]:
+            block[key] = [row_compact(row) for row in rows]
+            block[f"{key}_total"] = found["total"]
         shown = {row["run_id"] for row in rows}
-        for run in statements["runs"]:
-            if run["run_id"] in shown:
-                runs.setdefault(run["run_id"], _statement_run(run))
+        named = {row["run_id"] for row in found["rows"]}
+        for run in found["runs"]:
+            # A statement window that joined no function still says where its
+            # time went (a route run is only listed when it names a handler).
+            if run["run_id"] in shown or run["run_id"] not in named:
+                runs.setdefault(run["run_id"], _window_run(run))
     benchmarks = view.get("benchmarks")
     if benchmarks:
         rows = benchmarks["rows"] if cap else []
@@ -148,7 +148,22 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
         for run in benchmarks["runs"]:
             if run["run_id"] in shown:
                 runs.setdefault(run["run_id"], _benchmark_run(run))
+    if not any(key in block for key in ("rows", "in_tests", "statements", "routes", "benchmarks")):
+        # Only windows that joined no function: nothing is ranked, so the
+        # status token stays, beside the runs that say where the time went.
+        return {
+            **await _unranked_block(session, repository_id, slower),
+            "runs": list(runs.values()),
+        }
     block["runs"] = list(runs.values())
+    if slower:
+        block["slower"] = slower
+    return block
+
+
+async def _unranked_block(session: Any, repository_id: str, slower: list[str]) -> dict[str, Any]:
+    """Why nothing is ranked, as one ``status`` token and the command that fixes it."""
+    block: dict[str, Any] = {"basis": "unknown", **await unranked_status(session, repository_id)}
     if slower:
         block["slower"] = slower
     return block
@@ -167,10 +182,10 @@ def _benchmark_run(run: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _statement_run(run: dict[str, Any]) -> dict[str, Any]:
-    """A production statement run: its basis, the next window as how its rows
-    check a fix, and the share of its statement time on no single function,
-    by what the join found (``ambiguous``, ``database_schedule``, ``unjoined``)."""
+def _window_run(run: dict[str, Any]) -> dict[str, Any]:
+    """A production statement or route run: its basis, the next window as how
+    its rows check a fix, and the share of its time on no single function, by
+    what the join found (``ambiguous``, ``database_schedule``, ``unjoined``)."""
     out = _benchmark_run(run)
     verify = run_verify(run)
     if verify:
@@ -204,6 +219,8 @@ async def _comparisons(session: Any, repository_id: str) -> list[Any]:
 
 
 def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
+    from repowise.core.evidence.payloads import newer_run_brief
+
     out = {f: run[f] for f in _MEASURED_RUN_FIELDS}
     # How its rows check a fix, once per run: the workload rerun, or the next
     # window for production (a row names its own ``verify`` only when a
@@ -221,11 +238,16 @@ def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
     window = run.get("window")
     if window:
         out["window"] = window["claim"]
-    # Only a run listed in place of a newer one that ranks nothing says so.
+    # Only a run listed in place of a newer one that ranks nothing says so,
+    # with when that run was measured and, when known, why it ranks nothing.
     newer = run.get("newer_run")
     if newer:
-        commit = newer["commit"]
-        out["newer_run"] = {"commit": commit[:12] if commit else None, "reason": newer["reason"]}
+        out["newer_run"] = newer_run_brief(newer)
+    # Only a run that repo code barely explains, one whose functions changed
+    # since, or one a function holds through a shared helper, says so.
+    for key in ("note", "changed_since", "covering"):
+        if run.get(key):
+            out[key] = run[key]
     return out
 
 

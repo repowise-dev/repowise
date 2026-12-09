@@ -270,6 +270,21 @@ def test_one_fix_groups_its_rules_into_one_item() -> None:
     assert alone.to_json()["rules"] == ["hardcoded_password"]
 
 
+def test_a_provider_key_never_groups_with_a_keyword_match() -> None:
+    from repowise.core.agent_prompts.first_look import DONE_WHEN
+
+    aws = _member_item("aws_access_key", "a.py", "act_a")
+    stripe = _member_item("stripe_key", "b.py", "act_b")
+    keyword = _member_item("hardcoded_secret", "c.py", "act_c")
+    grouped = rank.group_items([aws, keyword, stripe])
+    by_family = {i.title_facts.get("family"): i for i in grouped}
+    assert set(by_family["provider_keys"].rules) == {"aws_access_key", "stripe_key"}
+    (alone,) = [i for i in grouped if i.rule == "hardcoded_secret"]
+    assert alone.prompt == PromptRef("action", "act_c")
+    assert "rotated with its provider" in DONE_WHEN["provider_keys"]
+    assert "stays" not in DONE_WHEN["provider_keys"]
+
+
 def test_a_group_id_holds_while_files_join_and_its_lines_move() -> None:
     one = rank.group_items([_member_item("hardcoded_password", "a.py", "act_a")])[0]
     two = rank.group_items(

@@ -104,8 +104,13 @@ def trim_target_cochanges(response: dict, collector: OmissionCollector) -> None:
 
 
 def blast_paths(entries: list[Any], exclude_spec: Any) -> list[str]:
-    """File paths of blast-radius *entries*, minus excluded ones."""
-    return filter_path_list([p for p in (_as_path(e) for e in entries) if p], exclude_spec)
+    """File paths of blast-radius *entries*, each once, minus excluded ones.
+
+    A co-change partner of two changed files is one row per pair, and one file
+    to look at: counted once, in the order of its strongest row.
+    """
+    paths = dict.fromkeys(p for p in (_as_path(e) for e in entries) if p)
+    return filter_path_list(list(paths), exclude_spec)
 
 
 def tests_to_run_fields(
@@ -289,9 +294,14 @@ def cross_repo_summary(relationships: dict[str, Any]) -> str:
     )
 
 
-def reach_band(structural_score: Any) -> str | None:
-    """Band of the structural heuristic: how far the import graph reaches, not what breaks."""
-    return structural_impact_band(float(structural_score)) if structural_score is not None else None
+def reach_band(structural_score: Any, dependents: int) -> str | None:
+    """Band of the structural heuristic: how far the import graph reaches, not what breaks.
+
+    *dependents* is the ``may_break`` total the band sits beside, so the two agree.
+    """
+    if structural_score is None:
+        return None
+    return structural_impact_band(float(structural_score), dependents)
 
 
 def governance_summary(governance_risk: list[dict[str, Any]]) -> str:

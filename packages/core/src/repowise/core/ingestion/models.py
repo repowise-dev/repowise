@@ -43,6 +43,7 @@ LanguageTag = Literal[
     "dart",
     "pascal",
     "perl",
+    "tcl",
     "cobol",
     "gdscript",
     "vbnet",
@@ -80,6 +81,8 @@ LanguageTag = Literal[
     "sql",
     "openapi",
     "xaml",
+    # Delphi / FireMonkey / Lazarus forms: no symbols, read for the event handlers they bind.
+    "pascal_form",
     # Markup with no symbols, but <script src>/<link href> are real edges.
     "html",
     # Salesforce Visualforce (.page/.component): markup that names its Apex controller.
@@ -261,9 +264,18 @@ class Symbol:
     # stubs and TypeScript overload signatures are declarations too: they share
     # the implementation's id, and the implementation is the symbol to serve.
     is_declaration: bool = False
-    # C# type declarations only: how many type parameters it declares, which is
-    # what tells ``IFoo<T>`` from a same-named ``IFoo``. None elsewhere.
+    # C# type and method declarations only: how many type parameters it
+    # declares, which is what tells ``IFoo<T>`` from a same-named ``IFoo``, and
+    # ``Run<T>(..)`` from a ``Run(..)`` of the same erasure. None elsewhere.
     type_parameter_count: int | None = None
+    # C# explicit interface implementations only: the interface as written
+    # (``IEnumerable``, ``Gen.IHook<int>``), what tells the member from a
+    # same-named public one. None elsewhere.
+    explicit_interface: str | None = None
+    # C++ only: the ``template <...>`` parameter list written directly over
+    # the declaration (``<typename T, int N>``), else None. What tells
+    # same-signature SFINAE overloads apart.
+    template_parameters: str | None = None
     # Kotlin functions only: the bare type an extension dispatches on (``Byte``
     # for ``fun Byte.toHexString()``), None for a receiver that is its own type
     # parameter; and the receiver as the id spells it, nullable mark and type
@@ -392,6 +404,16 @@ STRING_LITERAL_RECEIVER = '""'
 #: numeric type its value fits, unlike an ``int`` value.
 CSHARP_INTEGER_CONSTANT = "int constant"
 
+#: A C++ argument that cannot be a ``va_list``: a literal, a call's result, or
+#: a name its caller declares with another type.
+CPP_NOT_VA_LIST = "not va_list"
+
+#: A C++ argument that is a call's result, a temporary of a type not read.
+CPP_TEMPORARY = "temporary"
+
+#: Leads a C++ argument expression the resolver types from declarations (``=&x``, ``=this``).
+CPP_EXPRESSION = "="
+
 
 @dataclass
 class CallSite:
@@ -412,6 +434,10 @@ class CallSite:
     # and cpp has none -- a scoped call must stay on the free-call path. Java
     # writes the ``S`` of ``S.super.m()`` here.
     scope_name: str | None = None
+    # Tcl: the ``namespace eval`` blocks around the call, inside its proc (so
+    # relative to the proc's namespace) or, outside any proc, from the global
+    # one; ``::a`` when one is absolute. None when there are none.
+    namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
     supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
     # The grammar's bare-call pattern also matched this member call (Java
@@ -427,11 +453,16 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
-    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"new Foo"``).
+    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"async =>2"``,
+    # ``"new Foo"``), after the parameter a named argument names (``"onRetry:=>2"``).
     argument_types: tuple[str | None, ...] | None = None
-    # Java and C#: each argument that is a bare name (``start``), else None; None overall
-    # when no argument is one. The resolver reads its declared type.
+    # Java and C#: each argument that is a bare name (``start``), or in C# a member
+    # of one (``strategy.GetKey``), else None; None overall when no argument is one.
+    # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
+    # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
+    # resolution must not bind it to a same-named member method.
+    is_construction: bool = False
 
     @property
     def on_unnamed_object(self) -> bool:
@@ -813,6 +844,8 @@ class TypeReference:
         "generic_constraint",  # TS/JS
         "extends",
         "implements",  # TS heritage clauses (file-level type_use)
+        "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
+        "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
 
 
@@ -830,6 +863,12 @@ class SchemaReference:
     object_name: str
     line: int
     path: tuple[str, ...] = ()
+
+
+#: The ``ParsedFile.grammar_tag`` values that parse JSX. A ``.ts`` file reads with
+#: ``typescript`` and has none, as does a ``.vue`` script, unless the parser read it again
+#: as ``tsx``.
+JSX_GRAMMARS = frozenset({"tsx", "javascript"})
 
 
 @dataclass
@@ -874,6 +913,9 @@ class ParsedFile:
     # Parsed without its language's grammar (not installed, or a download
     # failed): a stand-in the parse cache must not keep once the grammar loads.
     grammar_missing: bool = False
+    # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
+    # as TSX because it holds JSX. Empty where no grammar read the file.
+    grammar_tag: str = ""
 
     @property
     def symbol_count(self) -> int:

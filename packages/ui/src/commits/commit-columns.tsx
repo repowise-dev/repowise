@@ -6,7 +6,7 @@ import { healthDeltaKind } from "./health-delta";
 import type { ResponsiveColumn } from "../shared/responsive-table";
 import { formatLOC } from "../lib/format";
 import type { Commit, ReviewPriority } from "@repowise-dev/types/git";
-import { SIZE_AND_SPREAD_LABEL } from "./risk-copy";
+import { NOT_RANKED, SIZE_AND_SPREAD_LABEL } from "./risk-copy";
 import { RelativeTime } from "../shared/relative-time";
 
 /** The commit list's columns, health first. Split from the table so the list
@@ -23,6 +23,7 @@ export function worseInHotspot(c: Commit): boolean {
 export type CommitRow = Commit & { _idx: number };
 
 function priorityText(c: Commit): string {
+  if (c.risk_percentile == null) return NOT_RANKED;
   return `${Math.round(c.risk_percentile)}th · ${priorityLabel(c.review_priority as ReviewPriority)}`;
 }
 
