@@ -39,7 +39,8 @@
     "@azure/msal-node": "^7.1.0",
     "glob": "^14.0.6",
     "@vscode/test-cli": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.8",
+      "diff": "^8.0.3"
     },
     "@vscode/vsce": {
       "minimatch": "^11.0.8"
