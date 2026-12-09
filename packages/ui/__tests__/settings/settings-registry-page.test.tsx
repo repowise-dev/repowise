@@ -169,9 +169,39 @@ describe("SettingsRegistryPage", () => {
     expect(within(row("follow_renames")).getByRole("switch")).toBeChecked();
   });
 
-  it("names each control by its key alone", () => {
+  it("names each control in words, with the exact key under it", () => {
     renderPage();
-    expect(screen.getByLabelText("commit_limit")).toHaveValue(200);
+    expect(screen.getByLabelText("Commit limit")).toHaveValue(200);
+    expect(within(row("commit_limit")).getByText("commit_limit")).toBeInTheDocument();
+    expect(screen.getByLabelText("Offline")).toBeDisabled();
+  });
+
+  it("reads a dotted key as phrases and drops the area the heading names", () => {
+    renderPage({
+      areas: [
+        {
+          area: "decisions",
+          settings: [
+            setting({ key: "decisions.sources.git_archaeology.llm", area: "decisions", type: "bool", value: true }),
+            setting({ key: "REPOWISE_GIT_INDEX_TIMEOUT_S", area: "decisions", type: "int", scope: "env", writable: false }),
+          ],
+        },
+      ],
+    });
+    expect(screen.getByLabelText("Sources › Git archaeology › LLM")).toBeChecked();
+    expect(screen.getByLabelText("Git index timeout (seconds)")).toBeDisabled();
+    // Search reads the words too, not only the key.
+    fireEvent.change(screen.getByLabelText("Search settings"), { target: { value: "git archaeology" } });
+    expect(screen.getByText("decisions.sources.git_archaeology.llm")).toBeInTheDocument();
+    expect(screen.queryByText("REPOWISE_GIT_INDEX_TIMEOUT_S")).toBeNull();
+  });
+
+  it("says an empty mapping holds nothing in a sentence", () => {
+    renderPage({
+      areas: [{ area: "attribution", settings: [setting({ key: "agent_provenance.service_emails", area: "attribution", type: "mapping", value: {} })] }],
+    });
+    expect(screen.getByText("Nothing set yet.")).toBeInTheDocument();
+    expect(screen.queryByText("(none)")).toBeNull();
   });
 
   it("resets a file value and applies the new state", async () => {
@@ -205,7 +235,9 @@ describe("SettingsRegistryPage", () => {
     ];
     renderPage({ areas: locked });
     expect(within(row("REPOWISE_OFFLINE")).getByRole("switch")).toBeDisabled();
-    expect(screen.getByText("Read from REPOWISE_OFFLINE in the server's environment.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Changed where the server runs, through the REPOWISE_OFFLINE environment variable."),
+    ).toBeInTheDocument();
     const limit = row("commit_limit");
     expect(within(limit).getByRole("spinbutton")).toBeDisabled();
     expect(within(limit).getByText("Your organization sets this.")).toBeInTheDocument();

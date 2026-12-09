@@ -46,9 +46,9 @@ describe("PublishPanel", () => {
     mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
     render(<PublishPanel repoId="r1" />);
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
-    expect(screen.getByText(/Sign in first: run/).textContent).toContain(
-      "Sign in first: run repowise login in a terminal.",
-    );
+    expect(screen.getByText("Sign in to publish")).toBeTruthy();
+    expect(screen.getByText("repowise login")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
     expect(screen.getByText(/Only what's pushed to GitHub is published/)).toBeTruthy();
   });
 

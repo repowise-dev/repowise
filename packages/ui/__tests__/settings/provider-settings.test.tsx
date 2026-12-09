@@ -199,6 +199,32 @@ describe("ProviderSettings form", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
+  it("shows one state per row: In use for the active one, key words for the rest", () => {
+    renderSettings({ providers: [OPENAI, ANTHROPIC, { ...ANTHROPIC, id: "gemini", name: "Gemini", configured: false }] });
+    expect(screen.getByText("In use")).toBeInTheDocument();
+    expect(screen.getByText("Key set")).toBeInTheDocument();
+    expect(screen.getByText("No key")).toBeInTheDocument();
+    // A provider with no key and no local server offers Add key, not a dead Use.
+    expect(screen.queryByRole("button", { name: "Use Gemini" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Use Anthropic" })).toBeEnabled();
+  });
+
+  it("keeps Save quiet and says why while nothing changed, then shows Saved", async () => {
+    const onSetActive = vi.fn().mockResolvedValue(undefined);
+    renderSettings({ onSetActive });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    expect(save).toHaveAccessibleDescription("No changes to save");
+
+    const model = screen.getByRole("combobox", { name: "OpenAI Model" });
+    fireEvent.change(model, { target: { value: "gpt-6" } });
+    fireEvent.keyDown(model, { key: "Enter" });
+    expect(save).toBeEnabled();
+    expect(screen.queryByText("No changes to save")).toBeNull();
+    fireEvent.click(save);
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
   it("takes its row copy from labels", () => {
     renderSettings({ labels: { test: "Probar", active: "Activo" } });
     expect(screen.getByText("Activo")).toBeInTheDocument();

@@ -45,14 +45,14 @@ _BUILTIN_STYLES: dict[str, StyleSpec] = {
     ),
     "caveman": StyleSpec(
         name="caveman",
-        description="Token-condensed, AI-first pages — terse fragments, ~70% smaller.",
+        description="Token-condensed, AI-first pages in terse fragments, about 70% smaller.",
         user_directive=d.CAVEMAN_DIRECTIVE,
         system_note=d.CAVEMAN_SYSTEM_NOTE,
         onboarding_condenses=True,
     ),
     "reference": StyleSpec(
         name="reference",
-        description="API-manual style — signature-dense, exhaustive, minimal narrative.",
+        description="Signature-dense and exhaustive like an API manual, with little narrative.",
         user_directive=d.REFERENCE_DIRECTIVE,
         system_note=d.REFERENCE_SYSTEM_NOTE,
         onboarding_condenses=False,
