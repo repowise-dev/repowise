@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence.crud import count_symbols_by_repo, indexed_file
 from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitMetadata,
@@ -25,7 +26,7 @@ from repowise.core.persistence.models import (
 )
 from repowise.server.mcp_server._meta import read_live_head, resolve_indexed_commit
 from repowise.server.schemas import RepoResponse
-from repowise.server.services.hotspots import shown_hotspot
+from repowise.server.services.hotspots import DEFAULT_HELD, shown_hotspot, unscored_held_paths
 
 # One grouped query's answer: ``(repository_id, figures)`` per row.
 _Figures = list[tuple[str, dict[str, Any]]]
@@ -60,13 +61,16 @@ async def _symbol_figures(session: AsyncSession) -> _Figures:
 
 
 async def _page_figures(session: AsyncSession) -> _Figures:
-    # Documentation pages and the fresh subset. Never selects `content`.
+    # Documentation pages and the fresh subset, over the pages the wiki holds
+    # (the Docs tree's and Overview's population). Never selects `content`.
     result = await session.execute(
         select(
             Page.repository_id,
             func.count(Page.id),
             _fresh_case(Page.freshness_status, "fresh"),
-        ).group_by(Page.repository_id)
+        )
+        .where(live_page())
+        .group_by(Page.repository_id)
     )
     return [
         (repo_id, {"doc_page_count": int(pages or 0), "doc_fresh_page_count": int(fresh or 0)})
@@ -97,8 +101,17 @@ async def _hotspot_figures(session: AsyncSession) -> _Figures:
         .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
         .group_by(g.repository_id)
     )
+    # The grouped count reads a file with no health row as production; take off
+    # each repository's no-row hotspots whose path reads as a held origin.
+    skipped = await unscored_held_paths(session, DEFAULT_HELD)
     return [
-        (repo_id, {"tracked_file_count": int(tracked or 0), "hotspot_count": int(hotspots or 0)})
+        (
+            repo_id,
+            {
+                "tracked_file_count": int(tracked or 0),
+                "hotspot_count": int(hotspots or 0) - len(skipped.get(repo_id, ())),
+            },
+        )
         for repo_id, tracked, hotspots in result.all()
     ]
 

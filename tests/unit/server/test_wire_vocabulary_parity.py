@@ -333,6 +333,10 @@ def test_first_look_vocabularies_and_shapes_match_python() -> None:
         assert _interface_fields(name, "first-look.ts") == set(payload), name
     cap = re.search(r"FIRST_LOOK_SECTION_CAP = (\d+);", (_TYPES_SRC / "first-look.ts").read_text(encoding="utf-8"))
     assert cap and int(cap.group(1)) == model.SECTION_CAP
+    caps = re.search(r"FIRST_LOOK_SECTION_CAPS[^=]*= \{(.*?)\};", (_TYPES_SRC / "first-look.ts").read_text(encoding="utf-8"))
+    assert caps and dict(re.findall(r"(\w+): (\d+)", caps.group(1))) == {
+        k: str(v) for k, v in model.SECTION_CAPS.items()
+    }
 
 
 def test_living_first_look_shapes_match_python() -> None:

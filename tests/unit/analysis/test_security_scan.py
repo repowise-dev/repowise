@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from repowise.core.analysis.security_scan import (
     SecurityScanner,
+    _is_low_severity_path,
     _redaction,
     scan_source,
     scan_source_map,
@@ -493,14 +494,15 @@ class TestScanFile:
         assert not any(f["kind"] == "private_key_pem" for f in findings)
 
     def test_vendor_key_shapes_are_gated_by_credential_value_rules(self) -> None:
-        """#2121's value gate must apply to the new vendor kinds too: a
-        low-severity path downgrades severity, same as the keyword kinds."""
+        """#2121's value gate must apply to the new vendor kinds too. A
+        provider key format keeps its severity under a test path, unlike the
+        keyword kinds."""
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         source = 'AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n'  # pragma: allowlist secret
         findings = asyncio.run(scanner.scan_file("tests/fixtures/keys.py", source, symbols=[]))
         hits = [f for f in findings if f["kind"] == "aws_access_key"]
         assert len(hits) == 1
-        assert hits[0]["severity"] == "low"
+        assert hits[0]["severity"] == "high"
 
     def test_single_line_subprocess_shell_true_is_flagged(self) -> None:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
@@ -1297,6 +1299,8 @@ class TestVendorShapeEdges:
             'const token = "auth_token_key";\n',
             'token = "{{ csrf_token }}"\n',
             'API_KEY = "${STRIPE_API_KEY}"\n',
+            'key = "glm4.rope.mrope_section"\n',
+            'api_key = "mistral3.rope.scaling.mscale"\n',
         ],
     )
     def test_key_names_and_templates_are_not_secrets(self, source: str) -> None:
@@ -1394,6 +1398,44 @@ class TestVendorShapeEdges:
         for integrity in (f"sha512-{run}+Q==", f"sha512-Zm9v/{run}/b2=="):
             source = f'      "integrity": "{integrity}",\n'
             assert "google_api_key" not in self._kinds(source, "package-lock.json")
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("lib/firebase_options.dart", "    apiKey: '{key}',\n"),
+            ("android/app/google-services.json", '          "current_key": "{key}"\n'),
+            ("ios/Runner/GoogleService-Info.plist", "\t<string>{key}</string>\n"),
+            ("app/src/main/java/com/x/PlayerWebView.kt", '    const val API_KEY = "{key}"\n'),
+            (
+                "web/src/firebase.js",
+                '  apiKey: "{key}",\n  authDomain: "app.firebaseapp.com",\n  projectId: "app",\n',
+            ),
+            ("web/index.html", '<script src="https://maps.googleapis.com/maps/api/js?key={key}">\n'),
+        ],
+    )
+    def test_google_key_in_client_config_or_code_is_low(self, path: str, line: str) -> None:
+        # A public client key: restricted by app or referrer, never rotated.
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["low"]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("server/config.py", 'GEMINI_API_KEY = "{key}"\n'),
+            ("api/src/llm.ts", 'const client = new Client("{key}");\n'),
+            ("src/main/java/com/x/Server.java", 'String key = "{key}";\n'),
+            # A server SDK's ``apiKey:`` option is no Firebase config.
+            ("server/gemini.ts", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            ("web/app/page.tsx", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            # One Firebase field name near a server key is not a web config.
+            ("api/upload.ts", 'const k = "{key}";\nconst storageBucket = "b";\n'),
+        ],
+    )
+    def test_google_key_in_server_code_stays_high(self, path: str, line: str) -> None:
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["high"]
 
 
 # Built from parts so no complete token sits in one literal for push protection.
@@ -2025,18 +2067,40 @@ class TestNoAlarmOnCodeThatDoesNotShip:
     def test_a_password_in_a_sample_is_low_but_a_vendor_key_there_stays_high(self) -> None:
         """A sample's ``password = ...`` shows the reader how to log in; a real key still leaks."""
         source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
-        assert self._found("samples/demo/app.py", source) == [
-            ("hardcoded_password", "low"),
-            ("aws_access_key", "high"),
-        ]
+        for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
+            assert self._found(path, source) == [
+                ("hardcoded_password", "low"),
+                ("aws_access_key", "high"),
+            ]
         assert self._found("src/app.py", source) == [
             ("hardcoded_password", "high"),
             ("aws_access_key", "high"),
         ]
 
-    def test_an_api_secret_in_a_sample_stays_high(self) -> None:
-        source = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
-        assert self._found("samples/demo/app.py", source) == [("hardcoded_secret", "high")]
+    def test_a_keyword_secret_in_a_sample_or_docs_page_is_low(self) -> None:
+        """A keyword's value is a heuristic match: in a sample or docs it is a demo one."""
+        line = 'client_secret = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("samples/demo/app.py", line) == [("hardcoded_secret", "low")]
+        assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
+        assert self._found("src/app.py", line) == [("hardcoded_secret", "high")]
+
+    def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
+        """A project's own README is production docs: a key pasted there is a leak."""
+        assert self._found("README.md", f'aws = "{self.KEY}"\n') == [("aws_access_key", "high")]
+
+    def test_a_history_path_is_judged_by_its_origin(self) -> None:
+        """Hosted passes gitleaks history paths with no origin: the path's origin decides."""
+        assert _is_low_severity_path("convert/testdata/model.json")
+        assert _is_low_severity_path("sample/38-webhooks/README.md")
+        assert not _is_low_severity_path("model/parsers/glm46.go")
+
+    def test_a_key_file_named_as_a_test_key_is_low(self) -> None:
+        assert _is_low_severity_path("smf/agent/test-auth-1.key.pem")
+        assert _is_low_severity_path("certs/example.com-key.pem")
+        assert not _is_low_severity_path("certs/server.key.pem")
+        assert not _is_low_severity_path("deploy/testing.pem")
+        assert not _is_low_severity_path("certs/test-api.pem")
+        assert not _is_low_severity_path("src/test_helpers_live.go.txt")
 
     def test_a_password_in_a_test_class_by_content_is_low(self) -> None:
         """An Apex ``@IsTest`` class is test code by origin, whatever its path says."""
@@ -2045,9 +2109,12 @@ class TestNoAlarmOnCodeThatDoesNotShip:
             ("hardcoded_password", "low")
         ]
 
-    def test_a_secret_in_testdata_is_low(self) -> None:
-        source = f'var k = "{self.KEY}"\n'
-        assert self._found("pkg/testdata/creds.go", source) == [("aws_access_key", "low")]
+    def test_a_keyword_secret_in_testdata_is_low_but_a_vendor_key_stays_high(self) -> None:
+        source = f'var k = "{self.KEY}"\nvar apiKey = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found("pkg/testdata/creds.go", source) == [
+            ("aws_access_key", "high"),
+            ("hardcoded_secret", "low"),
+        ]
 
     def test_slack_prefix_inside_a_document_id_is_not_a_token(self) -> None:
         url = "https://docs.google.com/document/d/1W7KCxOxP-1Fy5EyF2lbJGE2WuKmu5v0suYqoHas1jRM"

@@ -11,7 +11,7 @@ Everything Repowise knows about your repository, created at the repo root by
 ```
 .repowise/
 ├── wiki.db             # SQLite database: all pages, symbols, graph, git metadata, decisions
-├── lancedb/             # Vector search index (LanceDB), written once an embedder is set
+├── vectors/             # Vector search index (manifest.json + seg-* files), written once an embedder is set
 ├── omissions/           # Distill omission store + savings ledger (omissions.db)
 ├── config.yaml          # Provider, model, embedder, exclude patterns, distill/mcp/refactoring blocks
 ├── events.jsonl         # Typed events as CloudEvents JSON lines (the jsonl event sink)
@@ -86,6 +86,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
 | `follow_renames` | `false` |  | Follow files across renames in git history. |  |
+| `commit_graph` | `true` |  | Keep a changed-path commit graph in the repo's .git (objects/info/commit-graphs), so blame and file history read less of a long history. Off leaves .git untouched. |  |
 | `sql_dialect` | unset |  | SQL dialect for parsing .sql files (a sqlglot name such as postgres). |  |
 | `compile_commands` | unset |  | Where compile_commands.json is, for C and C++ include paths: the file or its folder, relative to the repo root or absolute. Unset: the repo root, then build/. |  |
 | `forges.hosts` | `{}` |  | Which forge a self-hosted git host is: host to github, gitlab, azure, bitbucket or generic. |  |
@@ -928,24 +929,27 @@ agent_provenance:
 ## The `evidence:` block
 
 Caps on the runtime evidence `repowise evidence add` stores (profiles,
-benchmark results, test timings, query counts). A capped run keeps its
-costliest entries and counts the rest, so a reader shows them as unknown,
-never as zero. How evidence is collected and joined:
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
+benchmark results, test timings, query counts, production statement and route
+windows), and the bars a measured function clears to be ranked and to lead. A
+capped run keeps its costliest entries and counts the rest, so a reader shows
+them as unknown, never as zero. How evidence is collected and joined:
+[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md) and
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. |
+| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. jfr print text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times. |
 | `max_symbols_per_run` | `1500` | >= 1 | Most functions stored from one profile, costliest self time (waits excluded) first; the rest are counted. |
 | `max_rows_per_run` | `30000` | >= 1 | Most benchmark, test or query rows stored from one run; the rest are counted. |
 | `history_runs` | `20` | >= 1 | Runs kept per workload and environment for each evidence kind; oldest go first. |
 | `max_runs` | `50` | >= 1 | Runs kept per evidence kind across all workloads; oldest go first, but each workload and environment always keeps its newest run, so the kind can exceed this by up to the number of workloads. |
+| `errors.max_workloads` | `20` | >= 1 | Most production error workloads (a Sentry project or an OpenTelemetry service, per environment) stored. A run of one more is not stored. Every workload keeps its newest run, so this bounds the error store. |
 | `rank_top_n` | `10` | >= 1 | A measured function is ranked when it is among this many production functions with the most self time in its run (built-ins and libraries it calls included, waits excluded). |
 | `rank_min_samples` | `30` | >= 1 | Fewest self samples on a function for it to be ranked; below this the run has not enough samples in repo code. Runs that count no samples rank by their order alone. |
 | `lead_min_share` | `0.025` | 0-1 | Self share of the run's time a ranked function needs to count as a measured cost from one run. |
 | `lead_min_lower_bound` | `0.02` | 0-1 | Lower bound of the 95% interval on that share a lead candidate needs from one run. |
-| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. |
+| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. Only each workload's deciding run counts: its newest run that ranks any function, or the run before when that one had uncommitted changes or was capped and does not hold the function. |
 <!-- END GENERATED settings:evidence -->
 
 ## The `plugins:` block
@@ -960,7 +964,7 @@ See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
 ```yaml
 plugins:
   linear:
-    team: ENG
+    teams: [ENG]
 ```
 
 The built-in `forge` issue source is always listed. It reads GitHub or GitLab
@@ -970,7 +974,6 @@ issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set (see
 <!-- BEGIN GENERATED settings:plugins (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does | Env var |
 |-----|---------|--------------|---------|
-| `forge.api_url` | `""` | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. | `REPOWISE_PLUGIN_FORGE_API_URL` (when the file is unset) |
 | `forge.bug_labels` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` (when the file is unset) |
 <!-- END GENERATED settings:plugins -->
 
@@ -1541,6 +1544,10 @@ Keys resolve in order:
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 
+- `repowise config list --area generation` warns when an Ollama dimension
+  override exceeds the known native width of the model selected by automatic
+  reindexing. With `--format json`, the warning appears in the `warnings` array
+  when present.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 30 seconds for `ollama`, 10 elsewhere.
   Raise it for a local endpoint: one request embeds a whole batch, and an
   expired batch shows only as `N/N items failed to embed`.
@@ -1673,7 +1680,7 @@ any truthy value turns it off (cross-tool convention).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
-| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. |
+| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
 | `REPOWISE_NO_SAVE_KEY` | off | on when set, unless `0`, `false`, `no` | Do not copy an API key into the repo's .repowise/.env. For CI and shared machines. |
@@ -1681,8 +1688,9 @@ any truthy value turns it off (cross-tool convention).
 <!-- END GENERATED settings:env-account -->
 
 `REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs (`DO_NOT_TRACK` and `REPOWISE_TELEMETRY_DISABLED` turn
-those off too).
+of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
+check, so upgrade notices still show with telemetry off.
 
 ### Editor setup
 
@@ -1690,6 +1698,7 @@ those off too).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_SKIP_EDITOR_SETUP` | off | on when set, unless `0`, `false`, `no` | Do not register repowise in editors' and agents' global config. |
+| `REPOWISE_CLAUDE_PLUGIN_INSTALLED` | off | on when set, unless `0`, `false`, `no` | Treat the Claude Code plugin as installed when repowise cannot see it. |
 <!-- END GENERATED settings:env-editor -->
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
@@ -1698,6 +1707,13 @@ rewrite-hook offer), like `init --no-editor-setup`
 ([CLI_REFERENCE.md](CLI_REFERENCE.md#repowise-init-path)). Use it for CI,
 sandboxes and benchmark runs. Project files (`.repowise/mcp.json`,
 `CLAUDE.md`, Codex config) are still written.
+
+`REPOWISE_CLAUDE_PLUGIN_INSTALLED` is for a plugin that Claude Code loads
+without listing it in `installed_plugins.json`, such as one uploaded to your
+account and delivered by the Claude desktop app. With it set, `init` and
+`doctor --repair` add no repowise MCP entry to `~/.claude.json` or the repo's
+`.mcp.json`; hooks and other editor setup run as usual. A Claude Code that does
+not load the plugin then has no repowise server.
 
 ### CI gates
 
@@ -1716,7 +1732,7 @@ as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 | Variable | Default | What it does | Config key |
 |----------|---------|--------------|------------|
 | `REPOWISE_PLUGIN_FORGE_TOKEN` | unset | GitHub or GitLab token that can read this repository's pull or merge requests and issues. Setting it turns on the built-in forge issue source. |  |
-| `REPOWISE_PLUGIN_FORGE_API_URL` | unset | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. | `plugins.forge.api_url` (the file wins) |
+| `REPOWISE_PLUGIN_FORGE_API_URL` | unset | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. The token goes there, so it is read from the process environment only, never from the repository's config or .repowise/.env. |  |
 | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `plugins.forge.bug_labels` (the file wins) |
 <!-- END GENERATED settings:env-plugins -->
 

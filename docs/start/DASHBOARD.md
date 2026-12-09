@@ -41,11 +41,19 @@ builds it. Every upgrade works in place, with no re-index from scratch.
 
 **Answers:** what is this repo, and what should I look at first?
 
-The landing view. Repo KPIs (files, symbols, entry points, dead exports, health
-averages), an attention panel that promotes whatever currently deserves it
-(declining health, a stale doc set, an at-risk file), a decisions timeline,
-quick actions, and a live banner while an index or generation job is running.
-If a job is in flight, the progress and log stream here.
+The landing view. It opens on a snapshot of where the codebase stands: the
+health score and band, with the measured proof as a caption (how many times
+the baseline rate the lowest-scoring files went on to need a bug fix), then
+hotspot health, security findings in shipped source, test coverage, files with
+a single author and documentation pages, each linking to its page. One line
+under it says what moved in the last 7 days: health against the daily trend,
+findings resolved and added, and the week's biggest single cleanup by name.
+While an essential setup step is open, one compact card follows (connect your
+agent, or ask it about the repo once it is connected, then turn on sync).
+Optional steps sit on the figure they would fill, such as "add one" beside a
+missing coverage report. Then the ask box, **Do next** with its top three
+items and a "Copy prompt" button on each, Show all for the rest, and Explore.
+A live banner shows while an index or generation job runs.
 
 ## Docs
 

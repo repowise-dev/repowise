@@ -3101,6 +3101,10 @@ class EvidenceRun(Base):
     # verified source, never from a flag.
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     workload_name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The command line that ran the workload (``evidence add --command``, or
+    # read from the profile); NULL when not said, and a verify line then never
+    # prints the name as a command (``evidence.next_step.workload_command``).
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     # ``unit_test``, ``benchmark``, ``entry_point``, ``load_test``, ``production``.
     workload_class: Mapped[str] = mapped_column(String(16), nullable=False)
     # ``cpu`` or ``wall`` for time; NULL where the kind has none (counts).
@@ -3115,7 +3119,7 @@ class EvidenceRun(Base):
     tool_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The commit measured. Evidence from another commit than the indexed one
     # keeps its own commit and reads as stale; it is never re-mapped.
-    commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Uncommitted changes at measurement; NULL: unknown.
     dirty: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     checkout_root: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -3272,7 +3276,9 @@ class EvidenceTestTiming(Base):
     test_id: Mapped[str] = mapped_column(Text, primary_key=True)
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
     test_file: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The test function, when it resolved to an indexed symbol.
+    # The test function, when it resolved to an indexed symbol; a case written
+    # as a callback (JavaScript's ``it("...", () => ...)``) has none, so it is
+    # the test file's module symbol (``<path>::__module__``).
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     lineage_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # NULL when the test reported no duration (a skip, a collection error).
@@ -3306,7 +3312,7 @@ class EvidenceTestStats(Base):
     durations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     median_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
-    last_commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )
@@ -3376,8 +3382,10 @@ class EvidenceStatementStats(Base):
     ``queryid``) or a digest of the text. ``query_text`` is normalized, cut
     short and has every value masked (``evidence.format_v1.statement_text``).
     ``symbol_id`` is the function that issues it, when the statement-site
-    join (``evidence.statement_join``) finds exactly one. ``issuer`` says
-    what the join found: ``function``, ``ambiguous`` (several could),
+    join (``evidence.statement_join``) finds exactly one, or the ORM
+    relationship (``<file>::<Owner>::<attr>``) whose own load sends it.
+    ``issuer`` says what the join found: ``function``, ``relationship``,
+    ``ambiguous`` (several could),
     ``database_schedule`` (only a ``cron.schedule`` job runs it), NULL when
     nothing matched.
     """
@@ -3395,6 +3403,53 @@ class EvidenceStatementStats(Base):
     total_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     mean_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     row_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The line of the one site in ``symbol_id`` that sends it; None when the
+    #: function holds several matching sites, or the join named no function.
+    site_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Whether one call can carry many items (``statement_join.batched_statement``),
+    #: read from the whole text at ingest; None without text.
+    batched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+
+class EvidenceErrorGroup(Base):
+    """One production error group in one run (``error_event``,
+    ``evidence.error_groups``).
+
+    ``count`` and ``users`` are the group's totals over the run's window; the
+    ``sample_*`` columns, the route and the frames come from one sample event,
+    joined at that sample's commit. ``raised_symbol_id`` is the function the
+    error was raised in, or NULL with ``raised_reason``. ``frames_json`` holds
+    at most 30 frames as ``{symbol_id, reason, depth, chain}``. No message,
+    user, request or URL is stored.
+    """
+
+    __tablename__ = "evidence_error_groups"
+
+    run_id: Mapped[str] = mapped_column(String(32), _evidence_run_fk(), primary_key=True)
+    group_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    exc_type: Mapped[str] = mapped_column(Text, nullable=False)
+    handled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    users: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: What ``first_seen``/``last_seen``/``count`` cover: ``window``, ``lifetime`` or ``events``.
+    seen_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sample_event: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sample_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    route: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handler_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_line: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    raised_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    frames_json: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3419,9 +3474,11 @@ class SymbolHotness(Base):
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     workload_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The basis run's ``workload_command``, for the row's verify line.
+    workload_command: Mapped[str | None] = mapped_column(Text, nullable=True)
     workload_class: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    evidence_commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    evidence_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     measured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     built_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
@@ -3451,7 +3508,8 @@ class SymbolHotness(Base):
     value_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A deterministic tracer ran: the rank orders, and no share is given.
     ordering_only: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    # ``current``, ``body_unchanged`` (older commit, same body) or ``stale``.
+    # ``current``, ``body_unchanged`` (older commit, same body), ``stale``, or
+    # ``superseded`` (only older runs of its workloads measured it: history).
     freshness: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # The basis run's ``evidence_symbol_costs.inside_json`` and ``drivers_json``.
     inside_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -3565,7 +3623,11 @@ class StatementSiteRow(Base):
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``
     and ``filters_json`` hold ``Columns`` as JSON, NULL when the code does not
-    say.
+    say; ``clauses_json`` holds ``Clauses`` (a PostgREST chain's ``*``, order,
+    count, upsert and returning), NULL when nothing was read;
+    ``relationship_json`` holds ``SiteRelationship`` (the ORM relationship a
+    lazy-load site stands for, its key filter and the functions that read
+    it), NULL on every other site.
     """
 
     __tablename__ = "statement_sites"
@@ -3583,6 +3645,8 @@ class StatementSiteRow(Base):
     symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     columns_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     filters_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    clauses_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    relationship_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 

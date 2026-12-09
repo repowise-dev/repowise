@@ -38,11 +38,11 @@ _GENERIC_ENTRY_STEMS: frozenset[str] = frozenset(
 # cli/bootstrap, which it lacked. Per-language flag stems (wsgi/asgi →
 # python) live on the specs.
 #
-# ``entry`` is a flag stem only: a bundler's ``entry.ts`` keeps its dead-code
-# exemption, but the name ranks neutral, since an ``entry.ts`` is as often a
-# module defining ``class Entry`` as a front door.
+# ``entry`` is no generic stem: it is a bundler convention, so the JS and TS
+# specs carry it (see their ``entry_flag_stems``). Elsewhere ``entry.rs`` and
+# ``Entry.java`` name a type (tokio's timer entry, aeron's annotation entry).
 _GENERIC_ENTRY_FLAG_STEMS: frozenset[str] = frozenset(
-    {"main", "index", "app", "run", "server", "start", "entry"}
+    {"main", "index", "app", "run", "server", "start"}
 )
 
 def _basename(path: str) -> str:
@@ -288,6 +288,10 @@ class LanguageRegistry:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
 
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
+
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
         tag_set = set(tags)
@@ -317,10 +321,12 @@ class LanguageRegistry:
             stem for s in self._specs.values() for stem in s.entry_stems
         )
 
-    def entry_flag_stems(self) -> frozenset[str]:
-        """Generic + per-language stems for the traverser's is_entry_point flag."""
+    def entry_flag_stems(self, language: str | None = None) -> frozenset[str]:
+        """Generic stems for the traverser's is_entry_point flag, plus
+        *language*'s own, or every language's when *language* is ``None``."""
+        specs = self._specs.values() if language is None else [self._specs.get(language)]
         return _GENERIC_ENTRY_FLAG_STEMS | frozenset(
-            stem for s in self._specs.values() for stem in s.entry_flag_stems
+            stem for s in specs if s is not None for stem in s.entry_flag_stems
         )
 
     def test_stem_prefixes(self) -> tuple[str, ...]:

@@ -78,6 +78,7 @@ async def test_get_change_risk_honors_riskignore_and_request_filters(tmp_path, m
         "ns": 1,
         "entropy": 0.0,
         "exp": 1,
+        "lines_set_aside": {},
     }
     assert diagnostics["risk_authority"]["primary_fields"] == ["risk_percentile"]
     assert result["exclude_patterns"] == ["tests/", "docs/"]
@@ -907,6 +908,11 @@ async def test_get_change_risk_keeps_is_fix_when_true(tmp_path, monkeypatch) -> 
     result = await module.get_change_risk("HEAD", baseline=0)
 
     assert result["is_fix"] is True
+    # A range is flagged when any commit in it is a fix: it says so, rather
+    # than reading as one fix commit.
+    result = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert result["contains_fix"] is True
+    assert "is_fix" not in result
 
 
 @pytest.mark.asyncio

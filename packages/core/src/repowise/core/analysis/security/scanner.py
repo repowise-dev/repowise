@@ -25,10 +25,12 @@ from .credentials import (
 from .masking import mask_comments_and_strings, mask_dialect, source_lines
 from .paths import (
     _PROSE_EXTENSIONS,
+    PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
     _is_low_for_path,
     _is_low_severity_path,
     _is_native_source,
+    is_public_client_key,
 )
 from .patterns import (
     _ANY_PATTERN,
@@ -50,6 +52,12 @@ from .refinements import (
     _weak_hash_is_an_id,
 )
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences
+
+
+def _around(lines: list[str], lineno: int) -> str:
+    """The lines either side of *lineno* that a public client key is judged by."""
+    reach = PUBLIC_CLIENT_CONTEXT_LINES
+    return "\n".join(lines[max(0, lineno - 1 - reach) : lineno + reach])
 
 
 def _is_duplicate_secret(
@@ -201,8 +209,6 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
-                    if is_low_sev_file:
-                        severity = "low"
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
@@ -241,8 +247,6 @@ def scan_source(
                 val = match.group(1) if match.groups() else ""
                 if not _is_secret_value(kind, val):
                     continue
-                if is_low_sev_file:
-                    severity = "low"
             start_line = source.count("\n", 0, match.start()) + 1
             end_line = source.count("\n", 0, match.end()) + 1
             if kind == "private_key_pem":
@@ -286,7 +290,10 @@ def scan_source(
             finding["snippet"] = _redaction(lines[finding["line"] - 1].strip())
 
     for finding in findings:
-        if _is_low_for_path(finding["kind"], is_low_sev_file, origin):
+        if _is_low_for_path(finding["kind"], is_low_sev_file, origin) or (
+            finding["kind"] == "google_api_key"
+            and is_public_client_key(file_path, _around(lines, finding["line"]))
+        ):
             finding["severity"] = "low"
     _lower_committed_keystore_passwords(
         findings, file_path, lines, lambda: mask()[1], repo_root

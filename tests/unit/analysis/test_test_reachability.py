@@ -257,6 +257,68 @@ def test_a_test_elsewhere_goes_to_the_same_named_file_whose_directories_it_mirro
     assert set(flat) == set(sources)
 
 
+def test_a_qualified_name_counts_under_a_directory_named_like_the_targets() -> None:
+    # The report in #5697.
+    sources = ["pkg/dead_code/analyzer.py", "pkg/doc_drift/analyzer.py", "pkg/core/constants.py"]
+    tests = {
+        "tests/doc_drift/test_analyzer.py",
+        "tests/dead_code/test_analyzer_golden.py",
+        "ui/__tests__/constants.test.ts",
+    }
+
+    found = name_match(sources, tests, {*sources, *tests})
+
+    assert found["pkg/dead_code/analyzer.py"].tests == ["tests/dead_code/test_analyzer_golden.py"]
+    assert found["pkg/doc_drift/analyzer.py"].tests == ["tests/doc_drift/test_analyzer.py"]
+    assert "pkg/core/constants.py" not in found
+
+
+def test_under_src_a_qualified_name_counts_only_in_the_targets_directory() -> None:
+    target = "packages/types/src/decisions.ts"
+    tests = {
+        "packages/types/src/decisions-vocabulary.test.ts",
+        "packages/web/src/decisions-board-refresh.test.tsx",
+    }
+
+    found = name_match([target], tests)
+
+    assert found[target].tests == ["packages/types/src/decisions-vocabulary.test.ts"]
+
+
+def test_a_qualified_name_is_in_the_targets_own_language() -> None:
+    target = "health/refactoring/opportunity.py"
+    tests = {
+        "tests/refactoring/test_opportunity_ranking.py",
+        "ui/refactoring/opportunity-card.test.tsx",
+    }
+
+    found = name_match([target], tests)
+
+    assert found[target].tests == ["tests/refactoring/test_opportunity_ranking.py"]
+
+
+def test_a_test_named_exactly_for_another_file_is_not_a_qualified_match() -> None:
+    files = {"src/a/config.py", "src/b/config_loader.py", "tests/a/test_config_loader.py"}
+
+    found = name_match(["src/a/config.py"], {"tests/a/test_config_loader.py"}, files)
+
+    assert found == {}
+
+
+def test_a_qualified_test_beside_a_source_it_names_is_that_sources() -> None:
+    found = name_match(["lib/a/index.ts"], {"src/a/index.extra.test.ts"}, {"src/a/index.ts"})
+
+    assert found == {}
+
+
+def test_a_qualified_name_a_longer_sibling_also_takes_is_the_siblings() -> None:
+    files = {"src/foo.py", "src/foo_bar.py", "src/test_foo_bar_baz.py"}
+
+    found = name_match(["src/foo.py", "src/foo_bar.py"], {"src/test_foo_bar_baz.py"}, files)
+
+    assert list(found) == ["src/foo_bar.py"]
+
+
 @pytest.mark.parametrize("size", [16, 32, 64])
 @pytest.mark.parametrize("layout", ["flat", "separate"])
 def test_name_matching_generates_convention_names_linearly(monkeypatch, size, layout) -> None:

@@ -159,6 +159,10 @@ def test_gate_passes_at_or_below_the_percentile_and_fails_above(tmp_path: Path) 
 
     failed = _gate(repo, "HEAD", "--fail-above-percentile", "0", "--format", "json")
     assert failed.exit_code == 1, failed.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(failed.exception, IntendedExit) and failed.exception.status == "check_failed"
     assert json.loads(failed.stdout)["gate"]["status"] == "fail"
 
 

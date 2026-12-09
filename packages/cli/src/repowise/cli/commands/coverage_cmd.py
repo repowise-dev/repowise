@@ -26,6 +26,7 @@ from repowise.cli.commands._report_ingest import (
 )
 from repowise.cli.commands.coverage_check_cmd import coverage_check
 from repowise.cli.commands.coverage_suggest_gates_cmd import coverage_suggest_gates
+from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -75,6 +76,17 @@ INGEST_OUTCOMES = frozenset(
     }
 )
 _STORED = frozenset({"ingested", "partial"})
+#: The ``failure_reason`` (see ``repowise.cli.errors``) each outcome that stored
+#: nothing ends the run with.
+_FAILURE_REASONS = {
+    "no_report": "no_report",
+    "no_index": "no_index",
+    "mostly_unmapped": "mostly_unmapped",
+    "misaligned": "report_misaligned",
+    "unreadable": "unreadable_file",
+    "unmapped": "nothing_matched",
+    "strict_unmapped": "strict_unmapped",
+}
 
 
 def _record_ingest_outcome(outcome: str, files_matched: int | None = None) -> None:
@@ -221,7 +233,7 @@ def coverage_add(
                 "  [cyan]repowise coverage add path/to/report[/cyan]"
             )
             _record_ingest_outcome("no_report")
-            raise click.exceptions.Exit(1)
+            raise failed_exit("no_report")
         console.print(
             f"Discovered {len(report_paths)} report(s): "
             + ", ".join(p.name for p in report_paths[:5])
@@ -437,7 +449,7 @@ def coverage_add(
     outcome, files_matched = run_async(_do())
     _record_ingest_outcome(outcome, files_matched)
     if outcome not in _STORED:
-        raise click.exceptions.Exit(1)
+        raise failed_exit(_FAILURE_REASONS[outcome])
     from repowise.cli.commands.augment_cmd.coverage_reingest import sync_repo_hook
 
     sync_repo_hook(repo_path, console)
@@ -673,7 +685,7 @@ def coverage_export(report: str | None, repo: str | None, output: str) -> None:
             f"[cyan]{PER_TEST_COVERAGE_COMMAND}[/cyan], then "
             "[cyan]repowise coverage export .coverage[/cyan]."
         )
-        raise click.exceptions.Exit(1)
+        raise failed_exit("no_per_test_map")
     data = dump_per_test_map(tmap)
     Path(output).write_bytes(data)
     console.print(

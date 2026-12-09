@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -52,6 +53,7 @@ from repowise.core.persistence.crud.analysis.health import open_finding_count
 from .codegen import _generate_refactoring_code
 from .persist import (
     _cite_linked_issues,
+    _load_agent_hidden_count,
     _load_evidence_freshness,
     _load_fix_first,
     _load_measured_costs,
@@ -70,6 +72,7 @@ from .refactoring_targets import (
     _render_stored_refactoring_targets,
 )
 from .summary import (
+    _render_agent_hidden_line,
     _render_badge,
     _render_connect_line,
     _render_defect_accuracy_line,
@@ -266,6 +269,7 @@ def health_command(
     if ctx.invoked_subcommand is not None:
         return
     configure_cli_logging(verbose=verbose)
+    path, file_path, score_paths = _split_file_path(path, file_filter, score_paths)
     opts = _Options(
         fmt=fmt,
         file_filter=file_filter,
@@ -286,6 +290,8 @@ def health_command(
     status = err_console if fmt != "table" else console
 
     repo_path = _resolve_repo_path(path, no_workspace, repo_alias, status)
+    if file_path is not None:
+        opts = replace(opts, file_filter=_repo_relative(file_path, repo_path))
     status.print(f"[bold]repowise health[/bold]: {repo_path}")
     if score_paths:
         _render_score_view(repo_path, score_paths, against, opts, badge_view)
@@ -323,6 +329,33 @@ def health_command(
         _render_table(
             repo_path, report, (metrics, metrics_sorted), findings, unanalysed, languages, opts
         )
+
+
+def _split_file_path(
+    path: str | None, file_filter: str | None, score_paths: tuple[str, ...]
+) -> tuple[str | None, Path | None, tuple[str, ...]]:
+    """``(PATH, file to deep-dive, --score paths)`` when PATH names a file.
+
+    PATH is the repository, but agents pass a file there: with ``--score`` it
+    is one more file to score, otherwise the file ``--file`` deep-dives, read
+    from the repository around it.
+    """
+    if path is None or not Path(path).is_file():
+        return path, None, score_paths
+    if score_paths:
+        return None, None, (*score_paths, path)
+    if file_filter is not None:
+        raise click.UsageError("PATH names a file and --file another: pass one of them.")
+    file_path = Path(path).resolve()
+    return str(file_path.parent), file_path, score_paths
+
+
+def _repo_relative(file_path: Path, repo_path: Path) -> str:
+    """*file_path* as the repo-relative path ``--file`` takes."""
+    try:
+        return file_path.relative_to(repo_path.resolve()).as_posix()
+    except ValueError:
+        raise click.UsageError(f"{file_path} is not inside {repo_path}.") from None
 
 
 def _withheld(finding: Any, excluded: frozenset[str]) -> bool:
@@ -414,9 +447,10 @@ def _render_stored_view(repo_path: Path, status: Any, opts: _Options) -> bool:
         return True
     if opts.plan_id is not None:
         if not _render_plan_recipe(repo_path, opts.plan_id, fmt=opts.fmt):
-            raise click.ClickException(
+            raise reasoned_error(
                 f"No stored refactoring plan {opts.plan_id}. "
-                "`repowise health --refactoring-targets` lists the current plans."
+                "`repowise health --refactoring-targets` lists the current plans.",
+                reason="plan_not_found",
             )
         return True
     if opts.refactoring_targets and not opts.recompute and opts.generate_code is None:
@@ -429,9 +463,10 @@ def _render_stored_view(repo_path: Path, status: Any, opts: _Options) -> bool:
         if not _render_stored_refactoring_targets(
             repo_path, fmt=opts.fmt, file_filter=opts.file_filter, module_filter=opts.module_filter
         ):
-            raise click.ClickException(
-                "No stored refactoring analysis for this repository. Run `repowise init` "
-                "or `repowise update`, or pass --recompute to analyze in-process."
+            raise reasoned_error(
+                "No stored refactoring analysis for this repository. Run "
+                "`repowise health --refactoring-targets --recompute` to analyze in-process.",
+                reason="no_refactoring_analysis",
             )
         return True
     return False
@@ -445,12 +480,15 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
         return _recompute_report(
             repo_path,
             persist=opts.fmt == "table" and not opts.file_filter and not opts.module_filter,
+            status=err_console if opts.fmt != "table" else console,
         )
     stored = _load_stored_report(repo_path)
     if stored is None:
-        raise click.ClickException(
-            "No stored health analysis for this repository. Run `repowise init` "
-            "or `repowise update`, or pass --recompute to analyze in-process."
+        raise reasoned_error(
+            f"{repo_path} has no repowise index, here or in a folder above it. Run "
+            "`repowise init` at the repository root, or pass --recompute to analyze "
+            "without an index.",
+            reason="no_index",
         )
     return stored
 
@@ -551,7 +589,8 @@ def _render_json(
                 # Findings, causes, plans and Fix first items, as every
                 # surface counts them; ``shown`` is 0, nothing is listed.
                 "queue_counts": _load_queue_counts(repo_path),
-                # Only with ranked runtime evidence (``crud.measured_costs``).
+                # Only with runtime evidence: ranked rows (``crud.measured_costs``),
+                # or why it ranks nothing (``crud.unranked_status``).
                 **({"measured_costs": measured} if measured else {}),
                 "metrics": [_json_metric(m, short_history) for m in metrics_sorted],
                 "findings": finding_rows,
@@ -616,12 +655,14 @@ def _render_table(
     narrowed = bool(opts.file_filter or opts.module_filter)
     causes = None if narrowed else _load_perf_causes(repo_path, coverage.covered_nloc)
     _render_performance_section(report, coverage, causes)
+    if causes is not None:
+        _render_agent_hidden_line(_load_agent_hidden_count(repo_path))
     measured = None if narrowed else _load_measured_costs(repo_path)
     _render_measured_costs(measured)
     listed, left_out = _ranked_rows(metrics_sorted, narrowed)
     _render_files_table(listed, _load_short_history(repo_path), left_out)
     _render_findings_table(findings)
-    # Last, so it is the line a reader leaves with. A ranked view means runs
+    # Last, so it is the line a reader leaves with. A view (ranked, or why not) means runs
     # are stored; only without one is the store asked.
     if not narrowed and measured is None:
         _render_connect_line(_load_evidence_freshness(repo_path))
@@ -633,6 +674,7 @@ def _render_headline(kpis: dict[str, Any], code_shape: bool, unanalysed: int) ->
         BAND_TERMINAL_COLOR,
         analysed_note,
         band_for,
+        format_score,
         headline_band,
         headline_scope,
     )
@@ -650,7 +692,9 @@ def _render_headline(kpis: dict[str, Any], code_shape: bool, unanalysed: int) ->
         if band is not None:
             color = BAND_TERMINAL_COLOR[band]
             tag = f" [[{color}]{BAND_LABEL[band]}[/{color}]]"
-        return f"{label}: [bold]{score if score is not None else '?'}[/bold]/10{tag}"
+        # Floored as every surface prints a score, so 8.07 reads 8.0 here too.
+        shown = format_score(float(score)) if score is not None else "?"
+        return f"{label}: [bold]{shown}[/bold]/10{tag}"
 
     avg = kpis.get("average_health")
     avg_band = headline_band(avg, share)
@@ -775,15 +819,51 @@ def _render_findings_table(findings: list[Any]) -> None:
         console.print(f"[dim]{line}[/dim]")
 
 
-def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str], dict[str, str]]:
+def _recompute_index(repo_path: Path, status: Any = None) -> tuple[bool, Path | None]:
+    """``(own_index, index_root)`` for a recompute: whether *repo_path* has an
+    index of its own, and the index its stored inputs are read from.
+
+    A linked worktree without one reads its main checkout's index; any other
+    checkout without one has none. Says which on *status*, when given.
+    """
+    from repowise.cli._helpers.paths import borrowed_index_base
+    from repowise.core.persistence.database import has_db_store
+
+    own_index = has_db_store(repo_path)
+    index_root = repo_path if own_index else borrowed_index_base(Path(repo_path))
+    if not own_index and status is not None:
+        if index_root is not None:
+            status.print(
+                "[dim]No index in this worktree: using the main checkout's stored "
+                f"coverage from {index_root}, and saving nothing here.[/dim]"
+            )
+        else:
+            status.print(
+                "[dim]No index here, so the analysis has no stored coverage and is "
+                "not saved. Run `repowise init` to keep it.[/dim]"
+            )
+    return own_index, index_root
+
+
+def _recompute_report(
+    repo_path: Path, *, persist: bool, status: Any = None
+) -> tuple[Any, set[str], dict[str, str]]:
     """Analyze the working tree in-process: ``(report, hotspot paths, language by path)``.
 
     ``persist`` writes the result to the index, as ``init`` would, so the
     dashboard, MCP tools and ``repowise status`` see the same numbers.
+
+    Only a checkout with its own index is written to: the result and the
+    analysis caches go under its ``.repowise/``. A linked worktree without one
+    reads its stored inputs (coverage) from the main checkout's index, as the
+    hooks and MCP do, and writes nothing; any other checkout without an index
+    is analyzed without stored inputs. Neither gets a ``.repowise/``, which
+    would read as an index of its own from then on.
     """
     from repowise.core.analysis.communities import file_community_labels
     from repowise.core.analysis.health import HealthAnalyzer
 
+    own_index, index_root = _recompute_index(repo_path, status)
     graph_builder, parsed_files = _parse_tree(repo_path)
     git_meta_map: dict = {}
     try:
@@ -805,8 +885,12 @@ def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str],
         community_label_map=file_community_labels(graph_builder),
         # Coverage folds in from whatever `repowise coverage add` (or index-time
         # ingest) persisted; ingestion lives solely in the `coverage` group.
-        coverage_map=_load_persisted_coverage_map(repo_path),
-        duplication_cache_dir=Path(repo_path) / ".repowise",
+        coverage_map=(
+            _load_persisted_coverage_map(index_root, borrowed=not own_index)
+            if index_root is not None
+            else {}
+        ),
+        duplication_cache_dir=Path(repo_path) / ".repowise" if own_index else None,
         repo_root=repo_path,
     )
     from .live_score import analyzer_config
@@ -814,7 +898,7 @@ def _recompute_report(repo_path: Path, *, persist: bool) -> tuple[Any, set[str],
     report = analyzer.analyze(
         analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files])
     )
-    if persist:
+    if persist and own_index:
         _persist_health(repo_path, report=report)
     hotspots = {p for p, m in git_meta_map.items() if m.get("is_hotspot")}
     return report, hotspots, {pf.file_info.path: pf.file_info.language for pf in parsed_files}

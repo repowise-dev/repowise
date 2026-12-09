@@ -52,7 +52,7 @@ async def _build_repo(tmp_path: Path, *, missing_title: str) -> Path:
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     # Resolved: on macOS tmp_path is a symlink, and the command looks the
@@ -100,7 +100,7 @@ async def _build_repo(tmp_path: Path, *, missing_title: str) -> Path:
     await engine.dispose()
 
     # The real store, holding only the kept page.
-    store = LanceDBVectorStore(str(repowise_dir / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.embed_and_upsert(PAGE_IN_STORE, "Kept.", {"title": "File: kept.py"})
     await store.close()
 

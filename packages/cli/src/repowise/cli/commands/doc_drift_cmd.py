@@ -25,6 +25,7 @@ from repowise.cli.ci import (
     report_baseline_growth,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
 from repowise.cli.output import emit_json, emit_refusal, format_option
 from repowise.core.analysis.doc_drift.constants import (
@@ -268,7 +269,9 @@ def _refuse(code: str, message: str, fmt: str, *, remedy: str, repo: str) -> NoR
     notices = ci_notices(fmt)
     notices.print(f"[red]{escape(message)}[/red]")
     notices.print(f"[dim]{escape(remedy)}[/dim]")
-    raise click.exceptions.Exit(1)
+    from repowise.cli.errors import failed_exit
+
+    raise failed_exit(code)
 
 
 def _scope_to(root: Path, since: str, findings: list[dict], fmt: str) -> tuple[list, dict]:
@@ -349,7 +352,7 @@ def _run_check(
     _emit(fmt, payload, gate=gate, report=report, accepted=baseline or frozenset())
     report_baseline_growth(fmt, baseline_path, grown)
     if not gate.passed or grown:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _check_symbol_names(root: Path, kinds: tuple[str, ...], fmt: str) -> frozenset[str] | None:

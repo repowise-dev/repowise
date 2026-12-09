@@ -33,7 +33,16 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 
 ## Behaviour changes worth knowing about
 
-### 0.63.0: the litellm provider installs separately
+### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
+
+**Your first `update` does the rest once, on its own.** It re-scores health (analyzer 46 to 47, performance model 4 to 5, Fix first 3 to 4), refreshes the parse cache (parser schema 14 to 15), walks git history once to recompute ownership (git history 5 to 6), rescans security (scanner 7 to 8), rebuilds the graph once to record calls into third-party packages, and re-extracts contracts and routes (contracts 17 to 18). That first update took 21 s, 44 s and 102 s on repositories of 265, 567 and 2,997 files; a long git history adds to it. Database migrations 0141 to 0156 apply automatically. Nothing needs re-indexing: the store format is unchanged.
+
+**What you may notice:**
+
+- Semantic search moves to `.repowise/vectors/`. An existing `.repowise/lancedb/` store converts once on first use, with no embedding calls; `repowise doctor --repair` removes the old folder. A read-only `.repowise` not yet converted keeps full-text search, and semantic search returns once a writable process opens it. After going back to 0.62 and forward again, or when two versions share one repository, run `repowise reindex`.
+- C++ template overloads, C++ const and `#if` arm twins, and C# generic and explicit-interface twins get their own symbol ids, so saved references to them (decisions, notes, bookmarks) need the new id.
+- Commits a coding agent authored under its own identity are credited to the person behind them, so ownership can move.
+- Only `REPOWISE_OFFLINE` and `DO_NOT_TRACK` turn off the upgrade check; `REPOWISE_TELEMETRY_DISABLED` no longer hides upgrade notices.
 
 **Only if your provider is `litellm`.** The `litellm` package moved out of the
 default install into the `repowise[litellm]` extra, so a fresh install or a

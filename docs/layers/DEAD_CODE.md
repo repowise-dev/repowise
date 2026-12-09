@@ -76,6 +76,23 @@ no file. That second case is every language without full import support plus
 PHP, Ruby and Swift; the list is in
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps).
 
+Nothing includes a C or C++ source file (`.c`, `.cc`, `.cpp`, `.cxx`): the
+build compiles it. A source file a build file lists is never reported. The
+build files read are CMake targets, MSBuild `.vcxproj`, SCons
+`SConscript`/`SConstruct`, setuptools extensions (`setup.py` or
+`[[tool.setuptools.ext-modules]]` in `pyproject.toml`) and Unreal Engine modules
+(every source under the directory holding a `*.Build.cs`). A source file none of
+them lists is reported at `0.30` at most, in the low tier, with the reason "No
+build file lists this source file".
+
+An unreachable file that a file Repowise could not index imports by path (a
+generated registry index, for example) is capped at `0.30` too, with an evidence
+line naming the import. Its unused exports keep their own confidence.
+
+Arguments of a linter, formatter or type checker in a `package.json` script
+(`eslint src/`, `prettier "src/**/*.ts"`, `tsc`) do not make files reachable:
+those tools read files without loading them.
+
 ### Tiers
 
 | Tier | Confidence | Meaning |
@@ -119,6 +136,32 @@ export with strong evidence".
   unknown to the graph, its import support is not full, none of its call edges
   has a recorded resolution, or more than half of them are name matches.
 
+### Code a run saw
+
+When stored [runtime evidence](RUNTIME_EVIDENCE.md) shows the code running,
+the finding is contradicted: its confidence is multiplied by `0.3` (so every
+such finding sits in the low tier, under the default `min_confidence`), it is
+never deletion-ready, and one evidence line names what saw it, for example
+`Runtime evidence saw this code run in production over 2026-11-01 to
+2026-11-30, deployed 1a2b3c4d5e6f (KeyError on its stack in 'api'): not
+deletion-ready`.
+
+Only runs of the product as it ships count: a profile of a `production`,
+`entry_point` or `load_test` workload that measured the function under the
+same id and with the same body as now, and the function an error in a
+production `error_event` run was raised in, or any repository frame on its
+stack. Unit-test and benchmark runs never count, because tests run dead code
+too. The match is by symbol id through the graph node the finding was raised
+on; a class matches when one of its methods ran, an unreachable file when one
+of its functions did, a zombie package when code under it did. A function
+renamed, moved or deleted since the evidence was stored matches nothing, and
+neither do overloads declared on one line. The rule is checked after every
+profile store and error store and at the end of every `repowise update` or
+index that runs the health pass, so the order of `update` and `evidence add`
+does not matter. Evidence removed later lifts the cut once the dead-code pass
+writes the finding again. `get_dead_code` looked up by `finding_id` returns
+the line as `ran`.
+
 ### Exempt by construction
 
 Some files and symbols are never reported, because static reachability is the
@@ -131,6 +174,15 @@ annotation (pytest fixtures, Flask and FastAPI routes, Celery tasks, Spring
 stereotypes, and similar). Names that follow dynamic-dispatch conventions
 (`*Handler`, `*Plugin`, `register_*`, `on_*` and others) are treated as used.
 The full lists live in [the internals doc](../architecture/dead-code.md).
+
+### Production code only
+
+`get_dead_code`, `repowise dead-code`, the reports and the web list and count
+findings in production code. A docs example a docs build includes by path, a
+sample or an app a test boots reads as unused because nothing in the product
+imports it. Those findings are counted by `code_origin` (`docs_example`,
+`test`, `tooling` and the rest) in `summary.outside_production`, and the CLI
+prints the same count.
 
 ### Empty results
 
@@ -179,7 +231,8 @@ The cases where a finding is most likely wrong:
   that deploys (not a war, Spring Boot or `application` module); a
   `pyproject.toml` with a `[project]` name and a `[build-system]` (not its
   `_private` modules); a `package.json` that is not `private` and names an
-  entry. Apps in any of these ecosystems keep their findings.
+  entry; a C/C++ library a CMake `install(TARGETS)` installs. Apps in any of
+  these ecosystems keep their findings.
 - **Test-only usage counts as usage.** A symbol only its tests import is not
   reported. There is no "used only in tests" classification.
 
@@ -252,11 +305,18 @@ There is no allowlist file for dead-code findings; use the dashboard status.
   (build scripts, manifests and runtime loaders read files by path), so they
   are never marked `safe_to_delete`.
 - Unused-export confidence is only as good as the graph's call and import
-  resolution for that language. `get_dead_code` reports this per language in
-  `summary.call_resolution_basis`.
+  resolution for that language. `get_dead_code` lists a language in
+  `summary.call_resolution_basis` when 10% or more of its call edges are name
+  matches instead of resolved bindings; no entry means every language with
+  call edges is below that share.
 - Languages without dynamic-import markers get no dynamic-import cap.
 - Rust private items are never reported: rustc's `dead_code` lint covers them
   with type and macro information this analysis lacks.
+- Public methods and fields are judged by no pass: unused-export skips
+  members (they are reached through their type) and unused-internal judges
+  private symbols only. Outside TypeScript and JavaScript the same holds for
+  public constants. A `get_dead_code` reply that lists every match says so in
+  `coverage`, and `repowise dead-code` prints the same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
 
@@ -290,6 +350,9 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 
 The CLI reads stored findings when the index is at `HEAD` and the request fits
 what was stored; otherwise it analyzes the working tree live, and says which.
+When the last index run did not finish the dead-code pass, the stored rows are
+not a clean result: the CLI analyzes live, and `get_dead_code` says so in its
+headline. Both name `repowise init` to rerun the pass.
 JSON rows carry `kind`, `file_path`, `symbol_name`, `confidence`, `reason`,
 `safe_to_delete`, `risk_factors`, `lines` and `primary_owner`. Full command
 reference: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-dead-code-path).

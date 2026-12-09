@@ -52,7 +52,12 @@ def _fired(facts: SetupFacts) -> dict[str, object]:
 
 def test_the_screen_rows_fire_from_their_facts() -> None:
     fired = _fired(FRESH)
-    assert set(fired) == {"sync_hook_missing", "coverage_found", "evidence_found", "decisions_unchecked"}
+    assert set(fired) == {
+        "sync_hook_missing",
+        "coverage_found",
+        "evidence_found",
+        "decisions_unchecked",
+    }
     sync = fired["sync_hook_missing"]
     assert sync.command == "repowise hook install"
     assert [(w.label, w.value) for w in sync.why] == [("commits since last sync", "38")]
@@ -103,6 +108,16 @@ def test_distill_waits_for_a_known_rewrite_hook() -> None:
     assert rules.distill_suggested(facts).status == "unavailable"
 
 
+@pytest.mark.parametrize("hook", [False, None])
+def test_a_declined_distill_is_not_proposed_again(hook) -> None:
+    """init records a declined rewrite hook; the agent pass must not install it anyway."""
+    facts = replace(
+        FRESH, claude_code_calls=AGENT_CALLS_UNLOCK, rewrite_hook=hook, distill_declined=True
+    )
+    outcome = rules.distill_suggested(facts)
+    assert outcome.status == "evaluated" and not outcome.actions
+
+
 @pytest.mark.parametrize(
     ("commits", "fires"), [(SYNCED_COMMITS_UNLOCK - 1, False), (SYNCED_COMMITS_UNLOCK, True)]
 )
@@ -116,12 +131,38 @@ def test_suggested_settings_unlock_on_synced_commits(commits: int, fires: bool) 
 def test_a_model_row_names_the_source_and_asks_before_spending() -> None:
     facts = replace(
         FRESH,
-        model_source=("anthropic", "Uses your Anthropic key", "repowise generate --provider anthropic"),
+        model_source=(
+            "anthropic",
+            "Uses your Anthropic key",
+            "repowise generate --provider anthropic",
+        ),
     )
     action = _fired(facts)["docs_model_ready"]
     assert action.command == "repowise generate --provider anthropic"
     assert "ask first" in action.impact
     assert [(w.label, w.value) for w in action.why] == [("model found", "Uses your Anthropic key")]
+
+
+def test_provider_missing_fires_when_signed_in_cli_found_and_stops_when_cleared() -> None:
+    facts = replace(
+        FRESH,
+        free_route=(
+            "claude_cli",
+            "Claude Code",
+            "uses your Claude Code sign-in and plan quota",
+        ),
+    )
+    action = _fired(facts)["provider_missing"]
+    assert action.command == "repowise config set provider claude_cli"
+    assert "Answers are code-only until a provider is set." in action.impact
+    assert "uses your Claude Code sign-in and plan quota" in action.impact
+    assert [(w.label, w.value) for w in action.why] == [
+        ("agent CLI found", "uses your Claude Code sign-in and plan quota")
+    ]
+
+    absent = replace(FRESH, free_route=None)
+    assert "provider_missing" not in _fired(absent)
+    assert rules.provider_missing(absent).status == "evaluated"
 
 
 def test_a_found_report_or_profile_replaces_the_stored_ask() -> None:
@@ -195,8 +236,20 @@ def test_every_setup_rule_is_in_the_vocabulary_and_has_a_setup_prompt() -> None:
     names = {r.__name__ for r in rules.SETUP_RULES}
     assert names <= set(ACTION_RULES)
     assert names | EVIDENCE_RULES == SETUP_STEP_RULES
-    # Ahead of the stored signal rules, so a found report outranks "add a report".
-    assert max(ACTION_RULES.index(n) for n in names) < ACTION_RULES.index("coverage_missing")
+    # A found report outranks "add a report".
+    assert ACTION_RULES.index("coverage_found") < ACTION_RULES.index("coverage_missing")
+
+
+def test_setup_rows_rank_in_ladder_order() -> None:
+    """Index and agent lead (the onboarding step), then sync, docs, coverage, settings."""
+    ladder = [
+        "sync_hook_missing",
+        "docs_model_ready",
+        "coverage_found",
+        "coverage_missing",
+        "settings_suggested",
+    ]
+    assert sorted(ladder, key=ACTION_RULES.index) == ladder
 
 
 def test_an_unread_history_reports_the_settings_step_unavailable() -> None:
@@ -244,7 +297,9 @@ def test_a_snoozed_step_keeps_setup_from_completing() -> None:
         FRESH, sync_hook=False, coverage_ingested=True, runtime_stored=True, background_records=0
     )
     sync = _fired(one_left)["sync_hook_missing"]
-    snoozed = ActionStateRecord("snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC))
+    snoozed = ActionStateRecord(
+        "snoozed", sync.fingerprint, until=datetime(2026, 12, 3, tzinfo=UTC)
+    )
     block = rank_actions(ruled, {sync.action_id: snoozed}, now=NOW, setup=one_left)["setup"]
     assert block["open"] == 0 and block["completed"] is False
 
@@ -259,3 +314,169 @@ def test_many_coverage_reports_are_counted_and_ingested_in_full() -> None:
     assert step.title == f"Add the {NAMED_FILES + 2} coverage reports found on disk"
     assert step.command == "repowise coverage add"
     assert len(step.details) == NAMED_FILES
+
+
+def test_sync_hook_shadowed_surfaces_explanation() -> None:
+    reason = "post-commit hook is in .git/hooks but core.hooksPath is .githooks; run 'repowise hook install'"
+    facts = replace(FRESH, sync_hook_shadowed=reason)
+    fired = _fired(facts)
+    sync = fired["sync_hook_missing"]
+    assert ("hook status", reason) in [(w.label, w.value) for w in sync.why]
+    assert sync.impact == "A hook was installed in .git/hooks, but it is not the one git runs."
+
+
+# -- the one onboarding step ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scope", "calls", "stage", "command"),
+    [
+        ({"content_provenance": "template"}, 0, "connect_agent", "repowise agents add"),
+        ({"content_provenance": "model"}, None, "connect_agent", "repowise agents add"),
+        ({"content_provenance": "none"}, 1, "build_docs", "repowise update --full"),
+        (
+            {"content_provenance": "unknown", "run_mode": "fast"},
+            1,
+            "build_docs",
+            "repowise update --full",
+        ),
+        ({"content_provenance": "template"}, 1, "write_docs", "repowise generate --dry-run"),
+        ({"content_provenance": "model"}, 1, "explore", "repowise next"),
+        (None, 4, "explore", "repowise next"),
+    ],
+)
+def test_onboarding_step_is_the_first_layer_not_reached(scope, calls, stage, command):
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    step = onboarding_step(scope, calls)
+    assert (step.stage, step.command) == (stage, command)
+    assert step.title and step.impact
+
+
+def test_a_connected_agent_that_has_not_called_is_asked_not_connected_again():
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    step = onboarding_step(scope, 0, connected=("Claude Code", "VS Code"))
+    assert step.stage == "connect_agent" and step.command == ""
+    assert step.title == "Ask your agent about this repo"
+    assert "Claude Code, VS Code" in step.impact and "Restart them" in step.impact
+    assert "Restart it" in onboarding_step(scope, 0, connected=("Codex CLI",)).impact
+    # Once it has called, the connected agents no longer matter.
+    assert onboarding_step(scope, 1, connected=("Claude Code",)).stage == "write_docs"
+
+
+def test_priced_docs_move_the_step_on_to_the_ranked_list():
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    assert onboarding_step(scope, 1, docs_priced=True).stage == "explore"
+    # Pricing never skips connecting an agent or building an Index only repo's pages.
+    assert onboarding_step(scope, 0, docs_priced=True).stage == "connect_agent"
+    assert (
+        onboarding_step({"content_provenance": "none"}, 1, docs_priced=True).stage == "build_docs"
+    )
+
+
+def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import repowise.core.index_scope as index_scope
+    import repowise.core.savings.service as service
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    monkeypatch.setattr(service, "load_agent_usage", lambda root: None)
+    assert onboarding_step_at(tmp_path).stage == "connect_agent"
+    monkeypatch.setattr(
+        service, "load_agent_usage", lambda root: {"claude-code": SimpleNamespace(calls=3)}
+    )
+    assert onboarding_step_at(tmp_path).stage == "write_docs"
+    from repowise.core.setup_state import record_docs_priced
+
+    (tmp_path / ".repowise").mkdir()
+    record_docs_priced(tmp_path)
+    assert onboarding_step_at(tmp_path).stage == "explore"
+
+
+def test_a_missing_sync_hook_leads_before_the_docs_step():
+    """Sync comes before docs on the ladder: the ranked list, which opens with it, leads."""
+    from repowise.core.analysis.actions.setup import onboarding_step
+
+    scope = {"content_provenance": "template"}
+    assert onboarding_step(scope, 1, sync_missing=True).stage == "explore"
+    assert onboarding_step(scope, 1).stage == "write_docs"
+    # Connecting an agent still comes first.
+    assert onboarding_step(scope, 0, sync_missing=True).stage == "connect_agent"
+
+
+def test_decisions_step_is_done_once_discover_ran_until_more_records_appear():
+    """The pass cannot see "left as background", so running the prompt ends the step."""
+    ran = replace(FRESH, ran={"decisions_unchecked": 24})
+    assert "decisions_unchecked" not in _fired(ran)
+    # Records the agent settled lower the count: still done.
+    assert "decisions_unchecked" not in _fired(replace(ran, background_records=10))
+    # More records than it saw bring the row back.
+    assert "decisions_unchecked" in _fired(replace(ran, background_records=30))
+
+
+def test_settings_step_is_done_once_listed_until_a_new_setting_is_suggested():
+    facts = replace(
+        FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d")
+    )
+    assert "settings_suggested" in _fired(facts)
+    listed = replace(facts, ran={"settings_suggested": ["a.b", "c.d"]})
+    assert "settings_suggested" not in _fired(listed)
+    assert "settings_suggested" not in _fired(replace(listed, suggested_settings=("a.b",)))
+    assert "settings_suggested" in _fired(replace(listed, suggested_settings=("a.b", "e.f")))
+
+
+def test_steps_the_pass_ran_let_setup_complete(tmp_path):
+    from repowise.core.setup_state import record_step_ran, steps_ran
+
+    (tmp_path / ".repowise").mkdir()
+    record_step_ran(tmp_path, "decisions_unchecked", 24)
+    record_step_ran(tmp_path, "settings_suggested", ["a.b"])
+    assert steps_ran(tmp_path) == {"decisions_unchecked": 24, "settings_suggested": ["a.b"]}
+    # Every other step done: only the unobservable decisions row was left.
+    facts = replace(
+        FRESH,
+        sync_hook=True,
+        coverage_ingested=True,
+        runtime_stored=True,
+        ran=steps_ran(tmp_path),
+    )
+    view = rank_actions({**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts)
+    assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
+
+
+def test_an_error_tracker_in_the_code_offers_to_connect_its_errors() -> None:
+    stored = replace(
+        FRESH,
+        runtime_stored=True,
+        evidence_files=(),
+        error_reporters=(("opentelemetry", "go.mod"), ("sentry", "requirements.txt")),
+    )
+    step = _fired(stored)["evidence_found"]
+    assert step.title == "Connect production errors from Sentry"
+    assert [(w.label, w.value) for w in step.why] == [("Sentry declared in", "requirements.txt")]
+    assert step.command == "repowise evidence setup"
+    assert [c.cli for c in step.commands] == ["repowise evidence setup --format json"]
+    # No files: the web's evidence row reads the step's impact for it.
+    assert step.details == ()
+    assert step.done_when == "A production error run is stored."
+
+
+def test_found_files_lead_the_evidence_step_before_the_error_tracker() -> None:
+    files = replace(FRESH, error_reporters=(("sentry", "requirements.txt"),))
+    assert _fired(files)["evidence_found"] == _fired(FRESH)["evidence_found"]
+
+
+def test_no_error_tracker_leaves_the_evidence_step_as_it_was() -> None:
+    otel = replace(FRESH, runtime_stored=True, error_reporters=(("opentelemetry", "go.mod"),))
+    assert _fired(otel)["evidence_found"].title == "Connect production errors from OpenTelemetry"
+    for runtime_stored in (True, False):
+        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=())
+        assert rules.evidence_found(quiet).actions == ()

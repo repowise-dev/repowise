@@ -107,6 +107,10 @@ pattern = re.escape(MARKER_START) + r".*?" + re.escape(MARKER_END)
 re.sub(pattern, new_wrapped_content, existing, flags=re.DOTALL)
 ```
 
+The file is read and written without line-ending translation: a CRLF file
+keeps its CRLF lines byte for byte, and the Repowise section takes the file's
+own line endings (CRLF when most of its lines end that way, else LF).
+
 This is the entire preservation strategy. The only way to lose user content is
 to manually insert text *inside* the `REPOWISE:START` / `REPOWISE:END` block,
 which the placeholder comment warns against.
@@ -148,10 +152,17 @@ saying to call one first moved almost no agent.
   to use what the tool returned instead of re-reading it, and to go straight to
   a file the agent already knows it will edit.
 
+While stored runtime evidence ranks a function (`crud.measured_costs`), the
+moment lines (lean and full protocol alike) add one speed-work line: ask
+`get_answer` what is slow and it leads with the measured functions. Only the
+pointer is written, never the rows, which change with every run. `repowise
+evidence add` re-renders the managed sections after it stores a run, so the
+line appears with the first run instead of at the next `repowise update`.
+
 | Section | Default | Source | Cap |
 |---------|---------|--------|-----|
 | Header | always | Date and commit, then the call-first line; a `Scope:` line only when the index lacks a model, has essential Git history only, or has a model upgrade pending | — |
-| `how_to_work` | on | Static: one line per moment (rename, edit, finish), distill, settings, the record-a-decision command | 6 lines |
+| `how_to_work` | on | Static: one line per moment (rename, edit, finish), distill, settings, the record-a-decision command; a speed-work line only while a stored run ranks a function | 7 lines |
 | `decisions` | on | Whether accepted decisions govern files (folded into the edit line), then the pinned ones by title | 5 pins, 80 chars each |
 | `architecture` | off | Lead sentence of the `repo_overview` wiki page | 1 sentence |
 | `key_modules` | off | `module_page` pages by PageRank desc | Top 6 |
@@ -369,7 +380,11 @@ repowise generate-claude-md /path/to/repo --output /tmp/preview.md
 **Auto-generation during `init` and `update`:**
 
 `repowise init` generates CLAUDE.md after the persistence phase completes.
-`repowise update` regenerates it (best-effort) after each incremental sync.
+`repowise update` (and the post-commit auto-update) refreshes the Repowise
+section (best-effort) after each incremental sync. It only refreshes a file
+that already carries that section and never creates one, so a repository whose
+setup wrote no `CLAUDE.md` (Claude Code not chosen, or setup skipped) gets none
+from an update. The same holds for `AGENTS.md`, unless the run passes `--agents`.
 
 Both can be disabled:
 

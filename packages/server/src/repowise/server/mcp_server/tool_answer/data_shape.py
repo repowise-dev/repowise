@@ -16,6 +16,7 @@ from pathlib import Path
 from repowise.core.exclusion import build_exclude_spec, is_excluded
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server.tool_answer.config import (
     _DATA_SHAPE_ACCESS_WINDOW,
     _DATA_SHAPE_DOC_WINDOW,
@@ -118,9 +119,18 @@ def _clause_carries_shape_cue(clause: str) -> bool:
 
 # --- Source mining --------------------------------------------------------
 
-_QUOTED_FIELD = re.compile(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
-_BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
-_COMMENT_LEAD = ("#", "*", "//", "--")
+# The closing quote must match the opening one: ``"doesn't" : "don't"`` holds no
+# field.
+_QUOTED_FIELD = re.compile(r"""(['"])([A-Za-z_][A-Za-z0-9_]*)\1""")
+# A token right after ``:`` or ``|`` is a value (``{"fts": "ok"}``,
+# ``{path: "vendored" | "generated"}``), not a key.
+_VALUE_LEAD = re.compile(r"[:|]\s*$")
+_QUOTED_TEXT = re.compile(r"(['\"]).*?\1")
+# ``(?<!\$)``: a ``${...}`` template interpolation is code, not a shape.
+_BRACE_GROUP = re.compile(r"(?<!\$)\{([^{}]*)\}")
+# A block comment opens with ``/*`` (JSDoc ``/**``); ``*`` leads one of its lines
+# only before a space, ``/`` or the end: Python's ``**{...}`` and ``*args`` are code.
+_COMMENT_LINE = re.compile(r"^(?:#|//|--|/\*|\*(?:\s|/|$))")
 
 
 def _neg_str(s: str) -> tuple[int, ...]:
@@ -275,7 +285,12 @@ def _fields_in_order(text: str) -> list[str]:
     """Quoted field-name tokens inside ``text``, in order, deduped, >=2 chars."""
     seen: list[str] = []
     for m in _QUOTED_FIELD.finditer(text):
-        tok = m.group(1)
+        tok = m.group(2)
+        before = text[: m.start()]
+        unquoted = _QUOTED_TEXT.sub("", before)
+        # After ``:``/``|``, or inside ``[...]`` (``{"status": ["queued"]}``): a value.
+        if _VALUE_LEAD.search(before) or unquoted.count("[") > unquoted.count("]"):
+            continue
         if len(tok) >= 2 and tok not in seen:
             seen.append(tok)
     return seen
@@ -288,35 +303,82 @@ def _mention_lines(lines: list[str], identifier: str) -> list[int]:
 
 
 def _doc_shape_in_file(
-    lines: list[str], identifier: str, mentions: list[int]
+    lines: list[str], identifier: str, mentions: list[int], backtick_doc: bool = True
 ) -> tuple[list[str], int] | None:
     """A documented ``{...}`` field shape near an identifier mention, if any.
 
     A brace group counts only when it is in documentation context (inside a
-    docstring, on a comment line, or wrapped in RST/markdown backticks), carries
-    >= _DATA_SHAPE_MIN_FIELDS quoted tokens, and sits within
-    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier. Returns
-    ``(fields, line)`` for the first such brace, or ``None``.
+    docstring, on a comment line, or, in Python, wrapped in RST/markdown
+    backticks; a backtick in TypeScript opens a template literal, which is
+    code), carries >= _DATA_SHAPE_MIN_FIELDS quoted tokens, and sits within
+    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier on a line the
+    documentation is about (:func:`_owned_span`). Returns ``(fields, line)`` for
+    the first such brace, or ``None``.
     """
     text = "\n".join(lines)
     doc_lines = _docstring_line_set(lines)
+    comment_lines = {i for i, ln in enumerate(lines, 1) if _COMMENT_LINE.match(ln.lstrip())}
     for m in _BRACE_GROUP.finditer(text):
         start_line = text.count("\n", 0, m.start()) + 1
-        line_str = lines[start_line - 1] if start_line - 1 < len(lines) else ""
-        stripped = line_str.lstrip()
-        doc_ctx = start_line in doc_lines or stripped.startswith(_COMMENT_LEAD) or "`" in line_str
-        if not doc_ctx:
+        span = _owned_span(lines, start_line, doc_lines, comment_lines)
+        # A backtick in Python prose (RST/markdown) counts, but not inside a
+        # triple-quoted expression _owned_span already refused.
+        loose = backtick_doc and start_line not in doc_lines
+        if span is None and loose and "`" in lines[start_line - 1]:
+            span = (start_line - _DATA_SHAPE_DOC_WINDOW, start_line + _DATA_SHAPE_DOC_WINDOW)
+        if span is None:
             continue
         fields = _fields_in_order(m.group(1))
         if len(fields) < _DATA_SHAPE_MIN_FIELDS:
             continue
-        # The mention must sit near the brace, on either side: the identifier is
-        # named then its shape documented (``blob is a list of {...}``), or the
-        # shape is commented just above the field declaration (``# {...}`` then
-        # ``field: type``). Both are common documentation styles.
-        if not any(abs(start_line - ml) <= _DATA_SHAPE_DOC_WINDOW for ml in mentions):
-            continue
-        return fields, start_line
+        lo = max(span[0], start_line - _DATA_SHAPE_DOC_WINDOW)
+        hi = min(span[1], start_line + _DATA_SHAPE_DOC_WINDOW)
+        if any(lo <= ml <= hi for ml in mentions):
+            return fields, start_line
+    return None
+
+
+_DOCSTRING_OPEN = re.compile(r"^[rRuUbBfF]?(?:\"{3}|'{3})")
+_DEF_LINE = re.compile(r"^\s*(?:async\s+def|def|class)\s")
+
+
+def _block(line: int, members: set[int]) -> tuple[int, int]:
+    """First and last line of the run of *members* holding *line*."""
+    lo, hi = line, line
+    while lo - 1 in members:
+        lo -= 1
+    while hi + 1 in members:
+        hi += 1
+    return lo, hi
+
+
+def _owned_span(
+    lines: list[str], brace: int, doc_lines: set[int], comment_lines: set[int]
+) -> tuple[int, int] | None:
+    """The lines whose names the doc holding the brace at *brace* is about.
+
+    A docstring documents itself and the ``def``/``class`` it opens under (back
+    to that line, or the one line above for an attribute docstring); a name the
+    body uses after it, or a def above that one, is another name. A comment
+    documents its own block, the line just above it and the code line after it;
+    a name further away belongs to another line. ``None`` when the brace is in
+    neither, including a triple-quoted string that is an expression, not a
+    docstring.
+    """
+    if brace in doc_lines:
+        lo, hi = _block(brace, doc_lines)
+        if not _DOCSTRING_OPEN.match(lines[lo - 1].lstrip()):
+            return None
+        owner = lo - 1
+        for i in range(lo - 1, max(lo - 1 - _DATA_SHAPE_DOC_WINDOW, 0), -1):
+            if _DEF_LINE.match(lines[i - 1]):
+                owner = i
+                break
+        return owner, hi
+    if brace in comment_lines:
+        lo, hi = _block(brace, comment_lines)
+        after = next((i for i in range(hi + 1, len(lines) + 1) if lines[i - 1].strip()), hi)
+        return lo - 1, after
     return None
 
 
@@ -398,13 +460,16 @@ def _accessed_fields_in_file(
     return found
 
 
-def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | None:
+def mine_data_shape(
+    repo_root: Path | None, question_ids: set[str], scope: str | None = None
+) -> dict | None:
     """Ground the field set of a named data blob directly from source.
 
     Blocking (subprocess grep + file reads) - call via ``asyncio.to_thread``.
     Tries each specific identifier the question named; the first that grounds
     wins. Returns ``None`` when nothing is grounded so the caller falls through
-    to normal retrieval.
+    to normal retrieval. Under a *scope* only files inside it ground: a shape
+    from elsewhere answers a question the caller did not ask.
 
     Return shape::
 
@@ -430,7 +495,9 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
     exclude_spec = build_exclude_spec(root)
 
     for identifier in _specific_identifiers(question_ids):
-        files = _grep_identifier_files(root, identifier, exclude_spec)
+        files = [
+            p for p in _grep_identifier_files(root, identifier, exclude_spec) if in_scope(p, scope)
+        ]
         if not files:
             continue
         # Scan documenting files first, then cap: the file that documents the
@@ -451,7 +518,7 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
             if not mentions:
                 continue
             file_lines[rel] = lines
-            doc = _doc_shape_in_file(lines, identifier, mentions)
+            doc = _doc_shape_in_file(lines, identifier, mentions, rel.endswith(".py"))
             if doc is not None:
                 fields, line = doc
                 doc_hits.append((frozenset(fields), fields, rel, line))

@@ -36,6 +36,7 @@ from repowise.cli.ci import (
     report_baseline_growth,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -154,14 +155,7 @@ def security_scan(
     target = resolve_command_target(path=repo)
     target.notice(notice_console(output_format), command="security scan --history")
 
-    if target.is_workspace:
-        primary = target.primary_path()
-        if primary is None:
-            raise click.ClickException("Workspace has no primary repo configured.")
-        repo_path = primary
-    else:
-        assert target.repo_path is not None
-        repo_path = target.repo_path
+    repo_path = target.single_repo_path()
 
     ensure_repowise_dir(repo_path)
 
@@ -391,7 +385,7 @@ def _check(opts: _CheckOptions) -> None:
     _EMITTERS.get(fmt, _print_check)(verdict)
     report_baseline_growth(fmt, opts.baseline_path, grown)
     if not gate.passed or grown:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _growth(root: Path, opts: _CheckOptions) -> list[dict]:

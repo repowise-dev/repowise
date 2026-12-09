@@ -19,6 +19,7 @@ import pytest
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.config_inputs import (
     _digest,
+    _presence_inert,
     _unread_unindexed,
     presence_read,
 )
@@ -85,6 +86,11 @@ def _write(root: Path, files: dict[str, str | None]) -> None:
         path = root / rel
         if text is None:
             path.unlink()
+            # Like a checkout, which leaves no empty directory behind.
+            parent = path.parent
+            while parent != root and not any(parent.iterdir()):
+                parent.rmdir()
+                parent = parent.parent
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -265,11 +271,6 @@ def test_edits_no_graph_step_reads_are_patched(
         ),
         pytest.param({"requirements-dev.txt": "pytest\n"}, "added or removed", id="unindexed-added"),
         pytest.param({"requirements.txt": None}, "added or removed", id="unindexed-removed"),
-        pytest.param(
-            {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
-            "added or removed",
-            id="test-data-renamed",
-        ),
         pytest.param(
             {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
             "file removed",
@@ -887,4 +888,128 @@ def test_edited_file_without_its_grammar_falls_back(
 
     assert not patched.patch_plan.eligible
     assert "grammar unavailable" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+# Files a commit adds or removes that no walk indexes: images, fonts, repo
+# metadata, tool configs, gitignored files.
+_ASSET_TREE = {
+    **_TREE,
+    "public/logo.png": "PNG\n",
+    "public/fonts/a.woff2": "wOF2\n",
+    ".editorconfig": "root = true\n",
+    "dist/tool.toml": 'model = "x"\n',
+    "app/res/drawable/a.png": "PNG\n",
+    "dist/keep.txt": "kept\n",
+}
+
+
+@pytest.fixture
+def assets(tmp_path: Path) -> tuple[Path, dict[str, list]]:
+    tree = tmp_path / "repo"
+    _write(tree, _ASSET_TREE)
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert not {"public/logo.png", ".editorconfig", "dist/tool.toml"} & set(first._parsed_files)
+    return tree, _snapshot(first)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param({"public/icon.webp": "RIFF\n"}, id="image-added"),
+        pytest.param({"public/logo.png": None}, id="image-removed"),
+        pytest.param({"public/fonts/a.woff2": None, "public/fonts/b.woff2": "wOF2\n"}, id="font-renamed"),
+        pytest.param({".github/CODEOWNERS": "* @team\n"}, id="codeowners-added"),
+        pytest.param({".editorconfig": None, ".env.example": "KEY=\n"}, id="repo-metadata"),
+        pytest.param({"dist/agents.toml": "x = 1\n"}, id="unindexed-toml-added"),
+        pytest.param(
+            {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
+            id="test-data-renamed",
+        ),
+        pytest.param(
+            {"public/banner.gif": "GIF\n", "src/fmt.ts": "export function fmt(s: string) { return s.trim(); }\n"},
+            id="asset-with-body-edit",
+        ),
+    ],
+)
+def test_unindexed_files_no_step_looks_for_are_added_and_removed_by_patch(
+    assets: tuple[Path, dict[str, list]], tmp_path: Path, edits: dict[str, str | None]
+) -> None:
+    tree, seed = assets
+
+    patched = _update(tree, seed, edits)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+@pytest.mark.parametrize(
+    ("edits", "path"),
+    [
+        # Resolvers decide from which directories exist.
+        pytest.param({"public/img/new.png": "PNG\n"}, "public/img/new.png", id="creates-its-directory"),
+        pytest.param({"public/fonts/a.woff2": None}, "public/fonts/a.woff2", id="empties-its-directory"),
+        # Android resource readers list res/ directories.
+        pytest.param({"app/res/drawable/b.png": "PNG\n"}, "app/res/drawable/b.png", id="under-res"),
+        pytest.param({"Cargo.lock": "# lock\n"}, "Cargo.lock", id="lockfile"),
+        # tsconfig extends and package.json entries probe JSON by path.
+        pytest.param({"dist/data.json": "{}\n"}, "dist/data.json", id="unindexed-json"),
+        pytest.param({"dist/gen.py": "def made():\n    return 1\n"}, "dist/gen.py", id="unindexed-source"),
+    ],
+)
+def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
+    assets: tuple[Path, dict[str, list]], tmp_path: Path, edits: dict[str, str | None], path: str
+) -> None:
+    tree, seed = assets
+
+    patched = _update(tree, seed, edits)
+
+    assert not patched.patch_plan.eligible
+    assert f"{path}: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+@pytest.mark.parametrize(
+    ("path", "inert"),
+    [
+        ("public/logo.png", True),
+        ("CODEOWNERS", True),
+        (".env.example", True),
+        (".git-blame-ignore-revs", True),
+        (".codex/config.toml", True),
+        ("requirements-dev.txt", False),
+        # The Pascal resolver globs Lazarus packages.
+        ("pkg/core.lpk", False),
+        ("yarn.lock", False),
+        ("app/res/drawable/a.png", False),
+        ("tsconfig.base.json", False),
+        ("configs/base.json", False),
+        ("dist/gen.py", False),
+        (".gitignore", False),
+    ],
+)
+def test_presence_inert(path: str, inert: bool) -> None:
+    assert _presence_inert(path) is inert
+
+
+_ALIASES = '{"compilerOptions": {"baseUrl": "..", "paths": {"@lib/*": ["src/*"]}}}\n'
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_tsconfig_parent_of_any_suffix_falls_back_when_added_or_removed(
+    tmp_path: Path, present: bool
+) -> None:
+    """``extends`` takes an explicit suffix, so a ``.conf`` parent is config, not an asset."""
+    tree = tmp_path / "repo"
+    files = {**_ASSET_TREE, "tsconfig.json": '{"extends": "./configs/aliases.conf"}\n'}
+    if present:
+        files["configs/aliases.conf"] = _ALIASES
+    _write(tree, files)
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+
+    patched = _update(tree, seed, {"configs/aliases.conf": None if present else _ALIASES})
+
+    assert not patched.patch_plan.eligible
+    assert "configs/aliases.conf: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path / "full")

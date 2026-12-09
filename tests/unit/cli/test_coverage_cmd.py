@@ -649,7 +649,7 @@ def test_coverage_add_reports_no_report_when_discovery_finds_nothing(
 
     CliRunner().invoke(cli, ["coverage", "add"])
 
-    assert seen == [{"outcome": "no_report"}]
+    assert seen == [{"outcome": "no_report"}, {"failure_reason": "no_report"}]
 
 
 def test_coverage_add_reports_an_ingest_and_a_bucket_of_matched_files(
@@ -679,7 +679,9 @@ def test_coverage_add_reports_a_partial_mapping(
 
     CliRunner().invoke(cli, ["coverage", "add", *args])
 
-    assert seen == [{"outcome": outcome, "files_matched_bucket": "1-9"}]
+    assert seen[0] == {"outcome": outcome, "files_matched_bucket": "1-9"}
+    # A run that stored nothing ends with the reason it stopped.
+    assert seen[1:] == ([] if outcome == "partial" else [{"failure_reason": outcome}])
 
 
 def test_coverage_add_reports_a_report_that_maps_nowhere(
@@ -692,7 +694,18 @@ def test_coverage_add_reports_a_report_that_maps_nowhere(
     result = CliRunner().invoke(cli, ["coverage", "add", "lcov.info"])
 
     assert result.exit_code == 1
-    assert seen == [{"outcome": "mostly_unmapped", "files_matched_bucket": "0"}]
+    assert seen == [
+        {"outcome": "mostly_unmapped", "files_matched_bucket": "0"},
+        {"failure_reason": "mostly_unmapped"},
+    ]
+
+
+def test_every_outcome_that_stores_nothing_has_a_failure_reason() -> None:
+    from repowise.cli.commands.coverage_cmd import _FAILURE_REASONS, _STORED, INGEST_OUTCOMES
+    from repowise.cli.errors import FAILURE_REASONS
+
+    assert set(_FAILURE_REASONS) == INGEST_OUTCOMES - _STORED
+    assert set(_FAILURE_REASONS.values()) <= FAILURE_REASONS.keys()
 
 
 def test_every_ingest_outcome_is_documented() -> None:

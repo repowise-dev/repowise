@@ -11,6 +11,8 @@ NEXT_PAGES = FrameworkFacts(
     npm_packages=("next",),
     # The Pages Router: every file under ``pages/`` is a route or API handler.
     entry_globs=_js("pages/*", "src/pages/*", exts=(*_JS_EXTS, "mdx")),
+    # The custom App wraps every page; the index page is the site's front.
+    front_globs=_js(*(f"{src}pages/{stem}" for src in ("", "src/") for stem in ("_app", "index"))),
 )
 
 
@@ -51,6 +53,14 @@ NEXT_APP = FrameworkFacts(
             f"{src}{stem}"
             for src in ("", "src/")
             for stem in ("middleware", "proxy", "instrumentation", "instrumentation-client")
+        )
+    ),
+    # Every request passes the middleware and renders inside the root layout.
+    front_globs=_js(
+        *(
+            f"{src}{stem}"
+            for src in ("", "src/")
+            for stem in ("middleware", "proxy", "app/layout", "app/page")
         )
     ),
 )

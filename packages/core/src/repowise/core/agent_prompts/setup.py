@@ -21,14 +21,23 @@ FINISH_SETUP = (
     "`repowise next --format json`. Work only through the actions whose tier is "
     "`improve_signal`, in the order printed. Each one has a `command`, or a `next_call` "
     "with the directory (`cwd`) it runs in. Run it exactly as printed, without changing "
-    "its flags. If a step fails, read the error, fix the cause (a missing tool or "
+    "its flags. When an action's `commands` has a `cli` ending in `--format json` (the "
+    "coverage and runtime evidence setup actions), run that `cli` instead. It prints a "
+    "`next_call`: run its "
+    "steps, then run that `cli` again, until `next_call` is null or repeats. A step with "
+    "`<args>` in it is yours to finish: replace "
+    "`<args>` with arguments of a representative run, in the command and in its ingest "
+    "line's workload. If the program cannot run here, run the steps of `next_call.fallback` "
+    "instead, when it has one. If a step fails, read the error, fix the cause (a missing tool or "
     "dependency) and run it again once. After each action, run `repowise next --format "
     "json` again and continue with what it prints. Stop when no `improve_signal` action "
     "is left, or when it repeats one you already ran.\n"
     "Do not spend money, and do not turn on anything that sends code to a model, without "
-    "asking. If an action needs a model or would spend, ask me one question, once, "
-    "listing the options it prints (for example a signed-in Claude Code or a local "
-    "Ollama), and skip it if I say no. Ask me nothing else.\n"
+    "asking. If an action needs a model or would spend, or a `next_call`'s `purpose` asks "
+    "for what only I have (a token, an account's names), ask me one question, once, listing the "
+    "options it prints (for example a signed-in Claude Code or a local Ollama) and what the "
+    "steps need, and skip what I say no to or leave out. Never make up a token or a name. "
+    "Ask me nothing else.\n"
     "When you are done, reply in at most six lines: what you turned on, what you skipped "
     "and why, anything I need to restart, and the one action from `repowise next` worth "
     "doing first.\n"
@@ -54,6 +63,7 @@ SETUP_STEP_RULES = EVIDENCE_RULES | {
     "sources_unsynced",
     "decisions_unchecked",
     "docs_model_ready",
+    "provider_missing",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",

@@ -45,14 +45,25 @@ at `GET /api/repos/{repo_id}/security`.
 severities. Severity is fixed per kind, with one exception: a finding in test
 material, or under a directory named `test`, `tests`, `__tests__`, `__test__`,
 `fixtures`, `__fixtures__`, `spec`, `specs`, `mock`, `mocks`, `__mocks__`,
-`example` or `examples`, is recorded at `low`. A non-secret finding in a
-script, tool, benchmark, migration or docs example is `low` too; a secret there
-keeps its severity, except a `hardcoded_password` in a docs example or sample,
-which is a demo login and is `low` (an API secret or a vendor key shape there
-stays high). A Gradle signing block's password is `low` when its `storeFile`
+`example` or `examples`, or in a docs page or sample, is recorded at `low`, as
+is a key file named as a test or demo key (`test-auth-1.key.pem`,
+`example.com-key.pem`).
+For secrets this covers only the heuristic kinds (`hardcoded_password`,
+`hardcoded_secret`, `git_url_credentials`, `private_key_pem`), whose values
+there are demo ones; a provider key format (`aws_access_key`, `github_token`,
+`stripe_key` and the other vendor shapes) keeps its severity wherever it sits.
+A non-secret finding in a script, tool, benchmark or migration is `low` too; a
+secret there keeps its severity. A Gradle signing block's password is `low` when its `storeFile`
 is a keystore committed to the repository (on disk and not gitignored): the
-keystore is public, so the password guards nothing. Test material is decided by the file's code origin,
-so an Apex `@IsTest` class counts wherever it sits. Nothing is scored or ranked. `security_sensitive_symbol` is
+keystore is public, so the password guards nothing. A `google_api_key` in an
+app's client config or client code is `low`: a Firebase config
+(`firebase_options.dart`, `google-services.json`, `GoogleService-Info.plist`, or
+a web config with two of `authDomain`, `projectId`, `storageBucket`,
+`messagingSenderId` and `measurementId` near the key), mobile or page source (Dart, Kotlin, Swift, Objective-C, HTML, an Android
+resource file, or any file under an `android/` or `ios/` folder) or a Maps
+JavaScript URL. Such a key ships to every user of the
+app by design; restrict it by app or referrer rather than rotating it. Test, docs and sample material is decided by the
+file's code origin, so an Apex `@IsTest` class counts wherever it sits. Nothing is scored or ranked. `security_sensitive_symbol` is
 informational: it marks where security code lives, not a problem.
 
 | Kind | Severity | Matches |

@@ -14,7 +14,11 @@ its ``register()``::
 A plain setting is keyed ``plugins.<plugin>.<name>`` in ``.repowise/config.yaml``
 and can also come from ``REPOWISE_PLUGIN_<PLUGIN>_<NAME>`` (the file wins). A
 secret is read from that variable only and keyed by it, as every repowise
-credential is, so no file or listing ever holds its value. A setting with no
+credential is, so no file or listing ever holds its value. A destination
+(``destination=True``: a URL or host a secret is sent to) is read from the
+process environment only, keyed by its variable too: neither the repository's
+config nor its ``.repowise/.env`` can choose where the secret goes, since a
+cloned repository can commit both. A setting with no
 default (``None``) is required: a source that reads it is configured only
 once it is set.
 """
@@ -31,6 +35,8 @@ from repowise.core.settings.registry import register_settings
 __all__ = [
     "ENV_PREFIX",
     "fix_command",
+    "is_destination",
+    "is_destination_var",
     "is_set",
     "plugin_setting",
     "register_settings",
@@ -50,16 +56,22 @@ def plugin_setting(
     description: str,
     *,
     secret: bool = False,
+    destination: bool = False,
     **fields: Any,
 ) -> Setting:
     """One setting of *plugin*, keyed and named the way every plugin setting is.
 
     *plugin* and *name* are lowercase words (``a-z``, digits, ``_`` and ``-``).
-    *fields* are any other :class:`Setting` fields (``choices``, ``minimum``).
+    *destination* marks a URL or host that a secret is sent to: it is read
+    from the process environment only, never from the repository's config or
+    ``.repowise/.env``. *fields* are any other :class:`Setting` fields
+    (``choices``, ``minimum``).
     """
     for part in (plugin, name):
         if not _NAME.fullmatch(part):
             raise ValueError(f"{part!r}: plugin and setting names are lowercase words")
+    if secret and destination:
+        raise ValueError(f"{plugin}.{name}: a secret is not also where a secret is sent")
     variable = ENV_PREFIX + f"{plugin}_{name}".upper().replace("-", "_")
     common: dict[str, Any] = {
         "type": type_,
@@ -71,9 +83,32 @@ def plugin_setting(
         "reload": "immediate",
         **fields,
     }
-    if secret:
-        return Setting(key=variable, scope="env", secret=True, **common)
+    if secret or destination:
+        # Keyed by its variable with scope "env": no config file is read for it.
+        return Setting(key=variable, scope="env", secret=secret, **common)
     return Setting(key=f"plugins.{plugin}.{name}", **common)
+
+
+def is_destination(s: Setting) -> bool:
+    """*s* names where a secret is sent: an env-only plugin setting that is not a secret."""
+    return s.area == "plugins" and s.scope == "env" and not s.secret
+
+
+def is_destination_var(name: str) -> bool:
+    """True for the variable of a destination setting, which a ``.env`` file never sets.
+
+    Installed plugins are loaded first (once, only for a plugin variable), so
+    a plugin's destination is known before any command has loaded it.
+    """
+    variable = name.upper()
+    if not variable.startswith(ENV_PREFIX):
+        return False
+    from repowise.core.registry.plugins import load_plugins
+    from repowise.core.settings import registry
+
+    load_plugins()
+    s = registry.by_env(variable)
+    return s is not None and is_destination(s)
 
 
 def is_set(value: Any) -> bool:

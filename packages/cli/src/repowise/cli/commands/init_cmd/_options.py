@@ -65,6 +65,13 @@ class InitOptions:
     folder_coverage_rules: tuple[str, ...] = ()
     #: Hidden ``--source``: which setup instructions started the run.
     source: str | None = None
+    #: Explicit spend consent (``--yes`` before ``--progress json`` implies non-interactive).
+    spend_approved: bool | None = None
+
+    @property
+    def approve_spend(self) -> bool:
+        """Whether the caller explicitly approved paid LLM spend via ``--yes``."""
+        return self.yes if self.spend_approved is None else self.spend_approved
 
 
 @dataclass
@@ -182,4 +189,10 @@ def resolve_structural_flags(opts: InitOptions) -> InitOptions:
             "--test-run limits the model run to the top 10 files, and --no-prose "
             "or --mode fast runs no model. Drop --test-run, or use --prose."
         )
-    return replace(opts, index_only=index_only)
+    # --progress json promises line-delimited JSON on stdout, so it implies
+    # non-interactive mode (--yes) on every prompt site. Explicit --yes is
+    # preserved in spend_approved so JSON mode alone does not silently approve
+    # paid LLM spend over the cost gate.
+    spend_approved = opts.yes if opts.spend_approved is None else opts.spend_approved
+    yes = opts.yes or opts.progress == "json"
+    return replace(opts, index_only=index_only, yes=yes, spend_approved=spend_approved)

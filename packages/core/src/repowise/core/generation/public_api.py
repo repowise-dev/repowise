@@ -26,8 +26,12 @@ def is_public_api(symbol: Mapping[str, Any]) -> bool:
     The type aliases that share the kind (``SourceFile``, ``ReasoningMode``)
     keep their capitals and stay. A member of an anonymous class
     (``Gson::make::Comparator``) is reached through its supertype, never by
-    name, and has no type of its own to be listed under.
+    name, and has no type of its own to be listed under. A header's include
+    guard (marked by ``context/include_guard.py``) only keeps the header from
+    being read twice.
     """
+    if symbol.get("include_guard"):
+        return False
     name = str(symbol.get("name") or "")
     if name.startswith("__") and name.endswith("__"):
         return False

@@ -29,7 +29,7 @@ You get the same answers in a dashboard: what calls this, what breaks, what to f
 
 <p align="center"><sub>
 Graph, risk, health, tests and dead code make <strong>zero LLM calls</strong> · no API key to index ·
-29 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
+30 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
 </sub></p>
 
 <p align="center">
@@ -75,6 +75,9 @@ repowise init --yes --no-prose    # graph, git, health, dead code, docs. No key,
                                   # local semantic search: ollama pull embeddinggemma && repowise reindex --embedder ollama
 repowise serve                    # local dashboard (needs Node 20+; first run downloads the UI)
 ```
+
+If `repowise` is not found after installing, run `uv tool update-shell` (or `pipx ensurepath`)
+and open a new shell.
 
 `serve` opens the dashboard in your browser. After a first index it starts with a short
 guided tour, and Setup is where you connect agents, turn on sync and add coverage or a model.
@@ -130,7 +133,7 @@ understand the code, to change it safely, and to keep improving it.
 <td width="50%" valign="top">
 <img src=".github/assets/readme/graph.webp" alt="Architecture map: every file grouped into communities, with a band for each strong link between them" width="100%" />
 <h3>See how it fits together</h3>
-A call graph across 29 languages, an architecture map you can explore, C4 views,
+A call graph across 30 languages, an architecture map you can explore, C4 views,
 and a generated wiki for every module and file.<br />
 <a href="docs/layers/GRAPH.md">The graph</a> · <a href="docs/layers/WIKI.md">Docs</a>
 </td>
@@ -184,7 +187,7 @@ the code it governs, plus docs checked against the code.<br />
 | You ask | Repowise gives you |
 |---|---|
 | *How does checkout work in this repo?* | A cited answer built from the call graph and the generated docs, in one call. [Search and answers](docs/layers/WIKI.md) |
-| *What calls this function, and what does it call?* | A call graph across 29 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
+| *What calls this function, and what does it call?* | A call graph across 30 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
 | *Can I get docs for this codebase?* | A wiki for every module and file, rendered from the code's structure with no key, or written by a model when you choose. It updates incrementally after each commit. [Docs](docs/layers/WIKI.md) |
 | *Which of our docs are wrong?* | Markdown checked against the tree: every reference to a file or symbol the code no longer has, with the line to edit. [Doc drift](docs/layers/DOC_DRIFT.md) |
 | *Why is it built this way?* | Decisions mined from ADRs, `# WHY:` comments, commit and PR history and your agent sessions, each tied to the code it governs and flagged when it goes stale. [Decisions](docs/layers/DECISIONS.md) |
@@ -409,6 +412,7 @@ advertised surface, against answer keys we did not write.
 | **Less work than other context tools** | **31.6% less output**, 3.8 tool calls instead of 7.2, 3.0 files opened instead of 7.2. The best of five context tools. *n=43, p<0.0001* |
 | **Finding the right files** | **88%** of the files a fix needed, against 61% for the next tool, on a sealed set. *n=42, p=0.00004* |
 | **Health that predicts bugs** | **2.3x** CodeScene's recall of later-buggy files at the same review budget. *2,770 files, p=0.003* |
+| **Performance evidence** | Measured time lands on the exact function with **0 wrong joins** on every gate. On our own code, `repowise health` runs **1.7x** faster and a production query **about 6x**. *1.7x from paired A/A runs, 6x from the same EXPLAIN before and after* |
 | **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
 | **Call graph the compiler agrees with** | **94.2% to 99.8%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
 | **Scale** | **15 million lines** (dotnet/runtime) on one laptop. Building the call graph takes **75 MB**, 10x less than the next tool |
@@ -497,7 +501,7 @@ side-by-side comparisons: **[repowise.dev/compare →](https://www.repowise.dev/
 
 ## Supported languages
 
-**29 languages parsed to an AST, 43 on a five-rung ladder, framework-aware where an
+**30 languages parsed to an AST, 44 on a five-rung ladder, framework-aware where an
 ecosystem handler exists.** Every language ships in the open-source distribution.
 
 <p>
@@ -532,6 +536,7 @@ ecosystem handler exists.** Every language ships in the open-source distribution
   <img src="https://img.shields.io/badge/F%23-378BBA?style=flat-square&logo=fsharp&logoColor=white" alt="F#" />
   <img src="https://img.shields.io/badge/Objective--C-438EFF?style=flat-square&logo=apple&logoColor=white" alt="Objective-C" />
   <img src="https://img.shields.io/badge/Perl-39457E?style=flat-square&logo=perl&logoColor=white" alt="Perl" />
+  <img src="https://img.shields.io/badge/Tcl-4D4D4D?style=flat-square&logo=tcl&logoColor=white" alt="Tcl" />
   &nbsp;<strong>· Partial &nbsp;</strong>
   <img src="https://img.shields.io/badge/Luau-00A2FF?style=flat-square&logo=lua&logoColor=white" alt="Luau" />
   <img src="https://img.shields.io/badge/Razor-512BD4?style=flat-square&logo=blazor&logoColor=white" alt="Razor / Blazor" />
@@ -543,7 +548,7 @@ ecosystem handler exists.** Every language ships in the open-source distribution
 | Rung | Languages | What you get |
 |---|---|---|
 | **Full** (15) | Python · TypeScript · JavaScript · Svelte · Vue · Astro · Java · Kotlin · Go · Rust · C++ · C# · Scala · Ruby · Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
-| **Good** (12) | C · Swift · PHP · Dart · Object Pascal · COBOL · GDScript · VB.NET · Elixir · F# · Objective-C · Perl | All of the above except the full health suite, within the language-specific ceilings in the full matrix |
+| **Good** (13) | C · Swift · PHP · Dart · Object Pascal · COBOL · GDScript · VB.NET · Elixir · F# · Objective-C · Perl · Tcl | All of the above except the full health suite, within the language-specific ceilings in the full matrix |
 | **Partial** (2) | Luau / Roblox · Razor / Blazor | Luau: AST symbols and `require()` resolution, Rojo and `.luaurc` aware. Razor: component symbols, `@code` and component-tag call edges, C# health markers; no import resolution yet |
 | **Lightweight** (6) | Clojure · Haskell · Lean 4 · Erlang · HTML · QML | A real file-to-file import graph, and no symbol-level claims |
 | **Structural** (8) | R · Zig · Julia · Elm · OCaml · Crystal · Nim · D | Git history: blame, hotspots, co-change, ownership, bug history |
@@ -738,7 +743,7 @@ repowise components       # declared and derived components, owners vs activity
 repowise packages where   # where a third-party package is imported
 repowise report           # assessment, change evidence and inventory packs
 repowise report repo      # what Repowise found, most urgent first
-repowise evidence setup   # how to collect coverage, test results and profiles here
+repowise evidence setup   # coverage, test results, profiles and production errors here
 repowise perf measure -- <cmd>  # did a change make a command faster or slower?
 repowise dead-code        # unreachable code by confidence tier
 repowise doc-drift        # documentation the code no longer supports
@@ -767,15 +772,22 @@ all docs: **[docs/README.md](docs/README.md)**
 
 A repowise plugin is a Python package that feeds the engine what lives outside git:
 your issue tracker (a commit linked to a bug counts as a fix in defects, change risk
-and health), runtime evidence such as database statement statistics, your team
+and health), runtime evidence such as database statement statistics or Sentry errors, your team
 directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab issues
-are built in. For anything else, start from a package that already works:
+are built in, and Linear issues are one install away:
 
 ```bash
-repowise plugins new issue-source --name linear   # its AGENTS.md lets your coding agent finish it
+pip install repowise-linear      # then export REPOWISE_PLUGIN_LINEAR_TOKEN and run repowise sources sync
+```
+
+For anything else, start from a package that already works:
+
+```bash
+repowise plugins new issue-source --name mytracker   # its AGENTS.md lets your coding agent finish it
 ```
 
 The [plugin guide](docs/reference/PLUGINS.md) covers every extension point and lists
+[first-party](docs/reference/PLUGINS.md#plugins-from-this-repository) and
 [community plugins](docs/reference/PLUGINS.md#community-plugins). Find more under the
 `repowise-plugin` topic on GitHub or keyword on PyPI. These are different from the
 Claude Code plugin in the [Quickstart](docs/start/QUICKSTART.md#4-connect-your-agent),

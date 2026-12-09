@@ -38,6 +38,8 @@ class IncrementalPersist(PersistRun):
     graph_builder: Any
     git_meta_map: dict
     dead_code_report: Any = None
+    # The pass was asked for and raised (``dead_code_report`` is then None).
+    dead_code_failed: bool = False
     partial_health_report: Any = None
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
@@ -278,6 +280,12 @@ async def persist_dead_code(ctx: IncrementalPersist) -> None:
             ctx.dead_code_report.findings,
             scope=ctx.dead_code_report.authoritative_paths,
         )
+
+
+async def record_dead_code_failed(ctx: IncrementalPersist) -> None:
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
+
+    await stamp_analysis_failed(ctx.session, ctx.repo_id, "dead_code")
 
 
 async def persist_doc_drift(ctx: IncrementalPersist) -> None:
@@ -530,6 +538,16 @@ BUILD_UNITS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
 )
 
+#: Shared with the docs-mode writer. The rows a raised pass left are the last
+#: run's; the stamp keeps them from being served as this run's answer.
+DEAD_CODE_FAILED_STEP = Step(
+    "Dead-code failure record",
+    record_dead_code_failed,
+    when=lambda ctx: ctx.dead_code_failed,
+    # A lost record would let the range move on with the last success shown.
+    range_scoped=True,
+)
+
 #: Shared with the docs-mode writer. Skipped when no graph build ran here.
 EXTERNAL_CALLS_STEP = Step(
     "External call sites persist",
@@ -567,6 +585,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     # Not range_scoped: the pass re-derives every document each run, so a
     # skipped write heals itself on the next update.
     Step(
@@ -642,11 +661,11 @@ async def delete_fts_rows(ctx: IncrementalPersist) -> None:
 
 
 async def open_vector_store(ctx: IncrementalPersist) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     # Delete-only access never embeds or checks dimensions.
-    ctx.vector_store = LanceDBVectorStore(str(_lance_dir(ctx)), embedder=MockEmbedder())
+    ctx.vector_store = NumpyVectorStore(_vectors_dir(ctx), embedder=MockEmbedder())
 
 
 async def clear_vector_debt_without_store(ctx: IncrementalPersist) -> None:
@@ -664,10 +683,18 @@ async def delete_vector_rows(ctx: IncrementalPersist) -> None:
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
 
 
-def _lance_dir(ctx: IncrementalPersist) -> Path:
-    from repowise.core.persistence.database import LANCEDB_DIRNAME
+def _vectors_dir(ctx: IncrementalPersist) -> Path:
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
 
-    return Path(ctx.repo_path) / ".repowise" / LANCEDB_DIRNAME
+    return vectors_dir(ctx.repo_path)
+
+
+def _vector_store_present(ctx: IncrementalPersist) -> bool:
+    """A store on disk, or a LanceDB one from an earlier version the open converts."""
+    from repowise.core.persistence.vector_store.numpy_store import legacy_store_present
+
+    store_dir = _vectors_dir(ctx)
+    return store_dir.exists() or legacy_store_present(store_dir)
 
 
 def _needs_vector_store(ctx: IncrementalPersist) -> bool:
@@ -703,14 +730,14 @@ CLEANUP_STEPS: tuple[Step, ...] = (
     Step(
         "Tombstone vector-store open",
         open_vector_store,
-        when=lambda ctx: _needs_vector_store(ctx) and _lance_dir(ctx).exists(),
+        when=lambda ctx: _needs_vector_store(ctx) and _vector_store_present(ctx),
         range_scoped=True,
         on_error=_record_debt("vectors"),
     ),
     Step(
         "Tombstone vector debt clear",
         clear_vector_debt_without_store,
-        when=lambda ctx: _needs_vector_store(ctx) and not _lance_dir(ctx).exists(),
+        when=lambda ctx: _needs_vector_store(ctx) and not _vector_store_present(ctx),
         guarded=False,
     ),
     Step(
@@ -730,6 +757,7 @@ async def persist_incremental_index(
     partial_health_report: Any,
     changed_paths: list[str],
     *,
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -786,6 +814,7 @@ async def persist_incremental_index(
         graph_builder=graph_builder,
         git_meta_map=git_meta_map,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,
@@ -849,6 +878,10 @@ async def _write(ctx: IncrementalPersist) -> None:
         refresh_planner_stats,
         upsert_repository,
     )
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+    )
     from repowise.core.persistence.database import resolve_db_url
 
     timings = ctx.timings
@@ -869,8 +902,12 @@ async def _write(ctx: IncrementalPersist) -> None:
                     local_path=str(ctx.repo_path),
                     stamp_head=True,
                 )
+                traversal_stats = getattr(ctx.graph_builder, "traversal_stats", None)
+                if traversal_stats is not None:
+                    record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, INCREMENTAL_STEPS)
+            deleted_decisions = await take_deleted_decision_vector_ids(session)
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -892,8 +929,12 @@ async def _write(ctx: IncrementalPersist) -> None:
         ctx.fts_cleanup_ids = (
             set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | cleanup_debt["fts"]
         )
+        # Decision records the scope purge deleted leave the store with them.
         ctx.vector_cleanup_ids = (
-            set(ctx.tombstoned_page_ids) | set(ctx.deselected_page_ids) | cleanup_debt["vectors"]
+            set(ctx.tombstoned_page_ids)
+            | set(ctx.deselected_page_ids)
+            | cleanup_debt["vectors"]
+            | deleted_decisions
         )
         await run_steps(ctx, CLEANUP_STEPS)
         with timed(timings, "persist.planner_stats"):
@@ -902,12 +943,12 @@ async def _write(ctx: IncrementalPersist) -> None:
 
         # Ceiling: retired non-file pages' *vector* embeddings survive this path.
         # There is no store here to delete them from, and building one would
-        # pull the lancedb import onto the post-commit hook, which
-        # ``deterministic.py`` avoids on purpose — and with the default mock
-        # embedder this path never wrote a page embedding in the first place.
-        # LanceDB hydrates a hit from its own columns, so a residual embedding
-        # can still surface in semantic search until the next docs-mode update
-        # (which does delete it) or a reindex.
+        # pull a store load onto the post-commit hook, which ``deterministic.py``
+        # avoids on purpose; with the default mock embedder this path never
+        # wrote a page embedding in the first place. The vector store hydrates
+        # a hit from its own metadata, so a residual embedding can still surface
+        # in semantic search until the next docs-mode update (which does delete
+        # it) or a reindex.
     finally:
         await ctx.engine.dispose()
         if timings is not None:
