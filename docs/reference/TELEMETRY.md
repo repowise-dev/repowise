@@ -130,7 +130,8 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_conflicts_with_full` | --refresh-git and --full cannot be combined. |
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
-| `update_running` | An update is running on this repo, so init waits for it. |
+| `update_running` | An update is running on this repo and holds its write lock. |
+| `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
@@ -354,7 +355,7 @@ page path, or anything shown on the page**:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `estateReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`) |
+| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `estateReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `production`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`) |
 
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.

@@ -27,7 +27,7 @@ works either way. The views that read written pages are the difference:
 
 | Needs a model or an embedder | Works on any indexed repo |
 |---|---|
-| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Files, Symbols, Commits, Contributors, Decisions, Stats, Usage, Settings, all Workspace views |
+| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Production, Files, Symbols, Commits, Contributors, Decisions, Stats, Usage, Settings, all Workspace views |
 
 An index built from code has documentation, so the Docs views are populated.
 It lacks written documentation and semantic search: `repowise generate` adds
@@ -169,29 +169,23 @@ zoomed on one node. The older `/c4` and `/zoom` URLs redirect here.
 
 Tabs behind `?tab=` (the label shown, then the id):
 
-- **Overview** (`triage`, default): a lede that leads with the defect score and
+- **Map** (`map`, default): a lede that leads with the defect score and
   says what it means, then the code health map with its inspector. A lens
   switcher recolors the same map by health, maintainability, performance, or
   churn. Under the map sit the ranked hotspot table, sortable by bus
   factor with a filter for single-owner files, and the score trend.
-- **Performance** (`performance`): the ranked performance opportunities, each a
-  cause with its steps and the raw observations as evidence.
 - **Findings** (`findings`): the fix-next queue of marker findings, filterable
   by dimension and severity, with function-level panels.
-- **Tests** (`coverage`): ingested test coverage joined against risk, so
-  untested hotspots stand out.
 - **Dead code** (`dead-code`): unreachable files, unused exports, and zombie
   packages, tiered by confidence.
-- **Doc drift** (`doc-drift`): documentation the code no longer supports.
-- **Security** (`security`): the security findings table, by directory and by
-  severity.
-- **Blast radius** (`impact`): blast radius for a file or a set of changed
-  files.
 
-Two header controls filter the Overview and Findings tabs: scope (all code or
+Two header controls filter the Map and Findings tabs: scope (all code or
 production only) and what the score counts (everything, or code shape only,
 which drops the git-derived half). Older links still
-work: `?tab=hotspots`, `heatmap`, `modules`, and `trend` land on Overview.
+work: `?tab=triage`, `hotspots`, `heatmap`, `modules`, and `trend` land on the
+Map, and the tabs that became pages redirect there: `?tab=performance` to
+Production, `coverage` to Tests, `security` to Security, `doc-drift` to the
+Docs drift view and `impact` to Review.
 
 Clicking any file opens the health drawer: its markers, its file signals
 (owners, churn, dependents), its score trend as a sparkline, and its **bug
@@ -217,6 +211,24 @@ has to move with it. Filter by type with `?type=`. Two actions per card:
 Everything except that last button is deterministic.
 
 Reference: [Refactoring](../layers/REFACTORING.md).
+
+## Production
+
+`/repos/<id>/production`
+
+**Answers:** what does this code do when it runs, and what is worth fixing
+because of it?
+
+The map shows how the code fits together. Connected, Production shows what the
+code does in production: error groups placed on the function that raised them,
+slow routes and statements, stored profiles ranked by self time, and the
+ranked performance causes they confirm, each with its steps and the raw
+observations as evidence. Filters and the open cause (`?opportunity=`) ride in
+the URL. Without stored evidence the page offers a prompt that sets up runtime
+evidence, and the static causes stay behind its scope tabs.
+
+Reference: [Performance](../layers/PERFORMANCE.md) and
+[Runtime evidence](../layers/RUNTIME_EVIDENCE.md).
 
 ## Files
 

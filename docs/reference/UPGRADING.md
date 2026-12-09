@@ -39,8 +39,10 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 answer `allow` for every command it wrapped in `repowise distill`, read from the
 repo's `.repowise/config.yaml`. It now applies your Claude Code rules to the
 command as written: a command your deny or ask rules match is not rewritten, one
-your allow rules cover is rewritten and allowed, and the rest are rewritten and
-ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
+your allow rules cover is rewritten and allowed. With no rule, a read-only
+command (git status/log/diff, searches, listings, logs, file reads) is rewritten
+and allowed, and the rest (tests, lints, builds, installs, infra plans) are
+rewritten and ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
 
 **What you may notice:** tests and builds now prompt unless you allow them in
 Claude Code. To keep them distilled without a prompt, add rules such as these to

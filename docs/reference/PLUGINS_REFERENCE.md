@@ -395,6 +395,7 @@ def register():
 | `measured_at` | When the run was measured (for a window, its end) |
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
+| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document`. An error batch with no event (`{"resourceSpans": []}`) stores an empty run over it |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
 | `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
@@ -994,18 +995,41 @@ shows how to restore each registry afterwards.
 
 ## Stability
 
-The plugin API is experimental and can change in a minor release.
+These contracts hold for every 0.64.x patch release. A plugin built against
+0.64.0 keeps working on any later 0.64.x:
 
-- A breaking change to a registry or seam contract bumps `PLUGIN_API_VERSION`
-  and is named in [CHANGELOG.md](../CHANGELOG.md). Breaking changes include
-  adding, removing or renaming a protocol method or required attribute,
-  changing a method's parameters, and changing which exceptions reach the
-  caller.
-- Additive changes (a new seam, a new optional field) keep the version.
-- Set `MIN_PLUGIN_API_VERSION` to the oldest API version your plugin works
-  with. A plugin written for an older API still loads, so after upgrading
-  repowise, run `repowise plugins check` to see whether it still meets the
-  contracts.
+- the `evidence-source` seam ([Writing an evidence source](#writing-an-evidence-source)):
+  `EvidenceSource`, `SourceRequest`, `SourceBatch`, `SourceNotDue`,
+  `SourceUnavailable`, `SourceRefused`, and the cursor, commit and class rules
+- the `issue-source` seam ([Writing an issue source](#writing-an-issue-source))
+- the [`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document)
+  document: its kinds, fields and units
+- the [error export formats](../architecture/runtime-evidence.md#error-files-as-the-tracker-wrote-them)
+  `evidence add` reads, such as the `repowise-sentry` export
+  (`"repowise_sentry_export": 1`), Sentry event JSON and OTLP/JSON traces and logs
+- [plugin settings](#settings-for-a-plugin): `plugin_setting`,
+  `register_settings`, and the `plugins.<plugin>.<name>` keys and
+  `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` variables they read
+
+A patch release adds to them only: a new optional `SourceBatch` field, a new
+evidence kind, a new optional v1 field. Additive changes (a new seam, a new
+optional field) never change `PLUGIN_API_VERSION`.
+
+A breaking change waits for a minor release, bumps `PLUGIN_API_VERSION` (1 in
+0.64) and is named in [CHANGELOG.md](../CHANGELOG.md). Breaking means adding,
+removing or renaming a protocol method or required attribute, changing a
+method's parameters or a field's meaning, refusing a well-formed document that
+read before, and changing which exceptions reach the caller. This holds for
+every registry and seam, not only the contracts listed above.
+
+Set `MIN_PLUGIN_API_VERSION` to the oldest API version your plugin works
+with. repowise refuses a plugin whose minimum is newer than its own API. To
+stop a plugin loading on an API it was not built for, bound the repowise
+version in the plugin's package metadata (`repowise>=0.64,<0.65`): pip
+enforces it at install time. repowise has no maximum API attribute, since a
+version bump can come from a seam your plugin never uses. After upgrading
+repowise, run `repowise plugins check` to see whether a plugin's registered
+implementations still have the attributes and signatures each seam expects.
 
 ## Proposing a new seam
 
