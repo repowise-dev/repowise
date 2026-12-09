@@ -51,8 +51,11 @@ def _rewrite_hook() -> bool | None:
         return None
 
 
-async def _read_view(root: Path) -> dict[str, Any] | None:
-    """The actions view for *root* with the live setup steps, or ``None`` with no index."""
+async def _read_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | None:
+    """The actions view for *root* with the live setup steps, or ``None`` with no index.
+
+    *keep_setup* keeps every setup step past the stored cap of 20 rows, so
+    the list can show the first step of a rung ranked below 20 others."""
     from repowise.cli._helpers.paths import find_workspace_root
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
@@ -69,7 +72,7 @@ async def _read_view(root: Path) -> dict[str, Any] | None:
             rewrite_hook=_rewrite_hook(),
             configured_agents=lambda: _connected_agents(root),
         )
-        return await load_actions_view(session, repo_id, setup=setup, **cut)
+        return await load_actions_view(session, repo_id, setup=setup, keep_setup=keep_setup, **cut)
 
 
 async def _dismiss_setup(root: Path, dismissed: bool = True) -> bool:
@@ -122,7 +125,7 @@ def pointer_line(pointer: dict[str, str | None] | None) -> str | None:
     return f"Next: {escape(pointer['title'] or '')}: [cyan]{escape(pointer['command'])}[/cyan]"
 
 
-def load_view(root: Path) -> dict[str, Any] | None:
+def load_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | None:
     """:func:`_read_view`, and ``None`` on any failure.
 
     The loader already reports a store missing from an older index as
@@ -130,7 +133,7 @@ def load_view(root: Path) -> dict[str, Any] | None:
     it without risking its own output.
     """
     try:
-        return run_async(_read_view(root))
+        return run_async(_read_view(root, keep_setup))
     except Exception:
         return None
 
@@ -509,7 +512,8 @@ def next_command(
     if dismiss == "setup" or undismiss == "setup":
         _answer_pass(root, dismissed=dismiss == "setup", fmt=fmt)
         return
-    view = load_view(root)
+    # The list keeps every rung's first step; the JSON view stays the stored one.
+    view = load_view(root, keep_setup=fmt != "json")
 
     if view is None:
         if fmt == "json":

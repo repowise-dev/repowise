@@ -77,7 +77,7 @@ def canned(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
 
     def install(view: dict[str, Any] | None) -> None:
-        monkeypatch.setattr(next_cmd, "load_view", lambda root: view)
+        monkeypatch.setattr(next_cmd, "load_view", lambda root, keep_setup=False: view)
 
     return install
 
@@ -730,3 +730,21 @@ def test_a_depth_row_never_leads_it_folds(canned, tmp_path: Path) -> None:
     assert not out.startswith("Finish setup first")
     assert "Apply suggested settings" not in out
     assert "Tune · 1 way to tune it: repowise next --all" in out
+
+
+def test_the_list_reads_setup_steps_past_the_stored_cap_json_does_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A rung's first step ranked past 20 rows reaches the list; JSON stays the stored view."""
+    asked: list[bool] = []
+    view = _view([_action(1, "plan", "Task")], [])
+
+    def load(root: Path, keep_setup: bool = False) -> dict[str, Any]:
+        asked.append(keep_setup)
+        return view
+
+    monkeypatch.setattr(next_cmd, "load_view", load)
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
+    _run(str(tmp_path))
+    _run(str(tmp_path), "--format", "json")
+    assert asked == [True, False]
