@@ -90,6 +90,7 @@ _PATH_ARGUMENT = frozenset(
         "generate",
         "doctor",
         "status",
+        "health",
         "decision",
         "init",
         "dead-code",
@@ -97,6 +98,9 @@ _PATH_ARGUMENT = frozenset(
         "agents add",
     }
 )
+#: Commands whose own arguments are files read from the current directory:
+#: for a member they are named from the workspace root too.
+_FILE_ARGS = frozenset({"coverage add"})
 
 
 def for_member(command: str, path: str | None) -> str:
@@ -105,10 +109,10 @@ def for_member(command: str, path: str | None) -> str:
     *path* is the member's directory relative to the workspace root, so the
     command does what it says when run from there, not to the default repo.
     A command that already names a repository (``--path``, ``--repo``) keeps
-    its own.
+    its own, and so does a member at the root itself (``.``).
     """
     words = command.split()
-    if not path or len(words) < 2 or words[0] != "repowise":
+    if not path or path == "." or len(words) < 2 or words[0] != "repowise":
         return command
     if "--path" in words or "--repo" in words:
         return command
@@ -116,28 +120,44 @@ def for_member(command: str, path: str | None) -> str:
     key = next((k for k in keys if k in _PATH_OPTION or k in _PATH_ARGUMENT), None)
     if key is None:
         return command
-    import shlex
+    from repowise.core.test_runners.packages import quote_arg
 
-    quoted = shlex.quote(path)
     if key in _PATH_ARGUMENT:
-        return f"{command} {quoted}"
+        return f"{command} {quote_arg(path)}"
+    if keys[0] in _FILE_ARGS:
+        command = " ".join([*words[:3], *(_under(w, path) for w in words[3:])])
     head, sep, tail = command.partition(" -- ")
-    return f"{head} --path {quoted}{sep}{tail}"
+    return f"{head} --path {quote_arg(path)}{sep}{tail}"
+
+
+def _under(word: str, path: str) -> str:
+    """A file argument *word* (maybe quoted) named from the workspace root; a flag as is."""
+    if word.startswith("-"):
+        return word
+    import posixpath
+
+    quote = word[0] if len(word) > 1 and word[0] == word[-1] and word[0] in "'\"" else ""
+    inner = word[1:-1] if quote else word
+    return f"{quote}{posixpath.join(path, inner)}{quote}"
 
 
 def view_for_member(view: dict[str, Any], path: str | None) -> dict[str, Any]:
-    """An actions view with every row's ``command`` run through :func:`for_member`;
-    *view* itself without a *path*."""
+    """An actions view with every row's ``command`` and ``commands[].cli`` run
+    through :func:`for_member`; *view* itself without a *path*."""
     if not path:
         return view
+
+    def row(a: dict[str, Any]) -> dict[str, Any]:
+        out = {**a, "command": for_member(a["command"], path)} if a.get("command") else a
+        if a.get("commands"):
+            out["commands"] = [
+                {**c, "cli": for_member(c["cli"], path)} if c.get("cli") else c
+                for c in a["commands"]
+            ]
+        return out
+
     horizons = {
-        name: {
-            **horizon,
-            "actions": [
-                {**a, "command": for_member(a["command"], path)} if a.get("command") else a
-                for a in horizon.get("actions") or []
-            ],
-        }
+        name: {**horizon, "actions": [row(a) for a in horizon.get("actions") or []]}
         for name, horizon in (view.get("horizons") or {}).items()
     }
     return {**view, "horizons": horizons}

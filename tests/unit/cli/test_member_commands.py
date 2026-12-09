@@ -42,6 +42,12 @@ from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
         ("repowise hook install", "repowise hook install web"),
         ("repowise generate --dry-run", "repowise generate --dry-run web"),
         ("repowise decision discover", "repowise decision discover web"),
+        ("repowise health --file a.py", "repowise health --file a.py web"),
+        # Report files are read from the current directory: named from the root.
+        (
+            "repowise coverage add coverage/lcov.info 'out/**/cobertura.xml'",
+            "repowise coverage add web/coverage/lcov.info 'web/out/**/cobertura.xml' --path web",
+        ),
         # Installs where repowise runs, not into one repository.
         ("repowise plugins add sentry", "repowise plugins add sentry"),
         # Already names its repository.
@@ -54,8 +60,12 @@ def test_a_member_command_names_the_member(command: str, expected: str) -> None:
     assert for_member(command, None) == command
 
 
-def test_a_path_with_a_space_is_quoted() -> None:
-    assert for_member("repowise update", "my web") == "repowise update 'my web'"
+def test_a_path_with_a_space_is_quoted_for_every_shell() -> None:
+    assert for_member("repowise update", "my web") == 'repowise update "my web"'
+
+
+def test_a_member_at_the_root_is_left_as_it_is() -> None:
+    assert for_member("repowise update", ".") == "repowise update"
 
 
 def test_every_listed_command_takes_the_repository_that_way() -> None:
@@ -75,33 +85,44 @@ def test_every_listed_command_takes_the_repository_that_way() -> None:
     def matches(words: tuple[str, ...], key: str) -> bool:
         return " ".join(words[: len(key.split())]) == key
 
+    def takes(cmd: click.Command, kind: str) -> bool:
+        if kind == "option":
+            return any("--path" in p.opts for p in cmd.params if isinstance(p, click.Option))
+        return any(isinstance(p, click.Argument) and p.name == "path" for p in cmd.params)
+
     commands = list(leaves(cli, ()))
     for kind, keys in (("option", next_call._PATH_OPTION), ("argument", next_call._PATH_ARGUMENT)):
         for key in keys:
+            node: Any = cli
+            for word in key.split():
+                node = node.get_command(ctx, word)
+                assert node is not None, key
+            if takes(node, kind):  # the command, or a group that takes it (`health [PATH]`)
+                continue
             found = [(w, c) for w, c in commands if matches(w, key)]
             assert found, key
             for words, cmd in found:
-                if kind == "option":
-                    ok = any("--path" in p.opts for p in cmd.params if isinstance(p, click.Option))
-                else:
-                    ok = any(isinstance(p, click.Argument) and p.name == "path" for p in cmd.params)
                 # A subcommand that takes no repository at all is fine; one that
                 # takes it another way is not.
-                takes = any(p.name in ("path", "repo", "repo_path") for p in cmd.params)
-                assert ok or not takes, " ".join(words)
+                other = any(p.name in ("path", "repo", "repo_path") for p in cmd.params)
+                assert takes(cmd, kind) or not other, " ".join(words)
 
 
 def test_a_view_names_the_member_in_every_row_command() -> None:
     view = {
         "horizons": {
-            "week": {"actions": [{"command": "repowise update"}, {"command": None}]},
+            "week": {
+                "actions": [
+                    {"command": "repowise update"},
+                    {"command": None, "commands": [{"cli": "repowise evidence setup"}]},
+                ]
+            },
         }
     }
     out = view_for_member(view, "web")
-    assert [a["command"] for a in out["horizons"]["week"]["actions"]] == [
-        "repowise update web",
-        None,
-    ]
+    rows = out["horizons"]["week"]["actions"]
+    assert [a["command"] for a in rows] == ["repowise update web", None]
+    assert rows[1]["commands"] == [{"cli": "repowise evidence setup --path web"}]
     assert view_for_member(view, None) is view
 
 
