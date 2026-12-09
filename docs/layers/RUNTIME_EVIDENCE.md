@@ -132,6 +132,19 @@ it never joins.
 repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
 ```
 
+A continuous profiler's merged profile is a pprof file too. From Pyroscope,
+`profilecli` writes one for a service and a time range:
+
+```bash
+profilecli query profile --url "$PYROSCOPE_URL" --query '{service_name="api"}' \
+  --profile-type process_cpu:cpu:nanoseconds:cpu:nanoseconds \
+  --from now-1h --to now --output=pprof=api.pprof
+repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit <deployed sha>
+```
+
+A profile added by hand is stored under the `--class` you give it, never as
+`production`: only a connected source stores a production profile.
+
 Git Bash on Windows rewrites a POSIX path argument such as `/app` into a path
 under the Git install (`C:/Program Files/Git/app`), so every frame reads
 `outside_root`. Run the command as `MSYS_NO_PATHCONV=1 repowise evidence add ...`,
@@ -509,6 +522,21 @@ service:
   pipelines:
     traces: {exporters: [file]}
 ```
+
+Traces already stored in Grafana Tempo read the same way. Find the failing
+traces with a TraceQL search, save each one's trace-by-id response on its own
+line, and add the file:
+
+```bash
+curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
+  | jq -r '.traces[].traceID' \
+  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
+repowise evidence add traces.json --runtime-root /app
+```
+
+Both `/api/traces/<id>` and `/api/v2/traces/<id>` responses are read. Tempo
+keeps the traces it sampled, so a group's count is the events in the file, not
+every request that failed.
 
 Set the release to the deployed commit, so each sample is checked at the code
 that ran. Groups whose sample has no commit are counted as `release_unknown`

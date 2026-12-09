@@ -768,3 +768,141 @@ def test_only_a_crash_type_is_cut_to_its_signal(written: str, read: str) -> None
     doc = {**EXPORT, "issues": [{"id": "9", "count": 3, "type": written, "sample": None}]}
     (group,) = _read("sentry-issues", _bytes(doc)).groups
     assert group.type == read
+
+
+# --- Grafana Tempo trace-by-id ------------------------------------------------
+#
+# Tempo answers GET /api/traces/<id> (v1) and /api/v2/traces/<id> (v2) with its
+# own JSON encoder (grafana/tempo pkg/tempopb/trace_json.go): ids as base64,
+# enums by name, 64-bit numbers quoted, zero values left out; v1 names the
+# trace's resourceSpans "batches" (MarshalToJSONV1, and the
+# TraceByIDHTTPFinalJSONMatchesJsonpb test in modules/frontend/combiner), v2 wraps
+# it as {"trace": {"resourceSpans": [...]}, "metrics": {...}, "status": ...}.
+# These tests re-encode a real collector capture that way, one response per trace.
+
+_TEMPO_KIND = {0: None, 1: "SPAN_KIND_INTERNAL", 2: "SPAN_KIND_SERVER", 3: "SPAN_KIND_CLIENT"}
+_TEMPO_STATUS = {0: None, 1: "STATUS_CODE_OK", 2: "STATUS_CODE_ERROR"}
+
+
+def _tempo_span(span: dict) -> dict:
+    import base64
+
+    out = dict(span)
+    for key in ("traceId", "spanId", "parentSpanId"):
+        if span.get(key):
+            out[key] = base64.b64encode(bytes.fromhex(span[key])).decode()
+    out.pop("kind", None)
+    if _TEMPO_KIND.get(span.get("kind", 0)):
+        out["kind"] = _TEMPO_KIND[span["kind"]]
+    if isinstance(span.get("status"), dict):
+        status = {k: v for k, v in span["status"].items() if k != "code"}
+        if _TEMPO_STATUS.get(span["status"].get("code", 0)):
+            status["code"] = _TEMPO_STATUS[span["status"]["code"]]
+        out["status"] = status
+    return out
+
+
+def _tempo_traces(capture: bytes) -> list[list[dict]]:
+    """The capture's resourceSpans re-encoded as Tempo does, grouped one trace each."""
+    traces: dict[str, list[dict]] = {}
+    for line in capture.decode().splitlines():
+        for rs in json.loads(line)["resourceSpans"]:
+            for scope in rs["scopeSpans"]:
+                for span in scope["spans"]:
+                    one = {**rs, "scopeSpans": [{**scope, "spans": [_tempo_span(span)]}]}
+                    traces.setdefault(span["traceId"], []).append(one)
+    return list(traces.values())
+
+
+def _compact(doc: object) -> bytes:
+    return json.dumps(doc, separators=(",", ":")).encode()
+
+
+def _groups(run) -> list[tuple]:
+    return sorted(
+        (g.workload, g.type, g.count, g.sample.route, g.sample.method, g.sample.release,
+         tuple((f.path, f.line, f.function) for f in g.sample.frames))
+        for g in run.groups
+    )
+
+
+def _capture() -> bytes:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "fixtures" / "evidence" / "errors" / "otlp"
+    return (root / "traces_python_flask.json").read_bytes()
+
+
+def test_tempo_v1_and_v2_trace_by_id_read_like_the_collector_file() -> None:
+    capture = _capture()
+    expected = _groups(_read("otlp-json", capture))
+    assert expected and any(g[3] for g in expected)
+    traces = _tempo_traces(capture)
+    v1 = b"\n".join(_compact({"batches": t}) for t in traces)
+    v2 = b"\n".join(
+        _compact({"trace": {"resourceSpans": t}, "metrics": {"inspectedBytes": "100"}})
+        for t in traces
+    )
+    for data in (v1, v2):
+        assert detect_profile_format(data) == "otlp-json"
+        assert _groups(_read("otlp-json", data)) == expected
+
+
+def test_tempo_variants_partial_not_found_pretty_and_pre_2_names() -> None:
+    capture = _capture()
+    expected = _groups(_read("otlp-json", capture))
+    traces = _tempo_traces(capture)
+    lines = [
+        # v2 as some versions write it: the trace keeps the v1 "batches" name.
+        _compact({"trace": {"batches": traces[0]}, "status": "PARTIAL", "message": "cut"}),
+        # Not found: metrics only, no trace.
+        _compact({"metrics": {"inspectedBytes": "10"}}),
+    ]
+    for t in traces[1:]:
+        # Tempo before 2.0: instrumentationLibrarySpans.
+        old = [
+            {"resource": rs["resource"], "instrumentationLibrarySpans": rs["scopeSpans"]}
+            for rs in t
+        ]
+        lines.append(_compact({"batches": old}))
+    data = b"\n".join(lines)
+    assert detect_profile_format(data) == "otlp-json"
+    assert _groups(_read("otlp-json", data)) == expected
+    pretty = json.dumps({"batches": traces[0]}, indent=1).encode()
+    assert detect_profile_format(pretty) == "otlp-json"
+
+
+def test_tempo_search_response_is_not_claimed() -> None:
+    search = {"traces": [{"traceID": "5b8e", "rootServiceName": "api", "spanSets": []}]}
+    assert detect_profile_format(_bytes(search)) is None
+    with pytest.raises(EvidenceFormatError, match="Tempo trace batches"):
+        _read("otlp-json", _bytes(search))
+
+
+
+def test_tempo_and_collector_copies_of_one_span_count_once() -> None:
+    capture = _capture()
+    expected = _groups(_read("otlp-json", capture))
+    v1 = b"\n".join(_compact({"batches": t}) for t in _tempo_traces(capture))
+    run = _read("otlp-json", capture.rstrip(b"\n") + b"\n" + v1)
+    assert _groups(run) == expected
+    assert run.skipped["duplicate_event"] == sum(g[2] for g in expected)
+
+
+def test_tempo_partial_trace_is_counted_and_odd_bodies_do_not_crash() -> None:
+    (trace, *_) = _tempo_traces(_capture())
+    partial = _compact({"trace": {"resourceSpans": trace}, "status": "PARTIAL"})
+    assert _read("otlp-json", partial).skipped["partial_trace"] == 1
+    with pytest.raises(EvidenceFormatError):
+        _read("otlp-json", b'{"batches": ["abc", 1]}')
+
+
+def test_a_logs_request_with_a_trace_key_still_reads_its_logs() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "fixtures" / "evidence" / "errors" / "otlp"
+    line = (root / "logs_python_django.json").read_bytes().splitlines()[0]
+    expected = _groups(_read("otlp-json", line))
+    doc = json.loads(line)
+    doc["trace"] = {}
+    assert expected and _groups(_read("otlp-json", _compact(doc))) == expected
