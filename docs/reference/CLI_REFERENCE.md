@@ -671,7 +671,8 @@ repowise next --horizon quarter --all
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
   `impact`, `command`; `null` once past it), and each row its `rung` and `view`, the web view its payoff
   shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
-  shows it).
+  shows it), and `payoff`, the one short line that view's step band says (`null` without a view; `impact`
+  keeps the full account).
 - Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
   with every fact; the running system also needs an evidence run or a synced source stored); a rung once
   done stays done, `setup.rungs_open` lists the rungs with a step left, and
