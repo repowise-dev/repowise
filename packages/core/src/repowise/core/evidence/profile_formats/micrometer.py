@@ -249,6 +249,17 @@ def _fold(
     return routes, dict(Counter(skipped.values()))
 
 
+def _bound(le: str | None) -> float | None:
+    """A bucket's ``le`` as a non-negative bound (``+Inf`` included), else None."""
+    try:
+        bound = float(le) if le is not None else None
+    except ValueError:
+        return None
+    if bound is None or not (bound >= 0 and (math.isfinite(bound) or bound == math.inf)):
+        return None
+    return bound
+
+
 def _bucket_rows(
     metric: RouteMetric, base: str, samples: list[tuple[str, dict[str, str], str]]
 ) -> dict[tuple[str, str], dict[float, float]]:
@@ -263,27 +274,17 @@ def _bucket_rows(
     for name, labels, raw in samples:
         if name != f"{base}_bucket" or "quantile" in labels:
             continue
-        method, route, le = (
-            _first(labels, metric.method),
-            _first(labels, metric.route),
-            labels.get("le"),
-        )
-        value = _value(raw)
-        if not method or route is None or le is None or value is None:
-            continue
-        try:
-            bound = float(le)
-        except ValueError:
-            continue
-        if not (math.isfinite(bound) and bound >= 0) and bound != math.inf:
+        method, route = _first(labels, metric.method), _first(labels, metric.route)
+        bound, value = _bound(labels.get("le")), _value(raw)
+        if not method or route is None or bound is None or value is None:
             continue
         row = rows.setdefault((method, route), {})
         row[bound] = row.get(bound, 0.0) + value
         series = frozenset((k, v) for k, v in labels.items() if k != "le")
         bounds.setdefault((method, route), {}).setdefault(series, set()).add(bound)
-    for key, by_series in bounds.items():
-        if len({frozenset(b) for b in by_series.values()}) > 1:
-            del rows[key]
+    mixed = [k for k, by in bounds.items() if len({frozenset(b) for b in by.values()}) > 1]
+    for key in mixed:
+        del rows[key]
     return rows
 
 
