@@ -27,7 +27,8 @@ a reason for first, with the reason (`sentry-sdk in requirements.txt`).
 `repowise next` and the dashboard's Setup page list the suggested ones not yet
 connected on the running system step of the setup ladder, each with what it
 unlocks and its command, and the setup pass `repowise next --prompt setup`
-hands your agent walks through them.
+hands your agent walks through them. The dashboard's Settings > Plugins page
+leads with the same catalog, suggested plugins first.
 
 | Connect | What you get | Suggested when | Install |
 |---|---|---|---|
