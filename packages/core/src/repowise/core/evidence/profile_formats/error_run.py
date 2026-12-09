@@ -112,6 +112,8 @@ class ErrorRun:
     skipped: dict[str, int] = field(default_factory=dict)
     #: Events past :data:`MAX_EVENTS`, not read.
     events_dropped: int = 0
+    #: The tool the run names when its format does not (an ``errors-export``'s provider).
+    tool: str | None = None
 
 
 def chained(chains: Iterable[Sequence[RawFrame]]) -> tuple[tuple[RawFrame, ...], int]:

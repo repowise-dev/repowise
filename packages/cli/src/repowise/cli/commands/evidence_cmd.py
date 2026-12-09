@@ -113,7 +113,8 @@ def evidence_group() -> None:
     "workload",
     default=None,
     help="What ran, e.g. 'cli build'. Required, except for an error file that names one "
-    "service (an OpenTelemetry service.name, a repowise-sentry export's project): its "
+    "service (an OpenTelemetry service.name, a repowise-sentry export's or an "
+    "errors-export's project): its "
     "name is used.",
 )
 @click.option(

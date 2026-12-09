@@ -599,7 +599,7 @@ async def convert_errors(
         "format": EVIDENCE_FORMAT,
         "kind": "error_event",
         "window": {"start": run.window[0].isoformat(), "end": run.window[1].isoformat()},
-        "tool": {"name": _TOOLS.get(run.format, run.format)},
+        "tool": {"name": run.tool or _TOOLS.get(run.format, run.format)},
         "errors": entries,
     }
     if counts:
