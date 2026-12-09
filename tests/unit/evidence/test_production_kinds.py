@@ -482,6 +482,101 @@ def test_a_prometheus_scrape_without_the_http_server_timer_is_refused() -> None:
         profile_formats.get("micrometer-prometheus").to_v1(data)
 
 
+def test_a_micrometer_percentiles_histogram_reads_p50_and_p95() -> None:
+    data = (
+        b"# TYPE http_server_requests_seconds histogram\n"
+        b'http_server_requests_seconds_bucket{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}",le="0.005"} 10\n'
+        b'http_server_requests_seconds_bucket{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}",le="0.01"} 60\n'
+        b'http_server_requests_seconds_bucket{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}",le="0.05"} 95\n'
+        b'http_server_requests_seconds_bucket{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}",le="0.1"} 100\n'
+        b'http_server_requests_seconds_bucket{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}",le="+Inf"} 100\n'
+        b'http_server_requests_seconds_count{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}"} 100\n'
+        b'http_server_requests_seconds_sum{method="GET",outcome="SUCCESS",status="200",'
+        b'uri="/owners/{ownerId}"} 1.9\n'
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(data)
+    [route] = doc["routes"]
+    assert (route["count"], route["total_ms"]) == (100, 1900.0)
+    assert route["p50_ms"] == pytest.approx(9.0)
+    assert route["p95_ms"] == pytest.approx(50.0)
+
+
+def test_a_micrometer_histograms_buckets_sum_across_series_of_one_route() -> None:
+    def series(status: str, le: str, count: int) -> bytes:
+        return (
+            f'http_server_requests_seconds_bucket{{method="GET",status="{status}",'
+            f'uri="/a",le="{le}"}} {count}\n'
+        ).encode()
+
+    data = (
+        b"# TYPE http_server_requests_seconds histogram\n"
+        + series("200", "0.005", 10)
+        + series("200", "0.01", 60)
+        + series("200", "+Inf", 100)
+        + series("500", "0.005", 1)
+        + series("500", "0.01", 2)
+        + series("500", "+Inf", 3)
+        + b'http_server_requests_seconds_count{method="GET",status="200",uri="/a"} 100\n'
+        + b'http_server_requests_seconds_sum{method="GET",status="200",uri="/a"} 1.0\n'
+        + b'http_server_requests_seconds_count{method="GET",status="500",uri="/a"} 3\n'
+        + b'http_server_requests_seconds_sum{method="GET",status="500",uri="/a"} 0.03\n'
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(data)
+    [route] = doc["routes"]
+    assert (route["count"], route["errors"]) == (103, 3)
+    # rank 0.5 * 103 = 51.5 falls in the 0.01 bucket (cumulative 62), above 11.
+    expected = (0.005 + 0.005 * (51.5 - 11) / 51) * 1000.0
+    assert route["p50_ms"] == pytest.approx(expected)
+
+
+def test_an_incomplete_or_decreasing_bucket_set_writes_no_quantile() -> None:
+    def scrape(lines: list[tuple[str, int]], inf: int) -> bytes:
+        body = (
+            b"# TYPE http_server_requests_seconds histogram\n"
+            + b"".join(
+                f'http_server_requests_seconds_bucket{{method="GET",status="200",uri="/a",le="{le}"}} {count}\n'.encode()
+                for le, count in lines
+            )
+            + f'http_server_requests_seconds_bucket{{method="GET",status="200",uri="/a",le="+Inf"}} {inf}\n'.encode()
+            + b'http_server_requests_seconds_count{method="GET",status="200",uri="/a"} 100\n'
+            + b'http_server_requests_seconds_sum{method="GET",status="200",uri="/a"} 1.0\n'
+        )
+        return body
+
+    # +Inf short of the count; a bucket below the one before it.
+    for lines, inf in (
+        ([("0.005", 10), ("0.01", 60)], 90),
+        ([("0.005", 10), ("0.01", 60), ("0.05", 50)], 100),
+    ):
+        doc = profile_formats.get("micrometer-prometheus").to_v1(scrape(lines, inf))
+        [route] = doc["routes"]
+        assert "p50_ms" not in route and "p95_ms" not in route
+
+
+def test_a_rank_past_the_last_finite_bucket_writes_no_p95() -> None:
+    data = (
+        b"# TYPE http_server_requests_seconds histogram\n"
+        b'http_server_requests_seconds_bucket{method="GET",status="200",uri="/a",le="0.005"} 10\n'
+        b'http_server_requests_seconds_bucket{method="GET",status="200",uri="/a",le="0.01"} 50\n'
+        b'http_server_requests_seconds_bucket{method="GET",status="200",uri="/a",le="+Inf"} 100\n'
+        b'http_server_requests_seconds_count{method="GET",status="200",uri="/a"} 100\n'
+        b'http_server_requests_seconds_sum{method="GET",status="200",uri="/a"} 1.0\n'
+        # A client-side percentile gauge: a decaying window, not the buckets.
+        b'http_server_requests_seconds{method="GET",status="200",uri="/a",quantile="0.95"} 0.05\n'
+    )
+    doc = profile_formats.get("micrometer-prometheus").to_v1(data)
+    [route] = doc["routes"]
+    # rank 0.5 * 100 = 50 closes exactly at the 0.01 bucket: 10 ms.
+    assert route["p50_ms"] == pytest.approx(10.0)
+    assert "p95_ms" not in route
+
+
 def test_a_micrometer_series_missing_its_count_or_sum_is_not_read() -> None:
     data = (
         b"# TYPE http_server_requests_seconds summary\n"
