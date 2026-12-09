@@ -333,7 +333,7 @@ install the [`repowise-postgres`](../../plugins/repowise-postgres/) plugin and
 give it a read-only role's URL:
 
 ```bash
-pip install repowise-postgres
+repowise plugins add postgres
 repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
@@ -603,7 +603,7 @@ they send nothing by themselves.
 Sentry, through the `repowise-sentry` plugin:
 
 ```bash
-pip install repowise-sentry
+repowise plugins add sentry
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
 repowise config set plugins.sentry.runtime_root /app

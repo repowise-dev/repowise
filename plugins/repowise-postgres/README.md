@@ -14,9 +14,13 @@ transaction, never a reset.
 ## Install
 
 ```bash
-pip install repowise-postgres
+repowise plugins add postgres
 repowise plugins check
 ```
+
+`repowise plugins add` installs it where repowise runs (`uv tool`, `pipx`, a
+virtualenv or conda) and lists the settings left. Restart your agent's MCP
+server afterwards so it loads the plugin.
 
 ## Create a read-only role
 

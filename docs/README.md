@@ -104,7 +104,7 @@ For a map of every layer and how they feed each other, read
 | [reference/MCP_RESPONSE_FIELDS.md](reference/MCP_RESPONSE_FIELDS.md) | The field dictionary for every MCP response, including the `_meta` envelope |
 | [reference/API_REFERENCE.md](reference/API_REFERENCE.md) | The `repowise serve` HTTP API: spend, auth, errors, streaming |
 | [reference/HOOKS_REFERENCE.md](reference/HOOKS_REFERENCE.md) | The exact settings entries each hook install writes |
-| [reference/PLUGINS.md](reference/PLUGINS.md) | Plugins for issue trackers, runtime evidence, sign-in and more: install a first-party one (`pip install repowise-linear` for Linear issues), or start one with `repowise plugins new`, then test and publish it |
+| [reference/PLUGINS.md](reference/PLUGINS.md) | Plugins for issue trackers, runtime evidence, sign-in and more: install a first-party one (`repowise plugins add linear` for Linear issues), or start one with `repowise plugins new`, then test and publish it |
 | [reference/PLUGINS_REFERENCE.md](reference/PLUGINS_REFERENCE.md) | The plugin contracts: every seam's protocol and failure rules, settings and credentials, source sync, testing helpers, API versions |
 | [reference/CHANGE_REVIEW_API.md](reference/CHANGE_REVIEW_API.md) | Reviewing a change from Python, with or without a checkout |
 | [reference/PACKAGE_USAGE.md](reference/PACKAGE_USAGE.md) | Where third-party packages are imported, CycloneDX export, Syft, SPDX and OSV input |

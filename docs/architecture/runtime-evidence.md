@@ -1005,7 +1005,7 @@ span. To store a window at a time instead, install the
 read-only role's URL:
 
 ```bash
-pip install repowise-postgres
+repowise plugins add postgres
 repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```

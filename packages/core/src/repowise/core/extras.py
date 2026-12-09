@@ -20,7 +20,8 @@ sees is always the one that matches how *this* copy of repowise was installed:
 
 :func:`install` runs the command and then imports the extra's modules, so
 success means the import works in this process, not that the installer
-exited 0.
+exited 0. A first-party plugin goes in the same way (:func:`plan_plugin`,
+:func:`install_plugin`), proven by its entry point instead of an import.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +46,12 @@ __all__ = [
     "MissingExtraError",
     "detect_install_method",
     "install",
+    "install_plugin",
     "is_installed",
     "missing_message",
     "plan_install",
     "plan_packages",
+    "plan_plugin",
     "require",
 ]
 
@@ -111,6 +114,10 @@ class InstallPlan:
     runnable: bool
     #: Why the command is print-only, for the message.
     reason: str = ""
+    #: For a uv tool: the line that keeps the packages across ``uv tool
+    #: upgrade``, which drops what :attr:`command` adds in place. Empty when
+    #: nothing more is needed, or the tool's receipt cannot be written back.
+    keep: str = ""
 
     @property
     def command(self) -> str:
@@ -309,6 +316,19 @@ def install(extra: str, *, run=subprocess.run, plan: InstallPlan | None = None) 
     extra that still does not import.
     """
     plan = plan or plan_install(extra)
+    _run(plan, run)
+    for module in _get(extra).modules:
+        try:
+            importlib.import_module(module)
+        except Exception as exc:  # a broken package can fail its import any way
+            raise ExtraInstallError(
+                f"{plan.command} finished, but {module} still does not import: {exc}"
+            ) from exc
+    return plan
+
+
+def _run(plan: InstallPlan, run) -> None:
+    """Run *plan*'s command; raise :class:`ExtraInstallError` unless it exits 0."""
     if not plan.runnable:
         raise ExtraInstallError(f"Not run here ({plan.reason}). Run it yourself: {plan.command}")
     try:
@@ -321,14 +341,110 @@ def install(extra: str, *, run=subprocess.run, plan: InstallPlan | None = None) 
             f"{plan.command} exited with {result.returncode}" + (f":\n{tail}" if tail else "")
         )
     importlib.invalidate_caches()
-    for module in _get(extra).modules:
-        try:
-            importlib.import_module(module)
-        except Exception as exc:  # a broken package can fail its import any way
-            raise ExtraInstallError(
-                f"{plan.command} finished, but {module} still does not import: {exc}"
-            ) from exc
+
+
+def plan_plugin(
+    package: str, *, prefix: str | os.PathLike[str] | None = None, **overrides: Any
+) -> InstallPlan:
+    """The command that adds the plugin *package* here, kept by the installer where it can be.
+
+    As :func:`plan_packages` adds any package, except where the installer keeps
+    its own list of what the environment holds:
+
+    * pipx: ``pipx inject`` when pipx is on PATH, so pipx records the plugin
+      and ``pipx reinstall`` (after a Python upgrade) keeps it too.
+    * uv tool: still added in place, with ``uv pip install``. ``uv tool
+      install`` run from inside a running repowise fails on Windows, which
+      locks the tool's interpreter, and leaves the tool's environment half
+      removed. :attr:`InstallPlan.keep` holds the ``uv tool install`` line,
+      rebuilt from the tool's receipt, that keeps it across ``uv tool upgrade``.
+
+    *prefix* (the environment, default ``sys.prefix``) and *overrides*
+    (:func:`plan_packages`'s keyword arguments) exist for tests.
+    """
+    plan = plan_packages(package, (package,), **overrides)
+    which = overrides.get("which", shutil.which)
+    if plan.method == PIPX and plan.argv[0] != "pipx" and which("pipx") is not None:
+        venv = Path(overrides.get("python") or sys.executable or "python").parent.parent.name
+        return replace(plan, argv=("pipx", "inject", venv, package), runnable=True, reason="")
+    if plan.method == UV_TOOL:
+        receipt = Path(prefix if prefix is not None else sys.prefix) / "uv-receipt.toml"
+        return replace(plan, keep=_uv_tool_keep(receipt, package))
     return plan
+
+
+#: Receipt fields :func:`_uv_tool_keep` writes back; a requirement with any
+#: other (a path, a URL, a git source, a marker) is not rebuilt.
+_RECEIPT_REQUIREMENT = frozenset({"name", "specifier", "extras"})
+_RECEIPT_TOOL = frozenset({"requirements", "entrypoints", "python"})
+
+
+def _uv_tool_keep(receipt: Path, package: str) -> str:
+    """``uv tool install`` with every requirement *receipt* holds, plus *package*.
+
+    Every ``--with`` is repeated, since the command replaces the tool's list.
+    Empty when the receipt cannot be read or holds what this does not write back
+    (constraints, an index, a requirement from a path or a URL).
+    """
+    import tomllib
+
+    try:
+        tool = tomllib.loads(receipt.read_text(encoding="utf-8")).get("tool") or {}
+        reqs = tool.get("requirements") or []
+        if not reqs or set(tool) - _RECEIPT_TOOL:
+            return ""
+        specs = [_receipt_spec(r) for r in reqs]
+    except (
+        OSError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        AttributeError,
+        TypeError,
+        ValueError,
+    ):
+        return ""
+    names = {_canonical(r["name"]) for r in reqs}
+    if _canonical(package) not in names:
+        specs.append(package)
+    argv = ["uv", "tool", "install", specs[0]]
+    for spec in specs[1:]:
+        argv += ["--with", spec]
+    if tool.get("python"):
+        argv += ["--python", str(tool["python"])]
+    return _display(tuple(argv))
+
+
+def _receipt_spec(req: dict[str, Any]) -> str:
+    """One receipt requirement as a requirement string; ValueError for one it cannot be."""
+    if set(req) - _RECEIPT_REQUIREMENT:
+        raise ValueError(f"receipt requirement {req.get('name')!r} is not a plain one")
+    extras = ",".join(req.get("extras") or ())
+    return f"{req['name']}{f'[{extras}]' if extras else ''}{req.get('specifier') or ''}"
+
+
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def install_plugin(entry_point: str, *, plan: InstallPlan, run=subprocess.run) -> str:
+    """Run *plan*, then find the ``repowise.plugins`` entry point *entry_point*
+    in this environment; returns the installed version.
+
+    Proven by the entry point the plugin loads from, not by importing it: an
+    import would run its code in this process before ``repowise plugins`` loads
+    it. Raises :class:`ExtraInstallError` as :func:`install` does, and when the
+    command finished but no such entry point is installed here.
+    """
+    from repowise.core.registry.plugins import plugin_distributions
+
+    _run(plan, run)
+    dist = plugin_distributions().get(entry_point)
+    if dist is None:
+        raise ExtraInstallError(
+            f"{plan.command} finished, but no repowise plugin named {entry_point} "
+            "is installed where this repowise runs."
+        )
+    return dist.version
 
 
 _PLAIN = re.compile(r"[\w@%+=:./\\-]+")

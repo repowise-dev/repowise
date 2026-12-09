@@ -10,13 +10,15 @@ It is an `issue-source` plugin registered as `linear`.
 ## Install
 
 ```bash
-pip install repowise-linear
-repowise plugins
+repowise plugins add linear
 ```
 
-Install it into the same environment as repowise (for a `uv tool` or `pipx`
-install, `uv tool install repowise --with repowise-linear` or
-`pipx inject repowise repowise-linear`).
+`repowise plugins add` (repowise 0.64 or later) installs it where repowise
+runs, whether that is a `uv tool`, `pipx`, virtualenv or conda install, and
+lists the settings left. By hand, install it into the same environment as
+repowise (`pipx inject repowise repowise-linear`, or `pip install
+repowise-linear` with repowise's own pip), then check it with
+`repowise plugins`.
 
 ## Configure
 

@@ -149,7 +149,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `invalid_value` | The value is not one the setting accepts. |
 | `not_a_repo_secret` | config set-secret was given a variable that is not a plugin secret or provider key. |
 | `not_a_variable_name` | config set-secret was given something other than a variable name. |
-| `needs_human` | No value came in, so a person runs the command and types it. |
+| `needs_human` | The next step is a person's (typing a secret, running an install), so the command hands it over. |
 | `env_tracked` | Git tracks .repowise/.env, so a secret saved there would be committed. |
 | `unreadable_value` | The value holds a line break or ' #' that .repowise/.env would cut short. |
 | `env_unwritable` | The .repowise/.env file could not be read or written. |
@@ -200,6 +200,8 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `dir_not_empty` | The target folder is not empty. |
 | `write_failed` | Files could not be written. |
 | `unknown_source` | No issue source has the name given. |
+| `unknown_plugin` | No catalog plugin has the id given. |
+| `install_failed` | The plugin install command failed, or the plugin was not found after it. |
 | `ci_file_exists` | The CI file to write already exists. |
 | `ci_needs_write` | --ci names a file that only --write writes. |
 | `no_ci_command` | No CI command to write for this repo. |
