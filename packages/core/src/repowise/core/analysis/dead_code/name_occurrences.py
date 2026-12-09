@@ -57,7 +57,13 @@ from ...ingestion.extractors.visibility import (
     _TS_EXPORT_DEFAULT_NAME_RE,
     _TS_EXPORT_LIST_SOURCE_RE,
 )
-from ...ingestion.languages.js_config_values import plugin_path_arguments, value_spans
+from ...ingestion.languages.js_config_values import (
+    object_literals,
+    plugin_path_arguments,
+    split_top_level,
+    string_literals,
+    value_spans,
+)
 from ...ingestion.languages.registry import REGISTRY
 from ...ingestion.models import TS_JS_LANGUAGES
 from ...ingestion.source_mask import can_mask, mask_source
@@ -749,6 +755,11 @@ def clamp_path_mentions(
     module a tool config names are dropped too; a setup file the config runs
     for its side effects keeps them.
 
+    A component registry in the shadcn shape lists its files by a path relative
+    to the registry folder and a build script reads each one, so a file such a
+    registry lists is dropped with its default export (see
+    ``_registry_listed``).
+
     One scan over the indexed source. That already holds JSON, YAML, Markdown,
     shell and ``package.json``: each has a language spec, so ingestion reads
     it. A file's mention of itself is not a use. Returns a new list; never
@@ -759,13 +770,28 @@ def clamp_path_mentions(
         return findings
 
     named_in = _files_naming({f.file_path for f in in_scope}, source_map)
-    loads = _ConfigLoads(source_map)
-    run = {id(f) for f in in_scope if _loaded(f, named_in.get(f.file_path, ()), loads)}
+    run = _loaded_findings(in_scope, named_in, source_map)
     kept = [f for f in findings if id(f) not in run]
     for finding in kept:
         if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
             _cap_named_by_path(finding, named_in.get(finding.file_path))
     return kept
+
+
+def _loaded_findings(
+    in_scope: list[DeadCodeFindingData],
+    named_in: dict[str, list[str]],
+    source_map: dict[str, bytes],
+) -> set[int]:
+    """The ``id`` of each finding whose file a runner, tool config or registry loads."""
+    loads = _ConfigLoads(source_map)
+    listed = _registry_listed(source_map, {f.file_path for f in in_scope} | set(source_map))
+    return {
+        id(f)
+        for f in in_scope
+        if _loaded(f, named_in.get(f.file_path, ()), loads)
+        or _registry_loaded(f, listed, source_map)
+    }
 
 
 def _loaded(finding: DeadCodeFindingData, namers: Iterable[str], loads: _ConfigLoads) -> bool:
@@ -809,6 +835,113 @@ class _ConfigLoads:
             spans = value_spans(text, _TOOL_CONFIG_LOAD_KEYS)
             self._values[config] = b"\n".join([*spans, *paths])
         return self._values[config]
+
+
+#: Modules a component registry is written in.
+_REGISTRY_MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_REGISTRY_TYPE_PREFIX = "registry:"
+
+
+def _object_value(parts: list[bytes], key: bytes) -> bytes | None:
+    """The value *key* has among an object's top-level ``key: value`` *parts*."""
+    pattern = re.compile(rb"""\s*["']?""" + re.escape(key) + rb"""["']?\s*:""")
+    for part in parts:
+        match = pattern.match(part)
+        if match:
+            return part[match.end() :]
+    return None
+
+
+def _wrapped(text: bytes, opening: bytes, closing: bytes) -> bytes | None:
+    """What *text* holds between *opening* and *closing*, or None when it is not so wrapped."""
+    text = text.strip()
+    if text.startswith(opening) and text.endswith(closing):
+        return text[1:-1]
+    return None
+
+
+def _is_registry_type(value: bytes | None) -> bool:
+    kinds = string_literals(value) if value is not None else []
+    return bool(kinds) and kinds[0].startswith(_REGISTRY_TYPE_PREFIX)
+
+
+def _listed_paths(files: bytes | None) -> list[str]:
+    """The one-literal ``path`` of each ``{ ... }`` entry of a ``files`` array."""
+    entries = _wrapped(files, b"[", b"]") if files is not None else None
+    if entries is None:
+        return []
+    paths: list[str] = []
+    for entry in split_top_level(entries):
+        body = _wrapped(entry, b"{", b"}")
+        path = _object_value(split_top_level(body), b"path") if body is not None else None
+        names = string_literals(path) if path is not None else []
+        if len(names) == 1:
+            paths.append(names[0])
+    return paths
+
+
+def _registry_paths(blob: bytes) -> list[str]:
+    """The ``path`` of every file a registry item of *blob* lists.
+
+    A registry item is an object with its own ``type: "registry:<kind>"`` and
+    ``files: [{ path: "..." }]``. An object with ``files`` and no such ``type``
+    is somebody else's shape and names nothing here.
+    """
+    if _REGISTRY_TYPE_PREFIX.encode() not in blob or b"files" not in blob:
+        return []
+    paths: list[str] = []
+    for item in object_literals(blob):
+        parts = split_top_level(item[1:-1])
+        if _is_registry_type(_object_value(parts, b"type")):
+            paths.extend(_listed_paths(_object_value(parts, b"files")))
+    return paths
+
+
+def _registry_listed(source_map: dict[str, bytes], known: set[str]) -> set[str]:
+    """Files a component registry lists and its build script therefore reads.
+
+    A registry writes each path relative to the registry root, which is the
+    module's own folder or one above it (``registry/new-york/internal/
+    _registry.ts`` lists ``internal/sidebar-demo.tsx``). The path is tried
+    against the module's folder and every ancestor up to the repository root,
+    and counts only when exactly one of them holds such a file in *known*: a
+    path that resolves nowhere, or in two folders, is not guessed.
+    """
+    listed: set[str] = set()
+    for module, blob in source_map.items():
+        if not module.endswith(_REGISTRY_MODULE_SUFFIXES):
+            continue
+        folders = [""]
+        for segment in module.split("/")[:-1]:
+            folders.append(f"{folders[-1]}/{segment}".lstrip("/"))
+        for path in _registry_paths(blob):
+            if path.startswith("/") or ".." in path.split("/"):
+                continue
+            hits = {posixpath.normpath(posixpath.join(folder, path)) for folder in folders}
+            hits &= known
+            if len(hits) == 1:
+                listed.update(hits)
+    return listed
+
+
+def _registry_loaded(
+    finding: DeadCodeFindingData, listed: set[str], source_map: dict[str, bytes]
+) -> bool:
+    """Whether a registry lists the file of *finding* in the way the finding denies.
+
+    The build reads the file, and what it ships is the component the file
+    exports by default. Any other unused export of that file stays reported.
+    """
+    path = finding.file_path
+    if path not in listed:
+        return False
+    if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+        return True
+    name = finding.symbol_name
+    if not name:
+        return False
+    shape = export_shape(path, frozenset({name}), source_map.get(path))
+    return "default" in shape and name not in shape
 
 
 def _cap_named_by_path(finding: DeadCodeFindingData, namers: list[str] | None) -> None:
