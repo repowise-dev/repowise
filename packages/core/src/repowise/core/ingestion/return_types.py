@@ -21,7 +21,9 @@ def declared_return_type(signature: str) -> str | None:
 
     scan_from = _after_type_parameters(signature)
     opened = signature.find("(", scan_from)
-    arrow = signature.find(" -> ", scan_from)
+    # With no parameter list (a Dart getter, ``names -> List<String>``), the
+    # ``<...>`` that was skipped is the return type's own, so look from the start.
+    arrow = signature.find(" -> ", scan_from if opened >= 0 else 0)
     if 0 <= opened < arrow:
         depth = 0
         for index in range(opened, len(signature)):

@@ -102,3 +102,17 @@ def test_type_parameter_bounds_do_not_open_the_parameter_list(
 ) -> None:
     assert signature_parameters(signature) == parameters
     assert declared_return_type(signature) == returns
+
+
+@pytest.mark.parametrize(
+    ("signature", "expected"),
+    [
+        # No parameter list: the ``<...>`` is the return type's, not a type-parameter list.
+        ("names -> List<String>", "List<String>"),
+        ("items -> Future<List<int>>", "Future<List<int>>"),
+    ],
+)
+def test_declared_return_type_of_a_getter_without_a_parameter_list(
+    signature: str, expected: str
+) -> None:
+    assert declared_return_type(signature) == expected
