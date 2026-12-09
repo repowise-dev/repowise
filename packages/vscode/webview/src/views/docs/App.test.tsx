@@ -112,6 +112,26 @@ function mockHost(pages: DocPage[]) {
 const REPO = { id: "repo-1", name: "demo", headCommit: null, defaultBranch: null };
 
 describe("docs App", () => {
+  it("places the pages-tree toggle in the docs bar, not over the reader", async () => {
+    const { host } = mockHost(PAGES);
+    render(<App host={host} repo={REPO} params={{}} refreshToken={0} />);
+
+    // The toggle renders inside the header bar (the DocsHeader row), in the
+    // row's own flow rather than absolutely positioned over it, and says
+    // whether the tree is open.
+    const toggle = await screen.findByRole("button", { name: "Hide pages tree" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe("docs-pages-tree");
+    const bar = toggle.closest("div");
+    expect(bar?.querySelector('nav[aria-label="Docs views"]')).toBeTruthy();
+
+    // Toggling closes the tree and relabels the control.
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Show pages tree" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+  });
+
   it("lists summaries and fetches only the page it shows", async () => {
     const { host, api } = mockHost(PAGES);
     render(<App host={host} repo={REPO} params={{}} refreshToken={0} />);

@@ -378,6 +378,9 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
       ref={treeToggleRef}
       open={treePanelOpen}
       onToggle={() => setTreeOpen(!(treePanelOpen ?? window.matchMedia(TREE_COLUMN).matches))}
+      showTreeLabel={t("explorer.showTree")}
+      hideTreeLabel={t("explorer.hideTree")}
+      pagesLabel={t("explorer.pagesToggle")}
     />
   );
 
