@@ -977,7 +977,7 @@ the same file works offline with `repowise evidence add errors.json --runtime-ro
 | Field | Required | Meaning |
 |---|---|---|
 | `repowise_errors_export` | yes, written first | `1`. Another value is refused, not misread |
-| `provider` | yes | The tracker, lowercase letters, digits, `-` and `_` (`datadog`, `rollbar`, `newrelic`). Names the workload, the group key and the run's tool |
+| `provider` | yes | The tracker, lowercase letters, digits, `-` and `_` (`datadog`, `rollbar`, `newrelic`). Names the workload, the group key and the run's tool. `sentry`, `otel` and `opentelemetry` are refused: those trackers have their own formats |
 | `instance` | yes | The tracker's host or account, one segment (a port allowed): `api.rollbar.com`, `datadoghq.eu`. Lowercased |
 | `scope` | yes | The project, service or app the issues belong to, one or two `/`-separated segments, no space or colon |
 | `environment` | no | The environment every issue was filtered to; the run's environment |
@@ -994,7 +994,7 @@ the same file works offline with `repowise evidence add errors.json --runtime-ro
 | `sample.release`, `sample.commit` | no | The release as the SDK set it and an explicit commit; a frame joins only when one of them is a full commit SHA |
 | `sample.method`, `sample.route` | no | The request's method and the route it matched. Held to the Sentry transaction rule above: a route is kept only when it is a parameter template a stored route has, or exactly a stored parameterless route |
 | `sample.platform` | with `stacktrace` | The runtime: `python`, `node`, `javascript`, `java`, `csharp`, `go`, ... |
-| `sample.frames` | one of these two | Structured frames in Sentry's frame shape: `filename`, `abs_path`, `module`, `function`, `lineno`, `colno`, `in_app`, and `chain` (0 for the exception reported, 1 its cause, ...; default 0). A frame's own `platform` overrides the sample's |
+| `sample.frames` | one of these two | Structured frames in Sentry's frame shape: `filename`, `abs_path`, `module`, `function`, `lineno`, `colno`, `in_app`, and `chain` (0 for the exception reported, 1 its cause, ...; default 0, below 64). A frame's own `platform` overrides the sample's |
 | `sample.frames_order` | with `frames` | `leaf_first` or `caller_first`: which end of the list raised. No default, so a reversed stack is never read |
 | `sample.stacktrace` | one of these two | The stack as the runtime printed it (a Python traceback, a JVM or .NET trace with `Caused by:`, a Node or Go trace), read by `stack_trace.parse_frames` as an OpenTelemetry `exception.stacktrace` is |
 

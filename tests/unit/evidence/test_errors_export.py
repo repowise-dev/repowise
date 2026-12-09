@@ -10,7 +10,10 @@ import pytest
 
 from repowise.core.evidence.format_v1 import EvidenceFormatError
 from repowise.core.evidence.profile_formats import detect_profile_format, profile_formats
-from tests.unit.evidence.test_error_convert import _ingest, indexed  # noqa: F401 (fixture)
+from tests.unit.evidence import test_error_convert
+
+_ingest = test_error_convert._ingest
+indexed = test_error_convert.indexed  # the fixture, shared
 
 WINDOW = {"start": "2026-12-05T00:00:00Z", "end": "2026-12-06T00:00:00Z"}
 
@@ -210,6 +213,7 @@ def test_sentry_export_still_its_own_format() -> None:
         {"repowise_errors_export": 2},
         {"provider": None},
         {"provider": "Data Dog"},
+        {"provider": "sentry"},
         {"instance": "a/b"},
         {"scope": "acme api"},
         {"scope": "a:b"},
@@ -236,6 +240,7 @@ def test_document_refusals(change: dict) -> None:
         {"sample": {"stacktrace": PY_TRACE}},  # no platform
         {"sample": {"platform": "python", "stacktrace": PY_TRACE, "frames": []}},
         {"sample": "Traceback"},
+        {"sample": {"frames_order": "leaf_first", "frames": [{"function": "f", "chain": 10**9}]}},
     ],
 )
 def test_issue_refusals(change: dict) -> None:
@@ -261,7 +266,7 @@ def _stored_text(row) -> str:
 
 
 @pytest.mark.parametrize("make", [_rollbar, _datadog], ids=["rollbar-frames", "datadog-text"])
-def test_end_to_end_places_raised_in_and_route(indexed, make) -> None:  # noqa: F811
+def test_end_to_end_places_raised_in_and_route(indexed, make) -> None:
     root, _, new = indexed
     payload, rows = _ingest(root, _bytes(make(new)), runtime_root="/srv/app")
     assert payload["stored"] is True and payload["environment"] == "production"
@@ -276,14 +281,14 @@ def test_end_to_end_places_raised_in_and_route(indexed, make) -> None:  # noqa: 
         assert secret not in _stored_text(row)
 
 
-def test_end_to_end_release_not_a_sha_names_no_function(indexed) -> None:  # noqa: F811
+def test_end_to_end_release_not_a_sha_names_no_function(indexed) -> None:
     root, _, _ = indexed
     _, rows = _ingest(root, _bytes(_rollbar("2.0.1")), runtime_root="/srv/app")
     (row,) = rows
     assert row.raised_symbol_id is None and row.raised_reason == "release_unknown"
 
 
-def test_end_to_end_unproved_route_is_no_route(indexed, tmp_path: Path) -> None:  # noqa: F811
+def test_end_to_end_unproved_route_is_no_route(indexed, tmp_path: Path) -> None:
     root, _, new = indexed
     doc = _datadog(new)
     doc["issues"][0]["sample"]["route"] = "/api/users/7"

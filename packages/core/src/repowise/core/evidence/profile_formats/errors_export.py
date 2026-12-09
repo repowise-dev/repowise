@@ -47,6 +47,7 @@ from .error_run import (
     ErrorRun,
     ErrorSample,
     RawFrame,
+    SeenScope,
     chained,
     decoded,
 )
@@ -65,6 +66,11 @@ _INSTANCE_RE = re.compile(r"[A-Za-z0-9._~@-]+(?::[0-9]{1,5})?")
 _SCOPE_RE = re.compile(r"[A-Za-z0-9._~@-]+(?:/[A-Za-z0-9._~@-]+)?")
 #: A group or event id: one token.
 _ID_RE = re.compile(r"[A-Za-z0-9._:~@-]{1,128}")
+#: Names the built-in readers' keys start with: an export under one would share
+#: a Sentry export's group keys and workload history.
+_RESERVED_PROVIDERS = frozenset({"sentry", "otel", "opentelemetry", "fp", "event"})
+#: Exceptions kept per chain: a cause nested deeper is a bad file, not a stack.
+_MAX_CHAIN = 64
 _ORDERS = ("leaf_first", "caller_first")
 _SCOPES = ("window", "lifetime")
 
@@ -90,6 +96,10 @@ def read(data: bytes) -> ErrorRun:
             "upgrade repowise, or write version 1",
         )
     provider = _token(doc, "provider", _PROVIDER_RE, "a lowercase name such as rollbar")
+    if provider in _RESERVED_PROVIDERS:
+        _refuse(
+            f"the export's provider {provider!r} is a built-in reader's: write that format instead"
+        )
     instance = _token(doc, "instance", _INSTANCE_RE, "the tracker's host or account").lower()
     scope = _token(doc, "scope", _SCOPE_RE, "the project, service or app, with no space or colon")
     environment = _optional_str(doc, "environment")
@@ -121,19 +131,11 @@ def _issue(
     workload: str,
     environment: str | None,
 ) -> ErrorGroup:
-    raw_id = issue.get("id")
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        raw_id = str(raw_id)
-    if not isinstance(raw_id, str) or not _ID_RE.fullmatch(raw_id):
-        _refuse(f"{where} has no id: one token of letters, digits and ._:~@-")
+    raw_id = _issue_id(issue.get("id"), where)
     count = issue.get("count")
     if not _is_count(count):
         _refuse(f"{where} has no count: the group's events in the window, a whole number")
-    first_seen = _time(issue, "first_seen", where)
-    last_seen = _time(issue, "last_seen", where)
-    seen_scope = issue.get("seen_scope")
-    if (first_seen or last_seen) and seen_scope not in _SCOPES:
-        _refuse(f"{where} has first_seen or last_seen with no seen_scope (window or lifetime)")
+    first_seen, last_seen, seen_scope = _seen(issue, where)
     raw_sample = issue.get("sample")
     if raw_sample is not None and not isinstance(raw_sample, Mapping):
         _refuse(f"{where}.sample is not an object")
@@ -153,9 +155,29 @@ def _issue(
         users=users if _is_count(users) else None,
         first_seen=first_seen,
         last_seen=last_seen,
-        seen_scope="lifetime" if seen_scope == "lifetime" else "window",
+        seen_scope=seen_scope,
         sample=sample,
     )
+
+
+def _issue_id(raw: Any, where: str) -> str:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = str(raw)
+    if not isinstance(raw, str) or not _ID_RE.fullmatch(raw):
+        _refuse(f"{where} has no id: one token of letters, digits and ._:~@-")
+    return raw
+
+
+def _seen(
+    issue: Mapping[str, Any], where: str
+) -> tuple[datetime | None, datetime | None, SeenScope]:
+    """``first_seen``, ``last_seen`` and what they cover, which must be said when either is."""
+    first_seen = _time(issue, "first_seen", where)
+    last_seen = _time(issue, "last_seen", where)
+    scope = issue.get("seen_scope")
+    if (first_seen or last_seen) and scope not in _SCOPES:
+        _refuse(f"{where} has first_seen or last_seen with no seen_scope (window or lifetime)")
+    return first_seen, last_seen, "lifetime" if scope == "lifetime" else "window"
 
 
 def _sample(raw: Mapping[str, Any], where: str) -> ErrorSample:
@@ -198,8 +220,8 @@ def _frame_chains(frames: Any, order: Any, platform: str, where: str) -> list[li
     by_chain: dict[int, list[RawFrame]] = {}
     for f in frames:
         chain = f.get("chain", 0)
-        if not _is_count(chain):
-            _refuse(f"{where}.frames has a chain that is not a whole number")
+        if not _is_count(chain) or chain >= _MAX_CHAIN:
+            _refuse(f"{where}.frames has a chain that is not a whole number below {_MAX_CHAIN}")
         by_chain.setdefault(chain, []).append(
             _sentry_frame(f, _optional_str(f, "platform") or platform)
         )
