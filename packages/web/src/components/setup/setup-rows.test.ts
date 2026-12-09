@@ -329,7 +329,7 @@ describe("setup steps on the rows", () => {
     const view = deriveSetup(setupFixture(), OPTS);
     expect(row(view, "sync").anchors).toEqual(["sync_hook_missing"]);
     expect(row(view, "coverage").anchors).toEqual(["coverage_found", "coverage_missing", "coverage_stale"]);
-    expect(row(view, "model").anchors).toEqual(["docs_model_ready", "provider_missing"]);
+    expect(row(view, "model").anchors).toEqual(["docs_model_ready", "provider_missing", "provider_none"]);
     expect(row(view, "evidence").anchors).toEqual(["evidence_found", "runtime_missing", "runtime_stale", "plugin_suggested"]);
     expect(row(view, "rewrite").anchors).toEqual(["distill_suggested"]);
   });
@@ -454,6 +454,10 @@ describe("setup steps on the rows", () => {
     const r = row(deriveSetup(setupFixture({ setup: stepsFixture([step]) }), OPTS), "plugin-postgres");
     expect(r.title).toEqual({ text: "Connect Postgres" });
     expect(r.detail).toEqual({ text: "It times queries." });
+    const short = stepFixture("plugin_suggested", { plugin: "postgres", impact: "It times queries.", payoff: "Database time per function." });
+    expect(row(deriveSetup(setupFixture({ setup: stepsFixture([short]) }), OPTS), "plugin-postgres").detail).toEqual({
+      text: "Database time per function.",
+    });
     expect(r.mark).toBeUndefined();
     expect(r.secret).toBeUndefined();
   });
@@ -529,6 +533,7 @@ describe("anchors", () => {
     decisions_unchecked: true,
     docs_model_ready: true,
     provider_missing: true,
+    provider_none: true,
     settings_suggested: true,
     always_load_suggested: true,
     distill_suggested: true,

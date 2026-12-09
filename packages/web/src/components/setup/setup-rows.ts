@@ -461,7 +461,7 @@ function modelRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const readyAsDetail = readyLine !== null && s.model_available && !s.model.active_provider;
   return {
     id: "model",
-    anchors: ["docs_model_ready", "provider_missing"],
+    anchors: ["docs_model_ready", "provider_missing", "provider_none"],
     tone: "model",
     status,
     title: msg("model.title"),
@@ -712,7 +712,8 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
         tone: "found",
         status: msg("plugin.status"),
         title: { text: title },
-        detail: item ? { text: item.unlocks } : { text: step.impact },
+        // The catalog's full sentence; without it, core's short payoff, then its full account.
+        detail: { text: item?.unlocks ?? step.payoff ?? step.impact },
         ...(found ? { note: msg("plugin.found", { found }) } : {}),
         action: { kind: "prompt" },
         command,
