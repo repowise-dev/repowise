@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +34,19 @@ def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
             assert e.verify == sync_command(e.id)
     # Linear has no signal in the index yet, so it is listed and never suggested.
     assert entry("linear").signal is None
+
+
+def test_each_mark_is_an_icon_slug_never_a_url() -> None:
+    assert [e.mark for e in CATALOG] == [
+        "sentry",
+        "opentelemetry",
+        "postgresql",
+        "linear",
+        "github",
+    ]
+    for e in CATALOG:
+        assert re.fullmatch(r"[a-z0-9]+", e.mark), e.mark
+        assert "://" not in e.mark and "." not in e.mark and "/" not in e.mark
 
 
 def _declared(item_id: str) -> tuple[Setting, ...]:

@@ -57,6 +57,9 @@ class CatalogEntry:
     verify: str
     #: Its page on the docs site.
     docs: str
+    #: Its brand mark, a simple-icons slug a surface renders from icons it ships.
+    #: Never an image URL: nothing is fetched to draw it.
+    mark: str
     #: Setting keys asked for before install: every required one, and any a setup step asks.
     settings: tuple[str, ...] = ()
     #: Its rung on the setup ladder.
@@ -78,6 +81,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         signal="error_reporter:sentry",
         verify="repowise sources sync --source sentry",
         docs=_PLUGINS_DOCS,
+        mark="sentry",
         settings=(
             "REPOWISE_PLUGIN_SENTRY_TOKEN",
             "plugins.sentry.org",
@@ -99,6 +103,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         signal="error_reporter:opentelemetry",
         verify="repowise evidence add traces.json",
         docs=f"{_DOCS}/intelligence/runtime-evidence#connect-it",
+        mark="opentelemetry",
     ),
     CatalogEntry(
         id="postgres",
@@ -112,6 +117,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         signal="postgres_driver",
         verify="repowise sources sync --source postgres",
         docs=_PLUGINS_DOCS,
+        mark="postgresql",
         settings=("REPOWISE_PLUGIN_POSTGRES_URL",),
     ),
     # No signal: nothing the index stores names a Linear workspace yet (the
@@ -129,6 +135,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         signal=None,
         verify="repowise sources sync --source linear",
         docs=_PLUGINS_DOCS,
+        mark="linear",
         settings=("REPOWISE_PLUGIN_LINEAR_TOKEN",),
     ),
     CatalogEntry(
@@ -143,6 +150,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
         signal="forge_remote",
         verify="repowise sources sync --source forge",
         docs=f"{_DOCS}/plugins#github-and-gitlab-issues-built-in",
+        mark="github",
         settings=("REPOWISE_PLUGIN_FORGE_TOKEN",),
     ),
 )
