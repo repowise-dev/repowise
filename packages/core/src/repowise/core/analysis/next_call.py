@@ -72,3 +72,72 @@ class ActionCommand:
         # commands still hash equal and ``Action``/``FixItem`` stay hashable.
         args = render_call("", self.arguments) if self.arguments is not None else None
         return hash((self.purpose, self.mcp, self.cli, self.tool, args))
+
+
+#: How a ``repowise`` command takes a repository other than the current
+#: directory's, by its leading words: the ``--path`` option or a PATH
+#: argument. A test holds every entry to the CLI. A command not listed is
+#: left as it is (``plugins add`` installs where repowise runs, not into one
+#: repository).
+_PATH_OPTION = frozenset(
+    {"config", "coverage", "evidence", "sources sync", "context", "why", "risk"}
+)
+_PATH_ARGUMENT = frozenset(
+    {
+        "update",
+        "next",
+        "hook",
+        "generate",
+        "doctor",
+        "status",
+        "decision",
+        "init",
+        "dead-code",
+        "doc-drift",
+        "agents add",
+    }
+)
+
+
+def for_member(command: str, path: str | None) -> str:
+    """*command* aimed at the workspace member at *path*; unchanged without one.
+
+    *path* is the member's directory relative to the workspace root, so the
+    command does what it says when run from there, not to the default repo.
+    A command that already names a repository (``--path``, ``--repo``) keeps
+    its own.
+    """
+    words = command.split()
+    if not path or len(words) < 2 or words[0] != "repowise":
+        return command
+    if "--path" in words or "--repo" in words:
+        return command
+    keys = (" ".join(words[1:3]), words[1])
+    key = next((k for k in keys if k in _PATH_OPTION or k in _PATH_ARGUMENT), None)
+    if key is None:
+        return command
+    import shlex
+
+    quoted = shlex.quote(path)
+    if key in _PATH_ARGUMENT:
+        return f"{command} {quoted}"
+    head, sep, tail = command.partition(" -- ")
+    return f"{head} --path {quoted}{sep}{tail}"
+
+
+def view_for_member(view: dict[str, Any], path: str | None) -> dict[str, Any]:
+    """An actions view with every row's ``command`` run through :func:`for_member`;
+    *view* itself without a *path*."""
+    if not path:
+        return view
+    horizons = {
+        name: {
+            **horizon,
+            "actions": [
+                {**a, "command": for_member(a["command"], path)} if a.get("command") else a
+                for a in horizon.get("actions") or []
+            ],
+        }
+        for name, horizon in (view.get("horizons") or {}).items()
+    }
+    return {**view, "horizons": horizons}

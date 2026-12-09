@@ -13,8 +13,8 @@ shows no open and no snoozed row on it (the running system also needs an
 evidence run or a synced source stored), and stays done
 (``.repowise/setup.json`` ``rungs_done``). The finish-setup pass is offered
 from the first agent call while a rung not done yet has a row, until the
-person dismisses it (``repowise next --dismiss setup``), which holds for
-good. A row that appears later on a done rung (a depth row usage unlocked)
+person dismisses it (``repowise next --dismiss setup``), which holds until
+``repowise next --undismiss setup``. A row that appears later on a done rung (a depth row usage unlocked)
 shows quietly in the lists only; one on a rung not done yet (a plugin for
 the running system) offers the pass once more. Surfaces that cannot afford
 the read (the SessionStart hook, the MCP handshake) read the last answer

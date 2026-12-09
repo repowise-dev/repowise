@@ -459,6 +459,7 @@ async def _measured_view(
     from repowise.core.persistence.crud import measured_costs
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+    from repowise.server.mcp_server._meta import member_command
     from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR
     from repowise.server.mcp_server.tool_answer.evidence import _repo_root
     from repowise.server.mcp_server.tool_answer.scope import resolve_scope
@@ -468,6 +469,9 @@ async def _measured_view(
         repo_id = (await _get_repo(session)).id
         view = await measured_costs(session, repo_id, limit=_READ_PER_RUN)
         workloads, hint = await _asked_and_hint(session, repo_id, view, question)
+        if hint and hint.get("command"):
+            # A workspace member other than the default names itself in it.
+            hint = {**hint, "command": member_command(hint["command"], _repo_root(ctx))}
         driven = await _driven_rows(session, view, question)
         unjoined = await _unjoined_routes(session, repo_id, view, question)
         # A hint's note leads the answer too, so its scope is read as for rows.

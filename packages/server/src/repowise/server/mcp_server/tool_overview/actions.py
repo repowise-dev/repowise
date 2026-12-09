@@ -133,9 +133,11 @@ async def _build_next_actions(
     the overview still uses.
     """
     # Imported here so ``compact_actions_view`` stays free of persistence.
+    from repowise.core.analysis.next_call import view_for_member
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
     from repowise.server.mcp_server._helpers import _cross_repo_cut
+    from repowise.server.mcp_server._meta import member_path, served_root
 
     try:
         async with session.begin_nested():
@@ -144,7 +146,9 @@ async def _build_next_actions(
                 session, repository.id, setup=setup, **_cross_repo_cut(alias)
             )
             hidden = await measured_hotspot_ids(session, repository.id, without_step=True)
-        return compact_actions_view(without_evidence(view, hidden), full=full), None
+        # A workspace member other than the default names itself in each command.
+        view = view_for_member(without_evidence(view, hidden), member_path(served_root(repository)))
+        return compact_actions_view(view, full=full), None
     except Exception as exc:
         logger.warning("get_overview: next actions unavailable: %s", exc)
         return {}, f"Next actions could not be read from this index ({type(exc).__name__})."

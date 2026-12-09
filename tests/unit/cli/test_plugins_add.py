@@ -283,3 +283,32 @@ def test_a_uv_tool_install_with_no_receipt_line_still_says_how_to_keep_it(
     code, text = _add("sentry", "--yes")
     assert code == 0, text
     assert "add --with repowise-sentry to the uv tool install line" in text
+
+
+def test_each_install_records_once_how_it_ended(repo, monkeypatch) -> None:
+    """plugin_added: installed, declined or failed, once per plugin, catalog id only."""
+    from repowise.cli.platform import telemetry
+
+    seen: list = []
+    monkeypatch.setattr(telemetry, "record", seen.append)
+    _method(monkeypatch, extras.VENV)
+    monkeypatch.setattr(plugins_cmd, "_interactive", lambda: True)
+
+    def ended() -> list[tuple[str, str]]:
+        events = [e.properties() for e in seen if e.name == "plugin_added"]
+        seen.clear()
+        return [(p["plugin"], p["status"]) for p in events]
+
+    _add("sentry", input="n\n")
+    assert ended() == [("sentry", "declined")]
+    _add("sentry", "--format", "json")  # only the plan: nothing ended
+    assert ended() == []
+    _add("sentry", "--yes")
+    assert ended() == [("sentry", "installed")]
+
+    repo["dists"].clear()
+    monkeypatch.setattr(
+        extras, "_run", lambda plan, _run: (_ for _ in ()).throw(extras.ExtraInstallError("x"))
+    )
+    _add("sentry", "--yes", "--format", "json")
+    assert ended() == [("sentry", "failed")]

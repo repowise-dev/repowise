@@ -292,6 +292,24 @@ def _render_footer(
         )
 
 
+def _for_member(
+    view: dict[str, Any], step: dict[str, Any] | None, target: Any
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """*view* and its onboarding *step* with every command naming the member
+    ``--repo`` picks, when that is not the workspace's default repo: run from
+    the workspace root, the bare command would act on the default repo."""
+    from repowise.core.analysis.next_call import for_member, view_for_member
+
+    ws = target.ws_config if target.is_workspace else None
+    entry = ws.get_repo(target.repo_filter) if ws is not None and target.repo_filter else None
+    primary = ws.get_primary() if ws is not None else None
+    if entry is None or primary is None or entry.alias == primary.alias:
+        return view, step
+    if step is not None and step.get("command"):
+        step = {**step, "command": for_member(step["command"], entry.path)}
+    return view_for_member(view, entry.path), step
+
+
 @click.command("next")
 @click.argument("path", required=False, default=None)
 @click.option(
@@ -367,7 +385,7 @@ def next_command(
         return
     from repowise.core.analysis.actions.setup import view_onboarding
 
-    step = view_onboarding(view, root)
+    view, step = _for_member(view, view_onboarding(view, root), target)
     if fmt == "json":
         emit_json({**view, "onboarding": step})
         return
