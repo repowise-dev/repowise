@@ -45,7 +45,7 @@ rendering. These filters ship:
 | `build_output` | npm/tsc/cargo/go builds | errors and warnings grouped; strips progress and boilerplate |
 | `lint_output` | eslint/biome, ruff/flake8/mypy, clippy, golangci-lint | errors verbatim; warnings grouped by rule id with counts and file:line anchors; fixable totals |
 | `install_output` | pip, uv, poetry, npm/pnpm/yarn install, cargo install, brew, bundle, composer | what changed and the final summary; drops resolver and download progress. An all-satisfied run collapses to `install: ok (no changes)` |
-| `infra_plan` | `terraform`/`tofu plan`, `helm diff`/`upgrade` | the plan summary and the resources that change. A no-op collapses to `plan: no changes` |
+| `infra_plan` | `terraform`/`tofu plan`, `helm diff`, `helm upgrade --dry-run` | the plan summary and the resources that change. A no-op collapses to `plan: no changes` |
 | `git_status` | `git status` | porcelain-style compact status |
 | `git_log` | `git log` | recent subjects and counts |
 | `git_diff` | `git diff`/`show`, `git log -p`, `gh pr diff`, and any diff printed inside a `git log`/`git status` chain | every changed line and hunk header; unchanged context runs and lockfile or generated files fold to one line each. Over 14k characters, the files with the most change keep their hunks and the rest are listed with counts (`--stat` output has its own `git_diff_stat` filter) |

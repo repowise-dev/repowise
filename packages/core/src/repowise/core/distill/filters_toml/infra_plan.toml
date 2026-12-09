@@ -17,7 +17,7 @@ description = "terraform/tofu/helm plan output: keep the change headers + summar
 priority = 30
 min_lines = 8
 
-match_command = "^(?:terraform|tofu) plan\\b|^helm (?:diff|upgrade)\\b"
+match_command = "^(?:terraform|tofu) plan\\b|^helm diff\\b|^helm upgrade\\b(?=.*\\s--dry-run(?:=(?:client|server|true))?(?=\\s|$))"
 
 match_content = "Terraform will perform the following actions|^Plan: \\d+ to add|No changes\\. Your infrastructure matches"
 
