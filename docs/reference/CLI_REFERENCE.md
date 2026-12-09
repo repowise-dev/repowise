@@ -688,7 +688,7 @@ repowise next --horizon quarter --all
   connected (`plugin_suggested`): Sentry or OpenTelemetry when production code reports errors to it, Postgres for a
   driver or PostgREST calls, GitHub or GitLab issues for a forge remote, in that order. Each row names the evidence
   ("sentry-sdk in requirements.txt") and what connecting gives, and its command is the first step left: install
-  the plugin where repowise runs, each missing setting (a secret is saved by you in `.repowise/.env`), then the
+  the plugin where repowise runs, each missing setting (you save a secret yourself with `repowise config set-secret`), then the
   first sync. Every remaining step is under `commands`, and JSON carries the catalog id as `plugin`. Settings
   resolve as `repowise sources sync` reads them, `.repowise/.env` included. An error tracker's row leaves once a
   production error run is stored; a source a plugin row covers is not listed again as unsynced.

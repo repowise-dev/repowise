@@ -543,12 +543,12 @@ def test_each_suggested_plugin_is_its_own_row_at_its_first_step() -> None:
     assert clis[0] == "uv pip install x"
     assert clis[-1] == "repowise sources sync --source sentry"
     # The secret only the person has comes after the settings an agent can set.
-    assert clis[-2] == "export REPOWISE_PLUGIN_SENTRY_TOKEN=<value>"
+    assert clis[-2] == "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN"
     assert "repowise config set plugins.sentry.org '<value>'" in clis
     assert sentry.done_when == "A production error run is stored."
     assert postgres.title == "Connect Postgres"
     assert postgres.command == "export REPOWISE_PLUGIN_POSTGRES_URL=<value>"
-    assert "save it in .repowise/.env" in postgres.impact
+    assert "repowise config set-secret" in postgres.impact
     assert forge.command == "repowise sources sync --source forge"
     assert [c.cli for c in forge.commands] == ["repowise sources sync --source forge"]
     for row in rows:
