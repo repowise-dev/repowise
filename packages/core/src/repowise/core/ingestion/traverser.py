@@ -635,7 +635,9 @@ class FileTraverser:
         entry_points: list[str] = []
         application_mains: list[str] = []
 
-        launchers = self._android_launchers(files) | self._shell_launched(files)
+        launchers = (
+            self._android_launchers(files) | self._plugin_mains(files) | self._shell_launched(files)
+        )
         for f in files:
             if f.path in launchers and not f.is_test:
                 # Stamped on the file too, so the graph and the curated list,
@@ -673,6 +675,15 @@ class FileTraverser:
         from .framework_edges.android_manifest import launcher_application_mains
 
         return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
+
+    def _plugin_mains(self, files: list[FileInfo]) -> set[str]:
+        """Plugin classes a server starts: a Bukkit, Spigot or Paper plugin has no
+        main function, its ``plugin.yml`` names the class the server constructs."""
+        if not any(f.language in ("java", "kotlin") for f in files):
+            return set()
+        from .framework_edges.bukkit_plugin import plugin_application_mains
+
+        return plugin_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
 
     def _shell_launched(self, files: list[FileInfo]) -> set[str]:
         """Scripts a shallow shell launcher runs (``./manager.py``, ``python3 x.py``).
@@ -1464,7 +1475,11 @@ def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     if abs_path.suffix.lower() != ".test":
         return None
     head = _head(abs_path, source, 8192)
-    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
+    return (
+        "tcl"
+        if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head))
+        else None
+    )
 
 
 def _content_language(
