@@ -90,10 +90,8 @@ def first_party_or_other(name: str | None) -> str:
 
     A plugin someone else wrote is named by its author: its name never leaves.
     """
-    try:
-        from repowise.core.plugins.catalog import CATALOG
-    except Exception:
-        return OTHER
+    from repowise.core.plugins.catalog import CATALOG
+
     return name if name and any(e.id == name for e in CATALOG) else OTHER
 
 
