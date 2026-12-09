@@ -2171,6 +2171,8 @@ class TestDTraceScripts:
             "#pragma D option quiet\n",
             "/* trace opens */\nsyscall::open:entry\n{\n    trace(copyinstr(arg0));\n}\n",
             "syscall::open:entry /execname == \"app\"/ { @n[probefunc] = count(); }\n",
+            "pid$target:a.out:main:entry\n{\n    trace(arg0);\n}\n",
+            "pid123:libc.so.1:malloc:entry { @n = count(); }\n",
         ],
     )
     def test_a_dtrace_file_is_not_d(self, tmp_path: Path, content: str) -> None:
