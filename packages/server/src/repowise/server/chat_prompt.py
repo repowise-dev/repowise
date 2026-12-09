@@ -11,7 +11,7 @@ from repowise.server.chat_references import replayed_result
 from repowise.server.chat_tools import ChatToolContract
 from repowise.server.schemas.chat import ChatPageContext
 
-_SYSTEM_PROMPT_TEMPLATE = """You are a codebase intelligence assistant for the repository "{repo_name}" located at {repo_path}.
+_SYSTEM_PROMPT_TEMPLATE = """You answer questions about the repository "{repo_name}" located at {repo_path}, from its dependency graph, git history and recorded decisions.
 
 The repository has configured these callable tools: {tool_names}. Use only this advertised surface, and use a tool when it provides stronger evidence than memory.
 {routing}

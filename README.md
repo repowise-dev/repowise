@@ -4,7 +4,7 @@
 
 <div align="center">
 
-<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: codebase intelligence for you and your coding agent" width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: your repo's dependency graph, git history and decisions, for you and your coding agent" width="100%" /></a>
 
 <h1 align="center">Stop paying your agent to re-read your codebase.</h1>
 

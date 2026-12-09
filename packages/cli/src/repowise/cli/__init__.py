@@ -1,9 +1,9 @@
 """repowise CLI package.
 
 Entry point: ``repowise`` command (defined in repowise.cli.main).
-Codebase intelligence for developers and AI — dependency graphs,
-git signals, dead code detection, architectural decisions, and
-AI-generated documentation.
+Gives you and your coding agent this repo's dependency graph, git
+history and recorded decisions, so your agent reads less and answers
+from evidence. Also dead code, code health and generated documentation.
 """
 
 from repowise.cli._stdio import _ensure_utf8_stdio
