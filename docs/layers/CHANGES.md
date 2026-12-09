@@ -184,7 +184,7 @@ git bisect reset
   ([ATTRIBUTION.md](ATTRIBUTION.md)).
 - Metadata sources: a plugin registers another source under
   `SeamRegistry("change-metadata")`, selected with `REPOWISE_SEAM_CHANGE_METADATA`. See
-  [the plugin author guide](../reference/PLUGINS.md).
+  [Write your own plugin](../reference/PLUGINS.md#write-your-own-plugin).
 
 ## Accuracy and limits
 

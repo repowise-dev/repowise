@@ -28,7 +28,7 @@ Claude Code reads `CLAUDE.md` on every session start but does not proactively
 call MCP tools — even when an MCP server is configured. Users have to explicitly
 tell Claude Code to "use MCP" every time.
 
-By embedding codebase intelligence and MCP workflow guidance directly into
+By embedding a summary of the repo and MCP workflow guidance directly into
 `CLAUDE.md`, Claude Code treats it as project context and naturally reaches for
 Repowise tools without being prompted.
 

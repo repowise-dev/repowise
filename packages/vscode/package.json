@@ -32,7 +32,7 @@
     "hotspots",
     "knowledge graph",
     "documentation",
-    "codebase intelligence"
+    "dependency graph"
   ],
   "icon": "media/icon.png",
   "pricing": "Free",
@@ -331,7 +331,7 @@
       {
         "view": "repowise.home",
         "when": "isWorkspaceTrusted && repowise.state == 'no-index'",
-        "contents": "This repository is not indexed yet.\n\nSet up Repowise to build the index and unlock codebase intelligence.\n\n[Set Up This Repository](command:repowise.runInit)"
+        "contents": "This repository is not indexed yet.\n\nSet up Repowise to build the index and give you and your agent its dependency graph, git history and decisions.\n\n[Set Up This Repository](command:repowise.runInit)"
       },
       {
         "view": "repowise.home",

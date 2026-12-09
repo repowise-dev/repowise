@@ -625,8 +625,9 @@ in the environment that runs repowise. It says where the token is sent, so it is
 never read from `.repowise/.env`.
 
 An agent running this step from `evidence setup` asks you once for the
-organization and project slugs and to save the token in `.repowise/.env`
-yourself. It never asks for the token in the chat and never makes one up, and
+organization and project slugs and to save the token yourself with
+`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
+terminal. It never asks for the token in the chat and never makes one up, and
 it checks that the SDK's release is set to the deployed commit (below).
 
 With no token, any event's JSON (the event page's JSON link) works offline:
