@@ -93,9 +93,15 @@ def _check_base_url_target(url: str, *, allow_loopback: bool, allow_private: boo
 
 
 async def enforce_base_url_ssrf(request: Request, url: str) -> None:
-    """Block SSRF targets for provider base URLs according to caller trust."""
-    allow_private = _allow_private_base_url()
-    allow_loopback = is_local_caller(request) or allow_private
+    """Block SSRF targets for provider base URLs according to caller trust.
+
+    A local caller (no credential configured, loopback peer) may point a
+    provider at loopback or LAN/tailnet hosts such as a self-hosted Ollama.
+    Authenticated callers need ``REPOWISE_ALLOW_PRIVATE_BASE_URL``. Metadata,
+    link-local and IPv4-mapped metadata targets stay blocked for everyone.
+    """
+    allow_private = _allow_private_base_url() or is_local_caller(request)
+    allow_loopback = allow_private
     await asyncio.to_thread(
         _check_base_url_target,
         url,

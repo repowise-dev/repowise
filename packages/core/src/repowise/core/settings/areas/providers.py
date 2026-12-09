@@ -78,6 +78,6 @@ SETTINGS: tuple[Setting, ...] = (
         "REPOWISE_ALLOW_PRIVATE_BASE_URL",
         "bool",
         False,
-        "Allow provider base URLs on private or loopback networks in server mode.",
+        "Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may).",
     ),
 )

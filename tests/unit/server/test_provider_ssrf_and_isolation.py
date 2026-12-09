@@ -62,13 +62,10 @@ async def _add_repo(session_factory, tmp_path: Path, name: str) -> tuple[str, Pa
         "http://[fd00:ec2::254]/latest/meta-data/",
         "http://[::ffff:169.254.169.254]/latest/meta-data/",
         "http://metadata.google.internal/computeMetadata/v1/",
-        "http://10.0.0.1:8080/v1",
-        "http://172.16.0.5:8000/v1",
-        "http://192.168.1.10:11434/v1",
         "http://0.0.0.0:8000/v1",
     ],
 )
-async def test_models_probe_blocks_metadata_and_private_urls(
+async def test_models_probe_blocks_metadata_urls_for_local_caller(
     client: AsyncClient, monkeypatch, blocked_url: str
 ) -> None:
     called = False
@@ -83,6 +80,60 @@ async def test_models_probe_blocks_metadata_and_private_urls(
     resp = await client.get("/api/providers/openai/models", params={"base_url": blocked_url})
     assert resp.status_code == 400
     assert not called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "private_url",
+    [
+        "http://10.0.0.1:8080/v1",
+        "http://172.16.0.5:8000/v1",
+        "http://192.168.1.10:11434/v1",
+        "http://100.64.1.2:11434/v1",
+    ],
+)
+async def test_authenticated_caller_cannot_probe_private_urls(
+    client: AsyncClient, monkeypatch, shared_key: str, private_url: str
+) -> None:
+    def _fail_factory(*_a, **_k):
+        raise AssertionError("provider must not be built for blocked URLs")
+
+    monkeypatch.setattr(provider_models, "get_provider", _fail_factory)
+
+    resp = await client.get(
+        "/api/providers/openai/models",
+        params={"base_url": private_url},
+        headers={"Authorization": f"Bearer {shared_key}"},
+    )
+    assert resp.status_code == 400
+    assert "private" in resp.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lan_url",
+    [
+        "http://192.168.1.10:11434/v1",
+        "http://100.64.1.2:11434/v1",
+        "http://127.0.0.1:1234/v1",
+    ],
+)
+async def test_local_caller_can_probe_lan_and_loopback_urls(
+    client: AsyncClient, monkeypatch, lan_url: str
+) -> None:
+    seen: list[str | None] = []
+
+    async def _fake_list(provider_id, repo_path, *, base_url=None, refresh=False):
+        seen.append(base_url)
+        return {"models": [], "source": "live", "default_model": "m"}
+
+    import repowise.server.routers.providers as providers_router
+
+    monkeypatch.setattr(providers_router, "list_provider_models", _fake_list)
+
+    resp = await client.get("/api/providers/openai/models", params={"base_url": lan_url})
+    assert resp.status_code == 200
+    assert seen and (seen[0] or "").rstrip("/") == lan_url.rstrip("/")
 
 
 @pytest.mark.asyncio
