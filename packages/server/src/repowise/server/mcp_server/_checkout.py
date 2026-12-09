@@ -36,6 +36,7 @@ class CallerCheckout:
 
 class _Slot:
     value: CallerCheckout | None = None
+    default_used: bool = False  # a call without ``repo`` resolved (the default note may apply)
 
 
 # One slot per tool call, opened by the middleware. A mutable slot, so a
@@ -69,6 +70,17 @@ def current() -> CallerCheckout | None:
     return slot.value if slot is not None else None
 
 
+def note_default() -> None:
+    slot = _SLOT.get()
+    if slot is not None:
+        slot.default_used = True
+
+
+def default_used() -> bool:
+    slot = _SLOT.get()
+    return slot is not None and slot.default_used
+
+
 def _note(value: CallerCheckout | None) -> None:
     slot = _SLOT.get()
     if slot is not None:
@@ -95,7 +107,9 @@ def note_match(match: CheckoutMatch | None, indexed: Path) -> bool:
 
 # Worktree indexes opened on request. Each is a one-repo registry, so loading,
 # vector-store readiness and disposal are the workspace code paths.
-_OWN_MAX = 2
+# Sized for the worktrees one shared daemon serves at once: repo-less calls from
+# clients rooted in indexed worktrees land here, and a smaller cap thrashes.
+_OWN_MAX = 8
 _own: OrderedDict[str, Any] = OrderedDict()
 
 

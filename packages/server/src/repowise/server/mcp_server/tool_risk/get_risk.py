@@ -52,6 +52,7 @@ from repowise.server.mcp_server._workspace_routing import (
     needs_routing,
     one_repo_refusal,
     rekey_targets,
+    repo_arg,
     route_targets,
     settle_missing,
     single_repo,
@@ -614,7 +615,7 @@ async def get_risk(
         local = {r.target: r.local for r in routes}
         routed = await get_risk(
             [local[t] for t in targets] if targets else None,
-            repo=alias,
+            repo=repo_arg(alias),
             changed_files=[local[t] for t in changed_files] if changed_files else None,
             include=include,
             since=since,

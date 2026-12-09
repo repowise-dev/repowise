@@ -224,7 +224,7 @@ def test_own_index_contexts_are_kept_then_retired(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(_checkout, "_RETIRE_AFTER_S", 3600.0)
 
     async def scenario() -> None:
-        roots = [tmp_path / f"w{i}" for i in range(3)]
+        roots = [tmp_path / f"w{i}" for i in range(_checkout._OWN_MAX + 1)]
         for root in roots:
             ctx = await _checkout.own_index_context("default", root)
             assert ctx.path == root and ctx.alias == "default"

@@ -161,6 +161,7 @@ def test_mcp_cli_streamable_http_prints_workspace_summary(
     assert f"Workspace: {workspace.resolve()}" in output
     assert "Default repo: api" in result.output
     assert "Repos: api, web" in result.output
+    assert "Per-project URL: http://127.0.0.1:7341/mcp?repo=<alias>" in output
     assert "Warning: No .repowise directory" not in result.output
     assert captured == {
         "transport": "streamable-http",

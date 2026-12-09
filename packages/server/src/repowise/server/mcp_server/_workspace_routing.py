@@ -41,7 +41,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._query_shape import _LINE_SUFFIX_RE, _is_path
 
@@ -150,12 +150,28 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
             else r
             for r in routes
         ]
+    # Callers route only repo-less calls, and a routed call names its repo, so a
+    # target the default answers unnamed is marked here for default_repo_note.
+    # After the denial pass: a target refused for scope (repo=None) adds no note.
+    if any(r.repo == default and not r.routed for r in routes):
+        _checkout.note_default()
     return routes
 
 
 def needs_routing(routes: list[Route] | None) -> bool:
     """True when any target needs more than the default repo's plain path."""
     return routes is not None and any(r.routed or r.missed or r.repo is None for r in routes)
+
+
+def repo_arg(alias: str) -> str:
+    """The ``repo=`` value that serves routed *alias*: the caller's worktree for its own member.
+
+    The bare alias would serve the member's main checkout, not the worktree.
+    """
+    binding = _caller_repo.current()
+    if binding is not None and binding.checkout is not None and alias == binding.alias:
+        return str(binding.checkout)
+    return alias
 
 
 def single_repo(routes: list[Route]) -> str | None:
@@ -297,13 +313,14 @@ async def run_grouped(
     routes: list[Route],
     call: Callable[[str, list[str]], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Run ``call(alias, local_targets)`` once per repo and merge the ``targets`` maps.
+    """Run ``call(repo_arg(alias), local_targets)`` once per repo; merge the ``targets`` maps.
 
     Cards keep the caller's target order and key; a routed card carries
     ``repo``. Top-level fields come from the default repo's call (else the
     first), with omission refs pooled so nothing dropped is unrecoverable.
     The calls run through :class:`Federation`: a repo that fails or times out
     is named in ``repos_failed`` and its cards say so, while the rest answer.
+    A repo other than the caller's worktree runs in its own call slot.
     Cards carry their own freshness, so no repo-level check runs.
     """
     groups = _group([r for r in routes if r.repo is not None])
@@ -311,7 +328,20 @@ async def run_grouped(
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()
     }
     federation = Federation(aliases=list(groups), check_freshness=False)
-    outcomes = await federation.run(lambda ctx: call(ctx.alias, local_targets[ctx.alias]))
+
+    async def one(alias: str) -> dict[str, Any]:
+        repo = repo_arg(alias)
+        if repo != alias:  # the caller's worktree: its served_checkout is the response's
+            return await call(repo, local_targets[alias])
+        # Its own call slot: it must not clear the served_checkout the worktree
+        # call running beside it sets.
+        token = _checkout.open_call()
+        try:
+            return await call(repo, local_targets[alias])
+        finally:
+            _checkout.close_call(token)
+
+    outcomes = await federation.run(lambda ctx: one(ctx.alias))
     results: dict[str, dict[str, Any]] = {ctx.alias: result for ctx, result in outcomes}
 
     default = _state._registry.get_default_alias() if _state._registry is not None else None
@@ -376,7 +406,13 @@ def _repo_roots() -> dict[str, Path]:
     if registry is None:
         return {}
     base = Path(registry.workspace_root)
-    return {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    roots = {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    binding = _caller_repo.current()
+    # The caller's worktree stands in for its member's checkout, so paths are
+    # checked where the caller works; one into the member's main checkout no longer routes.
+    if binding is not None and binding.checkout is not None and binding.alias in roots:
+        roots[binding.alias] = binding.checkout
+    return roots
 
 
 def _route_one(
