@@ -33,6 +33,7 @@ export function SettingsRow({
   children,
   saveState = "idle",
   saveError,
+  saveLabels,
   inline = false,
   className,
 }: {
@@ -45,6 +46,8 @@ export function SettingsRow({
   /** This row's own autosave state, shown as a small tick beside the label. */
   saveState?: SaveState;
   saveError?: string | null;
+  /** Translations for the tick's words, when the host has them. */
+  saveLabels?: SaveIndicatorLabels;
   /** Keep the control beside the label below `sm` too. */
   inline?: boolean;
   className?: string;
@@ -69,7 +72,7 @@ export function SettingsRow({
           ) : (
             <span className="text-sm font-medium text-[var(--color-text-primary)]">{label}</span>
           )}
-          <SaveIndicator state={saveState} error={saveError ?? null} />
+          <SaveIndicator state={saveState} error={saveError ?? null} labels={saveLabels} />
         </div>
         {hint && (
           <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
@@ -184,6 +187,19 @@ export function SettingsRows({
 
 export type SaveState = "idle" | "saving" | "saved" | "error";
 
+/** The save tick's three words; a host passes its translations. */
+export interface SaveIndicatorLabels {
+  saving: string;
+  saved: string;
+  couldNotSave: string;
+}
+
+export const DEFAULT_SAVE_INDICATOR_LABELS: SaveIndicatorLabels = {
+  saving: "Saving…",
+  saved: "Saved",
+  couldNotSave: "Could not save",
+};
+
 /**
  * The one save affordance.
  *
@@ -200,11 +216,15 @@ export function SaveIndicator({
   state,
   error,
   className,
+  labels,
 }: {
   state: SaveState;
   error?: string | null;
   className?: string;
+  /** Translations for the three words the tick can show. */
+  labels?: SaveIndicatorLabels | undefined;
 }) {
+  const l = { ...DEFAULT_SAVE_INDICATOR_LABELS, ...labels };
   if (state === "idle") return null;
 
   return (
@@ -221,16 +241,16 @@ export function SaveIndicator({
       {state === "saving" && (
         <>
           <Spinner size="xs" />
-          Saving…
+          {l.saving}
         </>
       )}
       {state === "saved" && (
         <>
           <Check className="h-3 w-3 text-[var(--color-success)]" aria-hidden />
-          Saved
+          {l.saved}
         </>
       )}
-      {state === "error" && (error ?? "Could not save")}
+      {state === "error" && (error ?? l.couldNotSave)}
     </p>
   );
 }
@@ -243,12 +263,27 @@ export function SaveIndicator({
  * decision as missing content. Long values scroll inside their own box, which
  * is what the layout rules already require of wide content.
  */
+/** CopyLine's accessible names; `{what}` is the thing being copied. */
+export interface CopyLineLabels {
+  copied: string;
+  copyTemplate: string;
+  /** What the button copies when neither `label` nor `copyLabel` says. */
+  value: string;
+}
+
+export const DEFAULT_COPY_LINE_LABELS: CopyLineLabels = {
+  copied: "Copied",
+  copyTemplate: "Copy {what}",
+  value: "value",
+};
+
 export function CopyLine({
   value,
   label,
   copyLabel,
   plain = false,
   className,
+  labels,
 }: {
   value: string;
   /** Optional micro-label above the value. */
@@ -259,7 +294,10 @@ export function CopyLine({
    *  look reads as an input, and people try to edit it. */
   plain?: boolean;
   className?: string;
+  /** Translations for the copy button's accessible names. */
+  labels?: CopyLineLabels | undefined;
 }) {
+  const l = { ...DEFAULT_COPY_LINE_LABELS, ...labels };
   const [copied, setCopied] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -298,7 +336,7 @@ export function CopyLine({
         <button
           type="button"
           onClick={copy}
-          aria-label={copied ? "Copied" : `Copy ${copyLabel ?? label ?? "value"}`}
+          aria-label={copied ? l.copied : l.copyTemplate.replace("{what}", copyLabel ?? label ?? l.value)}
           className="shrink-0 rounded-md p-2 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
         >
           {copied ? (
@@ -317,15 +355,29 @@ export function CopyLine({
  * dashed box. The box was a bordered container inside a bordered container,
  * for two words and a pip install.
  */
+/** EnvVarLine's two connective words: `Needs {vars} on the server.` */
+export interface EnvVarLineLabels {
+  needs: string;
+  onServer: string;
+}
+
+export const DEFAULT_ENV_VAR_LINE_LABELS: EnvVarLineLabels = {
+  needs: "Needs",
+  onServer: " on the server.",
+};
+
 export function EnvVarLine({
   vars,
   note,
   className,
+  labels,
 }: {
   vars: string[];
   note?: React.ReactNode;
   className?: string;
+  labels?: EnvVarLineLabels;
 }) {
+  const l = { ...DEFAULT_ENV_VAR_LINE_LABELS, ...labels };
   if (vars.length === 0 && !note) return null;
   return (
     <p
@@ -336,7 +388,7 @@ export function EnvVarLine({
     >
       {vars.length > 0 && (
         <>
-          Needs{" "}
+          {l.needs}{" "}
           {vars.map((v, i) => (
             <React.Fragment key={v}>
               {i > 0 && ", "}
@@ -345,7 +397,7 @@ export function EnvVarLine({
               </code>
             </React.Fragment>
           ))}
-          {note ? " · " : " on the server."}
+          {note ? " · " : l.onServer}
         </>
       )}
       {note}

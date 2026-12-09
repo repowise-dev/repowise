@@ -12,7 +12,7 @@
 
 import * as React from "react";
 import { Switch } from "../ui/switch";
-import { SettingsRow, SettingsRows, type SaveState } from "./settings-primitives";
+import { SettingsRow, SettingsRows, type SaveIndicatorLabels, type SaveState } from "./settings-primitives";
 import type { RegistrySetting } from "./settings-registry-types";
 import { formatNumber } from "../lib/format";
 
@@ -58,6 +58,8 @@ export interface McpToolSurfaceLabels {
   /** Before the CLI command that does the same as the control. */
   sameAs: string;
   alwaysLoad: string;
+  /** The save tick's words, when the host has them. */
+  saveIndicator?: SaveIndicatorLabels;
 }
 
 export const DEFAULT_MCP_TOOL_SURFACE_LABELS: McpToolSurfaceLabels = {
@@ -156,7 +158,7 @@ function AlwaysLoadRow({
           <CommandLine prefix={labels.sameAs} command={`repowise config set ${MCP_ALWAYS_LOAD_KEY} ${on}`} />
         </>
       }
-      {...(saveState ? { saveState, saveError: saveError ?? null } : {})}
+      {...(saveState ? { saveState, saveError: saveError ?? null, saveLabels: labels.saveIndicator } : {})}
     >
       <Switch id={id} checked={on} disabled={readOnly} onCheckedChange={(v) => onChange?.(v)} />
     </SettingsRow>
@@ -197,7 +199,7 @@ export function McpToolSurfaceEditor({
           label={labels.profile}
           htmlFor={selectId}
           hint={profile ? labels.restart : `${labels.perClientHint(core.size, standardCount)} ${labels.restart}`}
-          {...(savedTool === "" ? { saveState, saveError } : {})}
+          {...(savedTool === "" ? { saveState, saveError, saveLabels: labels.saveIndicator } : {})}
         >
           <select
             id={selectId}

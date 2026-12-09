@@ -78,20 +78,9 @@ export function AddRepoDialog({
     }),
     [mutate, router, t],
   );
-  const labels: AddRepoWizardLabels = {
-    title: t("addDialog.title"),
-    lede: t("addDialog.lede"),
-    name: t("addDialog.name"),
-    localPath: t("addDialog.localPath"),
-    localPathHint: t("addDialog.localPathHint"),
-    remoteUrl: t("addDialog.remoteUrl"),
-    optional: t("addDialog.optional"),
-    branch: t("addDialog.branch"),
-    docStyle: t("addDialog.docStyle"),
-    cancel: t("addDialog.cancel"),
-    submit: t("addDialog.submit"),
-    submitting: t("addDialog.submitting"),
-  };
+  // The whole wizard's copy lives under repos.addDialog, so every step —
+  // details and the later ones — comes from the messages, not literals here.
+  const labels = t.raw("addDialog") as AddRepoWizardLabels;
 
   return (
     <>

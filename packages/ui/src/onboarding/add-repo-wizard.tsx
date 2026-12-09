@@ -123,10 +123,11 @@ function formatCostRange(est: NonNullable<AddRepoPreflightResult["estimate"]>): 
 }
 
 /** The offer for signed-in agent CLIs, or null when none is signed in. */
-function signedInLine(names: string[] | undefined): string | null {
+function signedInLine(names: string[] | undefined, l: AddRepoWizardLabels): string | null {
   if (!names?.length) return null;
   const many = names.length > 1;
-  return `${names.join(", ")} ${many ? "are" : "is"} signed in here: choose ${many ? "one" : "it"} under Models to have it write the docs. `;
+  const template = many ? l.signedInMany : l.signedInOne;
+  return template.replace("{providers}", names.join(", "));
 }
 
 /** The details step's copy; a host passes translations over these. */
@@ -144,6 +145,47 @@ export interface AddRepoWizardLabels {
   cancel: string;
   submit: string;
   submitting: string;
+  /** Placeholder for the local path field. */
+  localPathPlaceholder: string;
+  /** Placeholder for the branch field. */
+  branchPlaceholder: string;
+  /** `Docs will use {provider}`, shown when a provider is configured. */
+  docsWillUse: string;
+  /** The paragraph shown when no model is set up. */
+  noModelIndex: string;
+  /** What the fallback line says after the signed-in list, or on its own. */
+  addModelLater: string;
+  /** `{provider} are signed in here: choose one under Models to have it write the docs. ` */
+  signedInMany: string;
+  /** `{provider} is signed in here: choose it under Models to have it write the docs. ` */
+  signedInOne: string;
+  /** The link to the model settings. */
+  models: string;
+  checkingTitle: string;
+  checkingBody: string;
+  providerErrorTitle: string;
+  /** `{provider} check failed`. */
+  providerCheckFailed: string;
+  providerNotLoaded: string;
+  providerErrorBody: string;
+  backAria: string;
+  back: string;
+  finishWithoutIndexing: string;
+  providerSettings: string;
+  retryCheck: string;
+  readyTitle: string;
+  files: string;
+  docPages: string;
+  /** `Estimated generation cost: {cost}`. */
+  estimatedCost: string;
+  /** Suffix on the estimate's provider line. */
+  calibrated: string;
+  roughEstimate: string;
+  notNow: string;
+  starting: string;
+  startIndexing: string;
+  /** `Start indexing (~{cost})`. */
+  startIndexingCost: string;
 }
 
 export const DEFAULT_ADD_REPO_WIZARD_LABELS: AddRepoWizardLabels = {
@@ -160,6 +202,37 @@ export const DEFAULT_ADD_REPO_WIZARD_LABELS: AddRepoWizardLabels = {
   cancel: "Cancel",
   submit: "Continue",
   submitting: "Adding…",
+  localPathPlaceholder: "C:\\Users\\you\\projects\\my-project",
+  branchPlaceholder: "main",
+  docsWillUse: "Docs will use {provider}",
+  noModelIndex:
+    "No model set up, so Repowise indexes the code, health and decisions now and builds the docs from the code. ",
+  addModelLater: "Add a model later to write the how and why. ",
+  signedInMany: "{providers} are signed in here: choose one under Models to have it write the docs. ",
+  signedInOne: "{providers} is signed in here: choose it under Models to have it write the docs. ",
+  models: "Models",
+  checkingTitle: "Getting ready to index",
+  checkingBody: "Checking the provider and sizing the repository…",
+  providerErrorTitle: "Model provider isn't ready",
+  providerCheckFailed: "{provider} check failed",
+  providerNotLoaded: "The configured model provider could not be loaded",
+  providerErrorBody:
+    "The repository is registered. Fix the provider (usually its API key) and retry the check, or finish now and index it later from its overview.",
+  backAria: "Back to details",
+  back: "Back",
+  finishWithoutIndexing: "Finish without indexing",
+  providerSettings: "Provider settings",
+  retryCheck: "Retry check",
+  readyTitle: "Ready to index",
+  files: "files",
+  docPages: "doc pages",
+  estimatedCost: "Estimated generation cost: {cost}",
+  calibrated: " · calibrated from previous runs",
+  roughEstimate: " · rough estimate, actuals vary",
+  notNow: "Not now",
+  starting: "Starting…",
+  startIndexing: "Start indexing",
+  startIndexingCost: "Start indexing (~{cost})",
 };
 
 export interface AddRepoWizardProps {
@@ -344,7 +417,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 <Label htmlFor="repo-path">{l.localPath}</Label>
                 <Input
                   id="repo-path"
-                  placeholder="C:\Users\you\projects\my-project"
+                  placeholder={l.localPathPlaceholder}
                   value={localPath}
                   onChange={(e) => {
                     setLocalPath(e.target.value);
@@ -385,7 +458,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                   <Label htmlFor="repo-branch">{l.branch}</Label>
                   <Input
                     id="repo-branch"
-                    placeholder="main"
+                    placeholder={l.branchPlaceholder}
                     value={branch}
                     onChange={(e) => setBranch(e.target.value)}
                   />
@@ -415,23 +488,21 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 (providerHint.provider ? (
                   <p className="flex items-center gap-1.5 text-xs text-[var(--color-text-tertiary)]">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-fresh)]" />
-                    Docs will use {providerHint.provider}
+                    {l.docsWillUse.replace("{provider}", providerHint.provider)}
                     {providerHint.model ? ` · ${providerHint.model}` : ""}
                   </p>
                 ) : (
                   <p className="flex items-start gap-1.5 text-xs text-[var(--color-text-tertiary)]">
                     <Info className="mt-px h-3.5 w-3.5 shrink-0" />
                     <span>
-                      No model set up, so Repowise indexes the code, health and decisions now
-                      and builds the docs from the code.{" "}
-                      {signedInLine(providerHint.signedIn) ??
-                        "Add a model later to write the how and why. "}
+                      {l.noModelIndex}{" "}
+                      {signedInLine(providerHint.signedIn, l) ?? l.addModelLater}
                       {adapter.settingsHref && (
                         <a
                           href={adapter.settingsHref}
                           className="text-[var(--color-accent-primary)] hover:underline"
                         >
-                          Models
+                          {l.models}
                         </a>
                       )}
                     </span>
@@ -458,12 +529,12 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
         {step === "checking" && (
           <>
             <DialogHeader>
-              <DialogTitle>Getting ready to index</DialogTitle>
+              <DialogTitle>{l.checkingTitle}</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col items-center gap-3 py-8">
               <Spinner size="xl" className="text-[var(--color-accent-primary)]" />
               <p className="text-sm text-[var(--color-text-secondary)]">
-                Checking the provider and sizing the repository…
+                {l.checkingBody}
               </p>
             </div>
           </>
@@ -472,7 +543,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
         {step === "provider-error" && preflight && (
           <>
             <DialogHeader>
-              <DialogTitle>Model provider isn&apos;t ready</DialogTitle>
+              <DialogTitle>{l.providerErrorTitle}</DialogTitle>
             </DialogHeader>
             <div className="space-y-3 py-2">
               <div className="flex items-start gap-2 rounded-md border border-[var(--color-outdated)]/40 bg-[var(--color-outdated)]/10 px-3 py-2 text-sm">
@@ -480,8 +551,8 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 <div className="min-w-0">
                   <p className="font-medium text-[var(--color-text-primary)]">
                     {preflight.provider.name
-                      ? `${preflight.provider.name} check failed`
-                      : "The configured model provider could not be loaded"}
+                      ? l.providerCheckFailed.replace("{provider}", preflight.provider.name)
+                      : l.providerNotLoaded}
                   </p>
                   {preflight.provider.error && (
                     <p className="mt-0.5 break-words text-xs text-[var(--color-text-secondary)]">
@@ -491,8 +562,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 </div>
               </div>
               <p className="text-xs text-[var(--color-text-tertiary)]">
-                The repository is registered. Fix the provider (usually its API key) and
-                retry the check, or finish now and index it later from its overview.
+                {l.providerErrorBody}
               </p>
             </div>
             <DialogFooter className="flex-wrap gap-2">
@@ -500,24 +570,24 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 type="button"
                 variant="ghost"
                 onClick={() => setStep("details")}
-                aria-label="Back to details"
+                aria-label={l.backAria}
               >
                 <ArrowLeft className="mr-1 h-3.5 w-3.5" />
-                Back
+                {l.back}
               </Button>
               <Button type="button" variant="ghost" onClick={handleFinishWithoutIndex}>
-                Finish without indexing
+                {l.finishWithoutIndexing}
               </Button>
               {adapter.settingsHref && (
                 <Button type="button" variant="outline" asChild>
                   <a href={adapter.settingsHref}>
                     <Settings className="mr-1.5 h-3.5 w-3.5" />
-                    Provider settings
+                    {l.providerSettings}
                   </a>
                 </Button>
               )}
               <Button type="button" onClick={() => repoId && runPreflight(repoId)}>
-                Retry check
+                {l.retryCheck}
               </Button>
             </DialogFooter>
           </>
@@ -526,7 +596,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
         {step === "confirm" && (
           <>
             <DialogHeader>
-              <DialogTitle>Ready to index</DialogTitle>
+              <DialogTitle>{l.readyTitle}</DialogTitle>
             </DialogHeader>
             <div className="space-y-3 py-2">
               {preflight && (
@@ -535,13 +605,13 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                     <p className="text-lg font-semibold text-[var(--color-text-primary)]">
                       {formatNumber(preflight.file_count)}
                     </p>
-                    <p className="text-xs text-[var(--color-text-tertiary)]">files</p>
+                    <p className="text-xs text-[var(--color-text-tertiary)]">{l.files}</p>
                   </div>
                   <div className="rounded border border-[var(--color-border-default)] p-2.5 text-center">
                     <p className="text-lg font-semibold text-[var(--color-text-primary)]">
                       {estimate ? formatNumber(estimate.total_pages) : "—"}
                     </p>
-                    <p className="text-xs text-[var(--color-text-tertiary)]">doc pages</p>
+                    <p className="text-xs text-[var(--color-text-tertiary)]">{l.docPages}</p>
                   </div>
                 </div>
               )}
@@ -550,14 +620,12 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                   <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]" />
                   <div>
                     <p className="font-medium text-[var(--color-text-primary)]">
-                      Estimated generation cost: {formatCostRange(estimate)}
+                      {l.estimatedCost.replace("{cost}", formatCostRange(estimate))}
                     </p>
                     <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
                       {preflight?.provider.name}
                       {preflight?.provider.model ? ` · ${preflight.provider.model}` : ""}
-                      {estimate.is_calibrated
-                        ? " · calibrated from previous runs"
-                        : " · rough estimate, actuals vary"}
+                      {estimate.is_calibrated ? l.calibrated : l.roughEstimate}
                     </p>
                   </div>
                 </div>
@@ -570,10 +638,10 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 variant="ghost"
                 onClick={() => setStep("details")}
                 disabled={starting}
-                aria-label="Back to details"
+                aria-label={l.backAria}
               >
                 <ArrowLeft className="mr-1 h-3.5 w-3.5" />
-                Back
+                {l.back}
               </Button>
               <Button
                 type="button"
@@ -581,7 +649,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 onClick={handleFinishWithoutIndex}
                 disabled={starting}
               >
-                Not now
+                {l.notNow}
               </Button>
               <Button
                 type="button"
@@ -589,10 +657,10 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                 disabled={starting}
               >
                 {starting
-                  ? "Starting…"
+                  ? l.starting
                   : estimate
-                    ? `Start indexing (~$${estimate.estimated_cost_usd.toFixed(2)})`
-                    : "Start indexing"}
+                    ? l.startIndexingCost.replace("{cost}", estimate.estimated_cost_usd.toFixed(2))
+                    : l.startIndexing}
               </Button>
             </DialogFooter>
           </>
