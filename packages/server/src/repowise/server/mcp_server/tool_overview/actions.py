@@ -44,6 +44,10 @@ def _compact(action: dict[str, Any], *, full: bool) -> dict[str, Any]:
     # so other rows cost what they did.
     if action.get("command") and (full or action.get("tier") == "improve_signal"):
         row["command"] = action["command"]
+    # The catalog plugin a suggested-plugin row is about, so the agent can
+    # name it to the person. Set on those rows only, so others cost nothing.
+    if action.get("plugin"):
+        row["plugin"] = action["plugin"]
     return row
 
 
