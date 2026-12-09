@@ -173,8 +173,10 @@ it names a path outside the repo (absolute, `~` or `..`), runs through an
 environment prefix, a path or a wrapper (`FOO=1 git log`, `/tmp/git status`,
 `npx tsc`), redirects output to a file, or carries a flag that writes or runs a
 program (`git diff --ext-diff`, `git log --output`, `rg --pre`,
-`find -fprint`, `tree -o`). A chain is approved only when every part of it is,
-so `git status && pytest` and `git status && cat ~/.ssh/id_rsa` are asked.
+`find -fprint`, `tree -o`). A chain runs without a prompt only when every part
+of it does, either because it is read-only or because an allow rule covers it,
+so `git status && pytest` asks unless you allow `pytest`, and
+`git status && cat ~/.ssh/id_rsa` always asks.
 
 #### What is never rewritten
 
@@ -212,9 +214,8 @@ and applies them to the command as written:
 | Your rules for the original command | What the hook does |
 |---|---|
 | A `deny` or `ask` rule matches any part | Leaves the command alone, so your rule decides it |
-| An `allow` rule covers every part | Rewrites it and allows it: you already allowed that command |
-| No rule, every part read-only | Rewrites it and allows it (see [What runs without a prompt](#what-runs-without-a-prompt)) |
-| No rule, anything else | Rewrites it and asks you |
+| Every part is covered by an `allow` rule or read-only | Rewrites it and allows it: `pytest -x && git status` with `Bash(pytest:*)` allowed runs without a prompt (see [What runs without a prompt](#what-runs-without-a-prompt)) |
+| Any part is neither | Rewrites it and asks you |
 
 Rules come from `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), the
 project's `.claude/settings.json` and `.claude/settings.local.json`, and the

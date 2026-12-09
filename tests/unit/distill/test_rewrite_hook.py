@@ -627,10 +627,32 @@ class TestDecide:
         assert decide("npm test", str(repo)).permission == "ask"
 
     def test_a_chain_is_allowed_only_when_every_part_is(self, repo) -> None:
+        # Each part counts when an allow rule covers it or it is read-only.
         _allow_in_claude("Bash(pytest *)")
-        assert decide("pytest -x && git status", str(repo)).permission == "ask"
+        assert decide("pytest -x && git status", str(repo)).permission == "allow"
+        assert decide("git log -5 | head -3 && pytest -q", str(repo)).permission == "allow"
+        # An executing part nothing covers still asks.
+        assert decide("pytest -x && npm test", str(repo)).permission == "ask"
+        assert decide("pytest -x && pip install x", str(repo)).permission == "ask"
         _allow_in_claude("Bash(pytest *)", "Bash(git status)")
         assert decide("pytest -x && git status", str(repo)).permission == "allow"
+
+    def test_an_allowed_part_does_not_launder_an_outside_path(self, repo) -> None:
+        # The read-only part is still judged: its path leaves the repo.
+        _allow_in_claude("Bash(pytest *)")
+        assert decide("pytest -x && cat ~/.ssh/id_rsa", str(repo)).permission == "ask"
+        result = decide("pytest -x && git diff --no-index /etc/passwd a", str(repo))
+        assert result.permission == "ask"
+
+    def test_a_deny_on_any_part_passes_the_chain_through(self, repo) -> None:
+        path = Path.home() / ".claude" / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"permissions": {"allow": ["Bash(pytest *)"], "deny": ["Bash(git log:*)"]}}),
+            encoding="utf-8",
+        )
+        assert decide("pytest -x && git log -5", str(repo)) is None
+        assert decide("git status && git log -5", str(repo)) is None
 
     def test_repo_ask_beats_a_claude_allow_rule(self, repo) -> None:
         _allow_in_claude("Bash(pytest *)", "Bash(git status)")

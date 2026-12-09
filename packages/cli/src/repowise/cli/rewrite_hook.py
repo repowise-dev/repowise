@@ -56,6 +56,7 @@ import os.path
 import re
 import sys
 import tempfile
+from typing import TYPE_CHECKING
 
 # Stdlib-only module by design (see hot-path discipline above) — safe to
 # import at module scope. (No pathlib: it costs double-digit milliseconds
@@ -81,6 +82,9 @@ from repowise.cli.shell_lexer import (
     parse_redirect,
     tokenize,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # Command normalization — a hot-path mirror of
@@ -647,7 +651,12 @@ _OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
 _PATH_SEP_RE = re.compile(r"[\\/]")
 
 
-def auto_approvable(command: str, cwd: str = "", repo_root: str = "") -> bool:
+def auto_approvable(
+    command: str,
+    cwd: str = "",
+    repo_root: str = "",
+    allowed: Callable[[list[str]], bool] | None = None,
+) -> bool:
     """Whether a rewrite of *command* may carry ``allow``.
 
     Only when every segment of it is read-only by construction: a recognized
@@ -665,6 +674,12 @@ def auto_approvable(command: str, cwd: str = "", repo_root: str = "") -> bool:
     *cwd*, for a worktree that borrows another checkout's index): a committed
     symlink to ``~`` is a path outside the repo too.
 
+    *allowed*, when given, says whether the user's own allow rules cover one
+    segment as written. Such a segment passes without the read-only checks,
+    because the user already approved that command, so ``pytest -x && git
+    status`` with ``Bash(pytest *)`` allowed passes. A ``cd`` is always judged
+    here, since it decides where every later path points.
+
     Deliberately separate from the per-repo posture: the final decision is
     ``allow`` only when the posture says ``allow`` and this says True.
     """
@@ -674,13 +689,26 @@ def auto_approvable(command: str, cwd: str = "", repo_root: str = "") -> bool:
     boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
     base = cwd
     for words, piped in segments:
-        if not _segment_approvable(words, piped):
+        if not _segment_passes(words, piped, base, boundary, allowed):
             return False
-        if cwd and not all(_resolves_within(word, base, boundary) for word in words[1:]):
-            return False
-        if words and words[0] == "cd":
+        if base and words and words[0] == "cd":
             base = os.path.join(base, words[1].strip("\"'"))
     return True
+
+
+def _segment_passes(
+    words: list[str],
+    piped: bool,
+    base: str,
+    boundary: str,
+    allowed: Callable[[list[str]], bool] | None,
+) -> bool:
+    """One segment of :func:`auto_approvable`: allowed by a rule, or read-only here."""
+    if allowed is not None and words and words[0] != "cd" and allowed(words):
+        return True
+    if not _segment_approvable(words, piped):
+        return False
+    return not base or all(_resolves_within(word, base, boundary) for word in words[1:])
 
 
 def _approval_segments(command: str) -> list[tuple[list[str], bool]] | None:
@@ -969,9 +997,19 @@ def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     without a prompt. ``ask`` for everything else: a test run, lint, build,
     install or plan runs project code, so it is still rewritten for the
     savings and the user approves it. An allow rule for the original command
-    (``Bash(pytest:*)``) skips that prompt, and it is consulted first.
+    (``Bash(pytest:*)``) skips that prompt: a whole command it covers never
+    gets here, and in a chain each segment counts as approved when either an
+    allow rule covers it or it is read-only.
     """
-    return "allow" if auto_approvable(command, cwd, repo_root) else "ask"
+    if auto_approvable(command, cwd, repo_root):
+        return "allow"
+    # Only a command that needs it pays for reading the rules a second time.
+    from repowise.cli.claude_rules import allowed_segment_matcher
+
+    allowed = allowed_segment_matcher(cwd, repo_root)
+    if allowed is not None and auto_approvable(command, cwd, repo_root, allowed):
+        return "allow"
+    return "ask"
 
 
 # First tokens that are PowerShell aliases or unix-flavored lookalikes
