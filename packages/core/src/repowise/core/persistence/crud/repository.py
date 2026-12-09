@@ -167,12 +167,41 @@ def _settings_dict(raw: str | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+#: ``[{"path", "url"}]`` of the ``.gitmodules`` entries the last index skipped.
+#: Absent when there are none.
+UNINDEXED_SUBMODULES_KEY = "unindexed_submodules"
+
+
 def keep_analysis_ran(old_json: str | None, new_settings: dict) -> dict:
-    """Carry the stage-completion stamps across a wholesale settings replace."""
-    kept = _settings_dict(old_json).get(ANALYSIS_RAN_KEY)
-    if kept is None or ANALYSIS_RAN_KEY in new_settings:
-        return new_settings
-    return {**new_settings, ANALYSIS_RAN_KEY: kept}
+    """Carry the index-written keys (stage stamps, skipped submodules) across a
+    wholesale settings replace."""
+    old = _settings_dict(old_json)
+    kept = {k: v for k, v in new_settings.items() if k != UNINDEXED_SUBMODULES_KEY}
+    if ANALYSIS_RAN_KEY in old and ANALYSIS_RAN_KEY not in kept:
+        kept[ANALYSIS_RAN_KEY] = old[ANALYSIS_RAN_KEY]
+    # Only an index writes the submodule list: a settings save that read it
+    # before a reindex must not put the old list back.
+    if UNINDEXED_SUBMODULES_KEY in old:
+        kept[UNINDEXED_SUBMODULES_KEY] = old[UNINDEXED_SUBMODULES_KEY]
+    return kept
+
+
+def unindexed_submodules(repo: Repository | None) -> list[dict[str, str]]:
+    """The submodules *repo*'s last index skipped, as ``{"path", "url"}``."""
+    stored = _settings_dict(getattr(repo, "settings_json", None)).get(UNINDEXED_SUBMODULES_KEY)
+    if not isinstance(stored, list):
+        return []
+    return [s for s in stored if isinstance(s, dict) and isinstance(s.get("path"), str)]
+
+
+def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str]]) -> None:
+    """Store *submodules* on *repo*'s settings; an empty list clears the key."""
+    settings = _settings_dict(repo.settings_json)
+    if submodules:
+        settings[UNINDEXED_SUBMODULES_KEY] = list(submodules)
+    elif settings.pop(UNINDEXED_SUBMODULES_KEY, None) is None:
+        return
+    repo.settings_json = json.dumps(settings)
 
 
 async def stamp_analysis_ran(session: AsyncSession, repository_id: str, stage: str) -> None:

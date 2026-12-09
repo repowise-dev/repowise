@@ -857,7 +857,10 @@ async def _write(ctx: IncrementalPersist) -> None:
         refresh_planner_stats,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+    )
     from repowise.core.persistence.database import resolve_db_url
 
     timings = ctx.timings
@@ -878,6 +881,9 @@ async def _write(ctx: IncrementalPersist) -> None:
                     local_path=str(ctx.repo_path),
                     stamp_head=True,
                 )
+                traversal_stats = getattr(ctx.graph_builder, "traversal_stats", None)
+                if traversal_stats is not None:
+                    record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, INCREMENTAL_STEPS)
             deleted_decisions = await take_deleted_decision_vector_ids(session)

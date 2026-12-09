@@ -422,6 +422,26 @@ def test_android_launcher_activity_is_an_application_main(tmp_path: Path) -> Non
     assert _archetype(structure) == "service"
 
 
+def test_flutter_host_activity_is_not_an_application_main(tmp_path: Path) -> None:
+    """A Flutter app's launcher activity only hosts the Dart engine; the app
+    starts in ``lib/main.dart``, so the activity is not listed as its start."""
+    repo = _android_repo(tmp_path, _LAUNCHER_MANIFEST)
+    (repo / "app/src/main/java/com/acme/flash/ui/Launch.kt").write_text(
+        "package com.acme.flash.ui\nimport io.flutter.embedding.android.FlutterActivity\n"
+        "class Launch : FlutterActivity()\n"
+    )
+    assert _structure(repo).application_mains == []
+
+
+def test_android_launcher_is_stamped_on_the_file(tmp_path: Path) -> None:
+    """The graph and the curated list read the file, so they see the launcher too."""
+    traverser = FileTraverser(_android_repo(tmp_path, _LAUNCHER_MANIFEST))
+    files = list(traverser.traverse())
+    traverser.get_repo_structure(files)
+    launch = next(f for f in files if f.path.endswith("ui/Launch.kt"))
+    assert launch.is_application_main and launch.is_entry_point and launch.is_reachability_root
+
+
 def test_android_library_only_has_no_application_main(tmp_path: Path) -> None:
     structure = _structure(_android_repo(tmp_path, None))
     assert structure.application_mains == []

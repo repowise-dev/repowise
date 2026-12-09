@@ -35,6 +35,7 @@ from repowise.server.mcp_server._helpers import (
     is_excluded,
 )
 from repowise.server.mcp_server._references import symbol_identity
+from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
 from repowise.server.mcp_server._symbol_lookup import (
     nearest_symbol_ids,
     order_candidates,
@@ -437,8 +438,12 @@ async def _symbol_in_known_file(q: TargetQuery) -> Resolution | None:
 
 async def _not_found(q: TargetQuery) -> dict[str, Any]:
     """Fuzzy path suggestions: files under a directory-like target, else by
-    filename or partial path; plus the nearest symbol names."""
+    filename or partial path; plus the nearest symbol names. A target in a
+    submodule the index skipped says so instead."""
     target = q.target
+    submodule = submodule_at(q.repository, target)
+    if submodule is not None:
+        return submodule_miss(target, submodule)
     dir_prefix = q.clean_target.rstrip("/") + "/"
     res = await q.session.execute(
         select(GitMetadata.file_path)
