@@ -14,8 +14,8 @@ set verbatim, and the cascade layer expands it before it reaches the engine.
 
 from __future__ import annotations
 
-import fnmatch
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
 
@@ -100,17 +100,31 @@ class PageSelectionResult:
 
 
 def _matches_glob(target_path: str, globs: tuple[str, ...]) -> bool:
-    """True if *target_path* matches any glob (both slash-normalized).
+    """True if *target_path* matches a gitignore-style glob (slash-normalized).
 
     A bare prefix like ``packages/cli`` matches everything under it, so callers
-    can pass a directory without a trailing ``/**``.
+    can pass a directory without a trailing ``/**``. Wildcard patterns use the
+    shared gitignore matcher, where ``*`` does not cross path separators.
     """
     norm = target_path.replace("\\", "/")
     for raw in globs:
         g = raw.replace("\\", "/").rstrip("/")
-        if fnmatch.fnmatch(norm, g) or fnmatch.fnmatch(norm, f"{g}/*") or norm == g:
+        if not g:
+            continue
+        if not g.startswith("!") and not any(char in g for char in "*?["):
+            if norm == g or norm.startswith(f"{g}/"):
+                return True
+            continue
+        if _compiled_glob(g).match_file(norm):
             return True
     return False
+
+
+@lru_cache(maxsize=256)
+def _compiled_glob(pattern: str):
+    from repowise.core.analysis.health.config import _compile_glob
+
+    return _compile_glob(pattern)
 
 
 def resolve_page_selection(

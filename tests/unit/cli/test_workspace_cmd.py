@@ -345,6 +345,23 @@ class TestWorkspaceScan:
         aliases = [r["alias"] for r in cfg.get("repos", [])]
         assert "discovered-svc" in aliases
 
+    def test_scan_exclude_glob_does_not_match_nested_repositories(self, runner, tmp_path):
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        direct = tmp_path / "src" / "direct.py"
+        nested = tmp_path / "src" / "a" / "nested.py"
+        _make_git_repo(direct)
+        _make_git_repo(nested)
+
+        result = runner.invoke(
+            cli,
+            ["workspace", "scan", str(tmp_path), "--yes", "--exclude", "src/*.py"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        assert {repo["path"] for repo in cfg.get("repos", [])} == {"src/a/nested.py"}
+
     def test_scan_skips_already_registered(self, runner, tmp_path):
         existing = tmp_path / "existing-svc"
         _make_git_repo(existing)
