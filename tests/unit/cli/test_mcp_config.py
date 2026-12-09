@@ -502,23 +502,26 @@ def test_save_root_mcp_config_preserves_user_env_block(tmp_path: Path) -> None:
 
 
 def test_rewrite_replaces_an_older_description(tmp_path: Path) -> None:
-    """A changed description lands on the next write, beside the user's keys."""
+    """Only the description differs: the next write still lands it, beside the user's keys."""
     config_path = tmp_path / ".mcp.json"
-    old = {"command": "repowise", "args": ["mcp"], "description": "older text", "env": {"K": "v"}}
-    config_path.write_text(json.dumps({"mcpServers": {"repowise": old}}), encoding="utf-8")
+    current = _repowise_entry(tmp_path)["repowise"]
+    stored = {**current, "description": "older text", "env": {"K": "v"}}
+    config_path.write_text(json.dumps({"mcpServers": {"repowise": stored}}), encoding="utf-8")
 
     mcp_config.save_root_mcp_config(tmp_path)
 
     repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
-    assert repowise["description"] == _repowise_entry(tmp_path)["repowise"]["description"]
-    assert repowise["env"] == {"K": "v"}
+    assert repowise == {**current, "env": {"K": "v"}}
 
 
 def test_vscode_extension_writes_the_cli_description() -> None:
     """The extension and ``repowise init`` write one entry, so neither rewrites the other's."""
     source = Path(__file__).parents[3] / "packages" / "vscode" / "src" / "features" / "mcp.ts"
     description = mcp_config.generate_mcp_config(None)["mcpServers"]["repowise"]["description"]
-    assert json.dumps(description) in source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8")
+    pattern = r"const MCP_DESCRIPTION =\s*" + re.escape(json.dumps(description)) + ";"
+    assert re.search(pattern, text)
+    assert "description: MCP_DESCRIPTION" in text
 
 
 # ---------------------------------------------------------------------------

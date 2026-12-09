@@ -119,9 +119,9 @@ def planned_global_entry(
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
-    # A kept entry only ever gets its command refreshed: its args (extra flags
-    # such as --tools) are the user's.
-    refreshed = {**stored, "command": command}
+    # A kept entry only ever gets its command and description refreshed: its
+    # args (extra flags such as --tools) are the user's.
+    refreshed = {**stored, "command": command, "description": fresh["description"]}
     current = _entry_repo_target(stored)
     if current is None:
         # Ours with no path follows the launch dir already; a hand-shaped
