@@ -42,6 +42,7 @@ const ROUTES: Readonly<Record<string, RouteDefinition>> = {
   health: { kind: "health" },
   coverage: { kind: "health" },
   refactoring: { kind: "refactoring" },
+  production: { kind: "health" },
   "refactoring-targets": { kind: "refactoring" },
   files: { kind: "file", targetKind: "path" },
   symbols: { kind: "symbol", targetKind: "symbol" },
@@ -199,6 +200,7 @@ export function getRepositoryChatContext(
   const selectedFiles =
     route === "code-health" ||
     route === "health" ||
+    route === "production" ||
     RISK_FILE_TARGET_KINDS.has(definition.kind)
       ? joinedTargets(searchParams, "file")
       : "";

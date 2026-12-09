@@ -142,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -188,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "Hide",
       "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -659,6 +660,10 @@
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
       "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production."
     },
     "refactoring": {
       "title": "Refactoring",

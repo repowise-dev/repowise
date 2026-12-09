@@ -154,11 +154,14 @@ def rewrite_group() -> None:
     A rewrite only ever wraps a command already recognized as one of the
     distill families, and follows your Claude Code rules for the command as
     written: a command your deny or ask rules match is never rewritten, one
-    your allow rules cover runs distilled without a prompt, and the rest ask.
-    A repo's ``.repowise/config.yaml`` can ask or turn rewriting off, never
-    allow. Codex hooks cannot show a rewritten command for approval at all,
-    so only allowed commands rewrite there; every Codex install also
-    maintains an AGENTS.md awareness section that works without any hook.
+    your allow rules cover runs distilled without a prompt. With no rule, a
+    read-only command (git status/log/diff, searches, listings, logs, file
+    reads) runs distilled without a prompt, and tests, lints, builds,
+    installs and infra plans ask, because they run project code. A repo's
+    ``.repowise/config.yaml`` can ask or turn rewriting off, never allow.
+    Codex hooks cannot show a rewritten command for approval at all, so only
+    allowed commands rewrite there; every Codex install also maintains an
+    AGENTS.md awareness section that works without any hook.
     """
 
 
@@ -224,9 +227,9 @@ def _codex_capability_note(version, supports) -> str:
             "AGENTS.md awareness section only"
         )
     return (
-        f"Codex {ver_str}: rewrites apply only to families set to "
-        "`permission: allow` — Codex cannot ask-with-rewrite, `ask` families "
-        "pass through"
+        f"Codex {ver_str}: rewrites apply only to commands the hook allows, "
+        "such as read-only ones — Codex cannot ask-with-rewrite, so everything "
+        "else passes through"
     )
 
 
@@ -278,9 +281,10 @@ def rewrite_install(
     console.print(f"Rewrite hook: [green]installed[/green] ({hook_path})")
     console.print(
         "  [dim]Rewrites follow your Claude Code rules: denied or asked commands "
-        "run unrewritten, allowed ones run distilled without a prompt, the rest "
-        "ask. Allow a command (for example `Bash(pytest:*)`) to keep it distilled "
-        "without a prompt.[/dim]"
+        "run unrewritten, allowed ones run distilled without a prompt. With no "
+        "rule, read-only commands (git, searches, listings) run without a prompt "
+        "and tests, builds and installs ask. Allow a command (for example "
+        "`Bash(pytest:*)`) to keep it distilled without a prompt.[/dim]"
     )
 
     # The hook decides every rewrite itself, so this rule only covers the
@@ -323,8 +327,8 @@ def _install_cursor_hook() -> None:
     if cursor_path:
         console.print(f"Cursor rewrite hook: [green]installed[/green] ({cursor_path})")
         console.print(
-            "  [dim]Cursor does not enforce `ask` on preToolUse, so only families "
-            "set to `permission: allow` are rewritten there.[/dim]"
+            "  [dim]Cursor does not enforce `ask` on preToolUse, so only commands "
+            "the hook allows, such as read-only ones, are rewritten there.[/dim]"
         )
     else:
         console.print("Cursor rewrite hook: [red]install failed[/red]")

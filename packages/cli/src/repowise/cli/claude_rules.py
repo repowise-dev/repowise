@@ -44,8 +44,13 @@ import json
 import os
 import re
 import sys
+from typing import TYPE_CHECKING
 
 from repowise.cli.shell_lexer import parse_redirect, tokenize
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 #: The Claude Code tools that carry a shell command.
 _SHELL_TOOLS = ("Bash", "PowerShell")
@@ -266,6 +271,31 @@ def _all_allowed(rules: list[str], command: str) -> bool:
     return bool(subcommands) and all(
         any(_pattern_matches(p, " ".join(words), ignore_case=False) for p in patterns)
         for words in subcommands
+    )
+
+
+def allowed_segment_matcher(
+    cwd: str, repo_root: str | None = None
+) -> Callable[[list[str]], bool] | None:
+    """A test of whether one simple command, as written, matches an allow rule.
+
+    For a chain :func:`user_rule_for` calls allowed only when every part is
+    covered; the hook also approves a chain whose other parts are read-only,
+    which it judges itself, so it asks per segment. None when there are no
+    allow rules for the shell tools, or the rules cannot be read.
+    """
+    try:
+        everything, patterns = _shell_patterns(
+            _collect_rules(cwd, repo_root)["allow"], tool_globs=False
+        )
+    except Exception:
+        return None
+    if everything:
+        return lambda words: True
+    if not patterns:
+        return None
+    return lambda words: any(
+        _pattern_matches(p, " ".join(words), ignore_case=False) for p in patterns
     )
 
 
