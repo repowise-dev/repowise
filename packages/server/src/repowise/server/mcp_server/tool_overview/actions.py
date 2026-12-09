@@ -72,6 +72,12 @@ def _head(actions: list[dict[str, Any]], *, full: bool) -> list[dict[str, Any]]:
     slots = sum(map(_is_setup, top))
     if not slots:
         return top
+    kept = {id(a) for a in top if not _is_setup(a)} | _spread(actions, slots)
+    return [a for a in actions if id(a) in kept]
+
+
+def _spread(actions: list[dict[str, Any]], slots: int) -> set[int]:
+    """The ids of the *slots* setup rows to show: each ladder rung's first, then the rest."""
     setup = [a for a in actions if _is_setup(a)]
     seen: set[int] = set()
     firsts: list[dict[str, Any]] = []
@@ -81,9 +87,7 @@ def _head(actions: list[dict[str, Any]], *, full: bool) -> list[dict[str, Any]]:
             seen.add(rung)
             firsts.append(a)
     led = {id(a) for a in firsts}
-    chosen = {id(a) for a in [*firsts, *(a for a in setup if id(a) not in led)][:slots]}
-    kept = {id(a) for a in top if not _is_setup(a)} | chosen
-    return [a for a in actions if id(a) in kept]
+    return {id(a) for a in [*firsts, *(a for a in setup if id(a) not in led)][:slots]}
 
 
 def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any]:
@@ -122,6 +126,19 @@ def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any
     return {**view, "horizons": horizons}
 
 
+def _horizon_block(horizon: dict[str, Any], *, full: bool, lead: bool) -> dict[str, Any]:
+    """One horizon's total, and its rows when it leads or with ``full``."""
+    row: dict[str, Any] = {"total": horizon.get("total", 0)}
+    if full:
+        row["by_tier"] = horizon.get("by_tier", {})
+    if full or lead:
+        # Every setup row with include=["actions"], in the lead horizon only:
+        # the other one repeats the same steps.
+        head = _head(horizon.get("actions", []), full=full and lead)
+        row["actions"] = [_compact(a, full=full) for a in head]
+    return row
+
+
 def compact_actions_view(view: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
     """The head of each horizon plus its totals, from a ``load_actions_view`` result.
 
@@ -133,16 +150,7 @@ def compact_actions_view(view: dict[str, Any], *, full: bool = True) -> dict[str
     block: dict[str, Any] = {"anchor": view.get("anchor")} if full else {}
     lead = next((n for n, h in horizons.items() if h.get("actions")), None)
     for name, horizon in horizons.items():
-        row: dict[str, Any] = {"total": horizon.get("total", 0)}
-        if full:
-            row["by_tier"] = horizon.get("by_tier", {})
-        if full or name == lead:
-            actions = horizon.get("actions", [])
-            # Every setup row with include=["actions"], in the lead horizon only:
-            # the other one repeats the same steps.
-            head = _head(actions, full=full and name == lead)
-            row["actions"] = [_compact(a, full=full) for a in head]
-        block[name] = row
+        block[name] = _horizon_block(horizon, full=full, lead=name == lead)
     # ``unavailable`` stays the sorted name list older readers expect;
     # ``unavailable_reasons`` says why each one is missing.
     setup = view.get("setup") or {}

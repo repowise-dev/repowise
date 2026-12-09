@@ -178,12 +178,19 @@ def record_agent_call(root: str | Path, at: str) -> None:
     left = state.get("open")
     if isinstance(left, int) and left > 0:
         changes["open"] = left - 1
-    opened = state.get("rungs_open")
-    # A ladder rung (1-5) with a row; depth rows alone offer nothing.
-    rows_left = isinstance(opened, list) and any(r in range(1, 6) for r in opened)
-    if rows_left and not state.get("dismissed") and not state.get("completed"):
+    if _offers_once_called(state):
         changes["offer"] = FINISH_SETUP_OFFER
     write_setup_state(root, **changes)
+
+
+def _offers_once_called(state: Mapping[str, Any]) -> bool:
+    """A ladder rung (1-5) has a row, and the pass is neither dismissed nor done.
+
+    Depth rows alone offer nothing, as in ``setup_block``.
+    """
+    opened = state.get("rungs_open")
+    rows_left = isinstance(opened, list) and any(r in range(1, 6) for r in opened)
+    return rows_left and not state.get("dismissed") and not state.get("completed")
 
 
 def suggestions_unlocked(root: str | Path, view: Mapping[str, Any] | None = None) -> bool:
