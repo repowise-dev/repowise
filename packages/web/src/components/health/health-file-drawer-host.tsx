@@ -118,7 +118,7 @@ export function HealthFileDrawerHost({
       }
       performanceLoading={causesLoading}
       onOpportunitySelect={(opportunityId) =>
-        router.push(`/repos/${repoId}/code-health?tab=performance&opportunity=${encodeURIComponent(opportunityId)}`)
+        router.push(`/repos/${repoId}/production?opportunity=${encodeURIComponent(opportunityId)}`)
       }
       permalinkHref={filePageHref ? `${filePageHref}?tab=health` : undefined}
       fileViewHref={filePageHref}

@@ -53,6 +53,7 @@ __all__ = [
     "plan_sources",
     "record_result",
     "source_lock",
+    "sources_by_sync",
     "sync_command",
     "sync_source",
     "unsynced_sources",
@@ -561,8 +562,19 @@ def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tu
 
     *environ* is what the sources' settings resolve from (``os.environ`` when ``None``).
     """
+    return sources_by_sync(root, environ)[0]
+
+
+def sources_by_sync(
+    root: Path, environ: Mapping[str, str] | None = None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Configured sources at *root* by name: ``(never synced, stored a sync)``."""
     from repowise.core.repo_config import load_repo_config
 
     config = load_repo_config(root)
     planned = [p for p in plan_sources(config, environ, root=root) if p.configured]
-    return tuple(p.name for p in planned if not ledger_entry(root, p).get("last_stored_at"))
+    stored = [bool(ledger_entry(root, p).get("last_stored_at")) for p in planned]
+    return (
+        tuple(p.name for p, s in zip(planned, stored, strict=True) if not s),
+        tuple(p.name for p, s in zip(planned, stored, strict=True) if s),
+    )

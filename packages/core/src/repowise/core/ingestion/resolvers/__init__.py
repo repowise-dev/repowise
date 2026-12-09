@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .ansible import resolve_ansible_import
+from .arkts import resolve_arkts_import
 from .astro import resolve_astro_import
 from .clojure import resolve_clojure_import
 from .cobol import resolve_cobol_import
@@ -53,6 +54,8 @@ _RESOLVERS: dict[str, ResolverFn] = {
     # ``public/`` (a ``/src/...`` one also from the project root), never to an
     # external node.
     "astro": resolve_astro_import,
+    # Relative .ets/.ts probing plus local ``file:`` dependencies from oh-package.json5.
+    "arkts": resolve_arkts_import,
     "go": resolve_go_import,
     "rust": resolve_rust_import,
     "cpp": resolve_cpp_import,

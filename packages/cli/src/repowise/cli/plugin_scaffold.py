@@ -157,10 +157,11 @@ def register():
 """
 
 _FETCH_FINISH = """\
-The source reads two settings from the environment only: `${url_key}`
-(where the token is sent, so `destination=True` keeps a repository's config
-and `.repowise/.env` from choosing it) and `${token_env}` (a secret). It
-receives them as `request.settings[URL.key]` and
+The source reads two settings that no config file holds. `${url_key}` is
+where the token is sent, so `destination=True` reads it from the process
+environment only and a repository's `.repowise/.env` never chooses it.
+`${token_env}` is a secret, read from the environment or the repository's
+git-ignored `.repowise/.env`. It receives them as `request.settings[URL.key]` and
 `request.credentials[TOKEN.key]`. Add or rename settings with
 `plugin_setting(...)`, and list each one in both `settings = (...)` and
 `register_settings(...)`. Remove `TOKEN` from all three places if your system
@@ -375,11 +376,12 @@ In a repository repowise has indexed:
 
 ```bash
 ${set_url}
-export ${token_env}=<token>
+repowise config set-secret ${token_env}   # asks for the token without showing it
 repowise sources sync --source ${plugin}
 ```
 
-`repowise update` syncs it too once both settings have a value.
+The token is saved in the repository's git-ignored `.repowise/.env`, so every
+later run has it. `repowise update` syncs it too once both settings have a value.
 """
 
 _README_CONFIGURE_SEAM = """\
@@ -441,13 +443,15 @@ has no `.repowise` folder):
 
 ```bash
 ${set_url}
-export ${token_env}=<token>
+repowise config set-secret ${token_env}
 repowise sources sync --source ${plugin}
 repowise update
 ```
 
-The token is read from the environment on every run and never written to a
-file. `repowise plugins` lists each setting that still has no value, with the
+The person runs `repowise config set-secret ${token_env}` in their own terminal
+and types the token there, which saves it in the repository's git-ignored
+`.repowise/.env` for every later run. Never ask for the token in the chat and
+never pipe one in yourself. `repowise plugins` lists each setting that still has no value, with the
 command that sets it. `repowise sources sync` prints, for each source, what
 it stored or why not, and the command to run next. `repowise update` runs the
 same sync before it updates the index, and so does every later update.

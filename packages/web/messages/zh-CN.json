@@ -142,6 +142,7 @@
     "knowledgeGraph": "知识图谱",
     "codeHealth": "代码健康",
     "refactoring": "重构",
+    "production": "生产环境",
     "files": "文件",
     "commits": "提交",
     "contributors": "代码所有权",
@@ -188,6 +189,7 @@
     "health": "代码健康",
     "costs": "用量与节省",
     "risk": "风险",
+    "production": "生产环境",
     "security": "安全",
     "settings": "设置",
     "knowledgeGraph": "知识图谱",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "收起",
       "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
       "tabs": {
-        "performance": "性能",
         "findings": "发现",
         "deadCode": "死代码",
         "map": "地图"
@@ -659,6 +660,10 @@
       "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
       "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
       "showTestLinks": "显示测试关联"
+    },
+    "production": {
+      "title": "生产环境",
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。"
     },
     "refactoring": {
       "title": "重构",
@@ -878,26 +883,21 @@
       "savingsErrorBodySpendUnaffected": "节省数据接口没有响应，下方的模型开销不受影响。"
     },
     "repoSettings": {
-      "title": "设置",
-      "description": "{repo} 的索引、模型密钥与健康度。服务器、webhook 与编辑器配置由所有代码仓库共享。",
+      "sharedNote": "服务器、显示、隐私与 webhook 设置适用于所有代码仓库，见<link>共享设置</link>。",
       "generalDescription": "这个代码仓库所在的位置，以及索引的是哪个分支。",
       "syncDescription": "把最近的提交拉进现有索引，或者从零重建索引。",
-      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。",
+      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。密钥和模型在你点击“保存”后保存。",
       "captureTitle": "决策采集",
       "captureDescription": "从哪些来源为这个代码仓库挖掘架构决策，以及其中是否有任何环节会把正文发送给你配置的模型。采集只会添加背景记录：它挖掘出的任何内容都不会生效。",
       "refactoringTitle": "重构代码生成",
       "refactoringDescription": "选择是否用你配置的模型把重构计划变成可评审的差异。",
       "healthTitle": "索引健康",
-      "healthDescription": "按群体对比漂移：wiki 页面与其页面向量、决策记录与其决策向量。出现缺口意味着搜索正在用过期的集合作答。",
+      "healthDescription": "按群体对比漂移：文档页面与其页面向量、决策记录与其决策向量。出现缺口意味着搜索正在用过期的集合作答。",
       "deleteTitle": "删除这个代码仓库",
       "deleteDescription": "删除索引以及由它生成的一切：页面、符号、决策和历史。你的源文件不会被改动。此操作无法撤销。",
       "dangerTitle": "危险操作",
       "publishTitle": "发布到 repowise.dev",
       "publishDescription": "把此仓库放到 repowise.dev 上，从它的 GitHub 远程仓库建立索引。不会上传本机上的任何内容。"
-    },
-    "globalSettings": {
-      "title": "设置",
-      "description": "这个仪表盘如何连接你的服务器、默认使用哪个模型，以及 MCP 服务器向智能体提供什么。改动会随改随存。"
     },
     "workspace": {
       "emptyAction": "阅读快速入门",
@@ -1141,12 +1141,13 @@
     },
     "webhook": {
       "title": "Webhook",
-      "description": "在 GitHub 或 GitLab 中注册其中一个地址，推送时便会重新同步索引。这些 URL 使用的是本仪表盘的地址，如果该主机无法被访问，请替换为公网主机名。",
+      "description": "在 GitHub 或 GitLab 中注册其中一个地址，每次推送都会让索引保持最新。这些地址使用本仪表盘的地址，如果 GitHub 或 GitLab 无法访问它，请换成公网主机名。",
       "githubHint": "内容类型：application/json。",
       "gitlabHint": "推送事件。",
       "signatureLabel": "签名校验",
-      "signatureHint": "本地开发时两者都可省略，以跳过校验。",
-      "serverOnly": "在服务端设置，不在这里设置。"
+      "signatureHint": "只有用你的密钥签名的推送才会触发同步。本地试用时两者都可不设置。",
+      "serverOnly": "在服务器的运行环境中把它们设为足够长的随机密钥，重启服务器，并在 webhook 中填入相同的值。本页面无法设置它们。",
+      "signaturePrompt": "为我的 repowise 服务器开启 webhook 签名校验。生成一个随机密钥，在 repowise 服务器运行的环境中把它设置为 REPOWISE_GITHUB_WEBHOOK_SECRET（GitHub）或 REPOWISE_GITLAB_WEBHOOK_TOKEN（GitLab），重启服务器，然后把同一个值填入 GitHub webhook 的 Secret 字段或 GitLab webhook 的 Secret token 字段。"
     },
     "providerPanel": {
       "keySaved": "API 密钥已保存",
@@ -1165,6 +1166,7 @@
       "testConnection": "测试连接",
       "connected": "连接成功，列出了 {count} 个模型。",
       "save": "保存",
+      "noChanges": "没有需要保存的更改",
       "useProvider": "使用 {name}",
       "cancel": "取消",
       "regenerateNotice": "下次同步时会用新模型重新生成文档。想先试用某个模型，请在对话的模型菜单中选择，那只影响当前对话。",
@@ -1176,10 +1178,7 @@
       "sourceDefault": "提供商的默认值。",
       "sourceAutodetect": "因为已设置其 API 密钥而自动选用。",
       "sourceEnv": "来自环境变量 {name}。在这里保存后将优先使用保存的值。",
-      "saved": "模型设置已保存",
-      "savedDescription": "已写入 .repowise/config.yaml，CLI 也会使用它。",
-      "savedGlobal": "默认模型已保存",
-      "active": "当前使用",
+      "active": "使用中",
       "noKeyRequired": "无需密钥",
       "keySet": "已设置密钥",
       "noKey": "未设置密钥",
@@ -1199,7 +1198,7 @@
     },
     "display": {
       "title": "显示",
-      "description": "这个浏览器显示什么、怎么显示。这里的设置不会改变索引。",
+      "description": "这个浏览器显示什么、怎么显示。改动会随改随存到这个浏览器，不会改变索引。",
       "weekendLabel": "周末日",
       "weekendHint": "决定编码节奏热力图中“周末”时段所占的比例。",
       "timeZoneLabel": "时区",
@@ -1259,11 +1258,16 @@
       "perRepoLabel": "每个仓库的工具",
       "perRepoHint": "MCP 服务器提供哪些工具按仓库保存，在该仓库的智能体设置中选择。",
       "chooseTools": "选择工具",
-      "chooseToolsFor": "为 {repo} 选择工具"
+      "chooseToolsFor": "为 {repo} 选择工具",
+      "perRepoDefault": "各客户端的默认工具集",
+      "perRepoDefaultCounts": "各客户端的默认工具集：Claude Code 中 {standard} 个工具，其他客户端 {core} 个",
+      "perRepoProfile": "{profile, select, core {核心} lean {精简} standard {标准} all {全部} other {{profile}}} 工具集，{count} 个工具",
+      "perRepoDefaultChanged": "各客户端的默认工具集，并增减了部分工具",
+      "perRepoCustom": "自定义列表，{count} 个工具"
     },
     "provider": {
       "title": "默认模型",
-      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。",
+      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。密钥和模型在你点击“保存”后保存。",
       "embedderLabel": "嵌入模型",
       "embedderHint": "语义搜索基于它构建。mock 嵌入模型会禁用语义搜索。",
       "embedderOffNote": "语义搜索已关闭。请在服务端设置 <code>REPOWISE_EMBEDDER</code> 以启用真实检索。",
@@ -1276,10 +1280,11 @@
       },
       "agents": {
         "title": "智能体与编辑器",
-        "description": "已连接的智能体通过 MCP 读取索引。连接时会写入该编辑器自己的配置文件，每一行都注明了文件名。"
+        "description": "已连接的智能体通过 MCP 读取索引。连接时会写入该编辑器自己的配置文件，每一行都注明了文件名。",
+        "globalDescription": "智能体通过 MCP 读取索引。在这里复制适用于你的智能体的配置，并在每个代码仓库自己的设置中选择它的工具。"
       },
       "models": {
-        "title": "模型与文档"
+        "title": "模型"
       },
       "sync": {
         "title": "同步与钩子"
@@ -1310,6 +1315,8 @@
       }
     },
     "advanced": "高级",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
     "advancedHints": {
       "agents": "智能体在此仓库中可用的 MCP 工具。",
       "models": "决策捕获、重构代码生成和文档导出。",
@@ -1344,7 +1351,7 @@
         "user_file": "用户文件"
       },
       "envOverride": "环境中设置了 {name}，它优先于文件中的值。",
-      "envOnly": "从服务器环境中的 {name} 读取。",
+      "envOnly": "在服务器运行的环境中，通过环境变量 {name} 修改。",
       "userSetting": "按用户保存，而非按仓库保存。请在终端中使用 repowise config set {key} 修改。",
       "lockedReason": "由此仓库之上的层级设定，无法在此修改。",
       "reset": "重置",
@@ -1355,6 +1362,7 @@
       "saveFailed": "无法保存",
       "unset": "未设置",
       "none": "（无）",
+      "empty": "尚未设置。",
       "listPlaceholder": "a, b",
       "loading": "正在加载设置…",
       "loadFailed": "无法加载设置。",
@@ -1425,7 +1433,7 @@
     },
     "delete": {
       "button": "删除代码仓库",
-      "toastDeleted": "已删除 {name} —— 移除 {pages} 个页面",
+      "toastDeleted": "已删除 {name} 及其 {pages} 个页面",
       "toastFailed": "删除失败：{error}",
       "title": "删除代码仓库",
       "aria": "删除 {name}",
@@ -1449,17 +1457,17 @@
     },
     "coordinator": {
       "status": "状态",
-      "wikiPages": "Wiki 页面",
-      "wikiPagesHelp": "SQL 中已生成的 Wiki 页面数与向量库中对应的页面向量数对比。",
+      "wikiPages": "文档页面",
+      "wikiPagesHelp": "SQL 中已生成的文档页面数与向量库中对应的页面向量数对比。",
       "sqlVsVectors": "{sql} 条 SQL / {vectors} 个向量",
       "pageDrift": "页面漂移",
-      "pageDriftHelp": "Wiki 页面数与页面向量数之间的偏差。0% 表示每个页面都已嵌入；偏差过大通常意味着索引中断 —— 运行一次同步即可对齐。",
+      "pageDriftHelp": "文档页面数与页面向量数之间的偏差。0% 表示每个页面都已嵌入。偏差过大通常意味着索引中断，运行一次同步即可对齐。",
       "decisions": "决策",
       "decisionsHelp": "SQL 中的决策记录数与对应的决策向量数对比。决策向量与页面向量分开计数。",
       "decisionDrift": "决策漂移",
       "decisionDriftHelp": "决策记录数与决策向量数之间的偏差。",
       "graphNodes": "图节点",
-      "noData": "暂无数据 —— 点击「刷新」加载。",
+      "noData": "暂无数据。点击「刷新」加载。",
       "checking": "检查中…",
       "refresh": "刷新"
     },
@@ -3266,7 +3274,6 @@
     },
     "pill": {
       "essentials": "已完成 {done}/{total} 项必备设置",
-      "more": "还有 {count} 项",
       "moreLong": "必备设置已完成。还有 {count} 项可完成，即 repowise next --prompt setup 列出的步骤",
       "done": "已设置"
     },
@@ -3276,10 +3283,11 @@
       "globalLead": "设置向导按仓库区分：每个仓库的索引、编程智能体以及同步。",
       "noRepos": "添加一个仓库后即可设置。",
       "telemetryTitle": "匿名使用遥测",
-      "telemetryDescription": "repowise 会发送匿名使用统计：命令名称和大致的运行环境，从不包含代码、路径或名称。设置 DO_NOT_TRACK=1 也可以关闭。",
+      "telemetryDescription": "匿名使用统计从不包含代码、路径或名称，能看出修复最该用在哪里。本页面不会改变任何设置。请在本机终端中查看或关闭它。",
       "telemetryCheckLabel": "查看是否已开启",
       "telemetryOffLabel": "关闭遥测",
-      "telemetryOffHint": "在本机终端中运行。"
+      "telemetryOffHint": "停止当前用户账户下运行的 repowise 发送使用统计。在任何环境中设置 DO_NOT_TRACK=1 效果相同。",
+      "telemetryPrompt": "关闭本机上 repowise 的匿名使用遥测。运行 repowise telemetry disable，然后运行 repowise telemetry status，确认它显示遥测已关闭。"
     },
     "row": {
       "index": {

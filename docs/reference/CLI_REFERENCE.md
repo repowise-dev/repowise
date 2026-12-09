@@ -661,13 +661,26 @@ repowise next --horizon quarter --all
   for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
   shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
   **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
-- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass):
-  sync, docs with a model (a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code),
-  coverage, runtime evidence, settings, then decisions and plugin sources. The decisions row counts as done once
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass),
+  the setup ladder's: 1 the map (sync), 2 your agent (the onboarding step, no row), 3 written answers (docs with
+  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code), 4 coverage, 5 the
+  running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load,
+  distill, decisions). The decisions row counts as done once
   `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
   more records or a new setting appear.
-  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
-  `impact`, `command`; `null` once past it).
+  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
+  `impact`, `command`; `null` once past it), and each row its `rung` and `view`, the web view its payoff
+  shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
+  shows it).
+- Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
+  with every fact; the running system also needs an evidence run or a synced source stored); a rung once
+  done stays done, `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is done.
+  A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
+  it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
+  recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
+  `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
+  `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
@@ -2631,7 +2644,7 @@ repowise hook rewrite uninstall      # removes only the repowise entries
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--workspace` / `-w`, `--no-workspace` | Every workspace repo / single repo (all three). | auto-detect |
-| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule, needed only under `permission: ask`. | off |
+| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule for the agent's own `repowise distill` calls. Rewrites follow your rules for the command as written and do not need it. | off |
 
 - `install` takes an optional `PATH` and re-enables `distill.commands` where an `init` opt-out turned it off.
 - `uninstall` removes the global entries and the AGENTS.md awareness section; repo config stays. Posture (`permission:
@@ -2927,8 +2940,8 @@ repowise attribution purge [PATH] [--yes]
 
 ### `repowise config`
 
-Find, explain and change settings. Six subcommands: `list`, `explain`, `get`, `set`, `reset`, `hints`. Every
-setting is described in [CONFIG.md](CONFIG.md).
+Find, explain and change settings. Seven subcommands: `list`, `explain`, `get`, `set`, `reset`, `set-secret`,
+`hints`. Every setting is described in [CONFIG.md](CONFIG.md).
 
 ```bash
 repowise config list --area mcp           # settings in one area, with values and where each came from
@@ -2937,6 +2950,7 @@ repowise config explain mcp.tools         # what one setting does, what it accep
 repowise config get mcp.tools             # its value and where it came from
 repowise config set mcp.tools standard    # change it; prints what changed, its effect and the undo command
 repowise config reset mcp.tools           # back to the default
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token without showing it, saves it git-ignored
 ```
 
 | Subcommand | What it does |
@@ -2946,10 +2960,41 @@ repowise config reset mcp.tools           # back to the default
 | `get KEY` | One setting's value and where it came from. |
 | `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). |
 | `reset KEY` | Put one setting back to its default. |
+| `set-secret VAR` | Save a plugin secret or a provider API key in the repository's git-ignored `.repowise/.env` (below). |
 | `hints on\|off` | The repowise.dev tip (below). |
 
-`list`, `explain`, `get`, `set` and `reset` take `--path` (a path inside the repository, default the current
-directory) and `--format` (`table` or `json`, default `table`).
+`list`, `explain`, `get`, `set`, `reset` and `set-secret` take `--path` (a path inside the repository, default the
+current directory) and `--format` (`table` or `json`, default `table`).
+
+#### `repowise config set-secret VAR`
+
+Saves a token once, so every later run, shell and agent session in the repository has it.
+
+```bash
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN             # a hidden prompt in a terminal
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or piped in on stdin
+```
+
+- The value comes from a hidden prompt when stdin is a terminal, else from stdin (surrounding whitespace dropped).
+  It is never an argument, so it stays out of shell history, and it is never printed, logged or put in JSON.
+- `VAR` is a plugin secret (`secret=True`, such as `REPOWISE_PLUGIN_SENTRY_TOKEN`) or an LLM or embedding provider
+  API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). A destination setting such as
+  `REPOWISE_PLUGIN_FORGE_API_URL` is refused (`env_only`) with its `export` line, since only the process environment
+  may say where a token is sent. Anything else is refused (`not_a_repo_secret`) with the list it accepts.
+- The file is written through the same writer `repowise init` uses for provider keys, so `.repowise/.gitignore`
+  covers it before the value is on disk. An existing line for `VAR` is replaced in place.
+- When `VAR` is also set in the environment, the output says so, since that value wins over the file.
+- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins"}`. With no value
+  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+  `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
+  short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back) as `not_a_variable_name`,
+  and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
+
+An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.
+`repowise plugins`, `repowise sources sync`, `repowise config explain` and `repowise config set` name this command
+for every plugin secret.
 
 #### `repowise config hints on|off`
 

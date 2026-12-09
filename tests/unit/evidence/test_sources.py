@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -973,6 +974,63 @@ def test_a_batch_of_profile_bytes_still_needs_its_checkout(double, indexed, tmp_
     outcome = _fetch(root, double, _request(), repo_path=tmp_path / "no-checkout")
 
     assert outcome.status == "failed" and "checkout's source" in outcome.error
+    assert _stored(root) == ([], [])
+
+
+_NINE, _TEN = (datetime(2026, 12, 1, hour, tzinfo=UTC) for hour in (9, 10))
+
+
+def test_a_production_profile_batch_states_the_window_its_bytes_cover(double, indexed) -> None:
+    root, head = indexed
+    start, end = _NINE, _TEN
+    double.batches = [
+        SourceBatch(
+            kind="profile",
+            workload="pyroscope:api",
+            workload_class="production",
+            commit=head,
+            data=_speedscope(root),
+            format="speedscope",
+            window=(start, end),
+        )
+    ]
+
+    (payload,) = _fetch(root, double, _request()).stored
+
+    assert (payload["class"], payload["environment"]) == ("production", "production")
+    assert payload["window"]["start"].startswith("2026-12-01T09:00")
+    assert payload["window"]["end"].startswith("2026-12-01T10:00")
+    (run,), _ = _stored(root)
+    assert (run.window_start, run.window_end) == (start.replace(tzinfo=None), end.replace(tzinfo=None))
+
+
+@pytest.mark.parametrize(
+    ("changes", "says"),
+    [
+        ({"data": None, "format": None, "entries": _PROFILE_ENTRIES,
+          "document": {**_PROFILE_DOC, "window": {"start": "2026-12-01T09:00:00Z",
+                                                  "end": "2026-12-01T10:00:00Z"}}},
+         "batch window: the file states its own window"),
+        ({"window": (_TEN, _NINE)}, "batch window: a window names"),
+    ],
+    ids=["window_twice", "end_first"],
+)
+def test_a_batch_window_is_refused_twice_or_backwards(double, indexed, changes, says) -> None:
+    root, head = indexed
+    batch = SourceBatch(
+        kind="profile",
+        workload="pyroscope:api",
+        workload_class="production",
+        commit=head,
+        data=_speedscope(root),
+        format="speedscope",
+        window=(_NINE, _TEN),
+    )
+    double.batches = [replace(batch, **changes)]
+
+    outcome = _fetch(root, double, _request())
+
+    assert outcome.status == "failed" and says in outcome.error
     assert _stored(root) == ([], [])
 
 

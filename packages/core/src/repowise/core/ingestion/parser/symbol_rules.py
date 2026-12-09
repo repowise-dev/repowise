@@ -322,7 +322,41 @@ def _attribute_decorators(def_node: Node, language: str, src: str) -> list[str]:
         return _leading_child_attributes(def_node, "attribute_declaration", "[[", "]]", src)
     if language == "kotlin":
         return _kotlin_detached_annotation(def_node, src)
+    if language == "arkts":
+        return _arkts_decorators(def_node, src)
     return []
+
+
+def _arkts_decorators(def_node: Node, src: str) -> list[str]:
+    """ArkTS: ``@Entry``/``@Component``/``@Builder`` decorators on structs and methods.
+
+    ``tree-sitter-typescript`` attaches decorators directly on a plain
+    ``class_declaration``, on the enclosing ``export_statement`` when exported
+    (``@Component export struct Foo``), and as immediately preceding siblings
+    inside ``class_body`` for decorated methods (``@Builder card()``).
+    """
+    decorators: list[str] = []
+    parent = def_node.parent
+    if parent is not None and parent.type == "export_statement":
+        for child in parent.children:
+            if child.type == "decorator":
+                decorators.append(_node_text(child, src).strip())
+    for child in def_node.children:
+        if child.type == "decorator":
+            decorators.append(_node_text(child, src).strip())
+    if parent is not None and parent.type == "class_body":
+        preceding: list[str] = []
+        siblings = parent.children
+        for idx, sib in enumerate(siblings):
+            if sib.id != def_node.id:
+                continue
+            k = idx - 1
+            while k >= 0 and siblings[k].type == "decorator":
+                preceding.append(_node_text(siblings[k], src).strip())
+                k -= 1
+            break
+        decorators.extend(reversed(preceding))
+    return decorators
 
 
 def _kotlin_detached_annotation(def_node: Node, src: str) -> list[str]:

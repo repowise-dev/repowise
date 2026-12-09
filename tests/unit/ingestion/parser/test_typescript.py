@@ -486,6 +486,18 @@ function g() {
         assert "localConst" not in names
         assert "inner" not in names
 
+    def test_typed_export_without_a_value_is_indexed(self, parser: ASTParser) -> None:
+        src = b"""\
+export let count: number;
+export let onDone: () => void;
+export let a: string, b: number;
+let local: number;
+export declare const AMBIENT: number;
+"""
+        fi = _make_file_info("pkg/state.ts", "typescript")
+        kinds = {s.name: s.kind for s in parser.parse_file(fi, src).symbols}
+        assert kinds == {"count": "variable", "onDone": "function", "a": "variable", "b": "variable"}
+
 
 class TestTypeScriptCallExpressionBindings:
     """``const X = someCall(...)`` is a symbol.

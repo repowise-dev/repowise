@@ -10,7 +10,7 @@ an optional upgrade for wiki prose, so the graph is reproducible.
 <p>
   <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
   <img src="https://img.shields.io/badge/40-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="40 resolution origins" />
-  <img src="https://img.shields.io/badge/30-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="30 full-AST languages" />
+  <img src="https://img.shields.io/badge/31-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="31 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
 

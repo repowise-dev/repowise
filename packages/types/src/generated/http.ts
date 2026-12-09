@@ -99,8 +99,13 @@ export interface ActionsSetup {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Steps reached zero once; the pass is never offered again for this repo. */
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
   completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
   claude_code_calls?: number;
@@ -3697,6 +3702,10 @@ export interface NextAction {
   details?: ActionDetail[];
   details_total?: number;
   commands?: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; None off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
+  view?: string | null;
 }
 
 export interface NodeSearchResult {
@@ -5541,6 +5550,17 @@ export interface SetupAgent {
   default_profile?: string;
 }
 
+/**
+ * Whether an agent reaches the index. ``called`` (one MCP call recorded)
+ * is the only meaning of connected; ``configured`` is an agent whose config
+ * names the server and that has not called yet.
+ */
+export interface SetupAgentFact {
+  state: "called" | "configured" | "none";
+  first_call_at?: string | null;
+  configured?: string[];
+}
+
 /** Every call to this repo's index, whichever agent made it. */
 export interface SetupCalls {
   first_call_at?: string | null;
@@ -5591,6 +5611,15 @@ export interface SetupModel {
   active_provider?: string | null;
   active_model?: string | null;
   configured_providers?: string[];
+}
+
+/** The one step a person takes next (``core.analysis.actions.setup.view_onboarding``). */
+export interface SetupOnboardingStep {
+  stage: "connect_agent" | "build_docs" | "write_docs";
+  rung: number;
+  title: string;
+  impact: string;
+  command?: string | null;
 }
 
 /**
@@ -5647,8 +5676,13 @@ export interface SetupSteps {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Steps reached zero once; the pass is never offered again for this repo. */
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
   completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
   claude_code_calls?: number;
@@ -5657,6 +5691,7 @@ export interface SetupSteps {
   synced_commits: number | null;
   unlocks: SetupUnlocks;
   actions?: NextAction[];
+  onboarding_step?: SetupOnboardingStep | null;
   thresholds: SetupThresholds;
 }
 

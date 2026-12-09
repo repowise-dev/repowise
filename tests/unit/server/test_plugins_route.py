@@ -40,7 +40,7 @@ _LISTING = {
             "missing": [
                 {
                     "key": "REPOWISE_PLUGIN_PGSTAT_TOKEN",
-                    "fix": "export REPOWISE_PLUGIN_PGSTAT_TOKEN=<value>",
+                    "fix": "repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN",
                 }
             ],
             "settings": [
@@ -49,7 +49,7 @@ _LISTING = {
                 {"key": "REPOWISE_PLUGIN_PGSTAT_TOKEN", "env": "REPOWISE_PLUGIN_PGSTAT_TOKEN",
                  "secret": True, "set": False},
             ],
-            "next_command": "export REPOWISE_PLUGIN_PGSTAT_TOKEN=<value>",
+            "next_command": "repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN",
         }
     ],
     "sources": [
@@ -59,7 +59,7 @@ _LISTING = {
             "plugin": "pgstat",
             "configured": False,
             "message": "needs REPOWISE_PLUGIN_PGSTAT_TOKEN",
-            "next_command": "export REPOWISE_PLUGIN_PGSTAT_TOKEN=<value>",
+            "next_command": "repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN",
             "last_sync": {
                 "at": "2026-11-28T10:00:00+00:00",
                 "state": "stored",
@@ -128,7 +128,7 @@ async def test_listing_is_the_cli_json_with_no_secret_value(
     assert cli.calls == [["plugins", "--format", "json"]]
     assert SECRET not in resp.text
     (row,) = body["plugins"]
-    assert row["next_command"] == "export REPOWISE_PLUGIN_PGSTAT_TOKEN=<value>"
+    assert row["next_command"] == "repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN"
     assert [(s["key"], s["secret"], s["set"]) for s in row["settings"]] == [
         ("plugins.pgstat.db", False, True),
         ("REPOWISE_PLUGIN_PGSTAT_TOKEN", True, False),

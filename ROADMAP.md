@@ -36,7 +36,7 @@ Languages land on a five-rung ladder rather than a yes/no list, because "do you
 support X" has five different useful answers. Each rung is defined, with what it
 buys you, in
 [docs/layers/LANGUAGE_SUPPORT.md](docs/layers/LANGUAGE_SUPPORT.md). Today that
-ladder covers **44 languages, 30 of them parsed to a full AST**.
+ladder covers **45 languages, 31 of them parsed to a full AST**.
 
 ### New languages
 
