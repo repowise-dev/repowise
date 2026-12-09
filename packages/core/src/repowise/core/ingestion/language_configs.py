@@ -411,6 +411,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         export_node_types=[],
         visibility_fn=vbnet_visibility,
         modifier_node_types=frozenset({"modifiers"}),
+        construction_call_node_types=frozenset({"new_expression"}),
         parent_extraction="nesting",
         parent_class_types=frozenset(
             {
