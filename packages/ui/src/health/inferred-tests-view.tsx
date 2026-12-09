@@ -205,25 +205,28 @@ export function InferredTestsView({
         unit={atRisk === 1 ? "weak file" : "weak files"}
         layout="beside"
       >
-        <ReachLine map={map} />
-        <HowCounted>
-          <p>
-            A file is reached when a test calls into it or imports it, directly or
-            through a chain of imports. Your {formatNumber(map.test_file_count)} test
-            files reach {formatNumber(map.files_reached)} files, and the graph finds no
-            test for the other {formatNumber(map.files_not_reached)}. Generated,
-            vendored, build, tooling, example and migration code owes no test, so it is
-            not counted as unreached.
-          </p>
-          <p>
-            The figure counts the unreached files that also score as weak. Treat the
-            list as a floor. It misses code a framework invokes rather than your code
-            calling it, such as route handlers, CLI commands and plugin registries.
-            Reaching is not executing either, so &ldquo;a test reaches this&rdquo; is
-            safe to trust and &ldquo;this much is tested&rdquo; is something it cannot
-            tell you.
-          </p>
-        </HowCounted>
+        {/* One block, so the line and its account stay in one column of the lede. */}
+        <div className="break-inside-avoid">
+          <ReachLine map={map} />
+          <HowCounted>
+            <p>
+              A file is reached when a test calls into it or imports it, directly or
+              through a chain of imports. Your {formatNumber(map.test_file_count)} test
+              files reach {formatNumber(map.files_reached)} files, and the graph finds no
+              test for the other {formatNumber(map.files_not_reached)}. Generated,
+              vendored, build, tooling, example and migration code owes no test, so it is
+              not counted as unreached.
+            </p>
+            <p>
+              The figure counts the unreached files that also score as weak. Treat the
+              list as a floor. It misses code a framework invokes rather than your code
+              calling it, such as route handlers, CLI commands and plugin registries.
+              Reaching is not executing either, so &ldquo;a test reaches this&rdquo; is
+              safe to trust and &ldquo;this much is tested&rdquo; is something it cannot
+              tell you.
+            </p>
+          </HowCounted>
+        </div>
       </PageLede>
 
       <OverviewSection

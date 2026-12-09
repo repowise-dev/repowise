@@ -238,41 +238,45 @@ function OpenBand({
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <StepPayoff step={step} />
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {stale && onRefresh && (
-            <button type="button" onClick={onRefresh} className={QUIET_BUTTON}>
-              <RefreshCw aria-hidden className="h-3.5 w-3.5" />
-              {labels.refresh}
-            </button>
-          )}
-          <AiPromptButton
-            copyText={prompt}
-            {...(onCopyPrompt ? { onClick: onCopyPrompt } : {})}
-            label={labels.copyPrompt}
-            copiedLabel={labels.copied}
-          />
-          {step.command && (
-            <button
-              type="button"
-              onClick={() => setShowCommand((v) => !v)}
-              aria-expanded={showCommand}
-              className={QUIET_BUTTON}
-            >
-              {showCommand ? labels.hideCommand : labels.showCommand}
-            </button>
-          )}
-          <BandExtras action={action} secondary={secondary} />
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label={labels.dismiss}
-            className="shrink-0 rounded p-1 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-          >
-            <X aria-hidden className="h-3.5 w-3.5" />
-          </button>
+      {/* The close control keeps the first row's right edge; payoff and
+          actions wrap beside it in a narrow column. */}
+      <div className="flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <StepPayoff step={step} />
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {stale && onRefresh && (
+              <button type="button" onClick={onRefresh} className={QUIET_BUTTON}>
+                <RefreshCw aria-hidden className="h-3.5 w-3.5" />
+                {labels.refresh}
+              </button>
+            )}
+            <AiPromptButton
+              copyText={prompt}
+              {...(onCopyPrompt ? { onClick: onCopyPrompt } : {})}
+              label={labels.copyPrompt}
+              copiedLabel={labels.copied}
+            />
+            {step.command && (
+              <button
+                type="button"
+                onClick={() => setShowCommand((v) => !v)}
+                aria-expanded={showCommand}
+                className={QUIET_BUTTON}
+              >
+                {showCommand ? labels.hideCommand : labels.showCommand}
+              </button>
+            )}
+            <BandExtras action={action} secondary={secondary} />
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label={labels.dismiss}
+          className="mt-1 shrink-0 rounded p-1 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        >
+          <X aria-hidden className="h-3.5 w-3.5" />
+        </button>
       </div>
       {showCommand && step.command && (
         <div className="mt-1 max-w-2xl">
