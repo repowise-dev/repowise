@@ -735,6 +735,17 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
     first = _bare_tool(words, head)
     if first is None:
         return False
+    verdict = _builtin_segment_verdict(first, words, piped)
+    if verdict is not None:
+        return verdict
+    family = _classify_head(head)
+    if family in READ_ONLY_FAMILIES:
+        return not _has_write_or_exec_flag(first, words[1:])
+    return family == "build_output" and first == "tsc" and _tsc_checks_only(words[1:])
+
+
+def _builtin_segment_verdict(first: str, words: list[str], piped: bool) -> bool | None:
+    """The verdict for a segment that is not a family command, or None if it is one."""
     if first == "cd":
         # A bare `cd` goes home and `cd -` goes back, so the relative paths
         # after either would be judged against the wrong directory.
@@ -745,10 +756,7 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
         return is_read_only_segment(words)
     if piped and is_plain_stdin_filter(words):
         return True
-    family = _classify_head(head)
-    if family in READ_ONLY_FAMILIES:
-        return not _has_write_or_exec_flag(first, words[1:])
-    return family == "build_output" and first == "tsc" and _tsc_checks_only(words[1:])
+    return None
 
 
 def _bare_tool(words: list[str], head: str) -> str | None:
