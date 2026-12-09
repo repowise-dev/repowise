@@ -114,7 +114,7 @@ connecting it gives), `state` (`not_installed`, `not_loaded`,
 `"sentry-sdk in requirements.txt"`, or `null`), `missing` (as above),
 `next_command`, `verify`, `docs` and `mark` (a brand icon slug). A
 `not_installed` entry's `next_command` is
-[`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add).
+[`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
 
 The web UI shows the same listing on the repository's Settings > Plugins page,
 with a Sync now button for each configured source. The page reads
