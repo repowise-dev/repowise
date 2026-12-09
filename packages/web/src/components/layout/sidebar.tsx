@@ -139,6 +139,7 @@ export function Sidebar({
             !isIconOnly && "ml-auto",
           )}
           aria-label={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
+          title={isIconOnly ? ts("expandSidebar") : ts("collapseSidebar")}
           aria-expanded={!isIconOnly}
           aria-controls="sidebar-nav"
         >
