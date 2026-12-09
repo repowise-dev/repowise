@@ -96,7 +96,7 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] bg-[var(--color-bg-root)] lg:grid-cols-[auto_minmax(0,1fr)]">
-      <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2>
+      <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2">
         <DocsHeader
           tabs={TABS}
           LinkComponent={LinkComponent}
