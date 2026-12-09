@@ -136,7 +136,9 @@ A continuous profiler's merged profile is a pprof file too. From Pyroscope,
 `profilecli` writes one for a service and a time range:
 
 ```bash
-profilecli query profile --url "$PYROSCOPE_URL" --query '{service_name="api"}'   --profile-type process_cpu:cpu:nanoseconds:cpu:nanoseconds   --from now-1h --to now --output=pprof=api.pprof
+profilecli query profile --url "$PYROSCOPE_URL" --query '{service_name="api"}' \
+  --profile-type process_cpu:cpu:nanoseconds:cpu:nanoseconds \
+  --from now-1h --to now --output=pprof=api.pprof
 repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit <deployed sha>
 ```
 
@@ -526,7 +528,9 @@ traces with a TraceQL search, save each one's trace-by-id response on its own
 line, and add the file:
 
 ```bash
-curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50'   | jq -r '.traces[].traceID'   | while read -r id; do curl -s "$TEMPO_URL/api/traces/$id"; echo; done > traces.json
+curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
+  | jq -r '.traces[].traceID' \
+  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
 repowise evidence add traces.json --runtime-root /app
 ```
 

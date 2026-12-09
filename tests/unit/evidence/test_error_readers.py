@@ -877,3 +877,32 @@ def test_tempo_search_response_is_not_claimed() -> None:
     assert detect_profile_format(_bytes(search)) is None
     with pytest.raises(EvidenceFormatError, match="Tempo trace batches"):
         _read("otlp-json", _bytes(search))
+
+
+
+def test_tempo_and_collector_copies_of_one_span_count_once() -> None:
+    capture = _capture()
+    expected = _groups(_read("otlp-json", capture))
+    v1 = b"\n".join(_compact({"batches": t}) for t in _tempo_traces(capture))
+    run = _read("otlp-json", capture.rstrip(b"\n") + b"\n" + v1)
+    assert _groups(run) == expected
+    assert run.skipped["duplicate_event"] == sum(g[2] for g in expected)
+
+
+def test_tempo_partial_trace_is_counted_and_odd_bodies_do_not_crash() -> None:
+    (trace, *_) = _tempo_traces(_capture())
+    partial = _compact({"trace": {"resourceSpans": trace}, "status": "PARTIAL"})
+    assert _read("otlp-json", partial).skipped["partial_trace"] == 1
+    with pytest.raises(EvidenceFormatError):
+        _read("otlp-json", b'{"batches": ["abc", 1]}')
+
+
+def test_a_logs_request_with_a_trace_key_still_reads_its_logs() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "fixtures" / "evidence" / "errors" / "otlp"
+    line = (root / "logs_python_django.json").read_bytes().splitlines()[0]
+    expected = _groups(_read("otlp-json", line))
+    doc = json.loads(line)
+    doc["trace"] = {}
+    assert expected and _groups(_read("otlp-json", _compact(doc))) == expected
