@@ -33,6 +33,31 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 
 ## Behaviour changes worth knowing about
 
+### 0.64.0: rewritten commands follow your Claude Code permission rules
+
+**Rewrites are no longer approved silently.** The command-rewrite hook used to
+answer `allow` for every command it wrapped in `repowise distill`, read from the
+repo's `.repowise/config.yaml`. It now applies your Claude Code rules to the
+command as written: a command your deny or ask rules match is not rewritten, one
+your allow rules cover is rewritten and allowed. With no rule, a read-only
+command (git status/log/diff, searches, listings, logs, file reads) is rewritten
+and allowed, and the rest (tests, lints, builds, installs, infra plans) are
+rewritten and ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
+
+**What you may notice:** tests and builds now prompt unless you allow them in
+Claude Code. To keep them distilled without a prompt, add rules such as these to
+`~/.claude/settings.json`:
+
+```jsonc
+"permissions": {
+  "allow": ["Bash(pytest:*)", "Bash(npm run build:*)"]
+}
+```
+
+Under Codex and Cursor, which cannot prompt on a rewritten command, a rewrite
+that would ask passes through unchanged. See
+[DISTILL.md](../agent/DISTILL.md#permissions).
+
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 
 **Your first `update` does the rest once, on its own.** It re-scores health (analyzer 46 to 47, performance model 4 to 5, Fix first 3 to 4), refreshes the parse cache (parser schema 14 to 15), walks git history once to recompute ownership (git history 5 to 6), rescans security (scanner 7 to 8), rebuilds the graph once to record calls into third-party packages, and re-extracts contracts and routes (contracts 17 to 18). That first update took 21 s, 44 s and 102 s on repositories of 265, 567 and 2,997 files; a long git history adds to it. Database migrations 0141 to 0156 apply automatically. Nothing needs re-indexing: the store format is unchanged.

@@ -26,6 +26,8 @@ LanguageTag = Literal[
     "svelte",
     "vue",
     "astro",
+    # HarmonyOS ArkTS (.ets) — sanitized to byte-identical TypeScript via sfc_source.
+    "arkts",
     "go",
     "rust",
     "java",
@@ -106,10 +108,12 @@ LanguageTag = Literal[
     "unknown",
 ]
 
-# TypeScript, JavaScript and the single-file components whose script blocks
+# TypeScript, JavaScript, ArkTS and the single-file components whose code
 # ``sfc_source`` projects into a TS buffer at identical offsets, so every TS/JS
 # code path applies to them verbatim.
-TS_JS_LANGUAGES: frozenset[str] = frozenset({"typescript", "javascript", "svelte", "vue", "astro"})
+TS_JS_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "javascript", "svelte", "vue", "astro", "arkts"}
+)
 
 # ---------------------------------------------------------------------------
 # Extension → language map (used by FileTraverser and ASTParser)

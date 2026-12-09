@@ -273,19 +273,23 @@ repowise hook rewrite status
 repowise hook rewrite uninstall
 ```
 
-- Read-only rewrites (git status/log/diff, searches, listings, logs, file reads,
-  `tsc --noEmit`) run without a prompt by default (`permission: allow`). Tests,
-  lints, builds, installs and infra plans run project code, so they are
-  rewritten and still asked, and no repo setting approves them. A chain is
-  approved only when every part of it is read-only. Set `permission: ask` under
-  `distill.commands` in `.repowise/config.yaml` to approve every rewrite. The
+- A rewrite is always `repowise distill <one recognized command>`, and it
+  follows your Claude Code rules for the command as written, since Claude Code
+  matches rules against the rewritten text. A command your deny or ask rules
+  match is never rewritten, and one your allow rules cover is rewritten and
+  allowed. With no rule, a read-only command (git status/log/diff, searches,
+  listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
+  the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  A chain is allowed only when every part is. Allow a test or build command
+  (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
   full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).
+- A repo's `.repowise/config.yaml` can ask or turn rewriting off, never allow.
 - Substitution, file redirects and watch modes are never rewritten. On
   macOS/Linux, a chain or pipeline whose every part is recognized or inert is
   rewritten as one quoted command.
-- With `permission: ask`, a rewritten string no longer matches allow rules such
-  as `Bash(git diff:*)`. `repowise hook rewrite install --allow-rule` adds
-  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` to cover that.
+- `repowise hook rewrite install --allow-rule` adds
+  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` for the agent's
+  own `repowise distill` calls.
 
 Codex support, the safety model and the per-repo config are in
 [DISTILL.md](DISTILL.md#3-the-command-rewrite-hook-claude-code--codex).

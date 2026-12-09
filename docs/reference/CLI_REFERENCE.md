@@ -2631,7 +2631,7 @@ repowise hook rewrite uninstall      # removes only the repowise entries
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--workspace` / `-w`, `--no-workspace` | Every workspace repo / single repo (all three). | auto-detect |
-| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule, needed only under `permission: ask`. | off |
+| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule for the agent's own `repowise distill` calls. Rewrites follow your rules for the command as written and do not need it. | off |
 
 - `install` takes an optional `PATH` and re-enables `distill.commands` where an `init` opt-out turned it off.
 - `uninstall` removes the global entries and the AGENTS.md awareness section; repo config stays. Posture (`permission:
