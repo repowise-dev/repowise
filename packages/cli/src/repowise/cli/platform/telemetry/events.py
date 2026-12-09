@@ -79,3 +79,80 @@ class CommandRunEvent(TelemetryEvent):
         if self.extra:
             props.update(self.extra)
         return props
+
+
+#: Every label below is a closed vocabulary: a value outside it is sent as ``other``.
+OTHER = "other"
+
+
+def first_party_or_other(name: str | None) -> str:
+    """*name* when the first-party catalog lists it (``core.plugins.catalog``), else ``other``.
+
+    A plugin someone else wrote is named by its author: its name never leaves.
+    """
+    try:
+        from repowise.core.plugins.catalog import CATALOG
+    except Exception:
+        return OTHER
+    return name if name and any(e.id == name for e in CATALOG) else OTHER
+
+
+@register_event
+@dataclass
+class PluginAddedEvent(TelemetryEvent):
+    """A plugin install the person asked for, and how it ended."""
+
+    name: ClassVar[str] = "plugin_added"
+    #: ``installed``, ``failed`` or ``declined``.
+    STATUSES: ClassVar[frozenset[str]] = frozenset({"installed", "failed", "declined"})
+
+    plugin: str
+    status: str
+
+    def properties(self) -> dict[str, Any]:
+        return {
+            "plugin": first_party_or_other(self.plugin),
+            "status": self.status if self.status in self.STATUSES else OTHER,
+        }
+
+
+@register_event
+@dataclass
+class SourceSyncedEvent(TelemetryEvent):
+    """One source's sync, and how it ended (``source_sync`` result states)."""
+
+    name: ClassVar[str] = "source_synced"
+    STATUSES: ClassVar[frozenset[str]] = frozenset(
+        {"stored", "not_due", "busy", "refused", "unavailable", "not_configured"}
+    )
+
+    source: str
+    status: str
+
+    def properties(self) -> dict[str, Any]:
+        return {
+            "source": first_party_or_other(self.source),
+            "status": self.status if self.status in self.STATUSES else OTHER,
+        }
+
+
+@register_event
+@dataclass
+class ProviderConfiguredEvent(TelemetryEvent):
+    """A model provider stored for a repo: which one, how it runs, and from where."""
+
+    name: ClassVar[str] = "provider_configured"
+    #: ``config`` (``repowise config set provider``) or ``init``.
+    SURFACES: ClassVar[frozenset[str]] = frozenset({"config", "init"})
+
+    provider: str
+    surface: str
+
+    def properties(self) -> dict[str, Any]:
+        from repowise.core.providers.llm.specs import PROVIDER_SPECS, provider_kind
+
+        return {
+            "provider": self.provider if self.provider in PROVIDER_SPECS else OTHER,
+            "provider_kind": provider_kind(self.provider),
+            "surface": self.surface if self.surface in self.SURFACES else OTHER,
+        }

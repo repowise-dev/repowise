@@ -259,6 +259,10 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
             next_command="repowise init",
         )
         return
+    from repowise.cli.platform.telemetry import record_source_synced
+
+    for r in results:
+        record_source_synced(r["source"], r["state"])
     if fmt == "json":
         emit_json({"repo": str(repo_path), "sources": results})
     else:

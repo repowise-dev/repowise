@@ -33,7 +33,7 @@ Every event, whatever its type, carries the same anonymous envelope:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` | Event type |
+| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` / `plugin_added` / `source_synced` / `provider_configured` | Event type |
 | `anon_id` | `194639…d48a` | Random per-install id (see below) |
 | `session_id` | `e2ecb2…1158` | Random per-process id, groups one run |
 | `cli_version` | `0.62.0` | Version adoption |
@@ -378,6 +378,24 @@ upgrades. The CLI reports the same thing as `update_notice_shown` on
 | Field | Example | Purpose |
 |---|---|---|
 | `properties.surface` | `mcp` / `web` | Where the notice was shown |
+
+### `plugin_added`, `source_synced`, `provider_configured` - setup steps
+
+Emitted when a setup step that connects more of the running system or a model
+ends, so we can see which steps people finish. Every field is a fixed label: a
+plugin or source not in Repowise's own catalog is sent as `other`, and a
+provider not built into Repowise as `other`. **Never a path, a token, a
+setting's value, a repository or organization name**:
+
+| Event | Field | Example | Meaning |
+|---|---|---|---|
+| `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin was installed |
+| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended |
+| `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
+| `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
+| `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |
+| `provider_configured` | `properties.provider_kind` | `api_key` / `local` / `subscription_cli` | How that provider runs |
+| `provider_configured` | `properties.surface` | `config` / `init` | Where it was stored: `repowise config set provider`, or `init`'s provider choice |
 
 ## What is **never** collected
 
