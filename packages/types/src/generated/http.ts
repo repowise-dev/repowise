@@ -3704,6 +3704,8 @@ export interface NextAction {
   commands?: ActionCommand[];
   /** The setup ladder rung (1 map to 7 depth) a setup step stands on; None off the ladder. */
   rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
+  view?: string | null;
 }
 
 export interface NodeSearchResult {

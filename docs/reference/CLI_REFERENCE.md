@@ -669,9 +669,12 @@ repowise next --horizon quarter --all
   `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
   more records or a new setting appear.
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
-  `impact`, `command`; `null` once past it), and each row its `rung` (`null` off the ladder).
+  `impact`, `command`; `null` once past it), and each row its `rung` and `view`, the web view its payoff
+  shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
+  shows it).
 - Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
-  with every fact); a rung once done stays done, `setup.rungs_open` lists the rungs with a step left, and
+  with every fact; the running system also needs an evidence run or a synced source stored); a rung once
+  done stays done, `setup.rungs_open` lists the rungs with a step left, and
   `setup.completed` holds while every rung with a row is done.
   A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
   it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is

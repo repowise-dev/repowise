@@ -66,6 +66,11 @@ class NextAction(BaseModel):
         description="The setup ladder rung (1 map to 7 depth) a setup step stands on; "
         "None off the ladder.",
     )
+    view: str | None = Field(
+        default=None,
+        description="The web view a setup step's payoff shows on (e.g. repo.tests); "
+        "None when no one view shows it.",
+    )
 
 
 class ActionHorizon(BaseModel):
