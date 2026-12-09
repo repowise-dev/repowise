@@ -107,7 +107,7 @@ async def test_the_offer_is_made_once_per_rung(indexed) -> None:
         assert offered_steps(root) == offered["setup"]["open"]
 
         # Every step done: zero left, recorded as completed.
-        done = replace(facts, sync_hook=True, background_records=0)
+        done = replace(facts, sync_hook=True, background_records=0, provider_none=False)
         view = await load_actions_view(session, repo_id, setup=done)
         assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
         assert read_setup_state(root)["completed"] is True
@@ -116,7 +116,9 @@ async def test_the_offer_is_made_once_per_rung(indexed) -> None:
         facts = with_current_call(await load_setup_facts(session, repo_id, root))
         # Nothing of the running system is connected here, so that rung stays open.
         assert facts.rungs_done == frozenset(range(1, 8)) - {5}
-        later = replace(facts, sync_hook=True, background_records=0, claude_code_calls=25)
+        later = replace(
+            facts, sync_hook=True, background_records=0, provider_none=False, claude_code_calls=25
+        )
         view = await load_actions_view(session, repo_id, setup=later)
     assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None
     assert "always_load_suggested" in {a["rule"] for a in view["horizons"]["week"]["actions"]}
@@ -191,6 +193,31 @@ def test_a_signed_in_agent_cli_is_a_model_for_the_docs_step(monkeypatch, tmp_pat
     )
     assert setup_facts._model(tmp_path)["model_source"][0] == "anthropic"
     assert calls == [True]
+
+
+@pytest.mark.parametrize("provenance", ["template", "model"])
+def test_nothing_set_up_is_the_provider_none_fact_until_a_provider_is_set(
+    monkeypatch, tmp_path, provenance
+) -> None:
+    """No key, local model or signed-in CLI, and no provider: the dead zone, either docs state."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.persistence.crud.analysis import setup_facts
+    from repowise.core.providers.llm import subscription
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda _r: {"content_provenance": provenance}
+    )
+    monkeypatch.setattr(subscription, "keyed_model_source", lambda _r: None)
+    monkeypatch.setattr(subscription, "detect_free_route", lambda _r, *, cached=False: None)
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    facts = setup_facts._model(tmp_path)
+    assert facts["provider_none"] is True
+    assert facts["model_source"] is None and facts.get("free_route") is None
+
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.write_text("provider: anthropic\n", encoding="utf-8")
+    assert setup_facts._model(tmp_path)["provider_none"] is False
 
 
 def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:

@@ -884,3 +884,54 @@ def test_only_declared_option_names_are_recorded(monkeypatch: pytest.MonkeyPatch
     CliRunner().invoke(root, argv)
     (event,) = spool.claim()
     assert event["properties"]["flags"] == ["--workload", "--clean", "--"]
+
+
+class TestSetupEvents:
+    """Setup events carry closed labels only: anything outside them goes as ``other``."""
+
+    def test_first_party_names_pass_and_others_do_not(self):
+        from repowise.cli.platform.telemetry.events import (
+            PluginAddedEvent,
+            ProviderConfiguredEvent,
+            SourceSyncedEvent,
+        )
+
+        assert PluginAddedEvent("sentry", "installed").properties() == {
+            "plugin": "sentry",
+            "status": "installed",
+        }
+        assert PluginAddedEvent("acme-internal", "weird").properties() == {
+            "plugin": "other",
+            "status": "other",
+        }
+        assert SourceSyncedEvent("forge", "stored").properties() == {
+            "source": "forge",
+            "status": "stored",
+        }
+        assert SourceSyncedEvent("my-private-source", "refused").properties()["source"] == "other"
+        props = ProviderConfiguredEvent("anthropic", "config").properties()
+        assert props == {"provider": "anthropic", "provider_kind": "api_key", "surface": "config"}
+        assert ProviderConfiguredEvent("https://x", "web").properties() == {
+            "provider": "other",
+            "provider_kind": "other",
+            "surface": "other",
+        }
+
+    def test_the_setup_events_are_registered(self):
+        from repowise.cli.platform.telemetry import registered_events
+
+        assert {"plugin_added", "source_synced", "provider_configured"} <= set(registered_events())
+
+    def test_config_set_provider_records_one_event(self, tmp_path, monkeypatch):
+        from repowise.cli.main import cli
+        from repowise.cli.platform import telemetry
+
+        seen: list = []
+        monkeypatch.setattr(telemetry, "record", seen.append)
+        (tmp_path / ".repowise").mkdir()
+        args = ["config", "set", "provider", "anthropic", "--path", str(tmp_path), "--format", "json"]
+        CliRunner().invoke(cli, args, catch_exceptions=False)
+        CliRunner().invoke(cli, args, catch_exceptions=False)  # unchanged: nothing new
+
+        events = [e for e in seen if e.name == "provider_configured"]
+        assert [e.properties()["surface"] for e in events] == ["config"]

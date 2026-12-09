@@ -127,3 +127,14 @@ def test_the_mcp_instructions_carry_the_line_only_while_offered(tmp_path: Path) 
     assert "setup" not in brief
     _offered(tmp_path, offer=None)
     assert _setup_extra(str(tmp_path)) == []
+
+
+def test_suggestions_unlock_from_the_view_else_the_last_answer(tmp_path) -> None:
+    from repowise.core.setup_state import suggestions_unlocked
+
+    (tmp_path / ".repowise").mkdir()
+    assert suggestions_unlocked(tmp_path) is False
+    record_setup(tmp_path, {"open": 0, "unlocks": {"suggested_settings": True}})
+    assert suggestions_unlocked(tmp_path) is True
+    locked = {"setup": {"unlocks": {"suggested_settings": False}}}
+    assert suggestions_unlocked(tmp_path, locked) is False

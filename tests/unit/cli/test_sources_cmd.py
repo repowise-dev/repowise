@@ -188,6 +188,28 @@ def test_text_output_ends_with_the_next_command(installed, root, monkeypatch) ->
     _configure(root, monkeypatch)
     out = CliRunner().invoke(cli, ["sources", "sync", "--path", str(root)])
     assert "stored 2 runs. Next: repowise evidence status" in " ".join(out.output.split())
+    # Then one pointer to the next rung: here, no agent has called the index yet.
+    assert out.output.strip().splitlines()[-1] == (
+        "Next: Connect your coding agent: repowise agents add"
+    )
+    _code, payload = _sync(root)
+    assert payload["next"]["title"] == "Connect your coding agent"
+    assert payload["next"]["command"] == "repowise agents add"
+
+
+def test_each_synced_source_records_one_event_with_closed_labels(
+    installed, root, monkeypatch
+) -> None:
+    from repowise.cli.platform import telemetry
+
+    seen: list = []
+    monkeypatch.setattr(telemetry, "record", seen.append)
+    _configure(root, monkeypatch)
+    _sync(root)
+    # Not a first-party source: its name never leaves.
+    assert [e.properties() for e in seen if e.name == "source_synced"] == [
+        {"source": "other", "status": "stored"}
+    ]
 
 
 def test_update_with_no_configured_source_reads_and_writes_nothing(

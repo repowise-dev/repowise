@@ -24,7 +24,7 @@ every full read rewrites.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,6 +90,9 @@ class SetupFacts:
     #: ``(provider, cli_name, quota_note)`` when no provider is configured and a
     #: signed-in agent CLI on a paid plan is available.
     free_route: tuple[str, str, str] | None = None
+    #: No provider is configured and no key, local model or signed-in agent CLI
+    #: on a paid plan is found: nothing here can write an answer.
+    provider_none: bool = False
     #: Calls to this index from every agent, and from Claude Code alone.
     agent_calls: int | None = None
     claude_code_calls: int = 0
@@ -321,16 +324,24 @@ _EXPLORE = OnboardingStep(
 )
 
 
-def onboarding_step_at(root: str | Path) -> OnboardingStep:
-    """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
+def onboarding_step_at(
+    root: str | Path, *, configured: Callable[[], Sequence[str]] | None = None
+) -> OnboardingStep:
+    """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger.
+
+    *configured* names the agents whose config loads the server; it is asked
+    only while none has called, so a configured agent reads as "restart it".
+    """
     from repowise.core.git_hooks import sync_hook_installed
     from repowise.core.index_scope import load_index_scope
     from repowise.core.setup_state import docs_priced
 
+    calls = agent_usage(root)["agent_calls"]
     return onboarding_step(
         load_index_scope(root),
-        agent_usage(root)["agent_calls"],
+        calls,
         docs_priced=docs_priced(root),
+        connected=tuple(configured()) if configured is not None and not calls else (),
         sync_missing=sync_hook_installed(Path(root)) is False,
     )
 
@@ -370,11 +381,17 @@ def view_onboarding(view: Mapping[str, Any], root: str | Path) -> dict[str, Any]
         connected=connected,
         sync_missing=sync_missing,
     )
-    if step.stage == "explore":
-        return None
+    return None if step.stage == "explore" else step_fields(step)
+
+
+def step_fields(step: OnboardingStep) -> dict[str, Any]:
+    """An onboarding step as ``next --format json`` and ``init --progress json`` serve it.
+
+    ``rung`` is ``None`` for ``explore``, which stands on no rung (the ranked list).
+    """
     return {
         "stage": step.stage,
-        "rung": STAGE_RUNG[step.stage],
+        "rung": STAGE_RUNG.get(step.stage),
         "title": step.title,
         "impact": step.impact,
         "command": step.command or None,
@@ -399,6 +416,7 @@ __all__ = [
     "onboarding_step",
     "onboarding_step_at",
     "setup_block",
+    "step_fields",
     "stored_rungs_done",
     "view_onboarding",
 ]

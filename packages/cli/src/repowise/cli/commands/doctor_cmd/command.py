@@ -46,7 +46,9 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         }
         click.echo(json.dumps(payload, indent=2))
     else:
-        line = suggested_line(len(suggested), path)
+        from repowise.core.setup_state import suggestions_unlocked
+
+        line = suggested_line(len(suggested), path) if suggestions_unlocked(repo_path) else None
         if line:
             console.print(f"[dim]{line}[/dim]")
     if not all_ok:

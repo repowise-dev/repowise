@@ -335,10 +335,12 @@ def _model(root: Path) -> dict[str, Any]:
         # one is. Docs written from code get the docs step instead. Cached:
         # get_overview and the Setup page read these facts per request.
         route = detect_free_route(root, cached=True)
-        free_route = (
-            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
-        )
-        return {"model_source": None, "free_route": free_route}
+        if route is None:
+            return {"model_source": None, "provider_none": _nothing_set_up(root)}
+        return {
+            "model_source": None,
+            "free_route": (route.provider, route.cli_name, route.uses(timed=False)),
+        }
     source = keyed_model_source(root)
     if source is None:
         # A signed-in agent CLI on a paid plan writes the docs with no key.
@@ -348,9 +350,20 @@ def _model(root: Path) -> dict[str, Any]:
             uses = route.uses(timed=False)
             source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
-        return {"model_source": None}
+        return {"model_source": None, "provider_none": _nothing_set_up(root)}
     provider, line = source
     return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
+
+
+def _nothing_set_up(root: Path) -> bool:
+    """No provider is configured and no key or local model is set (the agent CLIs were probed).
+
+    Reads the config and the environment only, no probe of its own.
+    """
+    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.subscription import keyed_model_source
+
+    return keyed_model_source(root) is None and resolve_llm(root, autodetect=False).provider is None
 
 
 def with_current_call(facts: SetupFacts) -> SetupFacts:

@@ -428,6 +428,7 @@ def agents_add(
         targets = _select_targets_for_add(repo_path, target_flag, yes, fmt)
         payload = _write_payload("add", repo_path, targets, scope, remove=False)
         _note_tool_surface(payload, repo_path)
+        _note_hand_off(payload, repo_path)
     if fmt == "json":
         emit_json(payload)
         return
@@ -446,6 +447,47 @@ def agents_add(
             console.print(f"  [cyan]{agent['display_name']}:[/cyan] {escape(always)}")
     if payload.get("tools_hint"):
         console.print(f"  [dim]{escape(payload['tools_hint'])}[/dim]")
+    _render_hand_off(payload)
+
+
+def _render_hand_off(payload: dict) -> None:
+    """The restart and the first question, worded as ``init``'s finish panel words them."""
+    from repowise.cli.ui.finish_panel import ask_lines, line, restart_text
+
+    restart = [host["name"] for host in payload.get("restart_hosts") or ()]
+    if restart:
+        console.print()
+        console.print(line(restart_text(restart)))
+    for row in ask_lines(payload.get("first_prompt") or ""):
+        console.print(row)
+
+
+#: What a write did that a running agent has not loaded yet.
+_WROTE = frozenset({"created", "updated"})
+
+
+def _note_hand_off(payload: dict, repo_path: Path) -> None:
+    """``restart_hosts`` and ``first_prompt``, the fields ``init --progress json`` carries.
+
+    An agent restarts when its config loads the server and this run wrote that
+    config (an instruction file alone needs none, as in ``init``); the
+    question is there once any agent chosen here loads it, freshly or already.
+    """
+    from repowise.cli.commands.next_cmd import _connected_agents
+    from repowise.core.agent_prompts import first_prompt
+
+    def files(agent: dict) -> list[dict]:
+        return [f for write in agent["writes"].values() for f in write["files"]]
+
+    # Wired = its config now loads the repowise server (a hook alone is not a connection).
+    loads = set(_connected_agents(repo_path))
+    wired = [a for a in payload["agents"] if a["display_name"] in loads]
+    payload["restart_hosts"] = [
+        {"id": a["id"], "name": a["display_name"]}
+        for a in wired
+        if any(f["action"] in _WROTE and not f["path"].endswith(".md") for f in files(a))
+    ]
+    payload["first_prompt"] = first_prompt(repo_path.name) if wired else None
 
 
 def _save_tools(repo_path: Path, value: str) -> None:

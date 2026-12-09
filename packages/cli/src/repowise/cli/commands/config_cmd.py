@@ -361,6 +361,10 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
         )
     except ValueError as exc:
         emit_refusal("invalid_value", str(exc), fmt, accepts=requirement(setting))
+    if action == "set" and key == "provider" and change.changed:
+        from repowise.cli.platform.telemetry import record_provider_configured
+
+        record_provider_configured(str(change.after.value), "config")
     _report(action, change, root, path, fmt)
 
 

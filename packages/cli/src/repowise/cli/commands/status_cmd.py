@@ -1261,15 +1261,32 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
 def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -> list[str]:
     """What to do next: resume an unfinished index, or the next actions; then settings."""
+    from repowise.core.setup_state import suggestions_unlocked
+
+    view = None
     if incomplete is not None:
         lines = [_incomplete_line(incomplete)]
     else:
         view = _load_actions(repo_path)
         lines = _next_actions_lines(view)
-        tail = _setup_tail(repo_path, view)
-        if tail:
-            lines.append(tail)
-    settings_line = suggested_line(len(suggested_for(repo_path)), path)
-    if settings_line:
-        lines.append(f"[dim]{settings_line}[/dim]")
+        lines += [t for t in (_agent_line(repo_path, view), _setup_tail(repo_path, view)) if t]
+    if suggestions_unlocked(repo_path, view):
+        settings_line = suggested_line(len(suggested_for(repo_path)), path)
+        if settings_line:
+            lines.append(f"[dim]{settings_line}[/dim]")
     return lines
+
+
+def _agent_line(repo_path: Path, view: dict | None) -> str | None:
+    """While no agent has called the index: connect one, or restart the configured one and ask."""
+    if view is None:
+        return None
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    step = view_onboarding(view, repo_path)
+    if step is None or step["stage"] != "connect_agent":
+        return None
+    command = f" [bold]{escape(step['command'])}[/bold]" if step["command"] else ""
+    return f"{escape(step['impact'])}{command}"

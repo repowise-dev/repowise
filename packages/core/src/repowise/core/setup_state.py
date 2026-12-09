@@ -6,8 +6,8 @@ background after an agent's first MCP call) stores the answer here, and
 the readers that cannot afford that read (the SessionStart hook,
 the MCP handshake) take it from here. It is the last answer, not a live one:
 a step done since shows until the next full read. Next to the answer it
-keeps the setup rungs done so far (``rungs_done``) and whether an agent has
-called the index (``agent``).
+keeps the setup rungs done so far (``rungs_done``), whether an agent has
+called the index (``agent``) and which depth rows usage unlocked (``unlocks``).
 """
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     step (``rungs_open``), which re-offers the pass. Checked against the done
     rungs stored here too, so a slower read cannot reopen what a newer one
     closed. ``agent`` is the agent fact the block carries (called,
-    configured or none).
+    configured or none), ``unlocks`` the depth rows usage has unlocked.
     """
     if not root:
         return
@@ -142,10 +142,22 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
         "rungs_done": sorted(done),
         "rungs_open": opened if isinstance(opened, list) else [],
     }
-    if block.get("agent") is not None:
-        answer["agent"] = block["agent"]
+    for key in ("agent", "unlocks"):
+        if block.get(key) is not None:
+            answer[key] = block[key]
     if any(last.get(k) != v for k, v in answer.items()) or not last:
         write_setup_state(root, **answer)
+
+
+def suggestions_unlocked(root: str | Path, view: Mapping[str, Any] | None = None) -> bool:
+    """Whether enough commits synced for suggested settings (``SetupFacts.unlocks``).
+
+    From *view*'s ``setup`` block when a caller has a full read, else from the
+    last answer stored here; no answer yet is not unlocked.
+    """
+    setup = (view or {}).get("setup") or read_setup_state(root)
+    unlocks = setup.get("unlocks") if isinstance(setup, Mapping) else None
+    return bool(isinstance(unlocks, Mapping) and unlocks.get("suggested_settings"))
 
 
 def offered_steps(root: str | Path | None) -> int:
@@ -174,5 +186,6 @@ __all__ = [
     "record_step_ran",
     "session_setup_line",
     "steps_ran",
+    "suggestions_unlocked",
     "write_setup_state",
 ]

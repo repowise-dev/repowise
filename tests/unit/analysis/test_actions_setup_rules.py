@@ -171,6 +171,20 @@ def test_provider_missing_fires_when_signed_in_cli_found_and_stops_when_cleared(
     assert rules.provider_missing(absent).status == "evaluated"
 
 
+def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
+    action = _fired(replace(FRESH, provider_none=True))["provider_none"]
+    assert action.title == "Answers that explain how and why"
+    assert "get_answer" in action.impact and "ask first" in action.impact
+    assert action.command == "repowise config set provider <provider>"
+    assert [c.cli for c in action.commands] == ["repowise config explain provider"]
+    assert action.done_when == "A model provider is configured."
+    assert RULE_RUNG["provider_none"] == RUNGS["answers"]
+    assert RULE_VIEW["provider_none"] == "repo.chat"
+
+    assert "provider_none" not in _fired(FRESH)
+    assert rules.provider_none(FRESH).status == "evaluated"
+
+
 def test_a_found_report_or_profile_replaces_the_stored_ask() -> None:
     stored = rule_actions(RepoFacts(anchor=None))
     stored["actions"] += [
