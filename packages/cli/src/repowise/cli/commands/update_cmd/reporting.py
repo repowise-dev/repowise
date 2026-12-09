@@ -321,8 +321,12 @@ def show_full_completion(
     tokens: int,
     elapsed: float,
     degraded: list[str] | None = None,
+    ladder_step: tuple[str, str] | None = None,
 ) -> None:
-    """Render the completion panel for a full (LLM-regenerating) update."""
+    """Render the completion panel for a full (LLM-regenerating) update.
+
+    *ladder_step* leads the steps when the setup ladder's next one could be read.
+    """
     render_degraded(degraded)
     metrics: list[tuple[str, str]] = [("Pages updated", str(len(generated_pages)))]
     if degraded:
@@ -343,6 +347,8 @@ def show_full_completion(
         serve_step("updated documentation"),
         ("repowise search <query>", "search the documentation"),
     ]
+    if ladder_step is not None:
+        next_steps = [ladder_step, next_steps[0]]
     console.print()
     console.print(
         build_completion_panel("repowise update complete", metrics, next_steps=next_steps)

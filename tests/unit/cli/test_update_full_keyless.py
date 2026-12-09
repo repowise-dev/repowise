@@ -288,3 +288,21 @@ def test_the_ladder_step_row_from_the_next_pointer(monkeypatch, tmp_path) -> Non
     assert _ladder_step(tmp_path) == ("repowise next", "see what is worth doing")
     monkeypatch.setattr(next_cmd, "next_pointer", lambda _root: None)
     assert _ladder_step(tmp_path) is None
+
+
+def test_full_update_panel_leads_with_the_ladder_step_too(monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import reporting
+
+    out = _plain(monkeypatch, reporting)
+    reporting.show_full_completion(
+        generated_pages=[],
+        decay_count=0,
+        decisions_changed=0,
+        provider=None,
+        cost=0.0,
+        tokens=0,
+        elapsed=1.0,
+        ladder_step=("repowise agents add", "connect your coding agent"),
+    )
+    printed = out.getvalue()
+    assert printed.index("repowise agents add") < printed.index("repowise serve")
