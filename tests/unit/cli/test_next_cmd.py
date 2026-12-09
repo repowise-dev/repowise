@@ -217,8 +217,11 @@ def test_no_index_is_a_message_not_a_crash(tmp_path: Path) -> None:
 
 def test_status_carries_a_next_block_and_json_counts() -> None:
     view = _view(
-        [_action(1, "improve_signal", "Add a report")],
-        [_action(2, "plan", "Split `src/big.py`"), _action(3, "improve_signal", "Add a report")],
+        [_action(1, "improve_signal", "Add a report", rung=4)],
+        [
+            _action(2, "plan", "Split `src/big.py`"),
+            _action(3, "improve_signal", "Add a report", rung=4),
+        ],
     )
 
     lines = status_cmd._next_actions_lines(view)
@@ -454,7 +457,9 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     setup = view["setup"]
     assert setup["agent"]["state"] in ("none", "configured")
     assert 1 not in setup["rungs_done"]
-    assert setup["open"] == view["horizons"]["week"]["by_tier"]["improve_signal"]
+    # The count is rungs, not rows: each rung with a row, and the agent until it calls.
+    rungs = {a["rung"] for a in week if a["tier"] == "improve_signal" and a["rung"] in range(1, 6)}
+    assert setup["open"] == len(rungs | {2})
     # No agent has called this index yet, so the pass is not offered.
     assert setup["offer"] is None and setup["dismissed"] is False
     stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))

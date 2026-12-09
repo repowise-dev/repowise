@@ -370,8 +370,21 @@ def _nothing_set_up(root: Path) -> bool:
 
 
 def with_current_call(facts: SetupFacts) -> SetupFacts:
-    """*facts* as an agent's call sees them: that call is a call, ledger or not."""
-    return replace(facts, agent_calls=max(facts.agent_calls or 0, 1))
+    """*facts* as an agent's call sees them: that call is a call, ledger or not.
+
+    The ledger records a call after it answers, so the first call finds none:
+    it is the first call, made now, and ``setup.agent`` never reads called
+    with no time.
+    """
+    from datetime import UTC, datetime
+
+    from repowise.core.savings.contracts import utc_text
+
+    return replace(
+        facts,
+        agent_calls=max(facts.agent_calls or 0, 1),
+        first_call_at=facts.first_call_at or utc_text(datetime.now(UTC)),
+    )
 
 
 __all__ = ["checkout_facts", "dismiss_setup", "load_setup_facts", "with_current_call"]

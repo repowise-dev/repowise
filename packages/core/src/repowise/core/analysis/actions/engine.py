@@ -26,7 +26,7 @@ from .model import (
 from .model import NEXT_ACTIONS_HEAD as NEXT_ACTIONS_HEAD  # its old home
 from .rules import code, hygiene, signal
 from .rules.setup import SETUP_RULES, SUPERSEDES
-from .setup import SETUP_STATE_ID, SetupFacts, setup_block
+from .setup import LADDER_RUNGS, SETUP_STATE_ID, SetupFacts, setup_block
 from .summary import summarize
 
 Rule = Callable[[RepoFacts, RepoContext], RuleOutcome]
@@ -259,8 +259,7 @@ def rank_actions(
         "week_start": ruled["week_start"],
         "context": ruled["context"],
         "horizons": horizons,
-        # Ranked after the person's answers, so composed here, not stored.
-        "summary": summarize(horizons, _anchor(ruled["anchor"])),
+        "summary": {},
         "rules": ruled["rules"],
     }
     if setup is not None:
@@ -270,12 +269,22 @@ def rank_actions(
             setup,
             answer is not None and answer.state == "dismissed",
             pending_rungs=_pending_rungs(actions, states, now),
+            shown_rungs=_shown_rungs(actions, states, now),
             unread_rungs={
                 RULE_RUNG[o["rule"]]
                 for o in ruled["rules"]
                 if o.get("status") == "unavailable" and o["rule"] in RULE_RUNG
             },
         )
+    # Ranked after the person's answers, so composed here, not stored. Setup
+    # counts rungs with a step left: the block's count when the facts were
+    # read, else the rungs the rows stand on.
+    steps = (
+        view["setup"]["open"]
+        if setup is not None
+        else len(_shown_rungs(actions, states, now) & set(LADDER_RUNGS))
+    )
+    view["summary"] = summarize(horizons, _anchor(ruled["anchor"]), steps)
     return view
 
 
@@ -327,6 +336,20 @@ def _pending_rungs(
         if not _hidden(a, record, now) or (record is not None and record.state == "snoozed"):
             pending.add(a["rung"])
     return pending
+
+
+def _shown_rungs(
+    actions: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime
+) -> set[int]:
+    """The rungs with a setup step shown in the week: what the setup count reads."""
+    return {
+        r.action["rung"]
+        for r in actions
+        if "week" in r.action["horizons"]
+        and r.action["tier"] == "improve_signal"
+        and r.action["rung"] is not None
+        and not _hidden(r.action, states.get(r.action["id"]), now)
+    }
 
 
 def _anchor(iso: str | None) -> datetime | None:

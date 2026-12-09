@@ -2,8 +2,9 @@
 
 FINISH_SETUP hands an agent the ``repowise next`` loop, as CONNECT_EVIDENCE
 hands it the ``evidence setup`` loop: the commands come from that output. It
-names only the two whose handling differs, a plugin install (after the
-person's yes) and a secret (the person runs it). ``repowise next --prompt
+names the onboarding stages that lead the ladder (connecting an agent, then
+building the pages) and the two steps whose handling differs, a plugin
+install (after the person's yes) and a secret (the person runs it). ``repowise next --prompt
 setup`` prints it, the web's
 Setup hero copies it, and ``packages/ui`` mirrors :data:`FINISH_SETUP` in
 ``health/ai-prompts/setup-prompt.ts``, held equal by a parity test.
@@ -20,7 +21,12 @@ from .sections import repo_suffix
 
 FINISH_SETUP = (
     "Finish setting up Repowise for this repository. From the repository root, run "
-    "`repowise next --format json`. If its `onboarding` has the `stage` `build_docs` and "
+    "`repowise next --format json`. If its `onboarding` has the `stage` `connect_agent`, start "
+    "there: no agent has called Repowise here yet. Run its `command` when it has one, which wires "
+    "the coding agents installed here. If that does not wire the client you run in, add the "
+    "server in `.repowise/mcp.json` to that client's MCP config. Then ask me to restart the "
+    "agent so it loads the Repowise tools. With no `command` the agents are wired already and "
+    "only that restart is left. If its `onboarding` has the `stage` `build_docs` and "
     "no model is set up here (no configured provider and no provider API key in the "
     "environment), run that `command` first. It then builds the pages from code and spends "
     "nothing. With a model set up it writes them with that model, a spend to ask me about. "

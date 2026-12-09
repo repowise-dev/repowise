@@ -110,6 +110,9 @@ nothing: the generated `CLAUDE.md` already carries the indexed commit.
 - **Setup unfinished**: while the finish-setup pass is offered, one line with
   the steps left and `repowise next --prompt setup`, read from
   `.repowise/setup.json`. Silent once setup is done or the pass is dismissed.
+  The pass is offered once an agent has called, so a fresh install's first
+  session has no line; that first call is stored at once, so the next session
+  has it even when the first one ended right after its call.
 
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to

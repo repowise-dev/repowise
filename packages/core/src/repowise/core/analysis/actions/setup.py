@@ -183,6 +183,28 @@ def agent_fact(setup: SetupFacts) -> dict[str, Any]:
     return {"state": state, "first_call_at": setup.first_call_at, "configured": configured}
 
 
+#: The rungs the setup count reads: the ladder up to the running system. Team
+#: is hosted and depth is tuning, not finishing setup, so neither is counted.
+LADDER_RUNGS = tuple(r for r in sorted(RUNGS.values()) if r <= RUNGS["running_system"])
+
+
+def ladder_left(shown: Collection[int], *, agent_called: bool) -> list[int]:
+    """The ladder rungs with a step to take now: the one setup count, rungs not rows.
+
+    A rung counts while a visible row stands on it (*shown*), and the agent
+    rung, which has no row, until an agent has called. ``repowise next``, its
+    JSON, the SessionStart line and ``get_overview`` all print this count, so
+    a list whose rows sit under four rung headings says four steps, however
+    many rows each holds. The web Setup page counts the same rungs as "done
+    of 5" (``ladderProgress`` in ``packages/web/src/components/setup/setup-rows.ts``);
+    it also holds open a rung with nothing to take now (a snoozed row, an
+    index behind, a running system not yet connected), which no list here
+    could name a step for.
+    """
+    agent = RUNGS["agent"]
+    return [r for r in LADDER_RUNGS if (not agent_called if r == agent else r in shown)]
+
+
 def setup_block(
     horizons: Mapping[str, Any],
     setup: SetupFacts,
@@ -190,11 +212,14 @@ def setup_block(
     *,
     pending_rungs: Collection[int] = (),
     unread_rungs: Collection[int] = (),
+    shown_rungs: Collection[int] = (),
 ) -> dict[str, Any]:
     """The view's ``setup``: steps left, rungs done, and whether the agent pass is offered.
 
-    A step is any visible ``improve_signal`` action, stored or live: the pass
-    works through exactly those. *pending_rungs* are the rungs with a visible
+    ``open`` counts the rungs with a visible row, *shown_rungs*, and the
+    agent rung until an agent called (:func:`ladder_left`). The pass is
+    offered while a ladder rung has a visible ``improve_signal`` row, stored
+    or live, and works through every such row, depth rows included. *pending_rungs* are the rungs with a visible
     step or one hidden only by a snooze (it comes back): no other rung is
     left, so a read that saw every fact adds them to the done ones, less
     *unread_rungs*, where a rule could not tell this time, and less the
@@ -204,8 +229,6 @@ def setup_block(
     after a newer one cannot reopen a rung that answer closed
     (``setup_state.record_setup``).
     """
-    week = horizons.get("week") or {}
-    left = int((week.get("by_tier") or {}).get("improve_signal", 0))
     done = set(setup.rungs_done)
     if setup.readable:
         done |= set(RUNGS.values()) - set(pending_rungs) - set(unread_rungs)
@@ -214,9 +237,14 @@ def setup_block(
             # asks yet: a plugin step that shows up later offers the pass once.
             done -= {RUNGS["running_system"]} - set(setup.rungs_done)
     completed = bool(done) and set(pending_rungs) <= done
-    offered = left > 0 and not dismissed and not completed and (setup.agent_calls or 0) > 0
+    called = (setup.agent_calls or 0) > 0
+    # Offered while a ladder rung has a row: depth rows are tuning, so they
+    # neither count as a step nor offer the pass on their own.
+    rows_left = bool(set(shown_rungs) & set(LADDER_RUNGS))
+    offered = rows_left and not dismissed and not completed and called
     return {
-        "open": left,
+        # The count every surface shows; the pass itself works through the rows.
+        "open": len(ladder_left(shown_rungs, agent_called=called)),
         "offer": FINISH_SETUP_OFFER if offered else None,
         "dismissed": dismissed,
         "completed": completed,
@@ -401,6 +429,7 @@ def step_fields(step: OnboardingStep) -> dict[str, Any]:
 __all__ = [
     "AGENT_CALLS_UNLOCK",
     "CONNECT_COMMAND",
+    "LADDER_RUNGS",
     "LEGACY_RUNGS_DONE",
     "NAMED_FILES",
     "RUNGS_WITH_ROWS",
@@ -413,6 +442,7 @@ __all__ = [
     "SetupFacts",
     "agent_fact",
     "agent_usage",
+    "ladder_left",
     "onboarding_step",
     "onboarding_step_at",
     "setup_block",
