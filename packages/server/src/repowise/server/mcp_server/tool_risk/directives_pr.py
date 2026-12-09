@@ -104,8 +104,13 @@ def trim_target_cochanges(response: dict, collector: OmissionCollector) -> None:
 
 
 def blast_paths(entries: list[Any], exclude_spec: Any) -> list[str]:
-    """File paths of blast-radius *entries*, minus excluded ones."""
-    return filter_path_list([p for p in (_as_path(e) for e in entries) if p], exclude_spec)
+    """File paths of blast-radius *entries*, each once, minus excluded ones.
+
+    A co-change partner of two changed files is one row per pair, and one file
+    to look at: counted once, in the order of its strongest row.
+    """
+    paths = dict.fromkeys(p for p in (_as_path(e) for e in entries) if p)
+    return filter_path_list(list(paths), exclude_spec)
 
 
 def tests_to_run_fields(
@@ -202,7 +207,15 @@ def missing_tests(
             if path and not (exclude_spec and is_excluded(path, exclude_spec))
         }
         population = [path for path in changed_files if path in gap_paths]
-        summary = f"Showing {len(population[:3])} of {len(population)} changed-file test gap(s)."
+        # Measured coverage first: "0 gaps" beside files without measured tests
+        # read as a contradiction when the gap count led.
+        measured = coverage.get("changed_files_with_measured_tests", 0)
+        changed = coverage.get("changed_files_total", len(changed_files))
+        shown = ", showing 3" if len(population) > 3 else ""
+        summary = (
+            f"Measured coverage: {measured} of {changed} changed file(s), "
+            f"{len(population)} test gap(s){shown}."
+        )
     elif coverage.get("reason") == "no_per_test_map_aggregate_available":
         summary = (
             "No per-test coverage map; aggregate line coverage is available, but it "
@@ -281,9 +294,14 @@ def cross_repo_summary(relationships: dict[str, Any]) -> str:
     )
 
 
-def reach_band(structural_score: Any) -> str | None:
-    """Band of the structural heuristic: how far the import graph reaches, not what breaks."""
-    return structural_impact_band(float(structural_score)) if structural_score is not None else None
+def reach_band(structural_score: Any, dependents: int) -> str | None:
+    """Band of the structural heuristic: how far the import graph reaches, not what breaks.
+
+    *dependents* is the ``may_break`` total the band sits beside, so the two agree.
+    """
+    if structural_score is None:
+        return None
+    return structural_impact_band(float(structural_score), dependents)
 
 
 def governance_summary(governance_risk: list[dict[str, Any]]) -> str:

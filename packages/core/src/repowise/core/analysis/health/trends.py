@@ -31,6 +31,7 @@ cache with no observable effect on any return value.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -423,14 +424,38 @@ def _point(snap: Any, attr: str) -> float | None:
     return round(float(value), 2) if value is not None else None
 
 
+def latest_per_day(history: Sequence[Any]) -> list[Any]:
+    """The newest snapshot of each calendar day, oldest first, for a drawn series.
+
+    Two indexes on one day (a re-run, a deeper history pass) are one day of
+    the trend: a chart or table showing both reads as a repeated point. Only
+    the series a reader looks at collapses; what the store keeps is unchanged
+    (its newest ``HEALTH_SNAPSHOT_RETENTION`` runs), and the deltas and alerts
+    still compare against the run before. *history* is
+    oldest first; a snapshot with no ``taken_at`` is kept as it is.
+    """
+    out: list[Any] = []
+    for snap in history:
+        taken = getattr(snap, "taken_at", None)
+        prev = getattr(out[-1], "taken_at", None) if out else None
+        if taken is not None and prev is not None and taken.date() == prev.date():
+            out[-1] = snap
+        else:
+            out.append(snap)
+    return out
+
+
 def recent_kpis(
     history: list[Any],
     limit: int = 10,
     *,
     doc_drift: bool = False,
     analyzer_version: bool = False,
+    per_day: bool = True,
 ) -> list[dict[str, Any]]:
-    """Serialize the most-recent *limit* snapshots for CLI / API consumers.
+    """Serialize the most-recent *limit* days of snapshots for CLI / API consumers,
+    one row per day (:func:`latest_per_day`). ``per_day=False`` keeps every run,
+    for a table of runs rather than a trend.
 
     Newest first (so the CLI table reads top-down chronologically when
     flipped, which matches user expectation for "recent runs"). Each row
@@ -440,7 +465,7 @@ def recent_kpis(
     """
     if not history:
         return []
-    tail = history[-limit:]
+    tail = (latest_per_day(history) if per_day else history)[-limit:]
     rows: list[dict[str, Any]] = []
     for snap in reversed(tail):
         rows.append(
@@ -518,17 +543,17 @@ def snapshot_file_maps(
     metrics = scored_rows(metrics)
     per_file_scores = {m.file_path: round(float(m.score), 2) for m in metrics}
 
-    totals: dict[str, float] = {}
+    impacts: dict[str, list[float]] = {}
     for f in findings:
         path = getattr(f, "file_path", None)
         if not path:
             continue
-        totals[path] = totals.get(path, 0.0) + float(getattr(f, "health_impact", 0.0) or 0.0)
+        impacts.setdefault(path, []).append(float(getattr(f, "health_impact", 0.0) or 0.0))
 
     per_file_deductions = {
-        m.file_path: round(totals[m.file_path], 2)
+        m.file_path: round(math.fsum(impacts[m.file_path]), 2)
         for m in metrics
-        if float(m.score) <= SCORE_FLOOR and m.file_path in totals
+        if float(m.score) <= SCORE_FLOOR and m.file_path in impacts
     }
     return per_file_scores, per_file_deductions
 

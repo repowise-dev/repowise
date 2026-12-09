@@ -6,6 +6,7 @@ they reach would read as unreachable.
 
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from collections.abc import Iterable, Iterator
@@ -75,13 +76,51 @@ def _vitest_glob_to_regex(glob: str) -> re.Pattern[str]:
     """Translate a vitest/minimatch glob into a regex matching repo paths.
 
     ``**`` is zero or more segments, ``*`` one segment, ``?`` one non-``/``
-    char; ``fnmatch`` would make ``foo/**/x`` miss ``foo/x``.
+    char, ``{a,b}`` either alternative; ``fnmatch`` would make ``foo/**/x``
+    miss ``foo/x``.
     """
-    out: list[str] = ["^"]
+    return re.compile(f"^{_glob_body(glob)}$")
+
+
+def _brace_end(glob: str, start: int) -> int:
+    """Index of the ``}`` closing the ``{`` at *start*, or -1 when unbalanced."""
+    depth = 0
+    for i in range(start, len(glob)):
+        if glob[i] == "{":
+            depth += 1
+        elif glob[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _brace_alternatives(inner: str) -> list[str]:
+    """The top-level comma-separated alternatives of a brace group's text."""
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for c in inner:
+        if c == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+            continue
+        depth += (c == "{") - (c == "}")
+        current.append(c)
+    parts.append("".join(current))
+    return parts
+
+
+def _glob_body(glob: str) -> str:
+    out: list[str] = []
     i = 0
     while i < len(glob):
         c = glob[i]
-        if c == "*":
+        if c == "{" and (end := _brace_end(glob, i)) > i and "," in glob[i:end]:
+            alternatives = _brace_alternatives(glob[i + 1 : end])
+            out.append("(?:" + "|".join(_glob_body(alt) for alt in alternatives) + ")")
+            i = end + 1
+        elif c == "*":
             if i + 1 < len(glob) and glob[i + 1] == "*":
                 # Consume a trailing ``/`` so ``foo/**/bar`` matches ``foo/bar``.
                 i += 2
@@ -102,8 +141,7 @@ def _vitest_glob_to_regex(glob: str) -> re.Pattern[str]:
         else:
             out.append(c)
             i += 1
-    out.append("$")
-    return re.compile("".join(out))
+    return "".join(out)
 
 
 def _glob_matches(regex: re.Pattern[str], path_set: set[str]) -> set[str]:
@@ -200,7 +238,63 @@ def _iter_script_tokens(script: str) -> list[str]:
     return [tok.strip("'\"") for tok in cleaned.split() if tok.strip("'\"")]
 
 
-# Bare directory tokens (``eslint src runtime-tests build``).
+# Tools that read the files they are given and never run them: linters,
+# formatters, type checkers, spell checkers. ``eslint src/`` names every file in
+# ``src/``, which says the files are linted, not that anything loads them, and
+# rooting them all hid every orphan under the directory from dead code.
+_READ_ONLY_SCRIPT_TOOLS: frozenset[str] = frozenset({
+    "eslint", "prettier", "stylelint", "biome", "oxlint", "dprint", "tslint",
+    "xo", "standard", "tsc", "vue-tsc", "svelte-check", "cspell", "markdownlint",
+    "markdownlint-cli2", "jscpd",
+})
+
+# Words that launch the tool named after them (``npx eslint``, ``pnpm exec``).
+_SCRIPT_LAUNCHERS: frozenset[str] = frozenset({
+    "npx", "pnpx", "bunx", "yarn", "pnpm", "npm", "exec", "dlx", "cross-env",
+})
+
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+#: Flags of a read-only tool whose value is a file the tool loads and runs.
+_LOADED_FILE_FLAGS: frozenset[str] = frozenset({"--config", "-c", "--plugin"})
+
+_COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||;|\||&")
+
+
+def _executing_script_tokens(script: str) -> list[str]:
+    """Tokens of the commands in *script* that may run the files they name.
+
+    A command whose tool only reads its arguments (:data:`_READ_ONLY_SCRIPT_TOOLS`)
+    contributes only the files it loads (``--config``, ``--plugin``); every other
+    command contributes all its tokens.
+    """
+    tokens: list[str] = []
+    for command in _COMMAND_SEPARATOR_RE.split(script):
+        words = _iter_script_tokens(command)
+        tool = next(
+            (
+                w
+                for w in words
+                if w not in _SCRIPT_LAUNCHERS
+                and not w.startswith("-")
+                and not _ENV_ASSIGNMENT_RE.match(w)
+            ),
+            "",
+        )
+        # ``eslint@9`` and ``@biomejs/biome@1`` name the tool with a version.
+        name = posixpath.basename(tool)
+        name = name[:1] + name[1:].split("@", 1)[0]
+        if name not in _READ_ONLY_SCRIPT_TOOLS:
+            tokens.extend(words)
+            continue
+        tokens.extend(
+            value for flag, value in itertools.pairwise(words) if flag in _LOADED_FILE_FLAGS
+        )
+    return tokens
+
+
+# Bare directory tokens (``node --test tests``, ``vitest run runtime-tests``).
 _SCRIPT_DIR_TOKENS: frozenset[str] = frozenset({
     "src", "lib", "app", "test", "tests", "scripts",
     "benchmarks", "perf-measures", "runtime-tests", "build",
@@ -295,7 +389,7 @@ def _package_script_targets(
     for command in scripts.values():
         if not isinstance(command, str):
             continue
-        for token in _iter_script_tokens(command):
+        for token in _executing_script_tokens(command):
             targets.update(_script_token_targets(token, pkg_prefix, dirs_in_repo, path_set))
     return targets
 
@@ -311,6 +405,8 @@ def find_npm_script_entry_targets(ctx: ResolverContext) -> set[str]:
 
     Covers source paths (``tsx bench/x.ts``), glob arguments (``"src/**/*.ts"``),
     bare directory tokens, and every source file under an experiment directory.
+    Arguments of a linter, formatter or type checker do not count: those tools
+    read files, they never load them.
     """
     if ctx.repo_path is None:
         return set()

@@ -8,9 +8,9 @@ nothing to say. This module owns those three so the four commands stay thin.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
@@ -107,13 +107,29 @@ def resolve_indexed_target(
     from repowise.cli.helpers import REPOWISE_DIR
 
     if not (repo_path / REPOWISE_DIR).is_dir():
-        raise click.ClickException(
-            f"{repo_path} is not indexed. Run 'repowise init' there first."
+        from repowise.cli.errors import reasoned_error
+
+        raise reasoned_error(
+            f"{repo_path} has no repowise index, here or in a folder above it. Run "
+            "`repowise init` at the repository root, or pass --path <indexed repo>.",
+            reason="no_index",
         )
     return repo_path, target.ws_root
 
 
-def emit_full(payload: dict) -> None:
+def _exit_tool_error(payload: Mapping[str, Any], reason: str | None = None) -> NoReturn:
+    """Exit 1 for a tool answer that is an error, with the reason the tool noted.
+
+    The answer was emitted, so the run is a failed lookup rather than a crash.
+    The reason is the one the same call over MCP reports as ``error_reason``
+    (``tool_bridge.ToolReply``); ``tool_error`` when the tool noted none.
+    """
+    from repowise.cli.errors import failed_exit
+
+    raise failed_exit(reason or getattr(payload, "error_reason", None) or "tool_error")
+
+
+def emit_full(payload: dict, *, reason: str | None = None) -> None:
     """``--full``: the raw tool dict, and a non-zero exit if it is an error.
 
     Same rule as :func:`emit_error` — the document is always emitted, and the
@@ -123,7 +139,7 @@ def emit_full(payload: dict) -> None:
     """
     emit_json(payload)
     if payload.get("error"):
-        raise click.exceptions.Exit(1)
+        _exit_tool_error(payload, reason)
 
 
 def run(
@@ -133,11 +149,13 @@ def run(
     *,
     workspace_root: Path | None = None,
     reads_vectors: bool | None = None,
+    arguments: Mapping[str, Any] | None = None,
 ) -> dict:
     """Await one tool coroutine with this repo's resources published.
 
     With *workspace_root*, the workspace's instead, as the MCP server serves
-    it (see ``tool_bridge.call_tool``).
+    it (see ``tool_bridge.call_tool``). *arguments* are what *factory* passes
+    the tool, so the response is budgeted as the same MCP call would be.
 
     Logs are silenced here rather than on the format option, because these
     four commands need it at *every* format. ``format_option``'s callback only
@@ -158,6 +176,7 @@ def run(
             tool_name,
             workspace_root=workspace_root,
             reads_vectors=reads_vectors,
+            arguments=arguments,
         )
 
 
@@ -198,7 +217,9 @@ def as_cli_prose(text: str) -> str:
 _ERROR_COMPANIONS = ("suggestions", "remedy", "guidance")
 
 
-def emit_error(payload: dict, fmt: str, *, extra: dict | None = None) -> None:
+def emit_error(
+    payload: dict, fmt: str, *, extra: dict | None = None, reason: str | None = None
+) -> None:
     """Render a tool's ``error`` key, if it has one, and exit non-zero.
 
     Every early return owes stdout a document — a json path that exits with
@@ -206,6 +227,9 @@ def emit_error(payload: dict, fmt: str, *, extra: dict | None = None) -> None:
     reading the pipe. Having emitted it, the command still exits non-zero:
     ``symbol`` on a name that does not exist is a failed lookup, and a script
     that only checks the exit code must not read it as a hit.
+
+    *reason* is for an error the command built itself; a tool's reply carries
+    its own.
     """
     error = payload.get("error")
     if not error:
@@ -228,7 +252,7 @@ def emit_error(payload: dict, fmt: str, *, extra: dict | None = None) -> None:
         for key in ("remedy", "guidance"):
             if companions.get(key):
                 notices.print(f"[dim]{escape(as_cli_prose(str(companions[key])))}[/dim]")
-    raise click.exceptions.Exit(1)
+    _exit_tool_error(payload, reason)
 
 
 def owner_share(value: object) -> str:

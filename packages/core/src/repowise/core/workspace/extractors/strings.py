@@ -25,9 +25,9 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
-from functools import cache
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from functools import cache, lru_cache
 from itertools import pairwise
 
 from .langs import CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY, RUST
@@ -538,6 +538,8 @@ def string_constants(
             if code is None and on_comment_line(content, m.start()):
                 continue
             _fold_members(content, m.end() - 1, m.group("name"), syntax, seen)
+    if syntax is JS_SYNTAX and "static" in content:
+        _record_class_statics(content, seen)
     # `x += "/v1"` and `x, err = f()` rebind a name without the plain form.
     for m in _COMPOUND_ASSIGN_RE.finditer(text):
         seen[m.group(1)] = None
@@ -547,13 +549,55 @@ def string_constants(
     return {name: text for name, text in seen.items() if text is not None}
 
 
-_CLASS_OPEN_RE = re.compile(r"class(?<![\w$]class)\s+[A-Za-z_$][\w$]*[^{;]*\{")
+def _record_class_statics(content: str, seen: dict[str, str | None]) -> None:
+    """Record each class's static fields as ``Name.field``, read from anywhere in the file.
+
+    Runs after the object literals fold, so a ``const Api = {...}`` beside a class
+    ``Api`` retires the key. A field the file also writes from outside
+    (``Api.BASE = x``, ``Api[k] = x``, ``Object.assign(Api, ...)``, ``Reflect.set``)
+    is no constant, nor is a class inside a comment.
+
+    Ceiling: a write through an alias (``const C = Api; C.BASE = x``) or a dynamic
+    one through ``this`` in a static member (``this[k] = x``) is not seen.
+    """
+    from repowise.core.ingestion.source_mask import mask_source
+
+    code = mask_source(content, ".js")
+    for cls in js_class_fields(content):
+        if code[cls.start - 1] != "{":
+            continue  # the class body opens inside a comment
+        for field_name, rhs in cls.static_fields.items():
+            key = cls.name + field_name.removeprefix("this")
+            unsettled = (
+                key in seen
+                or resolve_string(rhs, JS_SYNTAX) is None
+                or _static_rebinding_re(key).search(code) is not None
+            )
+            seen[key] = None if unsettled else rhs
+
+
+def _static_rebinding_re(key: str) -> re.Pattern[str]:
+    """A write to the static field *key* (``Api.BASE``) from outside its declaration."""
+    cls, member = (re.escape(part) for part in key.split(".", 1))
+    return re.compile(
+        rf"(?<![\w$.]){cls}\s*(?:\.\s*{member}\s*[-+*/%?|&]*=(?![=>])|\[[^\]]*\]\s*[-+*/%?|&]*=(?![=>]))"
+        rf"|(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties)|Reflect\s*\.\s*set)\s*\(\s*{cls}\b"
+    )
+
+
+# The header stops at another `class` word, so `// the base class` above a
+# declaration does not take the next word (`export`) as the class name.
+_CLASS_OPEN_RE = re.compile(
+    r"class(?<![\w$]class)\s+(?P<name>[A-Za-z_$][\w$]*)(?:\s+extends\s+(?P<base>[A-Za-z_$][\w$]*))?(?:(?!(?<![\w$.])class\b)[^{;])*\{"
+)
 # A class field and what it is set to: a declaration on its own line
 # (`private base = x`, `base: string = x`) or `this.base = x` anywhere, with
 # `op` set for a compound assignment (`this.base += x`).
 _FIELD_DECL_RE = re.compile(
-    r"^[ \t]*(?P<mods>(?:(?:private|protected|public|readonly|static|override)[ \t]+)*)"
-    r"(?P<name>[A-Za-z_$][\w$]*)[ \t]*[?!]?(?:[ \t]*:[^=\n]+)?=(?![=>])[ \t]*(?P<rhs>[^\n]+)$",
+    r"(?:^[ \t]*|(?<=[{;])[ \t]*)"
+    r"(?P<mods>(?:(?:private|protected|public|readonly|static|override)[ \t]+)*)"
+    r"(?P<name>[A-Za-z_$][\w$]*)[ \t]*[?!]?(?:[ \t]*:[^=\n]+)?=(?![=>])[ \t]*"
+    r"(?P<rhs>[^\n;]+?)(?:[ \t]*(?:;|\}[ \t]*$)|$)",
     re.MULTILINE,
 )
 _THIS_ASSIGN_RE = re.compile(
@@ -562,46 +606,107 @@ _THIS_ASSIGN_RE = re.compile(
 _BARE_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 
 
+# A static member with a body at the top of a class body: a method
+# (`static async get(id) {`, `static get url() {`) or a `static {` block.
+_STATIC_MEMBER_RE = re.compile(
+    r"^[ \t]*(?:(?:public|private|protected|override)[ \t]+)*static\b[^\n=;({]*(?P<open>[({])",
+    re.MULTILINE,
+)
+
+
 @dataclass(frozen=True)
 class ClassFields:
-    """One class body's span and its fields: ``this.name -> rhs``, raw text."""
+    """One class body's span and its fields: ``this.name -> rhs``, raw text.
+
+    *static_fields* are what ``this.name`` reads inside the *static_spans*,
+    the bodies of the class's static members, where ``this`` is the class,
+    and what ``Name.name`` reads anywhere in the file, *name* being the class's.
+    """
 
     start: int
     end: int
     fields: dict[str, str]
+    static_fields: dict[str, str] = field(default_factory=dict)
+    static_spans: tuple[tuple[int, int], ...] = ()
+    name: str = ""
+    base_name: str = ""
+
+    def fields_at(self, pos: int) -> dict[str, str]:
+        """The fields ``this.name`` reads at *pos*: static in a static member."""
+        static = any(a <= pos < b for a, b in self.static_spans)
+        return self.static_fields if static else self.fields
 
 
 def js_class_fields(content: str) -> list[ClassFields]:
     """The fields each class in *content* sets exactly once, per class body.
 
     A declaration counts only directly in the body (not a method's local
-    ``url = x``) and not when ``static`` (read as ``A.base``, not ``this.base``).
-    A field set twice, or by ``+=``, is not a constant, nor one set to a bare
-    name (``this.base = base``), usually a constructor parameter shadowing any
-    constant of that name. Innermost classes come first.
+    ``url = x``). A ``static`` one is what ``this.base`` reads inside a static
+    method, and no instance field. A field set twice, or by ``+=``, is not a
+    constant, nor one set to a bare name (``this.base = base``), usually a
+    constructor parameter shadowing any constant of that name. Innermost
+    classes come first.
     """
     spans: list[tuple[int, int]] = []
+    names: dict[tuple[int, int], str] = {}
+    bases: dict[tuple[int, int], str] = {}
     for c in _CLASS_OPEN_RE.finditer(content):
         close = match_paren(content, c.end() - 1, len(content), closer="}")
         if close > 0:
             spans.append((c.end(), close))
+            names[spans[-1]] = c.group("name")
+            if c.group("base"):
+                bases[spans[-1]] = c.group("base")
     out: list[ClassFields] = []
     for start, end in sorted(spans, key=lambda s: s[1] - s[0]):
         inner = [s for s in spans if start < s[0] and s[1] < end]
+        statics = _static_spans(content, start, end)
         seen: dict[str, str | None] = {}
+        seen_static: dict[str, str | None] = {}
         depth, at = 0, start
         for m in _FIELD_DECL_RE.finditer(content, start, end):
             depth += content.count("{", at, m.start()) - content.count("}", at, m.start())
             at = m.start()
-            if depth == 0 and "static" not in m.group("mods"):
-                _record(seen, content, m)
+            if depth == 0:
+                _record(seen_static if "static" in m.group("mods") else seen, content, m)
         for m in _THIS_ASSIGN_RE.finditer(content, start, end):
             if not any(a <= m.start() < b for a, b in inner):
-                _record(seen, content, m)
+                in_static = any(a <= m.start() < b for a, b in statics)
+                _record(seen_static if in_static else seen, content, m)
         fields = {name: rhs for name, rhs in seen.items() if rhs}
-        if fields:
-            out.append(ClassFields(start, end, fields))
+        static_fields = {name: rhs for name, rhs in seen_static.items() if rhs}
+        if fields or static_fields or (start, end) in bases:
+            out.append(
+                ClassFields(
+                    start,
+                    end,
+                    fields,
+                    static_fields,
+                    statics,
+                    names[(start, end)],
+                    bases.get((start, end), ""),
+                )
+            )
     return out
+
+
+def _static_spans(content: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The bodies of the static members directly in the class body ``content[start:end]``."""
+    out: list[tuple[int, int]] = []
+    for m in _STATIC_MEMBER_RE.finditer(content, start, end):
+        if content.count("{", start, m.start()) != content.count("}", start, m.start()):
+            continue  # inside a member, not directly in the class body
+        brace = m.start("open")
+        if m.group("open") == "(":
+            close = match_paren(content, brace)
+            body = _JS_BODY_RE.match(content, close + 1) if close > 0 else None
+            if body is None or body.group("arrow") or not body.group("open"):
+                continue
+            brace = body.start("open")
+        close = match_paren(content, brace, closer="}")
+        if close > 0:
+            out.append((brace, close))
+    return tuple(out)
 
 
 def _record(seen: dict[str, str | None], content: str, m: re.Match[str]) -> None:
@@ -718,21 +823,32 @@ def _js_declaration_re(name: str) -> re.Pattern[str]:
 
 @cache
 def _js_rebinding_re(name: str) -> re.Pattern[str]:
-    """An assignment to *name* or a member of it, or a parameter of that name."""
+    """An assignment to *name* or a member of it, or a parameter of that name.
+
+    A parameter is found with no scope: a function above the use that names it refuses, closed or not.
+    A method with a return type that holds a brace or a ``?``, or that follows other text on its
+    line, or whose brace is on a later line, is not read.
+    """
     n = re.escape(name)
+    head = (  # `save<T>(a, x)` up to the closing parenthesis and the space after it
+        rf"(?!(?:if|for|while|switch|catch|with|await)\b)[A-Za-z_$][\w$]*\s*"
+        rf"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>\s*)?"
+        rf"\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*"
+    )
     return re.compile(
         rf"(?<![\w$.]){n}\s*(?:\.\s*[\w$]+\s*|\[[^\]]*\]\s*)?[-+*/|&?]?=(?![=>])"  # `x =`, `x.uri =`, `x['uri'] =`
         rf"|Object\.assign\s*\(\s*{n}(?![\w$])"
         rf"|function(?![\w$])[^(]*\([^)]*(?<![\w$.]){n}(?![\w$])[^)]*\)"  # `function (err, x)`
         rf"|(?<![\w$.]){n}\s*=>|\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*=>"  # `x =>`, `(a, x) =>`
-        # A method shorthand `save(x) {`; a control header (`if (x) {`) is not one.
-        rf"|(?<![\w$.])(?!(?:if|for|while|switch|catch|with)\b)[A-Za-z_$][\w$]*\s*"
-        rf"\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*\{{"
+        # A method shorthand `save(x) {`, with type parameters; a control header (`if (x) {`) is not one.
+        rf"|(?<![\w$.]){head}\{{"
+        # A return type (`save<T>(x: T): void {`) is read only where a class member starts, a line that
+        # opens with modifiers: after `) :` a ternary (`c ? f(x) : {}`) or a case label (`case f(x): {`)
+        # looks the same, and a `?` ends the return type (`f(x) : c ? {`). A return type that holds
+        # a brace or a `?`, or that ends before the brace's line, is not read.
+        rf"|(?m:^)[ \t]*(?:(?:public|private|protected|static|async|override|readonly|abstract)\s+)*"
+        rf"{head}:[ \t]*[\w$][^{{}};=()?\n]*?\{{"
     )
-
-
-# A line that continues the statement above it, or a statement left open by an operator.
-_CONTINUES_RE = re.compile(r"\s*[-+*/.?:|&]")
 
 
 def js_local_value(content: str, name: str, pos: int) -> str | None:
@@ -744,8 +860,9 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     request(options)``, where the file's constants refuse a name each handler
     declares again. A statement continued on the next line, an assignment to
     the name or one of its members, and a parameter of the same name between
-    the two all refuse. Ceiling: only the last :data:`_JS_LOCAL_WINDOW`
-    characters are read.
+    the two all refuse, as do a loop variable, a catch parameter and a destructured name of the same
+    name that hold at the use (:func:`_js_bindings`). Ceiling: only the last
+    :data:`_JS_LOCAL_WINDOW` characters are read.
     """
     decl: re.Match[str] | None = None
     for m in _js_declaration_re(name).finditer(content, max(0, pos - _JS_LOCAL_WINDOW), pos):
@@ -757,17 +874,140 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     if not ends:
         return None  # the statement runs into the use
     statement = content[decl.end() : ends[0]].rstrip()
-    if not statement.endswith(";") and (
-        _CONTINUES_RE.match(content, ends[0] + 1) or _CONTINUES_RE.match(statement[-1:] or ";")
-    ):
+    if not statement.endswith(";") and not _ends_statement(content, decl.end(), ends[0]):
         return None  # the expression goes on past the line
     rhs = split_top_level(statement, ",")[0].strip().rstrip(";").strip()
-    between = "{" + content[ends[0] : pos]
-    if _scan(between, 0, len(between), closer="}")[0] >= 0:
+    if _block_end(content, ends[0], pos) < pos:
         return None  # the declaring block closed before the use
     if _js_rebinding_re(name).search(content, ends[0], pos):
         return None  # reassigned, mutated or shadowed before the use
+    if _bound_after(content, name, decl.end(), pos):
+        return None  # a loop variable, a catch parameter or a destructured name holds there
     return rhs or None
+
+
+@dataclass(frozen=True)
+class _Binding:
+    """A place that gives names to the code around it: a loop header, a catch clause, a destructuring
+    declaration. The names hold from *start* to *end*, offsets of the text; *head* is where the binding
+    is written."""
+
+    head: int
+    start: int
+    end: int
+    names: frozenset[str]
+
+
+_NON_SPACE_RE = re.compile(r"\S")
+_OPEN_BEFORE_RE = re.compile(r"\(\s*$")
+_DECLARATION_WORD_RE = re.compile(r"\s*(?:const|let|var)(?![\w$])\s*")
+# A loop or catch header: `for (`, `for await (`, `catch (`; a call `p.catch(` is not one.
+_HEADER_RE = re.compile(r"(?<![\w$.])(for(?:\s+await)?|catch)\s*\(")
+_DESTRUCTURING_RE = re.compile(r"\b(?:const|let|var)\s*([\[{])")
+_FOR_EACH_RE = re.compile(r"(?<![\w$])(?:of|in)(?![\w$])")
+
+
+def _target_names(target: str) -> frozenset[str]:
+    """The names a binding target holds: an identifier, or a pattern in ``{}`` or ``[]``. In a pattern
+    only the target of each element binds: the value of ``key: target``, never the key, and never the
+    default after ``=``."""
+    target = target.strip().removeprefix("...").strip()
+    if target[:1] not in ("{", "["):
+        found = _BARE_NAME_RE.match(target)  # a type after `:` binds nothing
+        return frozenset({found.group()}) if found else frozenset()
+    names: frozenset[str] = frozenset()
+    for element in split_top_level(target[1:-1], ","):
+        value = split_top_level(split_top_level(element, "=")[0], ":")[-1]
+        names |= _target_names(value)
+    return names
+
+
+def _declarator_names(declarator: str) -> frozenset[str]:
+    """The names of one declarator, ``const`` or ``let`` word and initialiser left out."""
+    left = split_top_level(declarator, "=")[0]
+    return _target_names(_DECLARATION_WORD_RE.sub("", left, count=1))
+
+
+def _skip_space(code: str, at: int) -> int:
+    found = _NON_SPACE_RE.search(code, at)
+    return found.start() if found else len(code)
+
+
+def _scope_end(code: str, at: int) -> int:
+    """Where the scope that begins at *at* ends: the end of the block that opens there, else the end
+    of the expression or statement that does (:func:`_expression_end`). A block that never closes
+    runs to the end of the text. Limit: a statement that goes on past a line break with no operator
+    at the break, as a nested ``for (...)`` header on a line of its own, ends at the break.
+    """
+    if code[at : at + 1] == "{":
+        close = match_paren(code, at, closer="}")
+        return close + 1 if close >= 0 else len(code)
+    end = _expression_end(code, at, min(len(code), at + SCAN_LIMIT))
+    return end if end >= 0 else len(code)
+
+
+def _block_end(code: str, at: int, end: int | None = None) -> int:
+    """Where the block that holds *at* ends: its closing ``}`` before *end*, else the end of the
+    text. *end* is :data:`SCAN_LIMIT` characters after *at* unless given."""
+    text = "{" + code[at : at + SCAN_LIMIT if end is None else end]
+    close = _scan(text, 0, len(text), closer="}")[0]
+    return at + close - 1 if close >= 0 else len(code)
+
+
+def _declared(inner: str) -> frozenset[str]:
+    """The names a ``for (...)`` header declares: the left side of ``of`` or ``in``, or each declarator
+    of a classic header (``let i = 0, j = 1``). The right side of each declares nothing."""
+    parts = split_top_level(inner, ";")
+    if len(parts) > 1:
+        return frozenset().union(*map(_declarator_names, split_top_level(parts[0], ",")))
+    m = _FOR_EACH_RE.search(inner)
+    return _declarator_names(inner[: m.start()]) if m else frozenset()
+
+
+def _header_bindings(code: str) -> Iterator[_Binding]:
+    """The ``for`` headers and ``catch`` clauses of *code*, each holding its names in the body."""
+    for m in _HEADER_RE.finditer(code):
+        at = m.end() - 1
+        close = match_paren(code, at)
+        if close < 0:
+            continue
+        inner = code[at + 1 : close]
+        names = _target_names(inner) if m.group(1) == "catch" else _declared(inner)
+        body = _skip_space(code, close + 1)
+        if names:
+            yield _Binding(at, body, _scope_end(code, body), names)
+
+
+def _destructuring_bindings(code: str) -> Iterator[_Binding]:
+    for m in _DESTRUCTURING_RE.finditer(code):
+        if _OPEN_BEFORE_RE.search(code, max(0, m.start() - 20), m.start()):
+            continue  # in a loop header, which binds it for the loop only
+        close = match_paren(code, m.end() - 1, closer="]" if m.group(1) == "[" else "}")
+        if close >= 0:
+            names = _target_names(code[m.end() - 1 : close + 1])
+            yield _Binding(m.start(), close + 1, _block_end(code, close + 1), names)
+
+
+@lru_cache(maxsize=16)
+def _js_bindings(code: str) -> tuple[_Binding, ...]:
+    """Every binding of the JS text *code*: a ``for`` or ``catch`` header, a destructuring declaration.
+    Read once for the text. The parameters of a function are read by :func:`_js_rebinding_re`.
+
+    Each binding is found from its head (a keyword and a parenthesis, or a declaration's bracket) and
+    ends with the block, the statement or the group that holds it, so a loop that closed does not
+    bind the name after it. Ceiling: *code* is read as written, so a header inside a string literal
+    can add a binding, which only refuses a local.
+    """
+    return (*_header_bindings(code), *_destructuring_bindings(code))
+
+
+def _bound_after(content: str, name: str, after: int, pos: int) -> bool:
+    """Whether a binding of *name* written after *after* holds at *pos* of *content*; one written on a
+    line that is a comment is not one."""
+    return any(
+        name in b.names and after < b.start <= pos < b.end and not on_comment_line(content, b.head)
+        for b in _js_bindings(content)
+    )
 
 
 # A typed local declaration (`var uri = `, `string url = `, `Uri? u = `). The
@@ -817,6 +1057,84 @@ def enclosing_local(content: str, code: str, name: str, offset: int) -> str | No
     if rebound.search(code, semi, offset):
         return None
     return content[rhs:semi].strip()
+
+
+# A `(` that opens a condition or a catch binding, not a parameter list.
+_CONTROL_PAREN_RE = re.compile(r"\b(?:if|for|while|switch|catch|with)\s*$")
+# What follows a parameter list: an optional return type with no brace in it,
+# then a block body, an arrow into a block, or an arrow into an expression.
+# The match ends at the `{` or the `=>`, so the return type reads up to them.
+_JS_BODY_RE = re.compile(
+    r"\s*(?::[^{};=`]*?)?\s*(?:(?P<arrow>=>)\s*)?(?P<open>\{)?(?:(?<=\{)|(?<==>))"
+)
+
+
+def js_first_parameter_scope(content: str, name: str, offset: int) -> bool:
+    """Whether *name* is the first parameter of a JS function whose body holds *offset*.
+
+    Reads the function declarations, methods and arrows above *offset* within
+    :data:`LOCAL_WINDOW`, with block and expression bodies, and any enclosing
+    one counts, so ``function api(path) { return retry(() => fetch(`/v1${path}`)) }``
+    holds the call through ``api``. Ceiling: a return type with a brace in it
+    (``: Promise<{ ok: boolean }>``) is not read as a definition.
+    """
+    n = re.escape(name)
+    first = re.compile(rf"\(\s*(?:\.\.\.)?{n}(?![\w$])|(?<![\w$.]){n}(?=\s*=>)")
+    for m in first.finditer(content, max(0, offset - LOCAL_WINDOW), offset):
+        if m.group().startswith("("):
+            if _CONTROL_PAREN_RE.search(content, max(0, m.start() - 8), m.start()):
+                continue
+            close = match_paren(content, m.start())
+            if close < 0 or close >= offset:
+                continue
+            body = _JS_BODY_RE.match(content, close + 1)
+        else:
+            body = _JS_BODY_RE.match(content, m.end())
+        if body is None or not (body.group("arrow") or body.group("open")):
+            continue
+        if body.group("open"):
+            end = match_paren(content, body.start("open"), closer="}")
+            if body.start("open") < offset and (end < 0 or offset < end):
+                return True
+        elif _expression_holds(content, body.end(), offset):
+            return True
+    return False
+
+
+def _expression_holds(content: str, start: int, offset: int) -> bool:
+    """Whether an arrow's expression body starting at *start* runs on to *offset*."""
+    return _expression_end(content, start, offset) < 0
+
+
+def _expression_end(code: str, at: int, end: int) -> int:
+    """Where the JS expression or statement that starts at *at* ends before *end*, else -1: at the
+    bracket that closes the group around it, at a top-level ``;`` or ``,``, or at a top-level line
+    break that ends the statement (:func:`_ends_statement`, automatic semicolon insertion)."""
+    text = "(" + code[at:end]
+    ends = [at + c - 1 for c in (_scan(text, 0, len(text), closer=c)[0] for c in ")]}") if c >= 0]
+    for sep in ";,":
+        ends += _scan(code, at, end, sep=sep, first_sep_only=True)[1]
+    line = at
+    while breaks := _scan(code, line, end, sep="\n", first_sep_only=True)[1]:
+        if _ends_statement(code, at, breaks[0]):
+            ends.append(breaks[0])
+            break
+        line = breaks[0] + 1
+    return min(ends, default=-1)
+
+
+# A line that carries on the expression above it: a member, an operator or a ternary.
+_CONTINUED_LINE_RE = re.compile(r"\s*(?:[.?:+\-*/%&|]|=>)")
+
+
+def _ends_statement(content: str, start: int, newline: int) -> bool:
+    """Whether the line break at *newline* ends the expression or statement begun at *start*:
+    it has text before the break and no operator carries it on, at the end of that text or at the
+    start of the next line."""
+    before = content[start:newline].rstrip()
+    if not before or before[-1] in "+-*/%&|?:=.":
+        return False  # the body starts on the next line, or an operator carries on
+    return _CONTINUED_LINE_RE.match(content, newline + 1) is None
 
 
 def on_comment_line(content: str, offset: int) -> bool:
@@ -1160,6 +1478,7 @@ __all__ = [
     "enclosing_local",
     "inline_names",
     "js_class_fields",
+    "js_first_parameter_scope",
     "js_local_value",
     "literal_span",
     "map_entry",

@@ -7,13 +7,14 @@ from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import click
 from rich.markup import escape
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, find_workspace_root
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import WorkspaceConfig
+    from repowise.core.workspace.system_graph import SystemGraph
 
 
 def _require_workspace(start: Path | None = None) -> tuple[Path, WorkspaceConfig]:  # type: ignore[name-defined]
@@ -23,14 +24,31 @@ def _require_workspace(start: Path | None = None) -> tuple[Path, WorkspaceConfig
     """
     from repowise.core.workspace.config import WorkspaceConfig
 
-    ws_root = find_workspace_root(start)
+    # Managing the workspace from inside a repo it does not list yet still finds it.
+    ws_root = find_workspace_root(start, any_repo=True)
     if ws_root is None:
-        raise click.ClickException(
-            "No .repowise-workspace.yaml found. "
-            "Run 'repowise init <workspace-dir>' to create a workspace."
+        raise reasoned_error(
+            f"{start or Path.cwd()} is not in a Repowise workspace "
+            "(no .repowise-workspace.yaml in it or above it).",
+            reason="workspace_not_found",
+            next_step="repowise init <folder that holds your repos>",
         )
     ws_config = WorkspaceConfig.load(ws_root)
     return ws_root, ws_config
+
+
+def _require_system_graph(ws_root: Path) -> SystemGraph:
+    """The workspace's cross-repo graph, or the command that builds it."""
+    from repowise.core.workspace.system_graph import load_system_graph
+
+    graph = load_system_graph(ws_root)
+    if graph is None:
+        raise reasoned_error(
+            f"The workspace at {ws_root} has no cross-repo graph yet.",
+            reason="no_system_graph",
+            next_step="repowise update --workspace",
+        )
+    return graph
 
 
 def _format_age(generated_at: str | None) -> str:

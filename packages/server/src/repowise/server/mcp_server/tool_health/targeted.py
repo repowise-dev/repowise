@@ -70,6 +70,7 @@ def build_targeted(
         unscored_paths=pop.unscored_paths,
         repo_root=repo_root,
         unanalysed_paths=pop.unanalysed_paths,
+        out_of_scope_paths=pop.out_of_scope_paths,
     )
     if unresolved:
         result["unresolved"] = unresolved

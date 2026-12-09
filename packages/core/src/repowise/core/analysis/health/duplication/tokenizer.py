@@ -265,11 +265,27 @@ def tokenize_file_rows(language: str, source: bytes, path: str | None = None) ->
     (a ``.tsx`` file is tagged ``typescript`` and needs the JSX grammar) and
     gates Pascal's project-file sanitizer. Omitting it costs both.
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return []
     root, source = parsed
+    return tree_token_rows(language, root, source)
+
+
+def tree_token_rows(language: str, root: Node, source: bytes) -> list[TokenRow]:
+    """:func:`tokenize_file_rows` over a tree the caller already parsed from *source*."""
     return token_rows(root, source, import_node_kinds(language), _HEADER_NODES.get(language))
+
+
+def import_kinds_signature() -> str:
+    """Every language's dropped import kinds, by value, for a cache key.
+
+    They come from ingestion's language configs, so a cache fingerprinting
+    only this module's code would miss a change to them.
+    """
+    from repowise.core.ingestion.language_configs import LANGUAGE_CONFIGS
+
+    return repr(sorted((lang, sorted(import_node_kinds(lang))) for lang in LANGUAGE_CONFIGS))
 
 
 # Leaf tokens that branch, and nodes that pass code as a value. A clone with
@@ -301,7 +317,7 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
     ``None`` when the file cannot be parsed, so a caller can tell "no
     decisions" from "not known".
     """
-    parsed = _parse(language, source, path)
+    parsed = parse_source(language, source, path)
     if parsed is None:
         return None
     root, _source = parsed
@@ -319,7 +335,7 @@ def decision_lines(language: str, source: bytes, path: str | None = None) -> fro
                 return frozenset(lines)
 
 
-def _parse(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
+def parse_source(language: str, source: bytes, path: str | None) -> tuple[Node, bytes] | None:
     """The tree root and the buffer it was parsed from, or ``None``."""
     try:
         from tree_sitter import Parser

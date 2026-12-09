@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -13,14 +14,20 @@ from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_del
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
+    PRODUCTION_ORIGIN,
     CrossRepoLookup,
+    ServedFinding,
+    finding_origins_from,
     is_safe,
     serve_findings,
+    split_production,
     tier_of,
 )
 from repowise.core.analysis.finding_registry import excluded_types
+from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import path_origin
 
-from ...models import DeadCodeFinding, _new_uuid
+from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
 from .shown import gated_counts, shown, ungated
@@ -208,7 +215,7 @@ async def replace_dead_code_findings(
         batch = writable[i : i + _BATCH_SIZE]
         session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
         await session.flush()
-    await stamp_analysis_ran(session, repository_id, "dead_code")
+    await stamp_analysis_ran(session, repository_id, "dead_code", whole_repo=scope is None)
 
 
 async def _replace_open_rows(
@@ -242,7 +249,7 @@ async def get_dead_code_findings(
     *,
     kind: str | None = None,
     min_confidence: float = 0.0,
-    status: str = "open",
+    status: str | None = "open",
     safe_to_delete: bool | None = None,
     limit: int | None = None,
     include_withheld: bool = False,
@@ -250,6 +257,9 @@ async def get_dead_code_findings(
     file_paths: Sequence[str] | None = None,
 ) -> list[DeadCodeFinding]:
     """Return dead code findings filtered by kind, confidence, and status.
+
+    ``status=None`` reads every status, for a lookup by id that must still
+    answer once a finding was resolved, dismissed or acknowledged.
 
     Kinds the finding-type registry withholds are left out unless
     ``include_withheld``; naming a provisional ``kind`` is an explicit request.
@@ -264,9 +274,10 @@ async def get_dead_code_findings(
     """
     q = select(DeadCodeFinding).where(
         DeadCodeFinding.repository_id == repository_id,
-        DeadCodeFinding.status == status,
         DeadCodeFinding.confidence >= min_confidence,
     )
+    if status is not None:
+        q = q.where(DeadCodeFinding.status == status)
     if kind is not None:
         q = q.where(DeadCodeFinding.kind == kind)
     if not include_withheld:
@@ -307,6 +318,139 @@ async def update_dead_code_status(
     return finding
 
 
+async def finding_origins(
+    session: AsyncSession, repository_id: str, findings: Sequence[Any]
+) -> dict[str, str]:
+    """The ``code_origin`` of each finding's path, for :func:`split_production`:
+    :func:`~repowise.core.analysis.dead_code.serving.finding_origins_from` over
+    the stored origins of the findings' files and of every file under a zombie
+    package's folder."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+
+    files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
+    stored = await stored_origins(session, repository_id, list(files)) if files else {}
+    held: dict[str, list[str | None]] = {}
+    # One read per zombie package; a repository has a handful at most.
+    for folder in {field(f, "file_path") for f in findings} - files:
+        rows = await session.execute(
+            select(HealthFileMetric.code_origin).where(
+                HealthFileMetric.repository_id == repository_id,
+                HealthFileMetric.file_path.startswith(folder.rstrip("/") + "/", autoescape=True),
+            )
+        )
+        held[folder] = list(rows.scalars())
+    return finding_origins_from(findings, stored, held=held)
+
+
+async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
+    """The languages of the repository's production files, most files first,
+    for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
+    files every dead-code surface lists findings for. Empty when dead-code
+    analysis never stored a result, so no surface says what it judged."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.components.store import dead_code_ran
+
+    if not await dead_code_ran(session, repository_id):
+        return []
+
+    rows = await session.execute(
+        select(GraphNode.node_id, GraphNode.language).where(
+            GraphNode.repository_id == repository_id, GraphNode.node_type == "file"
+        )
+    )
+    stored = await stored_origins(session, repository_id, None)
+    counts = Counter(
+        language
+        for path, language in rows.tuples()
+        if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return [language for language, _ in counts.most_common()]
+
+
+def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:
+    return (
+        DeadCodeFinding.repository_id == repository_id,
+        DeadCodeFinding.status == "open",
+        DeadCodeFinding.kind.not_in(excluded_types(include_provisional=include_unverified)),
+    )
+
+
+async def shown_production_findings(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    include_unverified: bool = False,
+    lookup: CrossRepoLookup | None = None,
+    alias: str | None = None,
+    file_paths: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
+) -> tuple[list[ServedFinding], dict[str, int]]:
+    """The open findings every dead-code count reads: ``(production, {other origin: count})``.
+
+    The Dead code summary, the Ownership page's per-person dead lines, module
+    and component rollups, architecture boxes, the Overview and repository
+    figures, graph node signals and the chat ``dead_code`` dataset all count
+    these, so their totals agree. ``file_paths`` scopes the read to those
+    files and ``kinds`` to those finding kinds.
+    """
+    q = select(DeadCodeFinding).where(
+        *_shown_scope(repository_id, include_unverified),
+        ungated(
+            "dead_code",
+            DeadCodeFinding.file_path,
+            DeadCodeFinding.kind,
+            include_unverified=include_unverified,
+        ),
+    )
+    if file_paths is not None:
+        q = q.where(DeadCodeFinding.file_path.in_(list(file_paths)))
+    if kinds is not None:
+        q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
+    result = await session.execute(q)
+    served = serve_findings(list(result.scalars().all()), lookup, alias)
+    return split_production(served, await finding_origins(session, repository_id, served))
+
+
+async def production_counts_by_repo(session: AsyncSession, kinds: Sequence[str]) -> dict[str, int]:
+    """Per repository, how many of :func:`shown_production_findings` are of *kinds*.
+
+    One query for every repository, for the multi-repo dashboard, which reads
+    a fixed number of queries however many repositories it lists. *kinds* must
+    not include ``zombie_package``: a package's origin is its folder's, which
+    :func:`finding_origins` reads per package.
+    """
+    from repowise.core.code_origin import path_origin
+
+    if "zombie_package" in kinds:
+        raise ValueError("zombie_package origins need finding_origins")
+    h = HealthFileMetric
+    result = await session.execute(
+        select(DeadCodeFinding.repository_id, DeadCodeFinding.file_path, h.code_origin)
+        .outerjoin(
+            h,
+            (h.repository_id == DeadCodeFinding.repository_id)
+            & (h.file_path == DeadCodeFinding.file_path),
+        )
+        .where(
+            DeadCodeFinding.status == "open",
+            DeadCodeFinding.kind.not_in(excluded_types(include_provisional=False)),
+            DeadCodeFinding.kind.in_(list(kinds)),
+            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
+        )
+    )
+    counts: dict[str, int] = {}
+    for repo_id, path, stored in result.all():
+        if (stored or path_origin(path)) == PRODUCTION_ORIGIN:
+            counts[repo_id] = counts.get(repo_id, 0) + 1
+    return counts
+
+
+async def dead_file_paths(session: AsyncSession, repository_id: str) -> set[str]:
+    """Paths of the unreachable files the Dead code page counts, for box signals."""
+    findings, _outside = await shown_production_findings(session, repository_id)
+    return {f.file_path for f in findings if f.kind == "unreachable_file"}
+
+
 async def get_dead_code_summary(
     session: AsyncSession,
     repository_id: str,
@@ -315,34 +459,22 @@ async def get_dead_code_summary(
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
 ) -> dict:
-    """Return aggregate dead code statistics over the findings a surface shows.
+    """Return aggregate dead code statistics over the findings a surface shows:
+    production code only, with the rest counted by origin in
+    ``outside_production``.
 
     ``gated`` counts the open findings a language gate held back, by language.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
-    scope = (
-        DeadCodeFinding.repository_id == repository_id,
-        DeadCodeFinding.status == "open",
-        DeadCodeFinding.kind.not_in(excluded_types(include_provisional=include_unverified)),
+    findings, outside_production = await shown_production_findings(
+        session, repository_id, include_unverified=include_unverified, lookup=lookup, alias=alias
     )
-    result = await session.execute(
-        select(DeadCodeFinding).where(
-            *scope,
-            ungated(
-                "dead_code",
-                DeadCodeFinding.file_path,
-                DeadCodeFinding.kind,
-                include_unverified=include_unverified,
-            ),
-        )
-    )
-    findings = serve_findings(list(result.scalars().all()), lookup, alias)
     gated = await gated_counts(
         session,
         "dead_code",
         DeadCodeFinding,
-        *scope,
+        *_shown_scope(repository_id, include_unverified),
         kind_col=DeadCodeFinding.kind,
         include_unverified=include_unverified,
     )
@@ -372,4 +504,5 @@ async def get_dead_code_summary(
         "total_lines": total_lines,
         "by_kind": by_kind,
         "gated": gated,
+        "outside_production": outside_production,
     }

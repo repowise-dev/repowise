@@ -23,16 +23,28 @@ def resolve_repo_path(path: str | None) -> Path:
     return Path(path).resolve()
 
 
-def find_repowise_repo_root(start: Path | None = None) -> Path | None:
-    """Walk upward from *start* looking for a repo with ``.repowise``."""
+def find_repowise_repo_root(
+    start: Path | None = None, *, within_checkout: bool = False
+) -> Path | None:
+    """Walk upward from *start* looking for a repo with ``.repowise``.
+
+    Stops at home, and never takes the user config dir for an index
+    (:func:`repowise.core.repo_config.has_repo_index`). *within_checkout*
+    also stops at the root of the checkout *start* is in, the first folder up
+    holding ``.git``: a repository with no index of its own never reads the
+    index of a repository around it.
+    """
+    from repowise.core.repo_config import has_repo_index
 
     current = (start or Path.cwd()).resolve()
     home = Path.home().resolve()
     for candidate in (current, *current.parents):
         if _same_path(candidate, home):
             return None
-        if (candidate / REPOWISE_DIR).is_dir():
+        if has_repo_index(candidate):
             return candidate
+        if within_checkout and (candidate / ".git").exists():
+            return None
     return None
 
 
@@ -75,7 +87,7 @@ def _same_path(left: Path, right: Path) -> bool:
         return left == right
 
 
-def find_workspace_root(start: Path | None = None) -> Path | None:
+def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) -> Path | None:
     """Walk up from *start* (default: cwd) looking for ``.repowise-workspace.yaml``.
 
     Returns the directory containing the file, or ``None`` if not found.
@@ -83,7 +95,7 @@ def find_workspace_root(start: Path | None = None) -> Path | None:
     """
     from repowise.core.workspace.config import find_workspace_root as _find
 
-    return _find(start)
+    return _find(start, any_repo=any_repo)
 
 
 def get_repowise_dir(repo_path: Path) -> Path:
@@ -98,9 +110,28 @@ def user_global_dir() -> Path:
     PyPI update-check cache, and the last-seen release marker. Distinct from a
     repo's local ``.repowise/`` store.
     """
-    d = Path.home() / REPOWISE_DIR
+    from repowise.core.repo_config import user_config_dir
+
+    d = user_config_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def refuse_user_config_root(repo_path: Path) -> None:
+    """Refuse to index *repo_path* when its ``.repowise/`` is the user config dir.
+
+    That is the home folder: an index there would mix with config and caches,
+    and no reader serves it (:func:`repowise.core.repo_config.has_repo_index`).
+    """
+    from repowise.cli.errors import reasoned_error
+    from repowise.core.repo_config import get_repowise_dir, is_user_config_dir
+
+    if is_user_config_dir(get_repowise_dir(repo_path)):
+        raise reasoned_error(
+            f"{repo_path} is your home folder, whose .repowise/ holds Repowise's user "
+            "config, so it cannot hold an index. Run this in a project folder instead.",
+            reason="home_folder",
+        )
 
 
 def ensure_repowise_dir(repo_path: Path) -> Path:

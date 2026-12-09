@@ -14,7 +14,7 @@ exactly that, and this module is the CLI's caller of it — the same wiring the
 HTTP server's chat router already does, built from the same pieces
 ``search_cmd`` builds its own store from.
 
-Deliberately *not* set: ``_vector_store_ready`` and ``_lancedb_ready``. Those
+Deliberately *not* set: ``_vector_store_ready`` and ``_converter_import_ready``. Those
 are the MCP server's signals that a background load has finished, and a command
 here loads synchronously before it calls anything, so there is nothing to wait
 for. ``tool_search._wait_for_vector_state`` skips the wait when they are
@@ -31,11 +31,25 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import run_async
+
+
+class ToolReply(dict):
+    """A tool's reply, plus the reason it noted when the reply is an error.
+
+    Over MCP the reason a tool notes with ``error_reply`` (or the failure
+    shield notes for an exception) becomes the ``mcp_tool_call`` event's
+    ``error_reason``. A bridged call has no such event, so the reason rides out
+    on the reply as an attribute: the dict itself, and so every JSON document
+    built from it, is unchanged. ``_tool_adapters`` ends the command with it as
+    the run's ``failure_reason``.
+    """
+
+    error_reason: str | None = None
 
 
 async def _acall_tool(
@@ -44,6 +58,34 @@ async def _acall_tool(
     tool_name: str,
     workspace_root: Path | None = None,
     reads_vectors: bool | None = None,
+    arguments: Mapping[str, Any] | None = None,
+) -> dict:
+    """Await the tool inside an MCP invocation, so the reason it notes is kept.
+
+    Only the invocation's context is opened. The layers that turn it into an
+    ``mcp_tool_call`` event and savings rows wrap the tool at ``apply()``, and
+    a bridged call awaits the undecorated function, so none of them run here.
+    """
+    from repowise.server.mcp_server._savings import interaction
+
+    with interaction.begin(tool_name) as live:
+        result = await _acall_wired(
+            repo_path, factory, tool_name, workspace_root, reads_vectors, arguments
+        )
+    if not isinstance(result, dict):
+        return result
+    reply = ToolReply(result)
+    reply.error_reason = live.error_reason
+    return reply
+
+
+async def _acall_wired(
+    repo_path: Path,
+    factory: Callable[[], Awaitable[dict]],
+    tool_name: str,
+    workspace_root: Path | None,
+    reads_vectors: bool | None,
+    arguments: Mapping[str, Any] | None,
 ) -> dict:
     """Wire tool state for *repo_path*, await ``factory()``, then tear down."""
     if reads_vectors is None:
@@ -101,7 +143,7 @@ async def _acall_tool(
             # Live reads (lines, references) follow this checkout, not the
             # path a copied or moved index was built at, as through MCP.
             await publish_served_repo_id(session_factory)
-        return _budgeted(tool_name, await factory())
+        return _budgeted(tool_name, await factory(), arguments)
     except Exception as exc:
         return _shape_exception(tool_name, exc, long_running=False)
     finally:
@@ -167,15 +209,20 @@ def _close_workspace() -> None:
     _state._vector_store_ready = None
 
 
-def _budgeted(tool_name: str, result: dict) -> dict:
+def _budgeted(tool_name: str, result: dict, arguments: Mapping[str, Any] | None) -> dict:
     """Apply the tool's response budget, which the MCP middleware would have.
 
     A CLI command awaits the undecorated tool function, so none of the
     middleware runs. Budgeting is the one layer that has to: ``repowise search
     --format json`` is read by agents, and an unbounded response is the failure
-    the shared contract exists to prevent. The expansion tier needs the call's
-    own arguments, which the zero-argument factory has already closed over, so
-    every bridged call is budgeted at the default tier.
+    the shared contract exists to prevent.
+
+    *arguments* are the ones the command passed the tool. They pick the
+    expansion tier and the requested projections, so ``context --include``
+    gets the budget the same call gets over MCP. The signature stays empty:
+    that is how the budget tells a bridged call from an MCP one, whose
+    commands print the omission marker and skip the hooks that reshape an
+    MCP answer, and the budget then reads the arguments as keywords.
     """
     from repowise.server.mcp_server._budget import enforce_response_budget
 
@@ -187,28 +234,29 @@ def _budgeted(tool_name: str, result: dict) -> dict:
         result,
         signature=inspect.signature(_call),
         args=(),
-        kwargs={},
+        kwargs=dict(arguments or {}),
     )
 
 
 #: Tools whose answer reads the vector store. Only these open it up front:
-#: importing lancedb costs about a second, which every other tool skips.
+#: loading it reads the whole matrix, which every other tool skips.
 _VECTOR_TOOLS = frozenset({"search_codebase", "get_answer"})
 
 
 async def _connect_or_degrade(store: Any) -> Any:
-    """Open a LanceDB store now, or fall back and say so in ``_meta``.
+    """Open the vector store now, or fall back and say so in ``_meta``.
 
-    The store imports lancedb lazily, so a missing or broken install only
-    fails on first use. A vector tool makes that use, so it is made here,
-    where a failure can still be reported instead of passing for healthy.
+    The store loads lazily, so an unreadable one (or a LanceDB store that
+    cannot be converted) only fails on first use. A vector tool makes that
+    use, so it is made here, where a failure can still be reported instead of
+    passing for healthy.
     """
-    from repowise.core.persistence.vector_store import InMemoryVectorStore, LanceDBVectorStore
+    from repowise.core.persistence.vector_store import InMemoryVectorStore, NumpyVectorStore
 
-    if not isinstance(store, LanceDBVectorStore):
+    if not isinstance(store, NumpyVectorStore):
         return store
     try:
-        await store._ensure_connected()
+        await store.open()
         return store
     except Exception as exc:
         # The tool still answers from full-text search.
@@ -219,7 +267,7 @@ async def _connect_or_degrade(store: Any) -> Any:
 
 
 async def _open_vector_store(repo_path: Path) -> Any:
-    """The repo's LanceDB store, or an in-memory one when there is none.
+    """The repo's vector store, or an in-memory one when there is none.
 
     Mirrors the MCP server's ``_load_vector_stores`` rather than
     ``search_cmd._search_semantic``: the difference is that ``search`` decides
@@ -227,7 +275,6 @@ async def _open_vector_store(repo_path: Path) -> Any:
     make that judgement internally. Building the store the way the server does
     is what keeps a CLI answer and an MCP answer the same answer.
     """
-    from repowise.cli.helpers import REPOWISE_DIR
     from repowise.cli.providers.embedders import build_embedder, resolve_embedder_for_repo
     from repowise.core.persistence.vector_store import InMemoryVectorStore
 
@@ -241,12 +288,16 @@ async def _open_vector_store(repo_path: Path) -> Any:
     from repowise.server.mcp_server import _state
 
     _state._vector_store_errors.pop("", None)
-    lance_dir = repo_path / REPOWISE_DIR / "lancedb"
-    if lance_dir.is_dir():
-        from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        store_on_disk,
+        vectors_dir,
+    )
 
+    store_dir = vectors_dir(repo_path)
+    if store_on_disk(store_dir):
         # Not opened here: see ``_connect_or_degrade``.
-        return LanceDBVectorStore(str(lance_dir), embedder=embedder)
+        return NumpyVectorStore(store_dir, embedder=embedder)
     return InMemoryVectorStore(embedder=embedder)
 
 
@@ -286,6 +337,7 @@ def call_tool(
     *,
     workspace_root: Path | None = None,
     reads_vectors: bool | None = None,
+    arguments: Mapping[str, Any] | None = None,
 ) -> dict:
     """Run one MCP tool coroutine against *repo_path* and return its dict.
 
@@ -304,8 +356,14 @@ def call_tool(
     *reads_vectors* overrides whether the call opens the vector store up front,
     which by default follows *tool_name*: a ``search_codebase`` call in symbol
     or path mode never reads it, and opening it costs about two seconds.
+
+    *arguments* are the keyword arguments *factory* passes the tool, which the
+    response budget reads as the MCP middleware would. Without them the call
+    is budgeted at the default tier with nothing requested.
     """
-    return run_async(_acall_tool(repo_path, factory, tool_name, workspace_root, reads_vectors))
+    return run_async(
+        _acall_tool(repo_path, factory, tool_name, workspace_root, reads_vectors, arguments)
+    )
 
 
-__all__ = ["call_tool"]
+__all__ = ["ToolReply", "call_tool"]

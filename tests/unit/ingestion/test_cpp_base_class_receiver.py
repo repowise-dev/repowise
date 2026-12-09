@@ -212,12 +212,15 @@ def test_two_headers_declaring_the_same_cpp_alias_refuse(tmp_path: Path) -> None
     assert _call_targets(_build(tmp_path), "a.cpp::f") == set()
 
 
-def test_an_alias_cannot_borrow_a_type_from_an_unincluded_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("declared", ["using IV = Missing;\n", ""])
+def test_an_alias_reads_an_unincluded_class_as_its_name_does(
+    tmp_path: Path, declared: str
+) -> None:
+    """The repository's one ``Missing`` is typed alike through ``IV`` and by name."""
     (tmp_path / "other.h").write_text("struct Missing {\n  void run() {}\n};\n")
-    (tmp_path / "a.cpp").write_text(
-        "using IV = Missing;\nvoid f() {\n  IV v;\n  v.run();\n}\n"
-    )
-    assert _call_targets(_build(tmp_path), "a.cpp::f") == set()
+    written = "IV" if declared else "Missing"
+    (tmp_path / "a.cpp").write_text(f"{declared}void f() {{\n  {written} v;\n  v.run();\n}}\n")
+    assert _call_targets(_build(tmp_path), "a.cpp::f") == {"other.h::Missing::run"}
 
 
 @pytest.mark.parametrize(

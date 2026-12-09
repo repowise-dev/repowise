@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.ingestion.source_mask import mask_source
 
 
@@ -18,11 +20,69 @@ def test_a_closing_tag_is_not_a_regex_literal() -> None:
     assert mask_source(text, ".tsx", strings=True) == text
 
 
+def test_a_self_closing_tag_after_a_braced_attribute_is_not_a_regex_literal() -> None:
+    text = (
+        "const a = <Item id={id} />; run(a);\n"
+        "const b = <Row {...p} />;\n"
+        "function f() {\n  return <Cell\n    on={() => g(1)}\n  />;\n}\n"
+    )
+
+    assert mask_source(text, ".tsx", strings=True) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("const r = {a: 1}\n/>/.test(s)\n", "const r = {a: 1}\n/  .test(s)\n"),
+        ("if (a) {}\n/>'/.test(s); run('x');\n", "if (a) {}\n/   .test(s); run(' ');\n"),
+        ("if (xreturn <b) {}\n/>/.test(s)\n", "if (xreturn <b) {}\n/  .test(s)\n"),
+    ],
+    ids=["regex-after-object", "regex-after-block", "comparison-after-name-ending-return"],
+)
+def test_a_slash_after_a_brace_outside_a_tag_still_opens_a_regex(text, expected) -> None:
+    assert mask_source(text, ".ts", strings=True) == expected
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["if (this.return < max) {", "if (this .\n    return < max) {"],
+    ids=["member-return", "member-return-across-a-line-break"],
+)
+def test_a_member_named_return_opens_no_tag(head) -> None:
+    text = head + "\n  return items.map(x => <Row b={x} />);\n}\n"
+
+    assert mask_source(text, ".tsx", strings=True) == text
+
+
 def test_template_literals_still_span_lines() -> None:
     text = "const t = `a\nCard`;\n"
 
     assert mask_source(text, ".ts", strings=True) == "const t = ` \n    `;\n"
 
 
+def test_an_object_literal_inside_an_interpolation_does_not_end_it() -> None:
+    text = "const t = `${{a: 1}.a + fetch(url)}`;\n"
+    assert mask_source(text, ".js", strings=True) == text
+
+
+def test_nested_templates_resume_the_outer_template_after_their_own_brace() -> None:
+    text = "const t = `a${`b${x}c`}d`;\n"
+    assert mask_source(text, ".ts", strings=True) == "const t = ` ${` ${x} `} `;\n"
+
+
 def test_a_regex_literal_is_still_masked() -> None:
     assert mask_source("const r = /ab/;\n", ".ts", strings=True) == "const r = /   ;\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A backslash keeps the quote from closing a raw string too: one string.
+        ('x = r"a\\"b"\ny = "c"\n', 'x = r"    "\ny = " "\n'),
+        ("x = rb'a\\'b'\ny = 'c'\n", "x = rb'    '\ny = ' '\n"),
+        # An escaped backslash still lets the next quote close it.
+        ('x = r"a\\\\"\ny = "c"\n', 'x = r"   "\ny = " "\n'),
+    ],
+)
+def test_a_python_raw_string_ends_where_python_ends_it(text: str, expected: str) -> None:
+    assert mask_source(text, ".py", strings=True) == expected

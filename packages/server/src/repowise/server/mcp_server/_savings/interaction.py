@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -68,6 +69,14 @@ class Interaction:
     provider_kind: str | None = None
     #: Wall time in whole ms per named stage, from :data:`STAGES`.
     stage_ms: dict[str, int] = field(default_factory=dict)
+    #: What set get_answer's confidence, from :data:`GRADE_REASONS`, when this
+    #: call graded the answer (not on a cache hit or an answer built before
+    #: synthesis).
+    grade_reason: str | None = None
+    #: Files this call served in place of a Read, with one Read's tokens each,
+    #: noted where the counterfactual already sized them. Capped like the
+    #: ledger's per-event list (``MAX_AVOIDED_FILES``); first size per path wins.
+    avoided_files: dict[str, int] = field(default_factory=dict)
 
     def observe_pre_budget(self, tokens: int | None) -> None:
         """Record the raw size, first positive writer only.
@@ -84,6 +93,14 @@ class Interaction:
         if self.pre_budget_input_tokens is None and tokens is not None and tokens > 0:
             self.pre_budget_input_tokens = tokens
 
+    def note_avoided_file(self, path: str, tokens: int) -> None:
+        """Note *path* as served in place of a Read costing *tokens*."""
+        from repowise.core.savings.contracts import MAX_AVOIDED_FILES
+
+        if path in self.avoided_files or len(self.avoided_files) >= MAX_AVOIDED_FILES:
+            return
+        self.avoided_files[path] = tokens
+
 
 _CURRENT: ContextVar[Interaction | None] = ContextVar("_repowise_mcp_interaction", default=None)
 
@@ -95,14 +112,37 @@ _CURRENT: ContextVar[Interaction | None] = ContextVar("_repowise_mcp_interaction
 #: it rather than accumulating for the life of the server.
 _SESSIONS: WeakKeyDictionary[Any, tuple[str, dict[str, str], str]] = WeakKeyDictionary()
 
+#: File reads each connection has already been credited with. Weak for the same
+#: reason as :data:`_SESSIONS`: the record ends with the connection.
+_CREDITED_READS: WeakKeyDictionary[Any, set[bytes]] = WeakKeyDictionary()
+
 
 def current() -> Interaction | None:
     """The invocation in flight, or ``None`` outside one."""
     return _CURRENT.get()
 
 
+def first_credit(read: bytes) -> bool:
+    """Whether this connection is being credited with *read* for the first time.
+
+    A call with no session to remember it by always counts as the first.
+    """
+    session = _session()
+    if session is None:
+        return True
+    try:
+        credited = _CREDITED_READS.setdefault(session, set())
+    except TypeError:  # a session that cannot be weak-referenced
+        return True
+    if read in credited:
+        return False
+    credited.add(read)
+    return True
+
+
 #: Every ``error_reason`` a tool call can report. Fixed slugs, never message text.
 #: ``git_unavailable``: git is missing or cannot read the repository.
+#: ``no_repository``: the served path is not inside a git repository.
 #: ``timeout``: a bounded git read ran out of time. ``no_provider``: the tool
 #: needs an LLM provider and none is configured.
 ERROR_REASONS = frozenset(
@@ -114,6 +154,7 @@ ERROR_REASONS = frozenset(
         "server_stale",
         "internal",
         "git_unavailable",
+        "no_repository",
         "timeout",
         "no_provider",
     }
@@ -135,7 +176,9 @@ STAGES = frozenset(
         "impacted_tests",
         "patch_coverage",
         "prior_fixes",
+        "measured",
         "cross_repo",
+        "in_repo_contracts",
         "branch_overlap",
     }
 )
@@ -163,6 +206,53 @@ def note_provider_kind(provider: Any) -> None:
         from repowise.core.providers.llm.specs import provider_kind
 
         live.provider_kind = provider_kind(getattr(provider, "provider_name", None))
+
+
+#: What set a get_answer grade. A synthesized answer starts ``dominant`` (high),
+#: ``under_floor`` (dominant under the score high needs: medium) or
+#: ``not_dominant`` (medium), or keeps the high an ``earned`` route gave it;
+#: otherwise the last gate that demoted it names it. A reply without synthesis
+#: names why it graded as it did.
+GRADE_REASONS = frozenset(
+    {
+        "dominant",
+        "earned",
+        "not_dominant",
+        "under_floor",
+        "off_topic",
+        "hedge",
+        "hedge_unserved",
+        "absent_name",
+        "cut_off",
+        "admitted_gap",
+        "identifier",
+        "split_name",
+        "clause",
+        "value",
+        "citation",
+        "named_file",
+        "claim",
+        "exclusivity",
+        "withheld",
+        "lookup",
+        "coverage",
+        "agreement_floor",
+        "non_dominant_ceiling",
+        "synthesis_failed",
+        "graph_answered",
+        "lead_off_top",
+        "weak_retrieval",
+        "named_body",
+        "retrieval",
+    }
+)
+
+
+def note_grade_reason(reason: str | None) -> None:
+    """Record what set the call in flight's get_answer grade. Never raises."""
+    live = _CURRENT.get()
+    if live is not None and reason in GRADE_REASONS:
+        live.grade_reason = reason
 
 
 def note_stage_ms(stage: str, ms: float) -> None:
@@ -201,6 +291,12 @@ def error_reply(reason: str, reply: dict[str, Any]) -> dict[str, Any]:
     several) do not use it: they must not claim the call's reason.
     """
     note_error_reason(reason)
+    if reason == "invalid_args":
+        from repowise.server.mcp_server._argument_shapes import unrecognized
+
+        # A key the tool does not have was dropped before the tool ran; name
+        # it beside the tool's own, so the retry needs no schema lookup.
+        reply.update(unrecognized())
     return reply
 
 
@@ -226,12 +322,33 @@ def _context() -> Any | None:
     ``get_context()`` swallows the missing-contextvar ``LookupError`` and hands
     back a context whose ``session`` property then raises, so both have to be
     guarded here rather than at the call site.
-    """
-    try:
-        from repowise.server.mcp_server._server import mcp
 
-        return mcp.get_context()
+    With the server module never imported there is no request to be inside,
+    and importing it costs a CLI command that opens an invocation (see
+    ``repowise.cli.tool_bridge``) about two seconds for that answer.
+    """
+    server = sys.modules.get("repowise.server.mcp_server._server")
+    if server is None:
+        return None
+    try:
+        return server.mcp.get_context()
     except Exception:
+        return None
+
+
+def _session() -> Any | None:
+    """The live connection's session, or ``None`` outside a request.
+
+    ``session`` is a property that raises ``ValueError`` outside a request
+    rather than returning None, and ``getattr`` with a default does not
+    suppress an exception raised by a property, so the access is the guard.
+    """
+    context = _context()
+    if context is None:
+        return None
+    try:
+        return context.session
+    except ValueError:
         return None
 
 
@@ -244,13 +361,7 @@ def _attribution() -> tuple[str, dict[str, str], str | None]:
     """
     from repowise.core.savings.normalization import normalize_mcp_identity
 
-    # ``session`` is a property that raises outside a request rather than
-    # returning None, and ``getattr`` with a default does not suppress an
-    # exception raised *by* a property. So the access itself is the guard.
-    try:
-        session = _context().session  # type: ignore[union-attr]
-    except Exception:
-        session = None
+    session = _session()
     if session is None:
         return UNKNOWN_AGENT, {}, None
 

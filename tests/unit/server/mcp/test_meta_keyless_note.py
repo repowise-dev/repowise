@@ -84,8 +84,8 @@ async def test_a_signed_in_plan_is_named_with_its_quota(tmp_path, monkeypatch) -
     _signed_in(monkeypatch, CLAUDE_MAX)
     note = await _note(_repo(tmp_path, "deterministic"))
     assert note == (
-        "answers and docs: `repowise generate --provider claude_cli` uses your Claude Code "
-        "sign-in and plan quota; then restart the MCP server"
+        "For answers and docs, run `repowise generate --provider claude_cli`; it uses your "
+        "Claude Code sign-in and plan quota. Then restart the MCP server."
     )
 
 
@@ -165,7 +165,7 @@ async def test_a_medium_reply_with_a_body_does_not_carry_the_note(tmp_path, monk
 
     body = {"path": "pkg/mod.py", "name": "mod", "source": "def mod(): ...", "lines": [1, 1]}
     monkeypatch.setattr(degraded, "_build_symbol_bodies", lambda *_a, **_k: ([body], True))
-    monkeypatch.setattr(degraded, "_degraded_confidence", lambda *_a, **_k: "medium")
+    monkeypatch.setattr(degraded, "_degraded_grade", lambda *_a, **_k: ("medium", "named_body"))
 
     async def _next(*_a, **_k):
         return "read it"

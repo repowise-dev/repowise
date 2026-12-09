@@ -42,6 +42,8 @@ class PipelineRun:
     on_page_ready: Any
     resume_controller: Any
     coverage_report_paths: list[Path] | None
+    #: ``FetchedIssueLinks`` the host fetched before the index existed.
+    issue_links: tuple[Any, ...] = ()
 
     # Index phase outputs.
     skip_index: bool = False
@@ -61,6 +63,7 @@ class PipelineRun:
     # rehydrated on a resumed run, the freshly computed ones otherwise.
     skip_analysis: bool = False
     dead_code_report: Any = None
+    dead_code_failed: bool = False
     health_report: Any = None
     decision_report: Any = None
     doc_drift_report: Any = None

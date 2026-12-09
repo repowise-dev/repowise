@@ -22,6 +22,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import type {
+  ChangeFileScoreRow,
+  ChangeHealthDeltaData,
   ChangeFindingRow,
   ContextArtifactData,
   DeadCodeArtifactData,
@@ -329,6 +331,49 @@ function ChangeFindingCard({ finding }: { finding: ChangeFindingRow }) {
   );
 }
 
+// A deleted file keeps its base score and has no head side; a file that
+// arrived with the change has no base side. Both read as words, not blanks.
+function fileScoreLabel(row: ChangeFileScoreRow): string {
+  if (row.head_score === null || row.head_score === undefined) {
+    return row.moved_to?.length
+      ? `deleted, moved to ${row.moved_to.join(", ")}`
+      : "deleted";
+  }
+  if (row.base_score === null || row.base_score === undefined) {
+    return `new, ${row.head_score}`;
+  }
+  return `${row.base_score} to ${row.head_score}`;
+}
+
+// Each changed file's score on both sides, laid out like the fragile-files list.
+function FileScoreList({ rows }: { rows: ChangeFileScoreRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <div>
+      <SectionTitle icon={FileCode}>Files by score change</SectionTitle>
+      <ul className="space-y-0.5 text-xs text-[var(--color-text-secondary)]">
+        {rows.map((row) => (
+          <li key={row.path} className="flex justify-between gap-2">
+            <span className="truncate font-mono" title={row.path}>
+              {row.path}
+            </span>
+            <span className="shrink-0 tabular-nums text-[var(--color-text-tertiary)]">
+              {fileScoreLabel(row)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// "N of M" when the producer capped the rows below the files the change touched.
+function filesScoredLabel(delta: ChangeHealthDeltaData | undefined): string | null {
+  const shown = delta?.files?.length ?? 0;
+  const total = delta?.files_total ?? shown;
+  return total > shown ? `${shown} of ${total}` : null;
+}
+
 function ChangeRiskCard({ data }: { data: RiskReportArtifactData }) {
   const directive = data.directive;
   const delta = data.health_delta;
@@ -349,6 +394,7 @@ function ChangeRiskCard({ data }: { data: RiskReportArtifactData }) {
       ? (data.impacted_tests.reasons?.[0] ?? data.impacted_tests.summary ?? "")
       : null;
   const fragile = data.fix_history?.files ?? [];
+  const filesScored = filesScoredLabel(delta);
   const partial = delta ? delta.status !== "available" : false;
 
   return (
@@ -403,6 +449,12 @@ function ChangeRiskCard({ data }: { data: RiskReportArtifactData }) {
           <ContextItem
             label="Compared"
             value={`${delta.scope.analyzed}/${delta.scope.changed} files`}
+          />
+        )}
+        {delta?.score_change && (
+          <ContextItem
+            label="Health"
+            value={`${delta.score_change.base} to ${delta.score_change.head}`}
           />
         )}
         {fragile.length > 0 && (
@@ -479,12 +531,14 @@ function ChangeRiskCard({ data }: { data: RiskReportArtifactData }) {
                 </ul>
               </div>
             )}
+            <FileScoreList rows={delta?.files ?? []} />
             {delta && (
               <div className="space-y-1">
                 <StatRow
                   label="Introduced / worsened / resolved"
                   value={`${delta.introduced} / ${delta.worsened} / ${delta.resolved}`}
                 />
+                {filesScored && <StatRow label="Files scored" value={filesScored} />}
                 {delta.findings_total > delta.findings_emitted && (
                   <StatRow
                     label="Findings shown"

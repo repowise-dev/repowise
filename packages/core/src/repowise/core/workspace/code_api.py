@@ -671,5 +671,5 @@ def _consumed_exports(imported: str, exported: set[str]) -> list[str]:
     non-goal on call-site argument matching states.
     """
     out = [imported] if imported in exported else []
-    out.extend(name for name in exported if name.startswith(f"{imported}."))
+    out.extend(sorted(name for name in exported if name.startswith(f"{imported}.")))
     return out

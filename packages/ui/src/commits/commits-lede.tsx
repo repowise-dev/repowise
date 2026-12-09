@@ -27,9 +27,8 @@ function pct(part: number, whole: number): number {
  * The headline is the review backlog rather than the commit count, because
  * that is the thing this page exists to work through. Every figure here is
  * server-computed over the whole history: reducing the loaded page instead
- * would under-count fixes and, since the feed defaults to risk-sorted and is
- * therefore entirely top-tercile, would report the high-priority share as
- * roughly 100%.
+ * would under-count fixes and, when the feed is sorted by size and so
+ * entirely top-tercile, would report the high-priority share as roughly 100%.
  *
  * No median score: `CommitStats` does not carry one, and deriving it from the
  * histogram bins would be an estimate printed as a measurement.

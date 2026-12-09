@@ -33,6 +33,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -56,6 +58,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -84,8 +88,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -101,8 +109,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -118,8 +130,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -135,8 +151,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -152,8 +172,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -169,8 +193,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -186,8 +214,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -203,8 +235,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -220,8 +256,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -237,8 +277,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -254,8 +298,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -271,8 +319,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -288,8 +340,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -305,8 +361,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -322,8 +382,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -339,8 +403,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -356,8 +424,12 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          "int",
+          "int"
+        ],
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "EXPECT_EQ",
@@ -373,8 +445,15 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": null,
-        "argument_names": null
+        "argument_types": [
+          null,
+          "int"
+        ],
+        "argument_names": [
+          "x",
+          null
+        ],
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -386,7 +465,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "cpp"
   },
   "cpp/classes.cpp": {
     "file_info": {
@@ -422,6 +502,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -445,6 +527,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -468,6 +552,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -491,6 +577,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -514,6 +602,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -537,6 +627,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -560,6 +652,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -583,6 +677,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -606,6 +702,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -629,6 +727,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -652,6 +752,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -681,7 +783,7 @@
         "line": 12,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 326,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -689,7 +791,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "v",
@@ -698,7 +801,7 @@
         "line": 36,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 675,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -706,7 +809,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "v",
@@ -715,7 +819,7 @@
         "line": 44,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 774,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -723,11 +827,13 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "cpp"
   },
   "cpp/nested.cpp": {
     "file_info": {
@@ -763,6 +869,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -786,6 +894,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -809,6 +919,8 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -833,6 +945,7 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "cpp"
   }
 }

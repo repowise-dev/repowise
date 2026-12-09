@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { NextIntlClientProvider } from "next-intl";
+import { createTranslator, NextIntlClientProvider } from "next-intl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
@@ -104,12 +104,34 @@ describe("docs copy", () => {
     expect(screen.getByText("src/gone.py")).toBeTruthy();
   });
 
-  it("explains a keyless index once, with the write action beside it", () => {
+  it("asks for a model once, with the write action beside it", () => {
     const onClick = vi.fn();
     inLocale("en", enMessages, <NoProseNotice pages={PAGES} count={83} running={false} onClick={onClick} />);
-    expect(screen.getByText(/has not written the prose for 83 pages yet/)).toBeTruthy();
+    expect(screen.getByText("Add a model to write the how and why on these pages.")).toBeTruthy();
+    expect(screen.getByText(/83 pages are built from the index/)).toBeTruthy();
+    // No source found here: no agent prompt, only the write action.
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Write with AI" }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("names a model found on this machine and leads with its agent prompt", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    inLocale(
+      "en",
+      enMessages,
+      <NoProseNotice
+        pages={PAGES}
+        count={83}
+        running={false}
+        onClick={vi.fn()}
+        ready={{ source: "Uses your Anthropic key", prompt: "Write the docs with a model." }}
+      />,
+    );
+    expect(screen.getByText(/A model is ready\. Uses your Anthropic key\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("Write the docs with a model."));
   });
 
   it("stays silent once any page carries model prose", () => {
@@ -120,5 +142,23 @@ describe("docs copy", () => {
       <NoProseNotice pages={[...PAGES, written]} count={1} running={false} onClick={vi.fn()} />,
     );
     expect(container.textContent).toBe("");
+  });
+
+  it("formats large docs tree header counts with thousands separators", () => {
+    const tEn = createTranslator({ locale: "en", messages: enMessages, namespace: "docs.tree" });
+    expect(tEn("summary.stale", { count: 1068 })).toBe("1,068 stale");
+    expect(tEn("summary.outdated", { count: 1234 })).toBe("1,234 outdated");
+    expect(tEn("summary.unwritten", { count: 2500 })).toBe("2,500 not written");
+    expect(tEn("showMore", { next: 1000, remaining: 5421 })).toBe("Show 1,000 more (5,421 left)");
+    expect(tEn("walkthroughs", { count: 1200 })).toBe("Walkthroughs (1,200)");
+    expect(tEn("supportingPackages", { count: 1050 })).toBe("Supporting packages (1,050)");
+
+    const tZh = createTranslator({ locale: "zh-CN", messages: zhMessages, namespace: "docs.tree" });
+    expect(tZh("summary.stale", { count: 1068 })).toBe("1,068 个可能过时");
+    expect(tZh("summary.outdated", { count: 1234 })).toBe("1,234 个已过时");
+    expect(tZh("summary.unwritten", { count: 2500 })).toBe("2,500 个未撰写");
+    expect(tZh("showMore", { next: 1000, remaining: 5421 })).toBe("再显示 1,000 个（还剩 5,421 个）");
+    expect(tZh("walkthroughs", { count: 1200 })).toBe("流程讲解（1,200）");
+    expect(tZh("supportingPackages", { count: 1050 })).toBe("辅助包（1,050）");
   });
 });

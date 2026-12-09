@@ -16,8 +16,8 @@ through its body, accumulating:
 Anonymous functions (lambdas, arrow functions, closures) recurse for
 their containing function's metrics when they are nested in a named
 function. Module-level lambdas, such as route callbacks, produce their
-own ``FunctionComplexity`` row, and so does a JS/TS arrow function with a
-block body bound to a name wherever it sits. A function's NLOC leaves out
+own ``FunctionComplexity`` row, and so does a JS/TS arrow function bound
+to a name wherever it sits, whatever its body. A function's NLOC leaves out
 the rows only the units nested in it cover.
 
 This module is the orchestrator: ``walk_file`` parses the source once and
@@ -48,8 +48,10 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ...symbol_body import body_digest, body_parts, body_rows, rows_between
 from ..asserts.lexicon import assert_dialect as _assert_dialect
 from ..mocks.lexicon import mock_dialect as _mock_dialect
+from ..perf.eager_defaults import eager_defaults
 from .assertions import _collect_assertion_facts
 from .ast_utils import (
     _collect_function_nodes,
@@ -177,7 +179,8 @@ def walk_file(
         # byte-identical offsets, so every offset below (including the NLOC
         # slices, which read the ORIGINAL bytes) stays valid. Pascal gets its
         # project-file sanitizer the same way. No-op elsewhere.
-        tree = parser.parse(prepare_source(language, source, path=abs_path))
+        prepared = prepare_source(language, source, path=abs_path)
+        tree = parser.parse(prepared)
     except Exception as exc:
         log.debug("complexity_walker_parse_failed", path=abs_path, error=str(exc))
         return FileComplexity(functions=[], classes=[], file_nloc=_count_file_nloc(source))
@@ -233,10 +236,16 @@ def walk_file(
         params = _parameter_list(fn_node)
         typed, scalar = typed_param_counts(params, lmap)
         dispatch = dispatch_points(body, lmap)
+        # One memo of each statement's decision points for both guard passes.
+        guard_points: dict[int, int] = {}
         fc = FunctionComplexity(
             name=name,
             start_line=function_start_line(fn_node),
-            end_line=fn_node.end_point[0] + 1,
+            end_line=(
+                scan.lines.last_code_line(fn_node) or fn_node.end_point[0] + 1
+                if language == "fsharp"
+                else fn_node.end_point[0] + 1
+            ),
             ccn=ccn,
             max_nesting=max_nest,
             cognitive=cognitive,
@@ -265,16 +274,24 @@ def walk_file(
             bare_called_names=bare_called,
             dispatch_share=dispatch_share(dispatch.points, ccn),
             dispatch_arm=dispatch.arm,
-            exit_guards=exit_guard_repeats(body, lmap),
-            copy_guards=copy_guard_repeats(body, lmap),
+            exit_guards=exit_guard_repeats(body, lmap, guard_points),
+            copy_guards=copy_guard_repeats(body, lmap, guard_points),
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),
+            test_code=any(
+                start <= fn_node.start_point[0] + 1 <= end
+                for start, end in scan.rust_test_line_ranges
+            ),
             deepest_block=(deepest[0], deepest[1]) if deepest else None,
             facts=finish_facts(),
         )
         functions.append(fc)
         fc_by_node_id[fn_node.id] = fc
+    _stamp_bodies(functions, tree.root_node, prepared, source)
+    if language == "python":
+        for node_id, found in eager_defaults(tree.root_node, source, fc_by_node_id).items():
+            fc_by_node_id[node_id].eager_defaults = found
 
     classes = _collect_classes(
         scan.class_nodes,
@@ -304,6 +321,25 @@ def walk_file(
         has_inline_tests=_detect_inline_tests(source, language),
         rust_test_line_ranges=scan.rust_test_line_ranges,
     )
+
+
+def _stamp_bodies(
+    functions: list[FunctionComplexity], root: Node, prepared: bytes, source: bytes
+) -> None:
+    """Give each function its normalized body digest and token count (``analysis.symbol_body``).
+
+    One pass over the tree already parsed, sliced per function by lines.
+    """
+    if not functions:
+        return
+    rows = body_rows(root, prepared)
+    starts = [row[0] for row in rows]
+    for fc in functions:
+        span = rows_between(rows, starts, fc.start_line, fc.end_line)
+        if span:
+            parts = body_parts(span, source, fc.name)
+            fc.body_digest = body_digest(parts)
+            fc.body_tokens = len(parts)
 
 
 def _direct_units(measured: list[Node], units: list[Node]) -> dict[int, list[Node]]:

@@ -43,7 +43,10 @@ _UNKNOWN_ONLY_HINT = (
 #: Keys built only when ``include`` asks (blocks.py, pillars.py): a missing
 #: include, not a misspelling, is why such a key is absent.
 _INCLUDE_OF_KEY = {
-    **dict.fromkeys(("performance_opportunities", "performance_summary"), "performance"),
+    **dict.fromkeys(
+        ("performance_opportunities", "performance_summary", "performance_measured"),
+        "performance",
+    ),
     **dict.fromkeys(
         (
             "refactoring_opportunities",
@@ -53,7 +56,9 @@ _INCLUDE_OF_KEY = {
         ),
         "refactoring",
     ),
-    **{k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if")},
+    **{
+        k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if", "errors")
+    },
 }
 
 #: Which control accepts each value, to name the right one for a swapped value.
