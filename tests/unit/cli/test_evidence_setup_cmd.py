@@ -72,7 +72,9 @@ def test_an_indexed_repository_is_told_to_run_and_ingest(repo: Path) -> None:
     payload = json.loads(_setup("--format", "json").stdout)
 
     assert payload["indexed"] is True
-    assert payload["units"][0]["coverage"]["ingest"] == "repowise coverage add coverage.xml .coverage"
+    assert (
+        payload["units"][0]["coverage"]["ingest"] == "repowise coverage add coverage.xml .coverage"
+    )
     # No console script: the unit-test suite is the one runtime target.
     assert payload["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
 
@@ -82,12 +84,20 @@ def test_the_table_names_the_command_the_ingest_line_and_the_next_steps(repo: Pa
 
     assert result.exit_code == 0
     assert "python (pytest, pip) at the repository root" in result.stdout
-    assert "ingest (from the repository root): repowise coverage add coverage.xml .coverage" in result.stdout
+    assert (
+        "ingest (from the repository root): repowise coverage add coverage.xml .coverage"
+        in result.stdout
+    )
     assert "repowise init --yes --no-prose" in result.stdout
 
 
 def test_test_timings_name_the_environment_the_report_needs() -> None:
-    timings = {"flag": "--reporters=jest-junit", "env": {"A": "{x}"}, "report": "junit.xml", "ingest": None}
+    timings = {
+        "flag": "--reporters=jest-junit",
+        "env": {"A": "{x}"},
+        "report": "junit.xml",
+        "ingest": None,
+    }
     (line,) = evidence_cmd._timings_lines(timings)
     assert line == (
         "  test timings: add [cyan]--reporters=jest-junit[/cyan] to the test command "
@@ -98,11 +108,28 @@ def test_test_timings_name_the_environment_the_report_needs() -> None:
 def test_the_text_shows_every_note_the_json_has() -> None:
     hooks = "This runs the test runner directly: `npm test` would also run the `pretest` script."
     unit = {
-        "root": "", "stack": "node", "runner": "jest", "package_manager": "npm",
-        "coverage": {"command": "npx jest --coverage", "prerequisites": [], "found": [], "ingest": None,
-                     "reason": None, "notes": [hooks]},
-        "runtime": [{"class": "unit_test", "workload": "python tests", "command": "python -c x",
-                     "reason": None, "ingest": None, "note": "A subset of the tests is enough."}],
+        "root": "",
+        "stack": "node",
+        "runner": "jest",
+        "package_manager": "npm",
+        "coverage": {
+            "command": "npx jest --coverage",
+            "prerequisites": [],
+            "found": [],
+            "ingest": None,
+            "reason": None,
+            "notes": [hooks],
+        },
+        "runtime": [
+            {
+                "class": "unit_test",
+                "workload": "python tests",
+                "command": "python -c x",
+                "reason": None,
+                "ingest": None,
+                "note": "A subset of the tests is enough.",
+            }
+        ],
     }
     text = " ".join(evidence_cmd._setup_lines(unit))
     assert f"note: {hooks}" in text
@@ -140,7 +167,9 @@ def test_an_indexed_repository_lists_runtime_targets_and_profiles_first(repo: Pa
     # No run of the program is stored, so it comes first, waiting for the arguments of a real
     # run; the tests are what to run when it cannot run here.
     assert payload["next_call"]["purpose"].startswith("Profile a real run of app first")
-    assert payload["next_call"]["steps"][-1]["run"].startswith("repowise perf profile --no-baseline")
+    assert payload["next_call"]["steps"][-1]["run"].startswith(
+        "repowise perf profile --no-baseline"
+    )
     assert payload["next_call"]["fallback"]["purpose"].startswith(
         "Profile python tests (unit_test)"
     )
@@ -285,14 +314,31 @@ def test_workspace_member_prints_the_running_command_name(
 def test_a_runtime_targets_installs_print_once_beside_it() -> None:
     """A server target never reaches next_call, so its install (dotnet-trace) prints with it."""
     trace = "dotnet tool install --global dotnet-trace"
-    target = {"class": "entry_point", "workload": "dotnet run", "command": "dotnet-trace collect -p <pid>",
-              "reason": "Start the program to measure.", "ingest": None,
-              "prerequisites": [trace, "git clean -fqx -- .repowise/dotnet-run.nettrace"]}
+    target = {
+        "class": "entry_point",
+        "workload": "dotnet run",
+        "command": "dotnet-trace collect -p <pid>",
+        "reason": "Start the program to measure.",
+        "ingest": None,
+        "prerequisites": [trace, "git clean -fqx -- .repowise/dotnet-run.nettrace"],
+    }
     unit = {
-        "root": "", "stack": "dotnet", "runner": "dotnet test", "package_manager": "dotnet",
-        "coverage": {"command": "dotnet test", "prerequisites": ["dotnet restore"], "found": [], "ingest": None,
-                     "reason": None, "notes": []},
-        "runtime": [target, {**target, "workload": "dotnet run 2", "prerequisites": [trace, "dotnet restore"]}],
+        "root": "",
+        "stack": "dotnet",
+        "runner": "dotnet test",
+        "package_manager": "dotnet",
+        "coverage": {
+            "command": "dotnet test",
+            "prerequisites": ["dotnet restore"],
+            "found": [],
+            "ingest": None,
+            "reason": None,
+            "notes": [],
+        },
+        "runtime": [
+            target,
+            {**target, "workload": "dotnet run 2", "prerequisites": [trace, "dotnet restore"]},
+        ],
     }
     text = "\n".join(evidence_cmd._setup_lines(unit))
     assert text.count(f"needs: [cyan]{trace}[/cyan]") == 1
@@ -305,13 +351,11 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
 ) -> None:
     from repowise.core import source_sync
     from repowise.core.persistence.models import ExternalSystem, HealthFileMetric
-    from repowise.core.plugins import catalog
     from repowise.core.registry import plugins
 
     # repowise-sentry not installed, whatever this environment holds.
     monkeypatch.setattr(source_sync, "plan_sources", lambda *a, **k: [])
     monkeypatch.setattr(plugins, "load_plugins", lambda: [])
-    monkeypatch.setattr(catalog, "_install_command", lambda item: f"pip install {item.package}")
 
     _index(repo)
     without = _setup().stdout
@@ -320,10 +364,19 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
         engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
         try:
             async with get_session(create_session_factory(engine)) as session:
-                session.add(ExternalSystem(repository_id="r1", name="sentry-sdk", ecosystem="pypi",
-                                           declared_in="pyproject.toml"))
-                session.add(HealthFileMetric(repository_id="r1", file_path="app/__init__.py",
-                                             code_origin="production"))
+                session.add(
+                    ExternalSystem(
+                        repository_id="r1",
+                        name="sentry-sdk",
+                        ecosystem="pypi",
+                        declared_in="pyproject.toml",
+                    )
+                )
+                session.add(
+                    HealthFileMetric(
+                        repository_id="r1", file_path="app/__init__.py", code_origin="production"
+                    )
+                )
         finally:
             await engine.dispose()
 
@@ -336,7 +389,7 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
     assert payload["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
     words = " ".join(text.split())
     assert "Production errors: Sentry is declared in pyproject.toml." in words
-    assert "pip install repowise-sentry" in words
+    assert "repowise plugins add sentry" in words
     assert "repowise config set plugins.sentry.runtime_root '<value>'" in words
     assert "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" in words
     assert "SENTRY_TOKEN=<token> in its environment" not in words

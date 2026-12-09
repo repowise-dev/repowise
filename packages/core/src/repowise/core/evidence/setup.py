@@ -572,9 +572,8 @@ def errors_reporter(reporters: Iterable[tuple[str, str]]) -> tuple[str, list[str
 def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, Any] | None:
     """How to connect the error tracker the code reports to, as a call; None with none.
 
-    Sentry: the steps its catalog row has left (install ``repowise-sentry``
-    where repowise runs, the organization and project, then sync with the token
-    the person saved). OpenTelemetry: the Collector's ``file`` exporter, then
+    Sentry: the steps its catalog row has left (``repowise plugins add sentry``,
+    the organization and project, then sync with the token the person saved). OpenTelemetry: the Collector's ``file`` exporter, then
     ``evidence add`` on what it wrote.
     """
     chosen = errors_reporter(reporters)

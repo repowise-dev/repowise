@@ -525,12 +525,10 @@ _SENTRY = RuntimeInputs(error_reporters=(("sentry", "requirements.txt"),))
 def _sentry_installed(monkeypatch, sources) -> None:
     """repowise-sentry as installed with *sources* registered; none: not installed."""
     from repowise.core import source_sync
-    from repowise.core.plugins import catalog
     from repowise.core.registry import plugins
 
     monkeypatch.setattr(source_sync, "plan_sources", lambda *a, **k: sources)
     monkeypatch.setattr(plugins, "load_plugins", lambda: [])
-    monkeypatch.setattr(catalog, "_install_command", lambda item: f"pip install {item.package}")
 
 
 @pytest.fixture
@@ -546,7 +544,7 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     assert plan["errors"] == {"source": "sentry", "declared_in": ["requirements.txt"]}
     errors = plan["next_call"]
     assert [s["run"] for s in errors["steps"]] == [
-        "pip install repowise-sentry",
+        "repowise plugins add sentry",
         "repowise config set plugins.sentry.org '<value>'",
         "repowise config set plugins.sentry.projects '<value>'",
         "repowise config set plugins.sentry.runtime_root '<value>'",
@@ -612,7 +610,7 @@ def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
     assert plan["next_call"] == without["next_call"]
     # Not the call yet, so `errors` carries its steps.
     assert plan["errors"]["source"] == "sentry"
-    assert plan["errors"]["steps"][0]["run"] == "pip install repowise-sentry"
+    assert plan["errors"]["steps"][0]["run"] == "repowise plugins add sentry"
     assert "errors" not in without
     assert {k: v for k, v in plan.items() if k != "errors"} == without
 

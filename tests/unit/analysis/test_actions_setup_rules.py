@@ -512,7 +512,10 @@ def _plugin(
 
 
 _SENTRY = _plugin(
-    "sentry", "not_installed", "sentry-sdk in requirements.txt", next_command="uv pip install x"
+    "sentry",
+    "not_installed",
+    "sentry-sdk in requirements.txt",
+    next_command="repowise plugins add sentry",
 )
 _OTEL = _plugin("opentelemetry", "not_synced", "opentelemetry-sdk in go.mod")
 _POSTGRES = _plugin(
@@ -546,9 +549,9 @@ def test_each_suggested_plugin_is_its_own_row_at_its_first_step() -> None:
     assert sentry.title == "Connect production errors from Sentry"
     assert sentry.impact.startswith("Found sentry-sdk in requirements.txt. Connected, each")
     assert "REPOWISE_PLUGIN_SENTRY_BASE_URL" in sentry.impact
-    assert sentry.command == "uv pip install x"
+    assert sentry.command == "repowise plugins add sentry"
     clis = [c.cli for c in sentry.commands]
-    assert clis[0] == "uv pip install x"
+    assert clis[0] == "repowise plugins add sentry"
     assert clis[-1] == "repowise sources sync --source sentry"
     # The secret only the person has comes after the settings an agent can set.
     assert clis[-2] == "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN"
@@ -732,7 +735,7 @@ def test_a_plugin_rows_prompt_lists_every_step_and_asks_for_values() -> None:
 
     row = rules.plugin_suggested(replace(FRESH, plugins=(_SENTRY,))).actions[0]
     prompt = render_setup_step(row.as_dict())
-    assert "- Install repowise-sentry where repowise runs: `uv pip install x`" in prompt
+    assert "- Install repowise-sentry where repowise runs: `repowise plugins add sentry`" in prompt
     assert "`repowise sources sync --source sentry`" in prompt
     assert "never make one up" in prompt
 
