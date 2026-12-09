@@ -5,6 +5,7 @@ from __future__ import annotations
 from repowise.server.mcp_server._meta import answer_hint
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
 from repowise.server.mcp_server.tool_answer.verify import (
+    NOT_FOUND_STEP,
     Anchor,
     _same_word,
     answer_anchor,
@@ -159,3 +160,123 @@ def test_rows_naming_their_file_by_source_path_anchor_like_path_rows():
     expected = Anchor("src/a.py", "run", 10)
     assert answer_anchor(by_path, "how does run work") == expected
     assert answer_anchor(by_source, "how does run work") == expected
+
+
+def test_a_written_answer_rests_on_the_cited_file_it_writes_first():
+    # Retrieval ranked the attribution file first; the answer leads with the solver
+    # and says the other file only attributes the result.
+    raw = {
+        "answer": (
+            "The plan comes from `Solver.solve` in `src/opt/solver.py`. "
+            "`attribute` in `src/report/attribution.py` only splits the result per device."
+        ),
+        "confidence": "low",
+        "citations": ["src/report/attribution.py", "src/opt/solver.py"],
+    }
+    assert answer_anchor(raw, "how is the plan computed") == Anchor("src/opt/solver.py")
+
+
+def test_a_directory_counts_only_where_it_is_written_whole():
+    raw = {
+        "answer": "Providers live in `src/plugins/host.rs`; the trait is in `src/core.rs`.",
+        "citations": ["src/core.rs", "src/plugins"],
+    }
+    assert answer_anchor(raw, "where are providers") == Anchor("src/core.rs")
+
+
+def test_ids_that_are_not_paths_never_lead():
+    raw = {
+        "answer": "Covered by the overview (`myrepo`) and `src/a.py`.",
+        "citations": ["decision:3cd782f3", "myrepo", "src/a.py"],
+    }
+    assert answer_anchor(raw, "how does a work") == Anchor("src/a.py")
+
+
+def test_a_not_found_answer_names_no_file_to_verify():
+    raw = {
+        "answer": "This was not found in the evidence. The retrieved files cover `src/cli/schema.py`.",
+        "confidence": "low",
+        "citations": ["src/cli/schema.py"],
+        "_meta": {"hint": answer_hint("low")},
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None
+    out = project_answer_payload(raw, question="how are subscriptions handled")
+    assert out["next_action_hint"] == NOT_FOUND_STEP
+    assert "hint" not in out.get("_meta", {})
+    assert "src/cli/schema.py" not in out["next_action_hint"]
+
+
+def test_a_gap_in_an_answer_that_goes_on_is_not_a_not_found():
+    raw = {
+        "answer": "`BOOT_MACRO` was not found in the evidence. The mode starts in `src/mode.cpp`.",
+        "citations": ["src/mode.cpp"],
+    }
+    assert answer_anchor(raw, "where does the mode start") == Anchor("src/mode.cpp")
+
+
+def test_a_not_found_opener_that_names_a_file_still_answers():
+    for answer in (
+        "Not found: the function is in `src/a.py`.",
+        "None of the retrieved files define it, however src/a.py does.",
+    ):
+        raw = {"answer": answer, "citations": ["src/b.py", "src/a.py"]}
+        assert answer_anchor(raw, "where is it") == Anchor("src/a.py")
+
+
+def test_a_file_written_by_its_name_alone_counts_when_no_other_row_shares_it():
+    raw = {
+        "answer": "The plan is computed in `solver.py` and logged by `src/report.py`.",
+        "citations": ["src/report.py", "src/opt/solver.py"],
+    }
+    assert answer_anchor(raw, "how is the plan computed") == Anchor("src/opt/solver.py")
+
+
+def test_a_not_found_naming_only_a_symbol_or_in_markdown_is_still_not_found():
+    for answer in (
+        "Not found in the evidence for `Worker.run`.",
+        "**Not found** in the evidence.",
+    ):
+        raw = {"answer": answer, "citations": ["src/worker.py"]}
+        assert answer_anchor(raw, "how does the worker retry") is None
+
+
+def test_an_extensionless_cited_file_still_anchors():
+    raw = {"answer": "The targets are in the Makefile.", "citations": ["decision:12", "Makefile"]}
+    assert answer_anchor(raw, "which targets build it") == Anchor("Makefile")
+
+
+def test_none_of_the_retrieved_files_is_a_not_found_unless_it_names_one():
+    miss = {
+        "answer": "None of the retrieved files contain the retry policy.",
+        "citations": ["src/report.py"],
+    }
+    assert answer_anchor(miss, "where is the retry policy") is None
+    told = {
+        "answer": "None of the retrieved workers retry by default. See `src/solver.py`.",
+        "citations": ["src/solver.py"],
+    }
+    assert answer_anchor(told, "do workers retry") == Anchor("src/solver.py")
+
+
+def test_two_rows_of_one_file_keep_its_name_unique():
+    raw = {
+        "answer": "Start in solver.py, check src/report.py, then return to src/solver.py.",
+        "citations": ["src/report.py", "src/solver.py::solve", "src/solver.py::retry"],
+    }
+    assert answer_anchor(raw, "how is it solved").path == "src/solver.py"
+
+
+def test_a_bold_not_found_ends_its_sentence_inside_the_markers():
+    raw = {
+        "answer": "**Not found.** The retrieved files cover `src/cli/schema.py`.",
+        "citations": ["src/cli/schema.py"],
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None
+
+
+def test_a_page_id_in_a_not_found_sentence_is_not_a_file():
+    raw = {
+        "answer": "Not found in onboarding/active_landscape or the files retrieved.",
+        "citations": ["onboarding/active_landscape", "src/app.py"],
+    }
+    assert answer_anchor(raw, "how are subscriptions handled") is None
