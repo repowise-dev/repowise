@@ -144,6 +144,15 @@ def test_an_inside_item_keeps_a_valid_closure_and_drops_a_bad_one() -> None:
         (_doc(value_kind=["wall"]), "value_kind"),
         (_doc(value_kind="alloc"), "value_kind"),
         (_doc(unit=None), "needs a unit"),
+        # An offset that pushes the time out of datetime's range is refused, not a crash.
+        (
+            _doc(window={"start": "0001-01-01T00:00:00+05:00", "end": "2026-12-06T00:00:00Z"}),
+            r"window\.start is not an ISO 8601 time with its UTC offset",
+        ),
+        (
+            _doc(window={"start": "2026-12-05T00:00:00Z", "end": "9999-12-31T23:59:59-01:00"}),
+            r"window\.end is not an ISO 8601 time with its UTC offset",
+        ),
     ],
 )
 def test_whole_document_problems_raise_with_a_hint(text: str, message: str) -> None:
