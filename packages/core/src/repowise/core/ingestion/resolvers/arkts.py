@@ -56,6 +56,13 @@ _JSON5_TOKEN_RE = re.compile(
 )
 _TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 _UNQUOTED_KEY_RE = re.compile(r'([{\[,]\s*)([A-Za-z_$][\w$]*)(\s*:)')
+_JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+def _fix_structure(segment: str) -> str:
+    """Drop trailing commas and quote bare keys in text that holds no string."""
+    segment = _TRAILING_COMMA_RE.sub(r"\1", segment)
+    return _UNQUOTED_KEY_RE.sub(r'\1"\2"\3', segment)
 
 
 def parse_json5(text: str) -> dict[str, Any] | None:
@@ -80,8 +87,17 @@ def parse_json5(text: str) -> dict[str, Any] | None:
         return tok
 
     cleaned = _JSON5_TOKEN_RE.sub(_replace, text)
-    cleaned = _TRAILING_COMMA_RE.sub(r"\1", cleaned)
-    cleaned = _UNQUOTED_KEY_RE.sub(r'\1"\2"\3', cleaned)
+    # Comments are gone and every string is double-quoted now, so the key and
+    # trailing-comma rewrites run only on the text between strings: a value
+    # such as "Hello, world: demo" must come through unchanged.
+    parts: list[str] = []
+    last = 0
+    for match in _JSON_STRING_RE.finditer(cleaned):
+        parts.append(_fix_structure(cleaned[last : match.start()]))
+        parts.append(match.group(0))
+        last = match.end()
+    parts.append(_fix_structure(cleaned[last:]))
+    cleaned = "".join(parts)
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:

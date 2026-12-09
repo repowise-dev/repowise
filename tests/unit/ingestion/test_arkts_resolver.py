@@ -27,6 +27,17 @@ class TestJson5Parser:
         assert data["name"] == "entry"
         assert data["dependencies"]["libspektralab.so"] == "file:./src/main/cpp/types/libspektralab"
 
+    def test_string_values_keep_commas_colons_and_brackets(self) -> None:
+        raw = """\
+        {
+          // a comment makes this JSON5, not JSON
+          "label": "Hello, world: demo",
+          tags: ['a, b: c', "x,]"],
+        }
+        """
+        data = parse_json5(raw)
+        assert data == {"label": "Hello, world: demo", "tags": ["a, b: c", "x,]"]}
+
 
 class TestArkTsResolver:
     def test_resolves_relative_ets_and_index_files(self, tmp_path: Path) -> None:
