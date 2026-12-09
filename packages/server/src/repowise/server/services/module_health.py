@@ -40,11 +40,11 @@ async def aggregate_modules(session: AsyncSession, repo_id: str) -> dict[str, Mo
     """Fetch the four inputs for *repo_id* and fold them by top-level module."""
 
     # Each git row carries its file's stored origin, so the fold counts hotspots
-    # in the hotspot list's scope (a file with no health row reads production).
+    # in the hotspot list's scope (a file with no health row reads its path).
     g, h = GitMetadata, HealthFileMetric
     files = (
         await session.execute(
-            select(*g.__table__.columns, h.code_origin, h.is_test)
+            select(*g.__table__.columns, h.code_origin, h.is_test, h.id.label("health_row_id"))
             .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
             .where(code_file_rows(repo_id))
         )
