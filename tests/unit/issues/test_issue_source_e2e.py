@@ -201,6 +201,90 @@ def test_a_linked_bug_counts_as_a_fix_after_sync_and_update(tmp_path: Path) -> N
     assert _snapshot(repo) == after
 
 
+def test_a_first_index_counts_and_stores_the_links_a_host_fetched(tmp_path, monkeypatch) -> None:
+    import functools
+
+    import repowise.core.pipeline as pipeline
+    from repowise.core.issues.sync import fetch_issue_links
+
+    repo, linked = _repo(tmp_path)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        # No index yet: the host fetches with its own token, nothing is stored.
+        outcome, fetched = asyncio.run(
+            fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: SECRET})
+        )
+    finally:
+        TRACKER.clear()
+    assert outcome.status == "ok", outcome.error
+    assert [(link.sha, link.key) for link in fetched.links] == [(linked, "ENG-42")]
+    assert linked in fetched.covered
+    assert not (repo / ".repowise" / "wiki.db").exists()
+
+    monkeypatch.setattr(
+        pipeline, "run_pipeline", functools.partial(pipeline.run_pipeline, issue_links=[fetched])
+    )
+    _index(repo)
+    first = _snapshot(repo)
+    # What a sync and an update give an index built without the links.
+    assert first["meta"]["cart.py"] == 1
+    assert first["events"] == [(linked, "cart.py", "code_fix")]
+    assert first["commits"][linked][0] is True
+    assert first["quotes"] == {"cart.py": ["ENG-42 (bug): Checkout fails on an empty cart"]}
+    assert first["health"] == [("cart.py", "low", 1)]
+    assert first["categories"][linked] == "fix"
+
+    # Stored with the index: a later re-index without them reads the same.
+    monkeypatch.undo()
+    (repo / ".repowise" / "state.json").unlink()
+    _index(repo)
+    assert _snapshot(repo) == first
+
+
+def test_links_fetched_away_from_the_store_are_stored_as_a_sync_stores_them(tmp_path) -> None:
+    from repowise.core.issues.sync import fetch_issue_links, store_fetched_issue_links
+
+    repo, linked = _repo(tmp_path)
+    _index(repo)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        outcome, fetched = asyncio.run(
+            fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: SECRET})
+        )
+    finally:
+        TRACKER.clear()
+    assert outcome.status == "ok", outcome.error
+    stored = asyncio.run(
+        _with_session(
+            repo,
+            lambda session, repo_id: store_fetched_issue_links(session, repo_id, repo, fetched),
+        )
+    )
+    assert stored["defect_changed"] == [linked]
+    assert _state(repo)[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_ISSUE_LINKS_REWALK
+
+    result = _update(repo)
+    assert result.exit_code == 0, result.output
+    after = _snapshot(repo)
+    assert after["meta"]["cart.py"] == 1
+    assert after["events"] == [(linked, "cart.py", "code_fix")]
+
+
+def test_a_failed_fetch_keeps_the_links_it_read_as_a_partial_fetch(tmp_path) -> None:
+    from repowise.core.issues.sync import fetch_issue_links, fetched_tracker_fixes
+
+    repo, _ = _repo(tmp_path)
+    outcome, fetched = asyncio.run(
+        fetch_issue_links(repo, FakeTracker(), credentials={TOKEN.key: "wrong"})
+    )
+    assert outcome.status == "refused"
+    assert SECRET not in repr(outcome)
+    assert (fetched.source, fetched.links, fetched.covered) == ("fake-tracker", (), None)
+    assert fetched_tracker_fixes([fetched], {"abc": frozenset({"ENG-1"})}) == {
+        "abc": frozenset({"ENG-1"})
+    }
+
+
 def test_one_issue_counts_once_per_file_however_many_commits_link_to_it(tmp_path: Path) -> None:
     repo, linked = _repo(tmp_path)
     body = "def total(items):\n    return sum(items or ())\n"
@@ -280,9 +364,8 @@ def installed(monkeypatch):
 
     from repowise.core.issues import issue_sources
     from repowise.core.registry import plugins
-    from tests.unit.settings.plugin_double import _restore, _tables
+    from repowise.core.settings.registry import plugin_settings_set_aside
 
-    saved = _tables()
     impls, owners = dict(issue_sources._impls), dict(issue_sources._owners)
     eps = [
         importlib.metadata.EntryPoint(
@@ -298,15 +381,15 @@ def installed(monkeypatch):
     monkeypatch.setenv(TOKEN.env.name, SECRET)
     plugins.reset()
     try:
-        plugins.load_plugins()
-        yield
+        with plugin_settings_set_aside():
+            plugins.load_plugins()
+            yield
     finally:
         plugins.reset()
         issue_sources._impls.clear()
         issue_sources._impls.update(impls)
         issue_sources._owners.clear()
         issue_sources._owners.update(owners)
-        _restore(saved)
 
 
 def test_update_syncs_the_tracker_first_and_counts_a_new_linked_commit(tmp_path, installed):
@@ -350,3 +433,89 @@ def test_repowise_plugins_lists_the_issue_source(installed) -> None:
     )
     # The built-in forge source is listed beside it, with no plugin.
     assert rows["forge"]["plugin"] is None
+
+
+_INIT = (
+    "--no-prose",
+    "--embedder",
+    "mock",
+    "--no-editor-setup",
+    "--no-hook",
+    "--no-agents",
+    "--no-codex",
+    "--no-claude-md",
+    "--no-workspace",
+    "--no-distill-hook",
+    "--no-cost-tracking",
+    "-y",
+)
+
+
+def _init(repo: Path):
+    from repowise.cli.helpers import release_update_lock
+
+    try:
+        return CliRunner().invoke(cli, ["init", str(repo), *_INIT])
+    finally:
+        release_update_lock(repo)
+
+
+def test_init_syncs_the_tracker_first_and_counts_a_linked_commit(tmp_path, installed):
+    from repowise.core.source_sync import LEDGER_KEY
+
+    repo, linked = _repo(tmp_path)
+    TRACKER["ENG-42"] = ("bug", "Done", "Checkout fails on an empty cart")
+    try:
+        result = _init(repo)
+    finally:
+        TRACKER.clear()
+    assert result.exit_code == 0, result.output
+    assert "issue-source fake-tracker: stored 1 issue link (1 to a bug or incident)." in " ".join(
+        result.output.split()
+    )
+    first = _snapshot(repo)
+    # Counted on the first index, with no sync and update after it.
+    assert first["meta"]["cart.py"] == 1
+    assert first["events"] == [(linked, "cart.py", "code_fix")]
+    assert first["commits"][linked][0] is True
+    assert first["quotes"] == {"cart.py": ["ENG-42 (bug): Checkout fails on an empty cart"]}
+    state = _state(repo)
+    # The walk already read the links: no re-walk is due.
+    assert state[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_VERSION
+    # The ledger has a file per source, never state.json.
+    assert LEDGER_KEY not in state
+    (ledger,) = (repo / ".repowise" / "sources").glob("issue-source_fake-tracker-*.json")
+    entry = json.loads(ledger.read_text(encoding="utf-8"))
+    assert entry["last_state"] == "stored" and entry["last_stored_at"]
+    assert SECRET not in json.dumps(state) and SECRET not in json.dumps(entry)
+
+
+def test_init_with_no_configured_source_syncs_nothing(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands import sources_cmd
+    from repowise.core.source_sync import LEDGER_KEY
+
+    def never(*_a, **_k):
+        raise AssertionError("no source is configured, so nothing is opened or fetched")
+
+    monkeypatch.setattr(sources_cmd, "_sync_into_new_index", never)
+    repo, linked = _repo(tmp_path)
+    result = _init(repo)
+    assert result.exit_code == 0, result.output
+    assert "Sources" not in result.output
+    assert LEDGER_KEY not in _state(repo)
+    assert not (repo / ".repowise" / "sources").exists()
+    assert _snapshot(repo)["commits"][linked][0] is False
+
+
+def test_a_failing_source_does_not_fail_init(tmp_path, installed, monkeypatch) -> None:
+    def broken(self, request):
+        raise RuntimeError("tracker down")
+
+    monkeypatch.setattr(FakeTracker, "fetch", broken)
+    repo, linked = _repo(tmp_path)
+    result = _init(repo)
+    assert result.exit_code == 0, result.output
+    assert "issue-source fake-tracker: failed" in " ".join(result.output.split())
+    after = _snapshot(repo)
+    assert after["meta"]["cart.py"] == 0
+    assert after["commits"][linked][0] is False

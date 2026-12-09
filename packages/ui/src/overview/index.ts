@@ -17,6 +17,7 @@ export { RepoIdentityHeader } from "./repo-identity-header";
 export type { RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
 
 export { RepoAvatar, githubOwnerFromRemote } from "./repo-avatar";
+export { remoteWebUrl } from "../lib/github";
 export type { RepoAvatarProps } from "./repo-avatar";
 
 export { RepoRows } from "./repo-rows";
@@ -51,6 +52,13 @@ export type { ExploreCard, ExploreCardsProps } from "./explore-cards";
 export type { ExploreEntry } from "./explore-list";
 export { LanguageBar } from "./language-bar";
 
+export { Snapshot, SNAPSHOT_COPY, buildSnapshotFigures } from "./snapshot";
+export type { SnapshotCopy, SnapshotFigure, SnapshotPrompt, SnapshotPrompts, SnapshotProps } from "./snapshot";
+export { WeekChangeLine, WEEK_CHANGE_COPY, weekChange, weekMoved, weekStart } from "./week-change";
+export type { WeekChange, WeekChangeCopy } from "./week-change";
+export { NextStepCard, NEXT_STEP_COPY, nextStep } from "./next-step-card";
+export type { NextStep, NextStepCardProps, NextStepCopy } from "./next-step-card";
+
 export { OverviewBody } from "./overview-body";
 export { OVERVIEW_BODY_COPY } from "./overview-body";
 export type { OverviewBodyCopy, OverviewBodyProps, OverviewBodySlots } from "./overview-body";
@@ -62,6 +70,7 @@ export {
   buildLanguageDistribution,
   buildReads,
   buildRibbon,
+  COVERAGE_ADD_COMMAND,
   docPageCount,
   previousSnapshotAt,
   resolveOverviewRoutes,

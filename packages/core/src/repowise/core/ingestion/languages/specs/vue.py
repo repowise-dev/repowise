@@ -19,6 +19,7 @@ TS/JS one that affects every object literal in every ``.ts``/``.js`` file.
 
 from ..spec import LanguageSpec
 from ._lockfiles import NODE_LOCK_FILES
+from .typescript import BUILTIN_METHODS as _TS_BUILTIN_METHODS
 
 SPEC = LanguageSpec(
     tag="vue",
@@ -94,5 +95,7 @@ SPEC = LanguageSpec(
         }
     ),
     builtin_parents=frozenset({"Error", "Object"}),
+    # The scripts are TypeScript or JavaScript, so their prototypes apply.
+    builtin_methods=_TS_BUILTIN_METHODS,
     color_hex="#42B883",
 )

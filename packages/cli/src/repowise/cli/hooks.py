@@ -1,8 +1,9 @@
 """Git hook management for repowise auto-sync and the opt-in security check.
 
-Installs/uninstalls a post-commit hook that runs ``repowise update`` in the
-background after every commit, keeping the wiki in sync automatically, and on
-request a pre-commit block that runs ``repowise security check --staged``.
+Installs/uninstalls the sync block that runs ``repowise update`` in the
+background whenever HEAD moves (post-commit, post-merge and post-rewrite),
+keeping the wiki in sync automatically, and on request a pre-commit block that
+runs ``repowise security check --staged``.
 
 Each block uses start/end markers so it can safely coexist with other hooks
 in the same file (a lint hook, another tool's index hook).
@@ -22,8 +23,21 @@ from repowise.core.git_hooks import hooks_dir as _hooks_dir
 from repowise.core.git_hooks import (
     husky_user_hook_dir as _husky_user_hook_dir,  # noqa: F401 (tests import it here)
 )
+from repowise.core.git_hooks import is_git_private_hooks_dir
+from repowise.core.git_hooks import shadowed_sync_hook_reason as _shadowed_sync_hook_reason
 
 _HOOK_MARKER_END = "# repowise-hook-end"
+
+#: Every hook that carries the sync block. post-commit covers a commit made in
+#: this checkout; post-merge covers ``git pull`` and merges (fast-forward too,
+#: which run no post-commit); post-rewrite covers rebase and ``--amend``. A
+#: commit that fires two of them runs one update: the block's guard coalesces
+#: them. post-checkout is left out on purpose: a branch switch is a deliberate
+#: move to another commit, and reindexing on every switch costs more than the
+#: stale-index notice it would save. ``post-commit`` comes first: it is the
+#: hook every other read (doctor, setup, uninstall inventory) anchors on.
+SYNC_HOOK_NAMES = ("post-commit", "post-merge", "post-rewrite")
+_SIBLING_HOOK_NAMES = SYNC_HOOK_NAMES[1:]
 
 # Fingerprints of pre-marker legacy hook bodies. When ``install`` is called
 # over the top of a file containing these, we strip the legacy block rather
@@ -95,8 +109,8 @@ _HOOK_SCRIPT = """\
   fi
   LOG="$ROOT/.repowise/.update.log"
   {
-    printf '\\n--- post-commit hook fired at %s for HEAD %s ---\\n' \\
-      "$(date 2>/dev/null)" "$HEAD"
+    printf '\\n--- %s hook fired at %s for HEAD %s ---\\n' \\
+      "$(basename "$0" 2>/dev/null)" "$(date 2>/dev/null)" "$HEAD"
   } >> "$LOG" 2>/dev/null || true
   # Coalesce a burst of commits into one update (#5353). The directory is the
   # guard, and it is taken inside the backgrounded subshell so the trap that
@@ -386,13 +400,16 @@ def _replace_marker_block(
 
 
 def install(repo_path: Path) -> str:
-    """Install a repowise post-commit hook in the repo's .git/hooks/.
+    """Install the repowise sync block in every hook of :data:`SYNC_HOOK_NAMES`.
 
     Behaves correctly under upgrades: when the marker block exists but its
     body is older than ``_HOOK_SCRIPT``, the block is replaced in place
-    (preserving any unrelated hook content around it). Pre-marker legacy
-    bodies are stripped before the new block is installed. Returns a
-    human-readable status message describing what changed.
+    (preserving any unrelated hook content around it), and a repo that has
+    only the post-commit block from an older release gains the others.
+    Pre-marker legacy bodies are stripped before the new block is installed.
+    Returns a human-readable status message describing what changed; the
+    post-commit hook decides it, and a sibling that could not take the block
+    is named in it.
     """
     root = _git_root(repo_path)
     if root is None:
@@ -402,65 +419,117 @@ def install(repo_path: Path) -> str:
     if hooks_dir is None:
         return "not a git repository"
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook_path = hooks_dir / "post-commit"
 
     pending = husky_pending_reason(hooks_dir)
     script = _hook_script()
 
-    def _annotate(state: str) -> str:
-        return f"{state} ({pending})" if pending else state
+    state = _write_sync_block(hooks_dir / "post-commit", script)
+    if state.startswith("not installed"):
+        return state
+    notes = [pending] if pending else []
+    for name in _SIBLING_HOOK_NAMES:
+        try:
+            sibling = _write_sync_block(hooks_dir / name, script)
+        except (OSError, UnicodeDecodeError):
+            sibling = f"not installed: the existing {name} hook could not be read"
+        if sibling.startswith("not installed"):
+            notes.append(f"{name} {sibling}")
+            continue
+        if sibling.startswith(("installed", "upgraded")) and state.startswith("already installed"):
+            # The post-commit block was current but this hook was missing or
+            # old: something did change, and "already installed" would hide it.
+            state = state.replace("already installed", "upgraded", 1)
+        if sibling.endswith("but not executable") and not state.endswith("but not executable"):
+            state = f"{state} but not executable"
+    return f"{state} ({'; '.join(notes)})" if notes else state
 
+
+def _write_sync_block(hook_path: Path, block: str) -> str:
+    """Put the sync *block* in *hook_path*, keeping everything else in the file.
+
+    Returns ``installed``, ``upgraded``, ``migrated legacy hook`` or ``already
+    installed`` (each with ``but not executable`` when the file cannot run), or
+    ``not installed: ...`` when the existing hook is not a shell script.
+    """
     migrated_legacy = False
     if hook_path.exists():
         content = hook_path.read_text(encoding="utf-8")
         if not _is_shell_hook(content):
-            return "not installed: the existing post-commit hook is not a shell script"
+            return f"not installed: the existing {hook_path.name} hook is not a shell script"
         content, migrated_legacy = _strip_legacy_block(content)
         if migrated_legacy:
             _write_hook(hook_path, content)
 
         if _HOOK_MARKER in content:
             # Marker block present. Decide whether to leave alone or upgrade.
-            current_block = script.rstrip() + "\n"
+            current_block = block.rstrip() + "\n"
             if current_block in content:
                 state = "migrated legacy hook" if migrated_legacy else "already installed"
-                return _annotate(_with_hook_execution_state(hook_path, state))
-            content, replaced = _replace_marker_block(content, script)
+                return _with_hook_execution_state(hook_path, state)
+            content, replaced = _replace_marker_block(content, block)
             if replaced:
                 _write_hook(hook_path, content)
-                return _annotate(_with_hook_execution_state(hook_path, "upgraded"))
-            return _annotate("already installed")
+                return _with_hook_execution_state(hook_path, "upgraded")
+            return "already installed"
         # Append to existing hook
-        _write_hook(hook_path, content.rstrip() + "\n\n" + script)
+        _write_hook(hook_path, content.rstrip() + "\n\n" + block)
     else:
-        _write_hook(hook_path, "#!/bin/sh\n" + script)
+        _write_hook(hook_path, "#!/bin/sh\n" + block)
 
-    return _annotate(_with_hook_execution_state(hook_path, "installed"))
+    return _with_hook_execution_state(hook_path, "installed")
 
 
 def heal(repo_path: Path) -> bool:
-    """Bring an installed post-commit block up to date when no live install owns it.
+    """Bring an installed sync block up to date when no live install owns it.
 
-    Rewrites a block that pins nothing (older releases), pins this install,
-    or pins an install that is gone. A block pinned to another install that
-    still exists is left, so two installs on one machine do not take turns
-    rewriting it; ``install`` repins unconditionally. Returns whether the
-    hook changed. Runs only where editor setup is on, as ``install`` does.
+    Rewrites a post-commit block that pins nothing (older releases), pins this
+    install, or pins an install that is gone. A block pinned to another install
+    that still exists is left, so two installs on one machine do not take turns
+    rewriting it; ``install`` repins unconditionally. The post-merge and
+    post-rewrite hooks then carry the same block as post-commit, which is how a
+    repo set up by an older release gains them, in git's own ``.git/hooks``
+    only. Nothing is added where there is no post-commit block: no block there
+    means sync was declined or removed.
+    Returns whether a hook changed. Runs only where editor setup is on, as
+    ``install`` does.
     """
     found = _installed_post_commit(repo_path)
     if found is None:
         return False
     hook_path, content, block = found
     script = _hook_script()
-    if block.rstrip() == script.rstrip():
-        return False
+    changed = False
     pin = _block_pin(block)
-    if pin is not None and pin != _pinned_repowise() and Path(pin).is_file():
-        return False
-    content, replaced = _replace_marker_block(content, script)
-    if replaced:
-        _write_hook(hook_path, content)
-    return replaced
+    owned_elsewhere = pin is not None and pin != _pinned_repowise() and Path(pin).is_file()
+    if block.rstrip() != script.rstrip() and not owned_elsewhere:
+        content, replaced = _replace_marker_block(content, script)
+        if replaced:
+            _write_hook(hook_path, content)
+            block = script
+            changed = True
+    return _mirror_siblings(repo_path, hook_path.parent, block) or changed
+
+
+def _mirror_siblings(repo_path: Path, hooks_dir: Path, block: str) -> bool:
+    """Give the post-merge and post-rewrite hooks *block*. Returns whether one changed.
+
+    Unasked, a new hook file goes only where nobody else sees it. In a
+    committed (husky) or shared (global core.hooksPath) directory only a
+    sibling that already holds the block is upgraded; status and doctor name
+    the missing ones, and ``repowise hook install`` adds them.
+    """
+    may_add = is_git_private_hooks_dir(repo_path, hooks_dir)
+    changed = False
+    for name in _SIBLING_HOOK_NAMES:
+        sibling = hooks_dir / name
+        if not may_add and not _has_sync_block(sibling):
+            continue
+        try:
+            state = _write_sync_block(sibling, block)
+        except (OSError, UnicodeDecodeError):
+            continue
+        changed = changed or state.startswith(("installed", "upgraded", "migrated"))
+    return changed
 
 
 def _installed_post_commit(repo_path: Path) -> tuple[Path, str, str] | None:
@@ -533,12 +602,24 @@ def _with_security_block(content: str | None) -> tuple[str, str]:
 
 
 def uninstall(repo_path: Path) -> str:
-    """Remove the repowise section from the post-commit hook.
+    """Remove the repowise sync block from every hook in :data:`SYNC_HOOK_NAMES`.
 
-    Preserves other tools' hook content. Deletes the file entirely if
-    repowise was the only content.
+    Preserves other tools' hook content. Deletes a file entirely if repowise
+    was the only content. Reports ``removed`` when any hook held the block,
+    otherwise what the post-commit hook said.
     """
-    return _remove_block(repo_path, "post-commit", _HOOK_MARKER, _HOOK_MARKER_END)
+    outcomes = [
+        _remove_block(repo_path, name, _HOOK_MARKER, _HOOK_MARKER_END) for name in SYNC_HOOK_NAMES
+    ]
+    removed = [o for o in outcomes if o.startswith("removed")]
+    if not removed:
+        return outcomes[0]
+    state = "removed"
+    if any("preserved" in o for o in removed):
+        state = "removed (other hook content preserved)"
+    # A sibling that could not be read may still hold the block: say so.
+    unread = [o for o in outcomes[1:] if o.startswith("could not read")]
+    return f"{state}; {'; '.join(unread)}" if unread else state
 
 
 def uninstall_security(repo_path: Path) -> str:
@@ -576,8 +657,29 @@ def _remove_block(repo_path: Path, hook_name: str, start: str, end: str) -> str:
 
 
 def status(repo_path: Path) -> str:
-    """Check if the repowise post-commit hook is installed."""
-    return _block_status(repo_path, "post-commit", _HOOK_MARKER)
+    """Check if the repowise sync hooks are installed.
+
+    The post-commit hook decides the state. When it is installed but a sibling
+    hook lacks the block (a repo set up by an older release), the state stays
+    ``installed`` and names the missing hooks and the command that adds them.
+    """
+    state = _block_status(repo_path, "post-commit", _HOOK_MARKER)
+    if not state.startswith("installed"):
+        return state
+    hooks_dir = _hooks_dir(repo_path)
+    if hooks_dir is None:
+        return state
+    missing = [name for name in _SIBLING_HOOK_NAMES if not _has_sync_block(hooks_dir / name)]
+    if not missing:
+        return state
+    return f"{state} ({' and '.join(missing)} not set up; run 'repowise hook install')"
+
+
+def _has_sync_block(hook_path: Path) -> bool:
+    try:
+        return _HOOK_MARKER in hook_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def security_status(repo_path: Path) -> str:
@@ -585,17 +687,26 @@ def security_status(repo_path: Path) -> str:
     return _block_status(repo_path, "pre-commit", _SECURITY_MARKER)
 
 
+_SHADOWED_INSTALL_COMMANDS = {
+    "post-commit": "repowise hook install",
+    "pre-commit": "repowise hook install --security",
+}
+
+
+def _not_installed_status(repo_path: Path, hook_name: str, start: str) -> str:
+    install_cmd = _SHADOWED_INSTALL_COMMANDS.get(hook_name, "repowise hook install")
+    shadowed = _shadowed_sync_hook_reason(repo_path, hook_name, start, install_command=install_cmd)
+    return f"not installed ({shadowed})" if shadowed else "not installed"
+
+
 def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
     root = _git_root(repo_path)
-    if root is None:
-        return "not a git repository"
-
-    hooks_dir = _hooks_dir(repo_path)
+    hooks_dir = _hooks_dir(repo_path) if root is not None else None
     if hooks_dir is None:
         return "not a git repository"
     hook_path = hooks_dir / hook_name
     if not hook_path.exists():
-        return "not installed"
+        return _not_installed_status(repo_path, hook_name, start)
 
     try:
         content = hook_path.read_text(encoding="utf-8")
@@ -605,4 +716,5 @@ def _block_status(repo_path: Path, hook_name: str, start: str) -> str:
         pending = husky_pending_reason(hook_path.parent)
         state = "installed" if _is_executable(hook_path) else "installed but not executable"
         return f"{state} ({pending})" if pending else state
-    return "not installed"
+
+    return _not_installed_status(repo_path, hook_name, start)

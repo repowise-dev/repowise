@@ -44,6 +44,8 @@ _TIER_STYLE = {
     "store": "stroke-width:1px",
 }
 _SHAPES = {"actor": ('(["', '"])'), "store": ('[("', '")]')}
+#: Tiers whose boxes are not a directory of the repository.
+_PATHLESS_TIERS = frozenset({"actor", "store"})
 #: Parts named in the caption when some are left off the map.
 _MAX_OMITTED_NAMED = 3
 
@@ -188,6 +190,12 @@ def system_map_section(system_map: SystemMap, repo_name: str) -> str:
     drops parts or arrows claims more coverage than it has, and a bare count
     reads as missing from the page when the parts table lists those parts.
     """
+    body = compile_mermaid(system_map)
+    return f"{HEADING}\n\n{map_caption(system_map, repo_name)}\n\n```mermaid\n{body}\n```\n"
+
+
+def map_caption(system_map: SystemMap, repo_name: str) -> str:
+    """The caption the section prints above the diagram."""
     caption = system_map.caption or f"The main parts of {repo_name} and how they connect."
     if system_map.omitted:
         names = [_clean(name, 6) for name in system_map.omitted[:_MAX_OMITTED_NAMED]]
@@ -196,8 +204,41 @@ def system_map_section(system_map: SystemMap, repo_name: str) -> str:
         caption += f" Not drawn here: {listed}."
     if system_map.arrows_cut:
         caption += " Only the strongest links are drawn."
-    body = compile_mermaid(system_map)
-    return f"{HEADING}\n\n{caption}\n\n```mermaid\n{body}\n```\n"
+    return caption
+
+
+def system_map_data(system_map: SystemMap, repo_name: str) -> dict[str, Any]:
+    """What the section draws for *system_map*, as JSON-ready data.
+
+    Every label reads as the diagram prints it, so a reader of this data and a
+    reader of the mermaid see the same map: ``caption`` as printed, each box's
+    ``page_id`` the wiki page its click opens, ``role`` and ``page_id`` None
+    when the diagram has none. Two facts the diagram does not print: each code
+    box's ``path`` (its directory, ``""`` for the repository root; None for a
+    person, program or store), and ``tier_titles`` in full for the tiers drawn
+    (the diagram blanks a title its lone box already says).
+    """
+    return {
+        "caption": map_caption(system_map, repo_name),
+        "nodes": [
+            {
+                "id": n.id,
+                "tier": n.tier,
+                "name": _clean(n.name, 6),
+                "role": _clean(n.role, 8) or None,
+                "path": None if n.tier in _PATHLESS_TIERS else n.path,
+                "page_id": compute_page_id("module_page", n.page_id) if n.page_id else None,
+            }
+            for n in system_map.nodes
+        ],
+        "edges": [
+            {"source": e.source, "target": e.target, "verb": _clean(e.verb, 4), "heavy": e.heavy}
+            for e in system_map.edges
+        ],
+        "tier_titles": {
+            t: _TIER_TITLES[t] for t in TIERS if any(n.tier == t for n in system_map.nodes)
+        },
+    }
 
 
 def embed_system_map(content: str, section: str | None) -> str:

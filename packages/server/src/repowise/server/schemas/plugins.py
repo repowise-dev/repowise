@@ -56,7 +56,7 @@ class SourceLastSync(BaseModel):
     """How a source's last sync ended."""
 
     at: str | None = None
-    #: ``stored``, ``unavailable``, ``refused`` or ``failed``.
+    #: ``stored``, ``not_due``, ``unavailable``, ``refused`` or ``failed``.
     state: str | None = None
     stored_at: str | None = None
     batches: int | None = None

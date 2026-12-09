@@ -135,11 +135,15 @@ function LastSync({ source, labels }: { source: SourceRow; labels: PluginsPanelL
     return <p className="text-xs text-[var(--color-text-tertiary)]">{labels.neverSynced}</p>;
   }
   const stored = last.state === "stored";
+  // Nothing due yet is no failure: a plain word, like a stored sync.
+  const notDue = last.state === "not_due";
   return (
     <div className="flex flex-col gap-1">
       <span className="inline-flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
         {stored ? (
           <span>{labels.stored(last.batches ?? 0)}</span>
+        ) : notDue ? (
+          <span>{labels.syncState("not_due")}</span>
         ) : (
           <StateMark tone={last.state === "unavailable" ? "warn" : "error"}>
             {labels.syncState(last.state ?? "failed")}
@@ -147,7 +151,8 @@ function LastSync({ source, labels }: { source: SourceRow; labels: PluginsPanelL
         )}
         <RelativeTime date={last.at} template={labels.syncedAt} />
       </span>
-      {!stored && last.message && (
+      {/* On a stored sync, the message is the source's note about it (a baseline, say). */}
+      {last.message && (
         <p className="text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{last.message}</p>
       )}
     </div>

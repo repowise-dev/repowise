@@ -58,7 +58,12 @@ from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.test_reachability import (
@@ -92,7 +97,8 @@ from ...read_snapshots import (
     snapshot_key,
 )
 from ._notes import KEEP, next_note
-from .fix_first import load_fix_first, write_fix_first_snapshot
+from .dead_code import finding_origins
+from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -433,7 +439,9 @@ async def _dead(
     alias: str | None,
 ) -> dict:
     served = serve_findings(await _stored_safe_dead(session, repo_id), lookup, alias)
-    return build_dead(served, files)
+    # Production code only, as the Dead code page lists it.
+    production, _outside = split_production(served, await finding_origins(session, repo_id, served))
+    return build_dead(production, files)
 
 
 async def _stored_dead_overstated(
@@ -504,33 +512,45 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
 
 
 async def _runtime(session: AsyncSession, repo_id: str, head_sha: str | None) -> dict:
-    from .evidence import newest_evidence_run
+    from .evidence import newest_evidence_run, stores_lead_run
 
     runs, newest = await newest_evidence_run(session, repo_id, prefer_commit=head_sha)
+    leads = newest is not None and await stores_lead_run(session, repo_id)
+    # A repository with no run that may lead is asked what it could run, so
+    # the evidence step stays open while an entry point waits to be profiled.
+    targets = () if leads else await _runtime_targets(session, repo_id, head_sha)
     if newest is None:
-        from repowise.core.evidence.runtime_setup import stored_target_classes
-        from repowise.core.evidence.setup import load_runtime_offer, offered_classes
-
-        from .refactoring_recommendations import repository_checkout
-
-        # Only a repository with nothing stored is asked what it could run:
-        # what ``evidence setup`` offers for its checkout, else the index's guess.
-        checkout = await repository_checkout(session, repo_id)
-        try:
-            offer = await load_runtime_offer(session, repo_id, checkout, head_sha)
-        except Exception as exc:  # a checkout that cannot be read costs only the precision
-            logger.warning("actions: runtime offer unavailable: %s", exc)
-            offer = None
-        targets = (
-            offered_classes(offer)
-            if offer is not None
-            else await stored_target_classes(session, repo_id)
-        )
         return build_runtime({"runs": 0, "targets": targets}, head_sha)
     return build_runtime(
-        {"runs": runs, "commit_sha": newest.commit_sha, "ingested_at": newest.ingested_at},
+        {
+            "runs": runs,
+            "commit_sha": newest.commit_sha,
+            "ingested_at": newest.ingested_at,
+            "targets": targets,
+            "leads": leads,
+        },
         head_sha,
     )
+
+
+async def _runtime_targets(
+    session: AsyncSession, repo_id: str, head_sha: str | None
+) -> tuple[str, ...]:
+    """What ``evidence setup`` offers for the checkout, else the index's guess."""
+    from repowise.core.evidence.runtime_setup import stored_target_classes
+    from repowise.core.evidence.setup import load_runtime_offer, offered_classes
+
+    from .refactoring_recommendations import repository_checkout
+
+    checkout = await repository_checkout(session, repo_id)
+    try:
+        offer = await load_runtime_offer(session, repo_id, checkout, head_sha)
+    except Exception as exc:  # a checkout that cannot be read costs only the precision
+        logger.warning("actions: runtime offer unavailable: %s", exc)
+        offer = None
+    if offer is not None:
+        return offered_classes(offer)
+    return await stored_target_classes(session, repo_id)
 
 
 _Reader = Callable[[], Awaitable[dict[str, Any]]]
@@ -667,11 +687,12 @@ async def write_read_snapshots(
     the core log level hides.
     """
     failed: list[tuple[str, Exception]] = []
-    for kind, write in (
+    writers = (
         ("fix_first", write_fix_first_snapshot),
         (SNAPSHOT_KIND, write_actions_snapshot),
         ("test_masks", write_test_masks_snapshot),
-    ):
+    )
+    for kind, write in writers:
         try:
             async with session.begin_nested():
                 await write(session, repo_id)
@@ -682,7 +703,8 @@ async def write_read_snapshots(
     # Built after this session's own writes, so its commit may keep them; a
     # kind that failed may have left an older row, which the commit drops.
     if written:
-        await mark_current(session)
+        # ``fix_first`` writes its counts row beside it.
+        await mark_current(session, frozenset({kind for kind, _ in writers} | {COUNTS_KIND}))
     # The run's component snapshot and its events read the same final stores.
     try:
         from repowise.core.events.store import record_snapshot

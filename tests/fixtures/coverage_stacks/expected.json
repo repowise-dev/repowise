@@ -1,4 +1,11 @@
 {
+  "c_autotools": {
+    "language": "c",
+    "runner": null,
+    "package_manager": null,
+    "reports": "coverage.xml coverage/lcov.info lcov.info coverage.out **/jacoco.xml **/cobertura*.xml **/clover.xml",
+    "test": null
+  },
   "dotnet": {
     "language": "dotnet",
     "runner": "dotnet test",

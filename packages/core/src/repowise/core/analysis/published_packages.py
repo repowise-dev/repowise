@@ -225,6 +225,45 @@ def go_published(facts: BuildFacts) -> dict[str, str | None]:
     return out
 
 
+#: A blank import of net/http/pprof, which registers its handlers on the default mux.
+_PPROF_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?_\s+"net/http/pprof"')
+#: A Go program serving requests: an HTTP listener or a server's accept loop.
+_GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve\(")
+
+
+def _go_sources(directory: Path, recursive: bool) -> Iterator[str]:
+    """The text of each non-test ``.go`` file in *directory* (under it, outside
+    ``vendor``, when *recursive*), comments left out: a string holding ``//``
+    or ``/*`` is cut too, which only hides a match."""
+    from repowise.core.fs_walk import iter_glob
+
+    for path in iter_glob(directory, "*.go") if recursive else directory.glob("*.go"):
+        if path.name.endswith("_test.go") or "vendor" in path.relative_to(directory).parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "//go:build" in text:
+            # Built only with a tag: not what a plain build or run compiles.
+            continue
+        yield re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
+def go_imports_pprof(main_dir: Path) -> bool:
+    """Whether a file of the ``main`` package at *main_dir* that every build
+    compiles blank-imports net/http/pprof. Ceiling: an import in another
+    package the program links is not seen."""
+    return any(_PPROF_IMPORT.search(text) for text in _go_sources(main_dir, recursive=False))
+
+
+def go_serves(directory: Path, *, recursive: bool) -> bool:
+    """Whether Go code in *directory* (under it when *recursive*) starts a
+    server. Ceiling: a server started only through a framework's own method
+    name (``r.Run()``) is read as a program that exits."""
+    return any(_GO_SERVES.search(text) for text in _go_sources(directory, recursive))
+
+
 # --- Rust -------------------------------------------------------------------
 
 

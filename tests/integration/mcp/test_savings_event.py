@@ -536,6 +536,7 @@ def test_the_public_event_names_are_the_engine_s_own() -> None:
         interaction, {"answer": "x"}, scope="repo-42", delivered_input_tokens=17
     )
     assert payload["delivered_input_tokens"] == 17
+    assert payload["repository_id"] == "repo-42"
     assert payload["result_state"] == "success"
     assert "model" not in payload and payload["metadata"] is None
 

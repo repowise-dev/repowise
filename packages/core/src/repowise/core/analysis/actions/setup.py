@@ -55,12 +55,16 @@ class SetupFacts:
     #: The checkout these facts describe; where ``.repowise/setup.json`` lives.
     root: str = ""
     sync_hook: bool | None = None
+    sync_hook_shadowed: str | None = None
     #: Commits between the index's commit and HEAD.
     unsynced_commits: int | None = None
     coverage_ingested: bool | None = None
     coverage_reports: tuple[FoundFile, ...] = ()
     runtime_stored: bool | None = None
     evidence_files: tuple[FoundFile, ...] = ()
+    #: ``(source, manifest)`` of each error tracker production code reports to,
+    #: while no production error run is stored (``evidence.runtime_setup.error_reporters``).
+    error_reporters: tuple[tuple[str, str], ...] = ()
     #: Plugin sources whose settings are all set but that never synced, by name.
     unsynced_sources: tuple[str, ...] | None = None
     background_records: int | None = None

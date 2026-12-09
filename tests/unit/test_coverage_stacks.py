@@ -1275,6 +1275,43 @@ def test_a_repository_without_delphi_projects_gets_no_delphi_stack():
     assert all(s.language != "delphi" for s in stacks_found)
 
 
+def test_an_autotools_root_gets_a_c_stack_with_no_test_command():
+    (stack,) = detect_stacks(["configure.ac", "Makefile.am", "src/main.c"], {})
+
+    assert stack.language == "c"
+    assert stack.test == ""
+    assert stack.to_dict()["command"] is None
+    assert "does not know how this project runs its tests" in stack.to_dict()["reason"]
+    assert "repowise perf profile -- <binary>" in stack.notes[0]
+
+
+def test_a_cmake_root_with_cpp_sources_gets_a_cpp_stack():
+    (stack,) = detect_stacks(["CMakeLists.txt", "src/main.cpp", "src/util.h"], {})
+
+    assert stack.language == "cpp"
+    assert stack.test == ""
+    assert "repowise perf profile -- <binary>" in stack.notes[0]
+
+
+def test_a_meson_root_gets_a_c_stack():
+    (stack,) = detect_stacks(["meson.build", "src/main.c"], {})
+
+    assert stack.language == "c"
+    assert stack.test == ""
+
+
+def test_a_repository_without_a_c_build_file_gets_no_c_stack():
+    stacks_found = detect_stacks(["go.mod", "main.go"], {"go.mod": "module x\n"})
+
+    assert all(s.language not in ("c", "cpp") for s in stacks_found)
+
+
+def test_each_cmake_subdirectory_gets_its_own_c_stack():
+    stacks_found = detect_stacks(["CMakeLists.txt", "lib/CMakeLists.txt", "lib/lib.c", "main.c"], {})
+
+    assert [(s.language, s.root) for s in stacks_found] == [("c", ""), ("c", "lib")]
+
+
 # ---------------------------------------------------------------------------
 # Test timings ride on the test command
 # ---------------------------------------------------------------------------
@@ -1427,3 +1464,15 @@ def test_rust_detects_nextest_config_from_ancestor_directory(tmp_path: Path):
     assert stack.test == "cargo llvm-cov nextest --profile ci --lcov --output-path lcov.info"
     assert stack.junit_report == "target/nextest/ci/junit.xml"
 
+
+def test_a_setup_module_inside_a_package_is_no_python_unit():
+    """CTFd's ``CTFd/constants/setup.py`` is a module of the package, not a project to pip install."""
+    paths = ["pyproject.toml", "CTFd/__init__.py", "CTFd/constants/__init__.py", "CTFd/constants/setup.py",
+             "tests/test_app.py"]
+    files = {"pyproject.toml": '[project]\nname = "ctfd"\n',
+             "CTFd/constants/setup.py": "from CTFd.constants import RawEnum\n"}
+    found = _python_by_root(dict.fromkeys(paths, "") | files)
+    assert set(found) == {""} and found[""].test_ignores == ()
+    # A nested flat-layout project whose setup.py builds with setuptools keeps its unit.
+    files["CTFd/constants/setup.py"] = "from setuptools import setup\nsetup(name='c')\n"
+    assert set(_python_by_root(dict.fromkeys(paths, "") | files)) == {"", "CTFd/constants"}

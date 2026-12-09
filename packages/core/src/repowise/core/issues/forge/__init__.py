@@ -19,12 +19,15 @@ and Bitbucket are not read: the source refuses those remotes by name.
 
 from __future__ import annotations
 
+import os
+import shlex
 from collections.abc import Iterable, Iterator
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from repowise.core.forges.registry import HOSTS_ENV_VAR
 from repowise.core.settings.areas.plugins import FORGE_API_URL, FORGE_BUG_LABELS, FORGE_TOKEN
 
 from ..sources import IssueCommit, IssueLink, IssueRequest, SourceRefused
@@ -97,7 +100,11 @@ def first_closers(candidates: Iterable[tuple[str, IssueLink]]) -> list[IssueLink
 
 
 def _unread_remote(remote: Any) -> tuple[str, str] | None:
-    """``(why, next command)`` when *remote* is not a GitHub or GitLab project, else None."""
+    """``(why, next command)`` when the token may not be sent for *remote*, else None.
+
+    That is a remote off GitHub and GitLab, or a self-managed host not
+    declared outside the checkout.
+    """
     from repowise.core.forges.base import ForgeKind
     from repowise.core.forges.registry import get_forge
 
@@ -108,11 +115,11 @@ def _unread_remote(remote: Any) -> tuple[str, str] | None:
             "git remote add origin <url>",
         )
     if remote.forge in _MODULES:
-        return None
+        return _undeclared(remote)
     why = (
         f"the forge issue source reads GitHub and GitLab, and this repository's "
         f"remote is on {get_forge(remote.forge).label}. For a self-managed GitHub or "
-        "GitLab, map its host in forges.hosts."
+        f"GitLab, declare its host in {HOSTS_ENV_VAR}."
     )
     if remote.forge is ForgeKind.GENERIC:
         return why, f"export REPOWISE_FORGE_HOSTS={remote.host}=<forge>"
@@ -120,17 +127,48 @@ def _unread_remote(remote: Any) -> tuple[str, str] | None:
     return why, "repowise plugins new issue-source"
 
 
-def _checked(api_url: str, remote: Any) -> str:
-    """*api_url* when it is https on the remote's host (or its ``api.`` host).
+def _undeclared(remote: Any) -> tuple[str, str] | None:
+    """``(why, next command)`` when *remote* is self-managed and not declared outside the checkout.
 
-    The token goes wherever this points, and the key can sit in a repository's
-    own config, so any other host is refused.
+    The token goes to github.com and gitlab.com, or to a self-managed host the
+    user names in ``REPOWISE_FORGE_HOSTS``. A ``forges.hosts`` entry in the
+    repository's own config is anyone's to commit: it still reads clone URLs
+    and links, but it never decides where the token goes.
     """
+    from repowise.core.forges.registry import forge_hosts
+
+    if not remote.is_self_hosted or forge_hosts(None).get(remote.host) == remote.forge:
+        return None
+    pair = f"{remote.host}={remote.forge.value}"
+    return (
+        f"the forge token goes only to github.com, gitlab.com or a self-managed host "
+        f"declared outside the repository. Declare {remote.host} with {HOSTS_ENV_VAR}={pair}, "
+        "since a forges.hosts entry in the repository's own config never receives the token.",
+        f"export {HOSTS_ENV_VAR}={pair}",
+    )
+
+
+def _checked(api_url: str, remote: Any) -> str:
+    """*api_url* when it is set outside the checkout and https on the remote's host (or ``api.``).
+
+    The token goes wherever this points. A repository's own config and
+    ``.env`` are anyone's to commit, so only the process environment's
+    ``REPOWISE_PLUGIN_FORGE_API_URL`` may move it (a destination setting, never
+    read from either), and only on the remote's host. Ceiling: a host that
+    passes its own settings sets the variable too.
+    """
+    variable = FORGE_API_URL.key
+    if os.environ.get(variable, "").strip() != api_url:
+        raise SourceRefused(
+            f"an API URL from anywhere but this process's {variable} never receives the "
+            f"forge token. Set it outside the repository with "
+            f"export {variable}={shlex.quote(api_url)}."
+        )
     parts = urlsplit(api_url)
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or host not in (remote.host, f"api.{remote.host}"):
         raise SourceRefused(
-            f"{FORGE_API_URL.key} must be an https URL on {remote.host}, the remote's host, "
+            f"{variable} must be an https URL on {remote.host}, the remote's host, "
             f"since the token is sent there; it names {parts.scheme}://{host}."
         )
     return api_url
@@ -175,4 +213,5 @@ class ForgeIssues:
             api_url=_checked(api_url, remote) if api_url else forge_api.api_url(remote),
             bug_labels=labels,
             transport=self._transport,
+            deadline=request.deadline,
         )

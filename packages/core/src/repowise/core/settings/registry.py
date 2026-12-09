@@ -189,9 +189,22 @@ def plugin_settings_set_aside() -> Iterator[None]:
             _plugin_settings[:] = saved[2]
 
 
-def all_settings(*, include_internal: bool = True) -> tuple[Setting, ...]:
-    """Every registered setting, in area order then declaration order."""
-    return tuple(s for s in _load().values() if include_internal or not s.internal)
+def all_settings(
+    *, include_internal: bool = True, include_plugins: bool = True
+) -> tuple[Setting, ...]:
+    """Every registered setting, in area order then declaration order.
+
+    ``include_plugins=False`` leaves out what installed plugins registered, for
+    a view that must not depend on the environment, such as the docs.
+    """
+    with _lock:  # the table and the plugin list as one snapshot
+        table = _load()
+        plugin_keys = set() if include_plugins else {s.key for s in _plugin_settings}
+    return tuple(
+        s
+        for s in table.values()
+        if (include_internal or not s.internal) and s.key not in plugin_keys
+    )
 
 
 def get(key: str) -> Setting:

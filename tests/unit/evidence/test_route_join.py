@@ -143,3 +143,21 @@ def test_the_fold_sums_each_handler_over_its_routes_and_keeps_the_newest_window(
     assert repo.routes == ("GET /repos/:id", "HEAD /repos/:id")
     assert found.unattributed == {UNJOINED: {"routes": 1, "total_ms": 100.0, "share": 0.1}}
     assert fold_routes([], points) == []
+
+
+@pytest.mark.parametrize("route", ["/docs/[...slug]", "/docs/[[...slug]]", "/docs/:slug"])
+def test_a_next_catch_all_reads_as_the_stored_file_route(route) -> None:
+    stored = [
+        Route(
+            "GET",
+            "/docs/{param}",
+            "next-app",
+            "app/docs/[[...slug]]/route.ts",
+            1,
+            handler_symbol_id="app/docs/[[...slug]]/route.ts::GET",
+        )
+    ]
+    assert match_route("GET", route, route_index(stored)) == (
+        "app/docs/[[...slug]]/route.ts::GET",
+        None,
+    )

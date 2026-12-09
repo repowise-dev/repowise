@@ -49,6 +49,8 @@ export interface ReviewFacts {
   band: "localized" | "moderate" | "broad";
   /** The test selection could not narrow the suite: the whole of it is to run. */
   runAll?: boolean;
+  /** The tests are still being selected, so no count is claimed yet. */
+  testsPending?: boolean;
 }
 
 function lookReason(f: ReviewFacts): string | null {
@@ -79,7 +81,9 @@ export function reviewStatus(f: ReviewFacts): ReviewStatus {
   const look = lookReason(f);
   if (look) return { tone: "look", word: "Look first", reason: look };
   const small = f.total <= SMALL_FILES && f.reach.filesTotal <= SMALL_REACH;
-  const tests = f.runAll
+  const tests = f.testsPending
+    ? "its tests still being selected"
+    : f.runAll
     ? "the whole test suite to run"
     : f.testsTotal > 0
       ? `${count(f.testsTotal, "test")} to run`

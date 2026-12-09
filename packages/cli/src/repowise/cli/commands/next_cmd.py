@@ -218,8 +218,9 @@ def render(
         _render_action(lead)
         console.print()
     console.print(f"[bold]{escape(sentence(view, horizon))}[/bold]")
-    # A setup row that leads is not listed twice.
-    shown = [a for a in h["actions"] if a is not lead][:limit]
+    # A setup row that leads, or the row its onboarding step stands for, is not listed twice.
+    led = _led_row(h["actions"], lead)
+    shown = [a for a in h["actions"] if a is not led][:limit]
     for tier, heading in TIER_LABELS.items():
         rows = [a for a in shown if a["tier"] == tier]
         if not rows:
@@ -231,7 +232,20 @@ def render(
             _render_action(action)
 
     console.print()
-    _render_footer(view, h, shown, limit, lead)
+    _render_footer(view, h, shown, limit, lead, led)
+
+
+#: The ranked row each onboarding stage stands for: writing the docs leads with
+#: pricing them (``generate --dry-run``), the row runs the model.
+_STAGE_ROWS = {"write_docs": "docs_model_ready"}
+
+
+def _led_row(actions: list[dict[str, Any]], lead: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The listed row *lead* covers: the row itself, or the one its onboarding step stands for."""
+    if lead is None:
+        return None
+    rule = _STAGE_ROWS.get(lead.get("stage", ""))
+    return next((a for a in actions if a is lead or (rule and a["rule"] == rule)), None)
 
 
 def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
@@ -248,15 +262,16 @@ def _render_footer(
     shown: list[dict[str, Any]],
     limit: int,
     lead: dict[str, Any] | None,
+    led: dict[str, Any] | None = None,
 ) -> None:
     """The dim lines under the list: how many are left, the setup prompt, missing stores."""
     from rich.markup import escape
 
     from repowise.core.analysis.actions.rules._text import plural
 
-    # The setup row that leads is in the header's count and on screen, so both
-    # numbers carry it: the footer counts the list the header counts.
-    listed = len(shown) + (lead in h["actions"])
+    # The setup row that leads (*led*) is in the header's count and on screen,
+    # so both numbers carry it: the footer counts the list the header counts.
+    listed = len(shown) + (led is not None)
     total = h.get("total", len(h["actions"]))
     if total > listed:
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."

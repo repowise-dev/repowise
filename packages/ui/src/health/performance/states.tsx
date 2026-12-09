@@ -86,7 +86,7 @@ export function ConnectEvidenceState({
             Ranked by code shape.
           </strong>{" "}
           No profile or benchmark is connected, so nothing here is measured. One prompt has your
-          agent run the repo&apos;s own benchmarks and add the results.
+          agent profile a real run of the program and add it.
         </p>
         <AiPromptButton
           label="Copy prompt for your agent"

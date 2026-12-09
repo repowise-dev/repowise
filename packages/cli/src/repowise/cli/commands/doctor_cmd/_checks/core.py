@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
 from .context import CheckContext, open_store, sqlite_page_counts
@@ -23,10 +24,12 @@ async def _page_count(session: object, repo_id: str) -> int:
     """
     from sqlalchemy import func, select
 
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
     from repowise.core.persistence.models import Page
 
+    # The pages the wiki holds, as `status` and the web UI count them.
     result = await session.execute(  # type: ignore[attr-defined]
-        select(func.count()).select_from(Page).where(Page.repository_id == repo_id)
+        select(func.count()).select_from(Page).where(Page.repository_id == repo_id, live_page())
     )
     return int(result.scalar_one())
 
@@ -56,11 +59,13 @@ def _repowise_dir_check(repowise_dir: _DoctorPath) -> DoctorCheck:
 
 
 def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
-    """Report the post-commit hook through hooks.status, which asks git for the
+    """Report the sync hooks through hooks.status, which asks git for the
     real hooks directory, so worktrees and core.hooksPath read correctly.
 
-    Never a fail: init installs it by default and ``--no-hook`` opts out, so
-    a missing hook is a warn naming the command that turns auto-sync on."""
+    Never a fail: init installs them by default and ``--no-hook`` opts out, so
+    a missing hook is a warn naming the command that turns auto-sync on. The
+    row keeps its post-commit name and id; a post-commit block whose
+    post-merge or post-rewrite sibling is missing is a warn too."""
     name, check_id = "Post-commit hook", "post-commit-hook"
     try:
         from repowise.cli.hooks import status as _hook_status
@@ -69,6 +74,9 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
     except Exception as exc:
         detail = f"could not read hook state ({exc})"
         return _check(name, True, detail, check_id=check_id, warn=True)
+    if state.startswith("installed") and "not set up;" in state:
+        # Commits sync, but a pull, merge or rebase leaves the index behind.
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     if state.startswith("installed"):
         return _check(name, True, state, check_id=check_id)
     if state == "not installed":
@@ -81,6 +89,8 @@ def _autosync_hook_check(repo_path: _DoctorPath) -> DoctorCheck:
             warn=True,
             fix="repowise hook install",
         )
+    if state.startswith("not installed ("):
+        return _check(name, True, state, check_id=check_id, warn=True, fix="repowise hook install")
     # "not a git repository" is already the git row's fail; "unreadable" is not.
     return _check(name, True, state, check_id=check_id, warn=state == "unreadable")
 
@@ -109,9 +119,7 @@ def _attribution_notes_check(repo_path: _DoctorPath) -> DoctorCheck | None:
             name, True, "no origin remote, so notes stay on this machine", check_id=check_id
         )
     push = (
-        "push refspec set"
-        if status["push"]
-        else f"share them with 'git push origin {NOTES_REF}'"
+        "push refspec set" if status["push"] else f"share them with 'git push origin {NOTES_REF}'"
     )
     commands = []
     if not status["fetch"]:
@@ -279,7 +287,7 @@ def _legacy_vector_store_row(ctx: CheckContext) -> DoctorCheck | None:
     if not _vector_store_readable(ctx.repowise_dir / VECTORS_DIRNAME):
         # The converted copy is damaged: the old store may be the only good one.
         return None
-    size = sum(p.stat().st_size for p in legacy.rglob("*") if p.is_file())
+    size = directory_bytes(legacy)
     ctx.legacy_vector_dir = legacy
     return _check(
         "Old vector store",
