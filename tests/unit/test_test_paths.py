@@ -20,6 +20,7 @@ from repowise.core.test_paths import (
     is_test_support_path,
     is_unambiguous_test_path,
     names_test_for,
+    paired_test_names,
 )
 
 # (path, language or None, expected classification)
@@ -52,6 +53,10 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     # and `.spec.` infixes rather than by a suffix list
     ("src/foo.test.mts", None, "test"),
     ("src/foo.spec.cts", None, "test"),
+    # the JSX-family spellings a React suite uses beside its component (#7123)
+    ("src/components/Button.spec.tsx", None, "test"),
+    ("src/components/Button.spec.jsx", None, "test"),
+    ("src/components/Button.test.jsx", None, "test"),
     ("src/foo.mts", None, ""),
     # inside a JS-family `src` tree a `tests/` folder is a product feature unless
     # the file name or another test dir says otherwise; outside `src` it is a
@@ -722,3 +727,16 @@ def test_the_memoized_answer_is_the_classification(path: str, language: str | No
     # A second ask is served from the cache and still agrees.
     assert test_paths._classify(path, language) == expected
     assert test_paths._classify_without_context.cache_info().hits >= 1
+
+
+@pytest.mark.parametrize("source", ["src/components/Button.tsx", "src/components/Button.jsx"])
+def test_a_jsx_family_component_pairs_with_every_jsx_test_spelling(source: str) -> None:
+    # #7123: a component tested as Button.spec.tsx, Button.spec.jsx or
+    # Button.test.jsx read as untested because those tails were not paired
+    names = paired_test_names(source)
+    assert {"Button.spec.tsx", "Button.spec.jsx", "Button.test.jsx"} <= names
+
+
+def test_a_non_js_file_does_not_pair_with_jsx_test_names() -> None:
+    names = paired_test_names("app/button.py")
+    assert not names & {"button.spec.tsx", "button.spec.jsx", "button.test.jsx"}

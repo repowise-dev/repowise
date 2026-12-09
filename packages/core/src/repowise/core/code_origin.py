@@ -1662,6 +1662,89 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
     return keyword is not None and _APEX_IS_TEST_RE.search(code, 0, keyword.start()) is not None
 
 
+_GO_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\((?:\s*//.*)?$")
+_GO_IMPORT_BLOCK_END_RE = re.compile(r"^\);?(?:\s*//.*)?$")
+# The constraint spellings go/build reads before the ``package`` clause.
+_GO_BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
+
+
+def _go_constraint_expr(line: str, prefixes: tuple[str, ...]) -> str | None:
+    """Return the build constraint expression if *line* starts with a Go build tag prefix."""
+    for prefix in prefixes:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return None
+
+
+def _split_go_header_and_body(
+    header: str, prefixes: tuple[str, ...]
+) -> tuple[list[str], list[str]] | None:
+    """Return ``(constraint_exprs, body_lines)`` around the ``package`` clause, or None."""
+    cleaned = _GO_BLOCK_COMMENT_RE.sub("", header)
+    constraints: list[str] = []
+    lines = cleaned.splitlines()
+    for idx, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
+            continue
+        expr = _go_constraint_expr(line, prefixes)
+        if expr is not None:
+            constraints.append(expr)
+            continue
+        if line.startswith("//"):
+            continue
+        if line.startswith("package "):
+            return constraints, lines[idx + 1 :]
+        return None
+    return None
+
+
+def _go_body_is_only_blank_imports(body_lines: list[str]) -> bool:
+    """Return True when *body_lines* contain at least one blank import and no other code."""
+    in_block = False
+    blank_imports = 0
+    for raw in body_lines:
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        if in_block:
+            if _GO_IMPORT_BLOCK_END_RE.match(line):
+                in_block = False
+            elif _GO_BLOCK_BLANK_IMPORT_RE.match(line):
+                blank_imports += 1
+            else:
+                return False
+        elif _GO_IMPORT_BLOCK_START_RE.match(line):
+            in_block = True
+        elif _GO_SINGLE_BLANK_IMPORT_RE.match(line):
+            blank_imports += 1
+        else:
+            return False
+    return not in_block and blank_imports > 0
+
+
+def _is_go_tooling_content(name: str, header: str) -> bool:
+    """Whether a Go file's build constraint marks it non-shipped tooling.
+
+    A ``.go`` file is tooling when its build constraint before the ``package``
+    clause is ``ignore`` (e.g. ``go run gen.go``), or when it has a build
+    constraint and its body contains only blank imports (``import _ "..."``).
+    """
+    if not header or not name.lower().endswith(".go"):
+        return False
+
+    parsed = _split_go_header_and_body(header, _GO_BUILD_TAG_PREFIXES)
+    if parsed is None:
+        return False
+    constraints, body_lines = parsed
+    if not constraints:
+        return False
+    return "ignore" in constraints or _go_body_is_only_blank_imports(body_lines)
+
+
 def _maintained_origin(
     normalized: str,
     name: str,
@@ -1682,7 +1765,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(normalized, name, dirs):
+    if _is_tooling(normalized, name, dirs) or _is_go_tooling_content(name, header):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"

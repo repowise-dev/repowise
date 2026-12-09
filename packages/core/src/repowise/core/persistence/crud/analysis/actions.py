@@ -58,7 +58,12 @@ from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.test_reachability import (
@@ -92,6 +97,7 @@ from ...read_snapshots import (
     snapshot_key,
 )
 from ._notes import KEEP, next_note
+from .dead_code import finding_origins
 from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
 
 logger = logging.getLogger(__name__)
@@ -433,7 +439,9 @@ async def _dead(
     alias: str | None,
 ) -> dict:
     served = serve_findings(await _stored_safe_dead(session, repo_id), lookup, alias)
-    return build_dead(served, files)
+    # Production code only, as the Dead code page lists it.
+    production, _outside = split_production(served, await finding_origins(session, repo_id, served))
+    return build_dead(production, files)
 
 
 async def _stored_dead_overstated(
