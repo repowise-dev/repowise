@@ -35,6 +35,7 @@ import sys
 import sysconfig
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 __all__ = [
     "EXTRAS",
@@ -212,31 +213,14 @@ def _has_pip() -> bool:
         return False
 
 
-def plan_install(
-    extra: str,
-    *,
-    method: str | None = None,
-    python: str | None = None,
-    which=shutil.which,
-    has_pip: bool | None = None,
-    writable: bool | None = None,
-    externally_managed: bool | None = None,
-) -> InstallPlan:
+def plan_install(extra: str, **overrides: Any) -> InstallPlan:
     """The command that adds *extra* here, and whether it is safe to run.
 
-    The keyword arguments exist for tests; callers pass only *extra*.
+    *overrides* are :func:`plan_packages`'s keyword arguments, for tests;
+    callers pass only *extra*.
     """
     _get(extra)
-    return plan_packages(
-        extra,
-        requirements(extra),
-        method=method,
-        python=python,
-        which=which,
-        has_pip=has_pip,
-        writable=writable,
-        externally_managed=externally_managed,
-    )
+    return plan_packages(extra, requirements(extra), **overrides)
 
 
 def plan_packages(
@@ -251,6 +235,8 @@ def plan_packages(
     externally_managed: bool | None = None,
 ) -> InstallPlan:
     """The command that adds the requirement strings *reqs* here, named *name* in the plan.
+
+    The keyword arguments exist for tests; callers pass only *name* and *reqs*.
 
     :func:`plan_install` for an extra. A package of its own (a first-party
     plugin such as ``repowise-sentry``) goes into this environment the same way.
