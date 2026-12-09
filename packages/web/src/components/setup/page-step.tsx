@@ -24,6 +24,7 @@ const HIDDEN_KEY = {
   "repo.tests": "hidden.tests",
   "repo.docs": "hidden.docs",
   "repo.production": "hidden.production",
+  "repo.commits": "hidden.commits",
 } as const;
 
 export type StepView = keyof typeof HIDDEN_KEY;
@@ -107,7 +108,10 @@ export function usePageStepBand({
   const t = useTranslations("setup.step");
   const { repo } = useRepo(repoId);
   const { step, settled } = usePageStep(repoId, view);
-  const { dismissed, dismiss, restore } = useStepDismissal(repoId, step?.rule ?? "");
+  // Plugin rows land on Production and on Commits: hiding one page's band
+  // leaves the other's up. Every other rule lands on one page, keyed by rule alone.
+  const dismissKey = step?.rule === "plugin_suggested" ? `${step.rule}.${view}` : (step?.rule ?? "");
+  const { dismissed, dismiss, restore } = useStepDismissal(repoId, dismissKey);
   const shown = step !== null && !dismissed;
   const ownAskUp = ownAsk && settled && step === null;
   const placed = placeNudge(useNudgeId(nudges), shown || ownAskUp);

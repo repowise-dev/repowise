@@ -71,6 +71,23 @@ describe("PageStepBand", () => {
     expect(prompt).toContain(coverage.impact);
   });
 
+  it("shows issue history's plugin step on Commits, hidden apart from Production's", async () => {
+    const forge = stepFixture("plugin_suggested", {
+      title: "Connect GitHub or GitLab issues",
+      payoff: "Connect issues so commits tied to a bug count as fixes in change risk.",
+      command: "repowise sources sync --source forge",
+      view: "repo.commits",
+      plugin: "forge",
+      rung: 5,
+    } as never);
+    withSetup(<PageStepBand repoId="r1" view="repo.commits" />, [forge]);
+    expect(await screen.findByRole("region", { name: "Connect GitHub or GitLab issues" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide this step" }));
+    expect(window.localStorage.getItem("repowise.step.r1.plugin_suggested.repo.commits")).toBe("1");
+    expect(window.localStorage.getItem("repowise.step.r1.plugin_suggested")).toBeNull();
+    expect(screen.getByRole("button", { name: "Issue history step hidden. Show" })).toBeTruthy();
+  });
+
   it("leaves a chip after dismissal that brings the step back, per repo", async () => {
     withSetup(<PageStepBand repoId="r1" view="repo.tests" />);
     fireEvent.click(await screen.findByRole("button", { name: "Hide this step" }));
