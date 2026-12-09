@@ -167,11 +167,10 @@ def _parse_target_table(
 ) -> tuple[str, ...]:
     """Extract explicit-``path`` entries from one Cargo target table.
 
-    Only entries naming a ``path`` carry any signal here: Cargo already
-    discovers ``src/bin/*.rs``, ``tests/*.rs``, ``benches/*.rs`` and
-    ``examples/*.rs`` by convention, and those stay covered by the existing
-    never-flag globs — adding them again would just duplicate a root that
-    already exists.
+    Only entries naming a ``path`` are read here: ``tests/*.rs``,
+    ``benches/*.rs`` and ``examples/*.rs`` stay covered by the existing
+    never-flag globs. Convention binaries are entry points, not just
+    never-flagged files, and :func:`_convention_bin_paths` adds them.
     """
     entries = cargo_data.get(table, [])
     if not isinstance(entries, list):
@@ -196,11 +195,59 @@ def _lib_name(cargo_data: dict) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _autobin_files(bin_dir: Path) -> list[Path]:
+    """``src/bin/*.rs`` and ``src/bin/*/main.rs``, the binaries ``autobins`` finds."""
+    if not bin_dir.is_dir():
+        return []
+    return sorted(bin_dir.glob("*.rs")) + sorted(bin_dir.glob("*/main.rs"))
+
+
+def _named_bin_file(entry: object, crate_dir: Path, package_name: object) -> Path | None:
+    """The file Cargo picks for a ``[[bin]]`` that names no ``path``, if any exists."""
+    if not isinstance(entry, dict) or entry.get("path"):
+        return None
+    name = entry.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    bin_dir = crate_dir / "src" / "bin"
+    candidates = [bin_dir / f"{name}.rs", bin_dir / name / "main.rs"]
+    if name == package_name:
+        candidates.append(crate_dir / "src" / "main.rs")
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def _convention_bin_paths(cargo_data: dict, member_rel: str, repo: Path) -> tuple[str, ...]:
+    """The binaries Cargo finds under ``src/bin/`` without a ``path`` (#7177).
+
+    With ``autobins`` on (the default) every ``src/bin/*.rs`` and
+    ``src/bin/*/main.rs`` is a binary target. A ``[[bin]]`` that names no
+    ``path`` is located by its ``name`` whatever ``autobins`` says:
+    ``src/bin/<name>.rs``, then ``src/bin/<name>/main.rs``, then
+    ``src/main.rs`` for the package's own name. Only files on disk count.
+    """
+    crate_dir = repo / member_rel if member_rel else repo
+    package = cargo_data.get("package")
+    package = package if isinstance(package, dict) else {}
+    found = [] if package.get("autobins") is False else _autobin_files(crate_dir / "src" / "bin")
+    entries = cargo_data.get("bin")
+    for entry in entries if isinstance(entries, list) else ():
+        located = _named_bin_file(entry, crate_dir, package.get("name"))
+        if located is not None:
+            found.append(located)
+    paths = (Path(member_rel, f.relative_to(crate_dir)).as_posix() for f in found if f.is_file())
+    return tuple(dict.fromkeys(paths))
+
+
 def _parse_entry_targets(
     cargo_data: dict, member_rel: str, repo: Path
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(bin_paths, reachability_root_paths)`` for one manifest's target tables."""
-    bin_paths = _parse_target_table(cargo_data, "bin", member_rel, repo)
+    bin_paths = tuple(
+        dict.fromkeys(
+            _parse_target_table(cargo_data, "bin", member_rel, repo)
+            + _convention_bin_paths(cargo_data, member_rel, repo)
+        )
+    )
     root_paths = tuple(
         path
         for table in _ROOT_TARGET_TABLES
@@ -342,10 +389,11 @@ def _discover_isolated_crates(
     opened. For every parsed ``.rs`` file no existing crate already owns, walk
     up to the nearest ``Cargo.toml`` and read its target tables.
 
-    Only a manifest with explicit-path targets is kept, since only those keep
-    a file alive (#2936). Its dependency tables are parsed like a member's,
-    against its own directory and its own ``[workspace.dependencies]``, so
-    the crate's path dependencies are known too.
+    Only a manifest with explicit-path targets or convention binaries is
+    kept, since only those keep a file alive (#2936, #7177). Its dependency
+    tables are parsed like a member's, against its own directory and its own
+    ``[workspace.dependencies]``, so the crate's path dependencies are known
+    too.
 
     A file outside every crate's ``src/`` (a root binary at
     ``crates/core/main.rs``) can walk up to a manifest an existing crate was
@@ -403,3 +451,51 @@ def _discover_isolated_crates(
             lib_name=_lib_name(data),
         ))
     return crates
+
+
+def _crate_dir(crate: CargoCrate) -> str:
+    """The crate's directory: its ``src_dir`` minus the trailing ``src``."""
+    return "" if crate.src_dir == "src" else crate.src_dir.removesuffix("/src")
+
+
+def _path_dep_target(dep: CargoDep, crate_dirs: set[str], ws_paths: dict[str, str]) -> str | None:
+    """The indexed crate directory a path dependency lands on, or ``None``.
+
+    A ``{ workspace = true }`` entry is resolved against the member rather
+    than the workspace root, so it falls back to the root's
+    ``[workspace.dependencies]`` path of that name, as the Cargo build-unit
+    adapter does.
+    """
+    if not dep.is_path or dep.path is None:
+        return None
+    target = "" if dep.path == "." else dep.path
+    if target not in crate_dirs:
+        target = ws_paths.get(dep.name, target)
+    return target if target in crate_dirs else None
+
+
+def cargo_path_dependents(repo_root: str | Path) -> dict[str, frozenset[str]]:
+    """Each indexed crate's directory, mapped to the crates that depend on it by path.
+
+    Only a path dependency that lands on another indexed crate's directory
+    counts; a crates.io dependency of the same name does not (#7177).
+    """
+    from types import SimpleNamespace
+
+    index = _build_cargo_workspace_index(SimpleNamespace(repo_path=str(repo_root)))
+    if index is None:
+        return {}
+    crate_dirs = {_crate_dir(crate) for crate in index.crates}
+    ws_paths = {
+        dep.name: ("" if dep.path == "." else dep.path)
+        for dep in index.workspace_dependencies
+        if dep.is_path and dep.path is not None
+    }
+    dependents: dict[str, set[str]] = {}
+    for crate in index.crates:
+        own = _crate_dir(crate)
+        for dep in crate.dependencies:
+            target = _path_dep_target(dep, crate_dirs, ws_paths)
+            if target is not None and target != own:
+                dependents.setdefault(target, set()).add(own)
+    return {target: frozenset(users) for target, users in dependents.items()}
