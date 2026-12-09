@@ -197,3 +197,79 @@ async def test_symbol_card_empty_used_by_carries_a_basis(setup_mcp, session):
     assert docs["used_by"] == []
     assert docs["used_by_basis"]["language"] == "python"
     assert docs["used_by_basis"]["note"] == RESOLVED_NOTE
+
+
+@pytest.mark.asyncio
+async def test_go_build_variant_with_no_callers_says_why(setup_mcp, session, tmp_path):
+    """A Go copy no caller builds with names its sibling copies and its own constraint."""
+    from repowise.server.mcp_server._basis import go_variant_basis
+
+    repo_id = setup_mcp
+    linux, windows = "mon/mon_linux.go::start", "mon/mon_windows.go::start"
+    caller = "mon/use_linux.go::run"
+    session.add_all(
+        [
+            _sym(linux, "g_linux", repo_id, language="go"),
+            _sym(windows, "g_windows", repo_id, language="go"),
+            _sym(caller, "g_caller", repo_id, language="go"),
+            # Same name in another package is no copy.
+            _sym("other/mon_darwin.go::start", "g_other", repo_id, language="go"),
+            GraphEdge(
+                id="g_edge",
+                repository_id=repo_id,
+                source_node_id=caller,
+                target_node_id=linux,
+                edge_type="calls",
+                confidence=0.9,
+                resolution_origin="same_package",
+                created_at=_NOW,
+            ),
+        ]
+    )
+    await session.flush()
+    (tmp_path / "mon").mkdir()
+    (tmp_path / "mon/mon_windows.go").write_text("//go:build !arm64\n\npackage mon\n")
+
+    basis = await go_variant_basis(session, repo_id, windows, tmp_path)
+    assert basis is not None
+    assert basis["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 1}]
+    assert basis["constraint"] == "windows && !arm64"
+    assert "no resolved caller builds together with this copy" in basis["note"]
+
+    assert await go_variant_basis(session, repo_id, caller, tmp_path) is None
+    assert await go_variant_basis(session, repo_id, _LONELY, tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_get_context_serves_the_build_variant_basis(setup_mcp, session):
+    from repowise.server.mcp_server import get_context
+
+    repo_id = setup_mcp
+    await _seed(session, repo_id)
+    linux, windows = "mon/mon_linux.go::start", "mon/mon_windows.go::start"
+    session.add_all(
+        [
+            _sym(linux, "h_linux", repo_id, language="go"),
+            _sym(windows, "h_windows", repo_id, language="go"),
+        ]
+    )
+    await session.flush()
+
+    card = (await get_context([windows], include=["callers"], compact=False))["targets"][windows]
+    assert card["callers"] == []
+    variant = card["callers_basis"]["build_variant"]
+    assert variant["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 0}]
+    assert "no copy has a resolved caller" in variant["note"]
+
+    # ``init`` repeats per file by design: no variant basis.
+    session.add_all(
+        [
+            _sym("mon/a.go::init", "h_init_a", repo_id, language="go"),
+            _sym("mon/b.go::init", "h_init_b", repo_id, language="go"),
+        ]
+    )
+    await session.flush()
+    card = (await get_context(["mon/a.go::init"], include=["callers"], compact=False))["targets"][
+        "mon/a.go::init"
+    ]
+    assert "build_variant" not in card.get("callers_basis", {})

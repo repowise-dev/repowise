@@ -22,7 +22,7 @@ from repowise.core.persistence.crud import (
     get_graph_nodes_by_ids,
 )
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
-from repowise.server.mcp_server._basis import call_resolution_basis
+from repowise.server.mcp_server._basis import call_resolution_basis, go_variant_basis
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
 from repowise.server.mcp_server._graph_files import keep_projected_edge
@@ -573,6 +573,16 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
                 run.node.language,
                 cache_key=index_state_key(run.repository),
             )
+    if (
+        result_data.get("callers") == []
+        and run.node.language == "go"
+        and run.node.kind in ("function", "method")
+    ):
+        variant = await go_variant_basis(
+            run.session, run.repository.id, run.node.node_id, run.repo_root
+        )
+        if variant is not None:
+            result_data["callers_basis"]["build_variant"] = variant
 
 
 def _attach_relations(
