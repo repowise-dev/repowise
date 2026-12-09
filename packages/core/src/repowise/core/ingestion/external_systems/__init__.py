@@ -5,7 +5,8 @@ Public API:
 
 Each ecosystem-specific parser lives in its own submodule
 (:mod:`.npm`, :mod:`.pypi`, :mod:`.cargo`, :mod:`.go`, :mod:`.nuget`,
-:mod:`.maven`, :mod:`.gradle`, ...) and
+:mod:`.maven`, :mod:`.gradle`, :mod:`.vcpkg`, :mod:`.conan`, :mod:`.gem`,
+:mod:`.composer`, ...) and
 exposes ``filenames``, ``ecosystem``, and ``parse(manifest_path, repo_root)``.
 
 The extractor walks the repo (or accepts a pre-computed list of manifest
@@ -22,7 +23,21 @@ from pathlib import Path
 from types import ModuleType
 
 from ..workspace_members import first_party_package_names
-from . import bazel, cargo, cmake, go, gradle, maven, npm, nuget, pypi
+from . import (
+    bazel,
+    cargo,
+    cmake,
+    composer,
+    conan,
+    gem,
+    go,
+    gradle,
+    maven,
+    npm,
+    nuget,
+    pypi,
+    vcpkg,
+)
 from .base import ExternalSystemRecord, ManifestParser
 
 __all__ = [
@@ -31,9 +46,12 @@ __all__ = [
     "extract_external_systems",
     "is_manifest_path",
     "manifest_ecosystem",
+    "manifests_in",
 ]
 
-_PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel)
+_PARSERS: tuple[ModuleType, ...] = (
+    npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel, vcpkg, conan, gem, composer
+)
 
 # Map exact filename → parser module
 _FILENAME_PARSERS: dict[str, ModuleType] = {
@@ -42,13 +60,16 @@ _FILENAME_PARSERS: dict[str, ModuleType] = {
 
 
 # Filename patterns that match by predicate (pypi requirements*.txt, nuget
-# *.csproj, Gradle scripts such as ``dependencies.gradle`` a build applies)
+# *.csproj, Ruby *.gemspec, Gradle scripts such as ``dependencies.gradle`` a
+# build applies)
 def _matches_pattern(filename: str) -> ModuleType | None:
     lower = filename.lower()
     if lower.startswith("requirements") and lower.endswith(".txt"):
         return pypi
     if lower.endswith(".csproj"):
         return nuget
+    if lower.endswith(".gemspec"):
+        return gem
     if gradle.is_script(Path(filename)):
         return gradle
     return None
@@ -69,6 +90,20 @@ def is_manifest_path(path: Path | str) -> bool:
     extractor actually parses. Only the basename matters.
     """
     return _parser_for(Path(path)) is not None
+
+
+def manifests_in(directory: Path, ecosystem: str) -> list[Path]:
+    """The files directly in *directory* that *ecosystem*'s parser reads, sorted.
+
+    The same dispatch extraction uses, for a caller that reads one folder's
+    manifests (a unit's root) rather than the repo's. Empty when the folder
+    cannot be listed.
+    """
+    try:
+        files = sorted(p for p in directory.iterdir() if p.is_file())
+    except OSError:
+        return []
+    return [p for p in files if manifest_ecosystem(p) == ecosystem]
 
 
 def manifest_ecosystem(path: Path | str) -> str | None:
@@ -109,7 +144,7 @@ def extract_external_systems(
         if paths:
             with suppress(Exception):  # parser bugs must not break ingestion
                 records.extend(parser.parse_many(paths, repo_root))
-    return _deduplicate(_drop_first_party(records, repo_root))
+    return _deduplicate(_drop_first_party(records, repo_root, candidates))
 
 
 def _dist_key(name: str) -> str:
@@ -118,13 +153,25 @@ def _dist_key(name: str) -> str:
 
 
 def _drop_first_party(
-    records: list[ExternalSystemRecord], repo_root: Path
+    records: list[ExternalSystemRecord], repo_root: Path, manifest_paths: list[Path]
 ) -> list[ExternalSystemRecord]:
     """Drop deps on the repo's own packages: they are containers, not external systems."""
     if not records:
         return records
     own = {_dist_key(n) for n in first_party_package_names(Path(repo_root))}
-    return [r for r in records if _dist_key(r.name) not in own]
+    # A gem or Composer package the repo holds is matched in its own ecosystem
+    # only, so no other ecosystem's records change.
+    ecosystems = {r.ecosystem for r in records}
+    own_in: dict[str, set[str]] = {}
+    if gem.ecosystem in ecosystems:
+        own_in[gem.ecosystem] = {n.lower() for n in gem.own_gems(manifest_paths)}
+    if composer.ecosystem in ecosystems:
+        own_in[composer.ecosystem] = composer.own_packages(Path(repo_root))
+    return [
+        r
+        for r in records
+        if _dist_key(r.name) not in own and r.name.lower() not in own_in.get(r.ecosystem, ())
+    ]
 
 
 def _discover(repo_root: Path) -> list[Path]:

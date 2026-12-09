@@ -2,7 +2,11 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
-## Unreleased
+## 0.63.0
+
+### Changed
+- `/repowise:init` installs with `python3 -m pip install repowise` (`python -m pip` on Windows), says LiteLLM is the `repowise[litellm]` extra, lists `copilot_cli` among the agents and names the project files `init` writes, with `.mcp.json` only when no user-level entry or plugin already serves it (#6508, #6765, #6768).
+- `/repowise:reindex` describes the vector store as `.repowise/vectors`, and reindexing as the fix when an old LanceDB store could not be converted (#6737).
 
 ### Removed
 - Lens is no longer part of the plugin: the `hooks/lens/` mod, its `modules` entry in `hooks.json` and its six `lens_*` settings are gone. Its source moved to [repowise-dev/claude-lens](https://github.com/repowise-dev/claude-lens), an experimental project you can build and load yourself. The commands, skills, hooks and MCP server are unchanged.

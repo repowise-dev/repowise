@@ -358,6 +358,7 @@ def test_base_includes_all_models():
         "evidence_query_counts",
         "evidence_route_latency",
         "evidence_statement_stats",
+        "evidence_error_groups",
         "symbol_hotness",
         "workload_hotness",
         "build_units",

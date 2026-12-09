@@ -104,7 +104,7 @@ For a map of every layer and how they feed each other, read
 | [reference/MCP_RESPONSE_FIELDS.md](reference/MCP_RESPONSE_FIELDS.md) | The field dictionary for every MCP response, including the `_meta` envelope |
 | [reference/API_REFERENCE.md](reference/API_REFERENCE.md) | The `repowise serve` HTTP API: spend, auth, errors, streaming |
 | [reference/HOOKS_REFERENCE.md](reference/HOOKS_REFERENCE.md) | The exact settings entries each hook install writes |
-| [reference/PLUGINS.md](reference/PLUGINS.md) | Plugins for issue trackers, runtime evidence, sign-in and more: start one with `repowise plugins new`, then test and publish it |
+| [reference/PLUGINS.md](reference/PLUGINS.md) | Plugins for issue trackers, runtime evidence, sign-in and more: install a first-party one (`pip install repowise-linear` for Linear issues), or start one with `repowise plugins new`, then test and publish it |
 | [reference/PLUGINS_REFERENCE.md](reference/PLUGINS_REFERENCE.md) | The plugin contracts: every seam's protocol and failure rules, settings and credentials, source sync, testing helpers, API versions |
 | [reference/CHANGE_REVIEW_API.md](reference/CHANGE_REVIEW_API.md) | Reviewing a change from Python, with or without a checkout |
 | [reference/PACKAGE_USAGE.md](reference/PACKAGE_USAGE.md) | Where third-party packages are imported, CycloneDX export, Syft, SPDX and OSV input |
@@ -147,6 +147,7 @@ For a map of every layer and how they feed each other, read
 | [architecture/language-support.md](architecture/language-support.md) | The language pipeline, and how to add a language |
 | [architecture/build-units.md](architecture/build-units.md) | Build units: projects, crates and packages a build tool declares |
 | [architecture/code-health.md](architecture/code-health.md) | Code health internals and the full detector roster |
+| [architecture/runtime-evidence.md](architecture/runtime-evidence.md) | Runtime evidence internals: input formats, the join, next-step and verdict rules |
 | [architecture/refactoring.md](architecture/refactoring.md) | Refactoring plan internals |
 | [architecture/dead-code.md](architecture/dead-code.md) | Dead-code analysis internals |
 | [architecture/change-risk.md](architecture/change-risk.md) | The change-risk model, its calibration and every risk scale |

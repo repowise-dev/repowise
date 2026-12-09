@@ -650,12 +650,13 @@ def refresh_editor_project_files(
     *,
     options: EditorSetupOptions | None = None,
     integrations: tuple[InstallLifecycle, ...] | None = None,
+    heal_hooks: bool = True,
 ) -> None:
     """Refresh editor-managed project files without rewriting common MCP config.
 
     Also re-pins an installed git post-commit hook that no live install owns
-    (``hooks.heal``). A repo initialised with ``--no-editor-setup`` gets
-    nothing written.
+    (``hooks.heal``), unless *heal_hooks* is off. A repo initialised with
+    ``--no-editor-setup`` gets nothing written.
     """
     if _editor_setup_declined(repo_path):
         return
@@ -663,6 +664,8 @@ def refresh_editor_project_files(
     resolved_options = _resolve_configured_project_file_optouts(repo_path, resolved_options)
     for integration in _resolve_integrations(integrations):
         integration.refresh_project_files(console_obj, repo_path, resolved_options)
+    if not heal_hooks:
+        return
     from repowise.cli.hooks import heal
 
     with contextlib.suppress(Exception):

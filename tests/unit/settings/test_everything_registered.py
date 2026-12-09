@@ -30,6 +30,9 @@ NOT_ENV_VARS: dict[str, str] = {
     "REPOWISE_COPILOT_CLI": "marker in generated Copilot instructions",
     "REPOWISE_CORRECTIONS": "marker fencing distill corrections",
     "REPOWISE_DISTILL": "marker fencing the distill instructions block",
+    # Printed in the evidence setup offer, never read by core: the repowise-sentry
+    # plugin declares and reads it.
+    "REPOWISE_PLUGIN_SENTRY_TOKEN": "the repowise-sentry plugin's token, named in setup text",
 }
 
 

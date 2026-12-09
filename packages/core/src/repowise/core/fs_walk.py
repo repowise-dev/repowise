@@ -54,6 +54,7 @@ __all__ = [
     "POLICY_BLOCKED_DIRS",
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
+    "PYTHON_ENV_DIRS",
     "WalkSnapshot",
     "iter_glob",
     "walk_repo",
@@ -74,6 +75,15 @@ __all__ = [
 # A walk that needs more (``bin`` for .NET, ``bazel-out`` for Bazel) adds its
 # own extras on top of one of these sets instead of re-listing them.
 
+# Directory basenames of an installed Python environment: virtualenvs (uv's
+# and venv's default names), tox and nox environments, setuptools' fetched
+# eggs and site-packages. Code that runs from one inside a checkout is an
+# installed dependency, not the repository's (profile frames read it as
+# outside the repo). Part of :data:`PRUNED_DIRS`.
+PYTHON_ENV_DIRS: frozenset[str] = frozenset(
+    {".venv", "venv", ".env", ".tox", ".nox", ".eggs", "site-packages"}
+)
+
 # Directory basenames that can NEVER hold first-party source or manifests:
 # VCS metadata, package/venv caches, and tool caches. Pruned at every level
 # of the walk. Keep this list strictly to never-source names: anything a
@@ -83,24 +93,17 @@ __all__ = [
 # and ambiguous names (``bin``, ``obj``, ``lib``, ``target``) stay out of
 # both; callers post-filter (dotnet skips ``bin``/``obj``). ``vendor`` is
 # real code the index skips by policy, so it is in POLICY_BLOCKED_DIRS.
-PRUNED_DIRS: frozenset[str] = frozenset(
+PRUNED_DIRS: frozenset[str] = PYTHON_ENV_DIRS | frozenset(
     {
         # VCS / metadata
         ".git",
         ".hg",
         ".svn",
-        # Python environments / caches
-        ".venv",
-        "venv",
-        ".env",
+        # Python caches (environments: PYTHON_ENV_DIRS)
         "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
-        ".tox",
-        ".nox",
-        ".eggs",
-        "site-packages",
         # JS / TS
         "node_modules",
         ".next",

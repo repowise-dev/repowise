@@ -17,7 +17,7 @@ export interface PluginsPanelLabels {
   neverSynced: string;
   /** A sync that stored `batches` batches. */
   stored: (batches: number) => string;
-  /** A sync that ended in `state` (`unavailable`, `refused`, `failed`). */
+  /** A sync that ended in `state` (`not_due`, `unavailable`, `refused`, `failed`). */
   syncState: (state: string) => string;
   /** With a `{time}` placeholder. */
   syncedAt: string;
@@ -47,7 +47,12 @@ export const DEFAULT_PLUGINS_PANEL_LABELS: PluginsPanelLabels = {
   neverSynced: "Never synced",
   stored: (batches) => `Stored ${batches} ${batches === 1 ? "batch" : "batches"}`,
   syncState: (state) =>
-    ({ unavailable: "Unavailable", refused: "Refused", failed: "Failed" })[state] ?? state,
+    ({
+      not_due: "Not due yet",
+      unavailable: "Unavailable",
+      refused: "Refused",
+      failed: "Failed",
+    })[state] ?? state,
   syncedAt: "{time}",
   syncing: "Syncing...",
   syncNow: "Sync now",

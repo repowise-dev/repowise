@@ -91,3 +91,28 @@ def test_a_csharp_receiver_named_me_is_not_a_self_call(tmp_path: Path) -> None:
     )
 
     assert "Form.cs::Form::Wire" not in _calls(_build(tmp_path), "Form.cs::Form::Load")
+
+
+def test_new_expression_does_not_call_a_same_named_partial_fragment_method(
+    tmp_path: Path,
+) -> None:
+    """A construction must not bind to a method: without is_construction on
+    vbnet `New X()` (language_configs had no construction_call_node_types for
+    vbnet), the call resolver's partial-fragment member search could hand
+    `New X()` to a method `X` declared in the other fragment. Regression:
+    repowise-dev/repowise#6616."""
+    (tmp_path / "W.vb").write_text(
+        "Public Partial Class W\n"
+        "    Public Sub M()\n"
+        "        Dim a = New X()\n"
+        "    End Sub\n"
+        "End Class\n"
+    )
+    (tmp_path / "W2.vb").write_text(
+        "Public Partial Class W\n"
+        "    Public Sub X()\n"
+        "    End Sub\n"
+        "End Class\n"
+    )
+
+    assert _calls(_build(tmp_path), "W.vb::W::M") == {}

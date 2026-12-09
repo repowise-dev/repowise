@@ -146,6 +146,47 @@ def test_payload_includes_friendly_repo_relative_classification() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_lines_that_ship_nothing_are_not_the_change_size() -> None:
+    """Prose, a lockfile, generated and vendored code count no lines, test code a
+    quarter; every file still counts toward the spread, so a docs-only change is
+    a scored change of size zero. Without *by_origin* (stored commit rows) every
+    line counts."""
+    f = features_from_file_changes(
+        [
+            ("src/app.py", 10, 2),
+            ("tests/test_app.py", 40, 8),
+            ("README.md", 44, 3),
+            ("Cargo.lock", 46, 120),
+            ("vendor/lib/x.js", 5, 5),
+        ],
+        by_origin=True,
+    )
+    assert (f.la, f.ld, f.nf) == (20, 4, 5)
+    assert dict(f.lines_set_aside) == {"docs": 47, "generated": 166, "test": 36, "vendored": 10}
+    raw = features_from_file_changes([("README.md", 44, 3), ("Cargo.lock", 46, 120)])
+    assert (raw.la, raw.ld, raw.lines_set_aside) == (90, 123, ())
+    moved = features_from_file_changes([("{src => tests}/test_x.py", 8, 0)], by_origin=True)
+    assert moved.la == 2
+    # Fix history weighs each file by how much of it changed, which is not the size.
+    assert dict(f.file_churn)["Cargo.lock"] == 166
+
+    docs_only = features_from_file_changes([("docs/guide.md", 300, 40)], by_origin=True)
+    assert (docs_only.la, docs_only.ld, docs_only.nf) == (0, 0, 1)
+    assert (
+        score_change(docs_only).score
+        < score_change(features_from_file_changes([("src/a.py", 3, 0)])).score
+    )
+
+
+def test_small_test_edits_add_up_before_rounding() -> None:
+    """Ten one-line test edits are 2.5 counted lines, not ten rounded zeros."""
+    f = features_from_file_changes(
+        [(f"tests/test_m{i}.py", 1, 0) for i in range(10)], by_origin=True
+    )
+    assert (f.la, f.ld) == (2, 0)
+    assert dict(f.lines_set_aside) == {"test": 7}  # floored: never past the diff
+
+
 def test_features_from_file_changes_aggregates_diffusion() -> None:
     f = features_from_file_changes(
         [
@@ -674,7 +715,9 @@ def test_untracked_files_are_one_file_set_for_score_lines_and_delta(git_repo: Pa
 
     assert result.working_tree is True
     assert _working_tree_file_sets(git_repo, result) == ({"src/new.py", "notes.md"},) * 2
-    assert result.features.la == 3
+    # The note is a file of the change, but prose lines are not its size.
+    assert result.features.la == 2
+    assert result.features.lines_set_aside == (("docs", 1),)
 
 
 def test_a_tracked_edit_and_an_untracked_file_both_count(git_repo: Path) -> None:
@@ -946,7 +989,4 @@ def test_branch_change_range_preserves_two_dot_range_in_shallow_repo(
         == "true"
     )
 
-    assert (
-        branch_change_range(str(shallow), "main..feature")
-        == ("main..feature", None)
-    )
+    assert branch_change_range(str(shallow), "main..feature") == ("main..feature", None)

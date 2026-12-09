@@ -17,6 +17,7 @@ export type PerformanceViewAdapter = Pick<
   | "listEvidenceRuns"
   | "getMeasuredFunctions"
   | "getEvidenceTests"
+  | "getErrorGroups"
   | "getRefactoringPlan"
   | "getRefactoringPlanPrompt"
   | "refactoringPlanHref"

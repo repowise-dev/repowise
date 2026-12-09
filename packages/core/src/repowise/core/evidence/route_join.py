@@ -9,7 +9,7 @@ and for an evidence source's batches alike.
 
 Both sides are read into one form first (:func:`route_template`): every
 parameter is ``{param}`` whatever its syntax (``{repo_id}``, ``:id``,
-``<int:id>``, ``[id]``, a whole-segment ``*``), case and a trailing slash
+``<int:id>``, ``[id]``, ``[[...slug]]``, a whole-segment ``*``), case and a trailing slash
 dropped, as the contract matcher compares paths. The join then needs the
 same method (a stored route that serves every method, ``*`` or Spring's
 ``ALL``, matches any method and counts beside the ones that name it) and the
@@ -38,6 +38,9 @@ from typing import Any, NamedTuple
 #: A Werkzeug or Django converter parameter: ``<int:id>``, ``<path:p>``,
 #: ``<id>``, ``<any(a, b):kind>``; the name is an identifier.
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z_]\w*(?:\([^<>]*\))?:)?[A-Za-z_]\w*>")
+#: A Next.js catch-all segment, ``[...slug]`` or the optional ``[[...slug]]``
+#: (one parameter, as the stored file route reads it).
+_CATCH_ALL_RE = re.compile(r"(?<=/)(?:\[\.\.\.[^\[\]/]+\]|\[\[\.\.\.[^\[\]/]+\]\])(?=/|$)")
 #: Stored methods of a route that serves every method (a Django view,
 #: ``app.all``, a Spring ``@RequestMapping`` naming none).
 ANY_METHODS = ("*", "ALL")
@@ -62,7 +65,7 @@ def route_template(path: str) -> str:
     # document reaches this.
     from repowise.core.workspace.extractors.http.paths import normalize_http_path
 
-    return normalize_http_path(_ANGLE_PARAM_RE.sub("{param}", path))
+    return normalize_http_path(_CATCH_ALL_RE.sub("{param}", _ANGLE_PARAM_RE.sub("{param}", path)))
 
 
 RouteIndex = Mapping[tuple[str, str], tuple[Any, ...]]

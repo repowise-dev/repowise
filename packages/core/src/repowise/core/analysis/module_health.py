@@ -62,11 +62,17 @@ class ModuleAccumulator:
 def _counted_hotspot(row: Any) -> bool:
     """A hotspot the hotspot list shows: flagged, and its origin not held.
 
-    Rows carry ``code_origin`` and ``is_test`` from the file's health row; a
-    row without them reads as production, as the list's outer join does.
+    Rows carry ``code_origin`` and ``is_test`` from the file's health row. A
+    row whose ``health_row_id`` is ``None`` (the outer join found no health row)
+    reads its origin off its path, as the list does; a row without the field
+    reads as production.
     """
+    no_row = row_field(row, "health_row_id", "") is None
     return counts_as_hotspot(
-        row_field(row, "is_hotspot"), row_field(row, "code_origin"), row_field(row, "is_test")
+        row_field(row, "is_hotspot"),
+        row_field(row, "code_origin"),
+        row_field(row, "is_test"),
+        unscored_path=row_field(row, "file_path") if no_row else None,
     )
 
 

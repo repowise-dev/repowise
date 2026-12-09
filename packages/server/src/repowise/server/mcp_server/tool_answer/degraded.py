@@ -26,6 +26,7 @@ from repowise.server.mcp_server._meta import _normalize_target_path, served_root
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import keyless_note_meta as _keyless_note_meta
+from repowise.server.mcp_server._savings.interaction import note_grade_reason
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
     _gather_body_candidates,
@@ -36,7 +37,7 @@ from repowise.server.mcp_server.tool_answer.callers import (
     attach_graph_callers,
 )
 from repowise.server.mcp_server.tool_answer.confidence import (
-    _degraded_confidence,
+    _degraded_grade,
     _retrieval_quality,
     body_leaves_out,
     file_hybrid_rank,
@@ -187,13 +188,14 @@ async def _degraded_payload(
         and not lead_outside_top
         and _lead_answers_by_name(question, question_ids, symbol_bodies, body_candidates, hits)
     )
-    confidence = _degraded_confidence(
+    confidence, grade_reason = _degraded_grade(
         reason,
         retrieval_quality,
         lead_outside_top=lead_outside_top,
         graph_answered=graph_callers.graph_answered,
         body_answered=body_answered,
     )
+    note_grade_reason(grade_reason)
 
     payload: dict = {
         "answer": summary,
@@ -275,6 +277,7 @@ async def _attach_call_path(
     _serve_call_path(payload, start, hops)
     if lifted_by_body:
         payload["confidence"] = "low"
+        note_grade_reason("weak_retrieval")
     meta = payload["_meta"]
     meta["hint"] = _answer_hint(
         payload["confidence"],

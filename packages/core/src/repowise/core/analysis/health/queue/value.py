@@ -17,6 +17,7 @@ from typing import Any
 from ...execution_roles import COLD_ROLES, LEADING_ROLES
 from ..rows import field
 from ..worth import LOW_PRIORITY_LABEL, SIZE_CCN, execution_role, lead_reason, magnitude
+from .eligibility import measured_investigate
 from .order import LEVEL_RANK
 
 #: Credited health gain cut points for value 1, 2 and 3.
@@ -158,8 +159,14 @@ def perf_confidence(facets: Mapping[str, Any]) -> str:
 
 def perf_ready(row: Any, plan: Mapping[str, Any]) -> bool:
     """Whether a cause's fix is safe to start: a ready or proven strategy,
-    or a stored plan whose every step is mechanical."""
-    if field(row, "actionability_state") == "plan_ready" or field(row, "fix_safety") == "proven":
+    or a stored plan whose every step is mechanical. A measured hotspot stored
+    ``investigate`` is valued as before its state moved; Fix first labels it
+    ``investigate`` whatever its tier."""
+    if (
+        field(row, "actionability_state") == "plan_ready"
+        or field(row, "fix_safety") == "proven"
+        or measured_investigate(row)
+    ):
         return True
     steps = plan.get("steps") or []
     return bool(steps) and all(s.get("applicability") == "mechanical" for s in steps)

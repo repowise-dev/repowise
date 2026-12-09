@@ -73,6 +73,26 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("/files/*") == "/files/{param}"
         assert normalize_http_path("/**") == "/**"
 
+    def test_express_param_inline_regex_is_not_path(self) -> None:
+        assert normalize_http_path(r"/users/:id(\d+)") == "/users/{param}"
+        assert normalize_http_path("/posts/:slug([a-z-]+)/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name((a|b)+)/raw") == "/files/{param}/raw"
+
+    def test_express_param_inline_regex_with_question_mark(self) -> None:
+        assert normalize_http_path(r"/api/items/:id(\d?)/edit") == "/api/items/{param}/edit"
+        assert normalize_http_path("/api/tags/:t((?:a|b))/list") == "/api/tags/{param}/list"
+
+    def test_param_constraint_with_braces_is_stripped_whole(self) -> None:
+        assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
+        assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
+
+    def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
+        # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
+        assert normalize_http_path("httpchecks/{id}") == "/httpchecks/{param}"
+        assert normalize_http_path("HttpLogs") == "/httplogs"
+        assert normalize_http_path("http://host/api") == "http://host/api"
+        assert normalize_http_path("https://host/api") == "https://host/api"
+
 
 # ---------------------------------------------------------------------------
 # HttpExtractor
@@ -305,6 +325,70 @@ async def me(): ...
 """)
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
         assert "http::GET::/users/me" in ids
+
+    def test_fastapi_router_built_from_a_repo_subclass_keeps_its_prefix(self, tmp_path: Path) -> None:
+        # mealie: UserAPIRouter(APIRouter) hands `prefix` on; the router of a
+        # class-based controller is mounted at a prefix the parent module binds.
+        self._write_file(tmp_path, "app/routers.py", """
+from fastapi import APIRouter, Depends
+
+
+class UserAPIRouter(APIRouter):
+    def __init__(self, tags=None, prefix: str = "", **kwargs):
+        super().__init__(tags=tags, prefix=prefix, dependencies=[Depends(user)], **kwargs)
+
+
+class FixedRouter(APIRouter):
+    def __init__(self, **kwargs):
+        super().__init__(prefix="/fixed", **kwargs)
+
+
+class V1Router(APIRouter):
+    def __init__(self, prefix: str = "/v1", **kwargs):
+        super().__init__(prefix=prefix, **kwargs)
+""")
+        self._write_file(tmp_path, "app/recipes.py", """
+from app.routers import FixedRouter, UserAPIRouter, V1Router
+from fastapi_utils.inferring_router import InferringRouter
+
+router = UserAPIRouter(route_class=Crud, prefix="/recipes")
+fixed = FixedRouter(prefix="/ignored")
+v1 = V1Router()
+positional = UserAPIRouter("/pos")
+inferring = InferringRouter(prefix="/inferred")
+
+
+@controller(router)
+class RecipeController:
+    @router.get("/{slug}")
+    def get_one(self, slug: str): ...
+
+    @fixed.get("/x")
+    def fixed_x(self): ...
+
+    @v1.get("/v")
+    def v1_v(self): ...
+
+    @positional.get("/p")
+    def pos_p(self): ...
+
+    @inferring.get("/y")
+    def inferred_y(self): ...
+""")
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app import recipes
+
+prefix = "/api"
+app = FastAPI()
+app.include_router(recipes.router, prefix=prefix)
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/api/recipes/{param}" in ids
+        assert "http::GET::/inferred/y" in ids
+        # A subclass that sets its own prefix, one whose prefix defaults to
+        # another, and a positional argument are not read as ours passed on.
+        assert not any(i.endswith(("/x", "/v", "/p")) for i in ids)
 
     def test_fastapi_router_mounted_at_two_prefixes_keeps_its_path(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "main.py", """

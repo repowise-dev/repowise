@@ -563,6 +563,7 @@ def build_runtime(row: Mapping[str, Any], head_sha: str | None) -> dict[str, Any
             sha,
             int(row["runs"]),
             targets,
+            bool(row.get("leads")),
         )
     }
 

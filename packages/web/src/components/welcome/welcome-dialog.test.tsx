@@ -104,6 +104,16 @@ afterEach(() => {
 });
 
 describe("WelcomeDialog", () => {
+  it("prints the health figure floored, as the overview does", () => {
+    // 8.07 rounds to 8.1 but every page prints 8.0; the worst file the same way.
+    renderDialog({
+      lenses: [{ key: "health", score: 8.07, band: "good", worstPath: "a.py", worstScore: 3.17 }],
+    });
+    expect(screen.getByText("8.0")).toBeTruthy();
+    expect(screen.queryByText("8.1")).toBeNull();
+    expect(screen.getByText(/lowest at 3\.1\./)).toBeTruthy();
+  });
+
   it("walks the three steps forward and back, naming each in the title", () => {
     renderDialog();
     const dialog = screen.getByRole("dialog");
