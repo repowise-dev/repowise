@@ -273,6 +273,15 @@ describe("PluginsPanel catalog", () => {
     expect(card.getByText(needsOrg.next_command)).toBeInTheDocument();
   });
 
+  it("keeps the same hooks across a full catalog, an empty one and back", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { rerender } = render(<PluginsPanel data={catalog} guideHref="/guide" />);
+    rerender(<PluginsPanel data={{ ...data, available: [], plugins: [], sources: [] }} guideHref="/guide" />);
+    rerender(<PluginsPanel data={catalog} guideHref="/guide" />);
+    expect(errors.mock.calls.flat().map(String).filter((m) => /hooks/i.test(m))).toEqual([]);
+    expect(screen.getByRole("listitem", { name: "Sentry" })).toBeInTheDocument();
+  });
+
   it("falls back to the install command and keeps connected cards free of actions", () => {
     const bare = { ...linear, next_command: null };
     render(<PluginsPanel data={{ ...catalog, available: [bare, forge] }} guideHref="/guide" />);

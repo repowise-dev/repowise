@@ -127,7 +127,9 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // One ask for the write action: the band while the model step is up, else
   // the landing page's notice, else the toolbar button.
   const modelStep = docsStep.shown && docsStep.step?.rule === "docs_model_ready";
-  const writeAsked = modelStep || docsStep.ownAskUp;
+  // While the payload is read on the landing page, the button waits too, so it
+  // never shows for a moment before the notice or the band takes over.
+  const writeAsked = modelStep || docsStep.ownAskUp || (modelAskApplies && !docsStep.settled);
   const treeCopy = useDocsTreeCopy();
 
   // Keep the selected page in sync with the ?page= URL param. This fires on
