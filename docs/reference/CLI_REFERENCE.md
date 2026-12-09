@@ -684,6 +684,14 @@ repowise next --horizon quarter --all
   holds an entry point, benchmark or test suite to profile and no run is stored (or the newest run is that stale).
   Each row's command is the setup that prints the exact run and ingest lines: `repowise coverage setup` or
   `repowise evidence setup`, with the `--format json` form under `commands` for an agent.
+- On the running system rung, one row per first-party plugin this repository gives a reason for and has not
+  connected (`plugin_suggested`): Sentry or OpenTelemetry when production code reports errors to it, Postgres for a
+  driver or PostgREST calls, GitHub or GitLab issues for a forge remote, in that order. Each row names the evidence
+  ("sentry-sdk in requirements.txt") and what connecting gives, and its command is the first step left: install
+  the plugin where repowise runs, each missing setting (a secret is saved by you in `.repowise/.env`), then the
+  first sync. Every remaining step is under `commands`, and JSON carries the catalog id as `plugin`. Settings
+  resolve as `repowise sources sync` reads them, `.repowise/.env` included. An error tracker's row leaves once a
+  production error run is stored; a source a plugin row covers is not listed again as unsynced.
 - An index predating a store names it and suggests `repowise update`. Under five commits, history-ranked rows are dropped and JSON sets `context.history_too_short`.
 
 ---

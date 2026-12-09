@@ -25,6 +25,8 @@ from repowise.core.analysis.actions.setup import (
     FoundFile,
     SetupFacts,
 )
+from repowise.core.plugins.catalog import CatalogRow, Signal
+from repowise.core.plugins.catalog import entry as catalog_entry
 
 NOW = datetime(2026, 11, 19, tzinfo=UTC)
 
@@ -39,6 +41,8 @@ FRESH = SetupFacts(
     evidence_files=(FoundFile(".benchmarks/Linux/0001_x.json", 1, "pytest-benchmark"),),
     background_records=24,
     unsynced_sources=(),
+    errors_stored=False,
+    plugins=(),
     agent_calls=1,
     claude_code_calls=1,
     first_call_at="2026-11-19T10:42:07Z",
@@ -457,9 +461,7 @@ def test_decisions_step_is_done_once_discover_ran_until_more_records_appear():
 
 
 def test_settings_step_is_done_once_listed_until_a_new_setting_is_suggested():
-    facts = replace(
-        FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d")
-    )
+    facts = replace(FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d"))
     assert "settings_suggested" in _fired(facts)
     listed = replace(facts, ran={"settings_suggested": ["a.b", "c.d"]})
     assert "settings_suggested" not in _fired(listed)
@@ -482,37 +484,133 @@ def test_steps_the_pass_ran_let_setup_complete(tmp_path):
         runtime_stored=True,
         ran=steps_ran(tmp_path),
     )
-    view = rank_actions({**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts)
+    view = rank_actions(
+        {**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts
+    )
     assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
 
 
-def test_an_error_tracker_in_the_code_offers_to_connect_its_errors() -> None:
-    stored = replace(
-        FRESH,
-        runtime_stored=True,
-        evidence_files=(),
-        error_reporters=(("opentelemetry", "go.mod"), ("sentry", "requirements.txt")),
+def _plugin(
+    entry_id: str, state: str, evidence: str, *, missing=(), next_command=None
+) -> CatalogRow:
+    item = catalog_entry(entry_id)
+    return CatalogRow(
+        item,
+        state,
+        Signal(entry_id, "test", evidence),
+        missing=tuple(missing),
+        next_command=next_command,
     )
-    step = _fired(stored)["evidence_found"]
-    assert step.title == "Connect production errors from Sentry"
-    assert [(w.label, w.value) for w in step.why] == [("Sentry declared in", "requirements.txt")]
-    assert step.command == "repowise evidence setup"
-    assert [c.cli for c in step.commands] == ["repowise evidence setup --format json"]
-    # No files: the web's evidence row reads the step's impact for it.
-    assert step.details == ()
-    assert step.done_when == "A production error run is stored."
 
 
-def test_found_files_lead_the_evidence_step_before_the_error_tracker() -> None:
-    files = replace(FRESH, error_reporters=(("sentry", "requirements.txt"),))
-    assert _fired(files)["evidence_found"] == _fired(FRESH)["evidence_found"]
+_SENTRY = _plugin(
+    "sentry", "not_installed", "sentry-sdk in requirements.txt", next_command="uv pip install x"
+)
+_OTEL = _plugin("opentelemetry", "not_synced", "opentelemetry-sdk in go.mod")
+_POSTGRES = _plugin(
+    "postgres",
+    "needs_settings",
+    "psycopg in requirements.txt",
+    missing=(
+        {
+            "key": "REPOWISE_PLUGIN_POSTGRES_URL",
+            "env": "REPOWISE_PLUGIN_POSTGRES_URL",
+            "fix": "export REPOWISE_PLUGIN_POSTGRES_URL=<value>",
+        },
+    ),
+)
+_FORGE = _plugin(
+    "forge",
+    "not_synced",
+    "remote on github.com",
+    next_command="repowise sources sync --source forge",
+)
 
 
-def test_no_error_tracker_leaves_the_evidence_step_as_it_was() -> None:
-    otel = replace(FRESH, runtime_stored=True, error_reporters=(("opentelemetry", "go.mod"),))
-    assert _fired(otel)["evidence_found"].title == "Connect production errors from OpenTelemetry"
+def test_each_suggested_plugin_is_its_own_row_at_its_first_step() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _OTEL, _POSTGRES, _FORGE))
+    rows = rules.plugin_suggested(facts).actions
+    # Catalog order; one error tracker, Sentry over OpenTelemetry.
+    assert [r.plugin for r in rows] == ["sentry", "postgres", "forge"]
+    assert len({r.action_id for r in rows}) == 3
+    sentry, postgres, forge = rows
+    # The web still finds the error tracker by this title.
+    assert sentry.title == "Connect production errors from Sentry"
+    assert sentry.impact.startswith("Found sentry-sdk in requirements.txt. Connected, each")
+    assert "REPOWISE_PLUGIN_SENTRY_BASE_URL" in sentry.impact
+    assert sentry.command == "uv pip install x"
+    clis = [c.cli for c in sentry.commands]
+    assert clis[0] == "uv pip install x"
+    assert clis[-1] == "repowise sources sync --source sentry"
+    # The secret only the person has comes after the settings an agent can set.
+    assert clis[-2] == "export REPOWISE_PLUGIN_SENTRY_TOKEN=<value>"
+    assert "repowise config set plugins.sentry.org '<value>'" in clis
+    assert sentry.done_when == "A production error run is stored."
+    assert postgres.title == "Connect Postgres"
+    assert postgres.command == "export REPOWISE_PLUGIN_POSTGRES_URL=<value>"
+    assert "save it in .repowise/.env" in postgres.impact
+    assert forge.command == "repowise sources sync --source forge"
+    assert [c.cli for c in forge.commands] == ["repowise sources sync --source forge"]
+    for row in rows:
+        assert row.as_dict()["plugin"] == row.plugin
+        assert row.tier == "improve_signal" and row.command
+
+
+def test_opentelemetry_alone_offers_its_collector_steps() -> None:
+    (row,) = rules.plugin_suggested(replace(FRESH, plugins=(_OTEL,))).actions
+    assert row.title == "Connect production errors from OpenTelemetry"
+    assert row.command == "repowise evidence setup"
+    assert [c.cli for c in row.commands] == ["repowise evidence setup --format json"]
+
+
+def test_a_stored_error_run_ends_the_error_tracker_rows() -> None:
+    facts = replace(FRESH, errors_stored=True, plugins=(_SENTRY, _OTEL, _FORGE))
+    assert [r.plugin for r in rules.plugin_suggested(facts).actions] == ["forge"]
+
+
+def test_synced_and_inapplicable_plugins_have_no_row() -> None:
+    done = _plugin("forge", "synced", "remote on github.com")
+    elsewhere = _plugin("postgres", "not_applicable", "psycopg in requirements.txt")
+    outcome = rules.plugin_suggested(replace(FRESH, plugins=(done, elsewhere)))
+    assert outcome.status == "evaluated" and outcome.actions == ()
+
+
+def test_unread_plugin_facts_are_unavailable() -> None:
+    unread = replace(FRESH, plugins=None, unavailable={"plugins": "Could not be read."})
+    assert rules.plugin_suggested(unread).status == "unavailable"
+
+
+def test_a_source_a_plugin_row_walks_is_not_listed_again_as_unsynced() -> None:
+    facts = replace(FRESH, plugins=(_FORGE,), unsynced_sources=("forge", "custom"))
+    (row,) = rules.sources_unsynced(facts).actions
+    assert row.title == "Sync the `custom` source"
+    alone = replace(FRESH, plugins=(_FORGE,), unsynced_sources=("forge",))
+    assert rules.sources_unsynced(alone).actions == ()
+
+
+def test_a_dismissed_plugin_row_hides_only_itself() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _FORGE))
+    sentry = rules.plugin_suggested(facts).actions[0]
+    states = {sentry.action_id: ActionStateRecord("dismissed", sentry.fingerprint)}
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), states, now=NOW, setup=facts)
+    shown = [a["plugin"] for a in view["horizons"]["week"]["actions"] if a["plugin"]]
+    assert shown == ["forge"]
+    # A step done changes the row: installed, it asks for its settings and shows again.
+    moved = replace(
+        _SENTRY,
+        state="needs_settings",
+        missing=(
+            {"key": "plugins.sentry.org", "fix": "repowise config set plugins.sentry.org <value>"},
+        ),
+    )
+    assert rules.plugin_suggested(replace(facts, plugins=(moved,))).actions[0].fingerprint != (
+        sentry.fingerprint
+    )
+
+
+def test_the_evidence_step_no_longer_carries_the_error_tracker() -> None:
     for runtime_stored in (True, False):
-        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=())
+        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=(), plugins=(_SENTRY,))
         assert rules.evidence_found(quiet).actions == ()
 
 

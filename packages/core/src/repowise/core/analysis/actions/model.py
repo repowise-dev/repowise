@@ -48,6 +48,7 @@ ActionRule = Literal[
     "evidence_found",
     "runtime_missing",
     "runtime_stale",
+    "plugin_suggested",
     "sources_unsynced",
     "settings_suggested",
     "always_load_suggested",
@@ -81,6 +82,7 @@ RULE_RUNG: dict[str, int] = {
     "evidence_found": RUNGS["running_system"],
     "runtime_missing": RUNGS["running_system"],
     "runtime_stale": RUNGS["running_system"],
+    "plugin_suggested": RUNGS["running_system"],
     "sources_unsynced": RUNGS["running_system"],
     "settings_suggested": RUNGS["depth"],
     "always_load_suggested": RUNGS["depth"],
@@ -260,6 +262,9 @@ class Action:
     details: tuple[ActionDetail, ...] = ()
     details_total: int = 0
     commands: tuple[ActionCommand, ...] = ()
+    #: The plugin catalog entry a setup step connects (``plugins.catalog``), by id;
+    #: None for any other step.
+    plugin: str | None = None
 
     @property
     def effective_value(self) -> int:
@@ -307,6 +312,7 @@ class Action:
             "details": [d.as_dict() for d in self.details[:DETAILS_CAP]],
             "details_total": max(self.details_total, len(self.details)),
             "commands": [c.as_dict() for c in self.commands],
+            "plugin": self.plugin,
         }
 
 

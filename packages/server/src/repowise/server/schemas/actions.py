@@ -66,6 +66,11 @@ class NextAction(BaseModel):
         description="The setup ladder rung (1 map to 7 depth) a setup step stands on; "
         "None off the ladder.",
     )
+    plugin: str | None = Field(
+        default=None,
+        description="The plugin catalog entry a setup step connects, by id (sentry, postgres, "
+        "forge); None for any other step.",
+    )
 
 
 class ActionHorizon(BaseModel):

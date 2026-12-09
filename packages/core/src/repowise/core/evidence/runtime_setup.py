@@ -315,6 +315,13 @@ async def unconnected_error_reporters(
     session: Any, repository_id: str
 ) -> tuple[tuple[str, str], ...]:
     """:func:`error_reporters` while no ``error_event`` run is stored; empty once one is."""
+    if await errors_stored(session, repository_id):
+        return ()
+    return await error_reporters(session, repository_id)
+
+
+async def errors_stored(session: Any, repository_id: str) -> bool:
+    """Whether any production error run (``error_event``) is stored, from any tracker."""
     from sqlalchemy import select
 
     from ..persistence.models import EvidenceRun
@@ -324,9 +331,7 @@ async def unconnected_error_reporters(
         .where(EvidenceRun.repository_id == repository_id, EvidenceRun.kind == ERROR_KIND)
         .limit(1)
     )
-    if stored.first() is not None:
-        return ()
-    return await error_reporters(session, repository_id)
+    return stored.first() is not None
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -1626,6 +1631,7 @@ __all__ = [
     "PROFILE_DIR",
     "RuntimeInputs",
     "error_reporters",
+    "errors_stored",
     "evidence_ingest_line",
     "is_offered",
     "load_runtime_inputs",

@@ -3704,6 +3704,8 @@ export interface NextAction {
   commands?: ActionCommand[];
   /** The setup ladder rung (1 map to 7 depth) a setup step stands on; None off the ladder. */
   rung?: number | null;
+  /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
+  plugin?: string | null;
 }
 
 export interface NodeSearchResult {
@@ -6138,6 +6140,8 @@ export interface ValidationError {
   loc: (string | number)[];
   msg: string;
   type: string;
+  input?: unknown;
+  ctx?: Record<string, unknown>;
 }
 
 /** Server version, PyPI freshness, and (optional) per-repo store status. */

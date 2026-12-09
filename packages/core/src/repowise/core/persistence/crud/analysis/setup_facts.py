@@ -75,7 +75,7 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
-    await read("errors", lambda: _error_reporters(session, repo_id))
+    await read("plugins", lambda: _plugin_signals(session, repo_id, root))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
     if checkout is None:
@@ -134,10 +134,18 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
     return {"runtime_stored": row.first() is not None}
 
 
-async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
-    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+async def _plugin_signals(session: AsyncSession, repo_id: str, root: Path) -> dict[str, Any]:
+    """Why the repository suggests each catalog entry, and whether an error run is stored.
 
-    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
+    The catalog rows themselves read the checkout (:func:`_plugins`).
+    """
+    from repowise.core.evidence.runtime_setup import errors_stored
+    from repowise.core.plugins.catalog import load_signals
+
+    return {
+        "errors_stored": await errors_stored(session, repo_id),
+        "plugin_signals": await load_signals(session, repo_id, root),
+    }
 
 
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
@@ -204,6 +212,7 @@ def checkout_facts(
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
         ("model", lambda: _model(root)),
         ("sources", lambda: _sources(root)),
+        ("plugins", lambda: _plugins(root, known)),
     )
     for name, reader in readers:
         try:
@@ -232,6 +241,21 @@ def _sources(root: Path) -> dict[str, Any]:
     from repowise.core.source_sync import unsynced_sources
 
     return {"unsynced_sources": unsynced_sources(root)}
+
+
+def _plugins(root: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """The catalog rows the index's signals suggest, each at its first missing step.
+
+    Nothing when the signals could not be read: that read is already named
+    unavailable, and the step reports it so.
+    """
+    from repowise.core.plugins.catalog import catalog_rows
+
+    signals = known.get("plugin_signals")
+    if signals is None:
+        return {}
+    rows = catalog_rows(root, signals=signals, errors_stored=bool(known.get("errors_stored")))
+    return {"plugins": tuple(r for r in rows if r.signal is not None)}
 
 
 def _found(

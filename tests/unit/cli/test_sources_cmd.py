@@ -654,12 +654,13 @@ def _member(name: str, tmp_path: Path, factory: pytest.TempPathFactory, token: s
 def test_each_workspace_member_syncs_with_its_own_env_token(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
-    from repowise.cli.ui import env_persistence, load_dotenv
+    from repowise.cli.ui import load_dotenv
+    from repowise.core import repo_env
 
     # Set, then unset, so the test's end restores whatever load_dotenv adds.
     monkeypatch.setenv(TOKEN.env.name, "unset")
     monkeypatch.delenv(TOKEN.env.name)
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     primary = _member("primary", tmp_path, tmp_path_factory, "tok-primary")
     other = _member("other", tmp_path, tmp_path_factory, "tok-other")
     bare = _member("bare", tmp_path, tmp_path_factory, None)
@@ -676,9 +677,9 @@ def test_each_workspace_member_syncs_with_its_own_env_token(
 def test_an_exported_token_still_wins_over_a_member_env(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
-    from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     monkeypatch.setenv(TOKEN.env.name, "tok-exported")
     member = _member("member", tmp_path, tmp_path_factory, "tok-file")
     sources_cmd.sync_after_update(member)
@@ -689,12 +690,13 @@ def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
     installed, tmp_path, tmp_path_factory, monkeypatch
 ) -> None:
     from repowise.cli.commands.plugins_cmd import plugins_report
-    from repowise.cli.ui import env_persistence, repo_environ
+    from repowise.cli.ui import repo_environ
+    from repowise.core import repo_env
 
     monkeypatch.setenv(TOKEN.env.name, "unset")
     monkeypatch.delenv(TOKEN.env.name)
     monkeypatch.delenv("REPOWISE_PLUGINS", raising=False)
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     member = _member("member", tmp_path, tmp_path_factory, "tok-file")
     with (member / ".repowise" / ".env").open("a", encoding="utf-8") as f:
         f.write("REPOWISE_PLUGINS=evil_module\n")
@@ -705,9 +707,10 @@ def test_a_member_env_never_picks_plugins_and_the_listing_reads_it(
 
 
 def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monkeypatch) -> None:
-    from repowise.cli.ui import env_persistence, repo_environ
+    from repowise.cli.ui import repo_environ
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_set_by_dotenv", {})
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
     monkeypatch.delenv("REPOWISE_TEST_DUP", raising=False)
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(

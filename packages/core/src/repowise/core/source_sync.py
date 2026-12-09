@@ -223,9 +223,19 @@ def plan_sources(
     """Every source on every fetching seam, loading plugins first, configured or not.
 
     With *root*, a source that has a ``not_applicable(root)`` method is asked
-    whether it has anything to read in that repository.
+    whether it has anything to read in that repository, and with no *environ*
+    its settings resolve from what a command run there sees
+    (:func:`~repowise.core.repo_env.repo_environ`: the process environment over
+    its ``.repowise/.env``), so every caller answers as the CLI does. With
+    neither, the process environment. Raises
+    :class:`~repowise.core.repo_config.RepoConfigError` for an unreadable ``.env``.
     """
     from repowise.core.settings.plugins import source_values
+
+    if environ is None and root is not None:
+        from repowise.core.repo_env import repo_environ
+
+        environ = repo_environ(root)
 
     planned = []
     for seam in fetching_seams():
@@ -559,7 +569,8 @@ def record_result(
 def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Configured sources that have never stored a sync into the index at *root*, by name.
 
-    *environ* is what the sources' settings resolve from (``os.environ`` when ``None``).
+    *environ* is what the sources' settings resolve from; ``None`` reads what a
+    command run in *root* sees, its ``.repowise/.env`` included (:func:`plan_sources`).
     """
     from repowise.core.repo_config import load_repo_config
 

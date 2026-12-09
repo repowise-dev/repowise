@@ -300,8 +300,18 @@ def test_a_runtime_targets_installs_print_once_beside_it() -> None:
     assert text.index(trace) < text.index("dotnet-trace collect")
 
 
-def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo: Path) -> None:
+def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
+    repo: Path, monkeypatch
+) -> None:
+    from repowise.core import source_sync
     from repowise.core.persistence.models import ExternalSystem, HealthFileMetric
+    from repowise.core.plugins import catalog
+    from repowise.core.registry import plugins
+
+    # repowise-sentry not installed, whatever this environment holds.
+    monkeypatch.setattr(source_sync, "plan_sources", lambda *a, **k: [])
+    monkeypatch.setattr(plugins, "load_plugins", lambda: [])
+    monkeypatch.setattr(catalog, "_install_command", lambda item: f"pip install {item.package}")
 
     _index(repo)
     without = _setup().stdout
@@ -327,7 +337,7 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo:
     words = " ".join(text.split())
     assert "Production errors: Sentry is declared in pyproject.toml." in words
     assert "pip install repowise-sentry" in words
-    assert "repowise config set plugins.sentry.runtime_root <path>" in words
+    assert "repowise config set plugins.sentry.runtime_root '<value>'" in words
     assert "REPOWISE_PLUGIN_SENTRY_TOKEN=<token> in .repowise/.env" in words
     assert "SENTRY_TOKEN=<token> in its environment" not in words
     # Everything else is printed as it was (log lines aside).

@@ -491,6 +491,23 @@ def test_a_waiting_wsgi_app_is_named_once_beside_the_lead(tmp_path: Path) -> Non
 _SENTRY = RuntimeInputs(error_reporters=(("sentry", "requirements.txt"),))
 
 
+def _sentry_installed(monkeypatch, sources) -> None:
+    """repowise-sentry as installed with *sources* registered; none: not installed."""
+    from repowise.core import source_sync
+    from repowise.core.plugins import catalog
+    from repowise.core.registry import plugins
+
+    monkeypatch.setattr(source_sync, "plan_sources", lambda *a, **k: sources)
+    monkeypatch.setattr(plugins, "load_plugins", lambda: [])
+    monkeypatch.setattr(catalog, "_install_command", lambda item: f"pip install {item.package}")
+
+
+@pytest.fixture
+def no_sentry(monkeypatch) -> None:
+    _sentry_installed(monkeypatch, [])
+
+
+@pytest.mark.usefixtures("no_sentry")
 def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_path: Path) -> None:
     plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
 
@@ -499,9 +516,9 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     errors = plan["next_call"]
     assert [s["run"] for s in errors["steps"]] == [
         "pip install repowise-sentry",
-        "repowise config set plugins.sentry.org <org>",
-        "repowise config set plugins.sentry.projects <project>",
-        "repowise config set plugins.sentry.runtime_root <path>",
+        "repowise config set plugins.sentry.org '<value>'",
+        "repowise config set plugins.sentry.projects '<value>'",
+        "repowise config set plugins.sentry.runtime_root '<value>'",
         "repowise sources sync --source sentry",
     ]
     # The token comes from .repowise/.env: a placeholder in the step would win over it.
@@ -515,10 +532,24 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     assert "save it themselves as REPOWISE_PLUGIN_SENTRY_TOKEN=<token>" in errors["purpose"]
     assert "Never ask for the token in the chat and never make one up" in errors["purpose"]
     assert "SENTRY_RELEASE=<sha>" in errors["purpose"]
+    # An organization off sentry.io names its instance where the token goes.
+    assert "REPOWISE_PLUGIN_SENTRY_BASE_URL" in errors["purpose"]
     assert set(errors) == {"purpose", "steps"}
     assert plan["reason"] is None
 
 
+def test_a_set_up_sentry_offer_starts_at_its_first_sync(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.source_sync import PlannedSource, fetching_seams
+
+    ready = PlannedSource(fetching_seams()[0], "sentry", object(), {}, None)
+    _sentry_installed(monkeypatch, [ready])
+    plan = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=_SENTRY)
+    assert [s["run"] for s in plan["next_call"]["steps"]] == [
+        "repowise sources sync --source sentry"
+    ]
+
+
+@pytest.mark.usefixtures("no_sentry")
 def test_runnable_steps_come_before_the_error_tracker(tmp_path: Path) -> None:
     _python(tmp_path)
     without = evidence_setup(tmp_path, indexed=True, head="a" * 40, runtime=RuntimeInputs())
