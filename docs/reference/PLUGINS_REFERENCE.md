@@ -543,7 +543,8 @@ for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
 `--format json` the same numbers are in `counts`. Secrets are read on every
 run, from the environment or the git-ignored `.repowise/.env` that
-`repowise config set-secret` writes. A sync never adds them to a log, its
+`repowise config set-secret` writes, the exported variable winning over the
+file. A destination setting is read from the process environment only. A sync never adds them to a log, its
 output or the cursor file (the cursor a source returns is stored as given, so
 keep secrets out of it). A secret that shows up in a failure message
 is printed as `***`.
