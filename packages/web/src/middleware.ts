@@ -4,7 +4,7 @@ import type { NextRequest } from 'next/server';
 export async function middleware(request: NextRequest) {
   const apiUrl = process.env.REPOWISE_API_URL || "http://localhost:7337";
 
-  if (request.nextUrl.pathname === "/") return homeRedirect(request, apiUrl);
+  if (request.nextUrl.pathname === "/") return homeRedirect(request);
 
   // Construct the destination URL using the runtime API base URL
   const destination = new URL(
@@ -21,32 +21,43 @@ export async function middleware(request: NextRequest) {
  * The page keeps the same rule, but the root loading boundary has streamed by
  * the time it runs, so its redirect lands inside a rendered page, and the app
  * router threw React error #310 swapping it out on a dark-theme load of `/`.
- * A real redirect here never starts that page. Any failure falls through to
- * the page and its own redirect.
+ * A real redirect here never starts that page. It reads the same API the
+ * page's server client does; a failure or a slow answer (over
+ * HOME_LOOKUP_MS) falls through to the page and its own redirect.
  */
-async function homeRedirect(request: NextRequest, apiUrl: string): Promise<NextResponse> {
+async function homeRedirect(request: NextRequest): Promise<NextResponse> {
+  const base = (
+    process.env.REPOWISE_API_URL || process.env.NEXT_PUBLIC_REPOWISE_API_URL || "http://localhost:7337"
+  ).replace(/\/+$/, "");
   const key = process.env.REPOWISE_API_KEY;
-  const init: RequestInit = {
-    cache: "no-store",
-    ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
+  const read = async <T,>(path: string): Promise<T | null> => {
+    const res = await fetch(`${base}${path}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(HOME_LOOKUP_MS),
+      ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
+    });
+    return res.ok ? ((await res.json()) as T) : null;
+  };
+  const to = (pathname: string) => {
+    // Cloned, so a configured basePath stays on the destination.
+    const url = request.nextUrl.clone();
+    url.pathname = pathname;
+    url.search = "";
+    return NextResponse.redirect(url, 307);
   };
   try {
-    const [ws, repos] = await Promise.all([
-      fetch(new URL("/api/workspace", apiUrl), init),
-      fetch(new URL("/api/repos", apiUrl), init),
-    ]);
-    const workspace = ws.ok ? ((await ws.json()) as { is_workspace?: boolean }) : null;
-    if (workspace?.is_workspace) return NextResponse.redirect(new URL("/workspace", request.url), 307);
-    const list = repos.ok ? ((await repos.json()) as { id: string }[]) : null;
-    if (Array.isArray(list) && list.length === 1) {
-      const id = encodeURIComponent(list[0]!.id);
-      return NextResponse.redirect(new URL(`/repos/${id}/overview`, request.url), 307);
-    }
+    const workspace = await read<{ is_workspace?: boolean }>("/api/workspace");
+    if (workspace?.is_workspace) return to("/workspace");
+    const repos = await read<{ id: string }[]>("/api/repos");
+    if (Array.isArray(repos) && repos.length === 1) return to(`/repos/${encodeURIComponent(repos[0]!.id)}/overview`);
   } catch {
-    /* API unreachable: the page decides */
+    /* API unreachable or slow: the page decides */
   }
   return NextResponse.next();
 }
+
+/** How long `/` waits on each API read before leaving the redirect to the page. */
+const HOME_LOOKUP_MS = 2000;
 
 export const config = {
   matcher: [

@@ -5,7 +5,7 @@ import { middleware } from "./middleware";
 function api(workspace: unknown, repos: unknown) {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: URL) =>
+    vi.fn(async (url: string) =>
       Response.json(String(url).endsWith("/api/workspace") ? workspace : repos),
     ),
   );
