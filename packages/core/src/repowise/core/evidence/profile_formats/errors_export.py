@@ -40,7 +40,7 @@ from typing import Any, NoReturn
 from repowise.core.stack_trace import parse_frames
 
 from ..error_groups import provider_group_key
-from ..format_v1 import EvidenceFormatError
+from ..format_v1 import _EVENT_ID_RE, _MAX_INT, _TYPE_RE, EvidenceFormatError
 from .error_run import (
     MAX_EVENTS,
     ErrorGroup,
@@ -55,17 +55,23 @@ from .model import wall_time
 from .sentry import _frame as _sentry_frame
 
 FORMAT = "errors-export"
-_MARK = re.compile(rb'"repowise_errors_export"\s*:')
+#: The marker, written as the document's first key: a nested one (a Sentry
+#: event's ``extra``) never claims a file.
+_MARK = re.compile(rb'\{\s*"repowise_errors_export"\s*:')
 _EXPORT_VERSION = 1
 _HINT = "write the file as docs/architecture/runtime-evidence.md describes the errors-export format"
 #: The tracker's name: the workload's and group key's first part, and the run's tool.
 _PROVIDER_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
-#: A host (a port allowed) or an account id: one path segment.
-_INSTANCE_RE = re.compile(r"[A-Za-z0-9._~@-]+(?::[0-9]{1,5})?")
+#: A host (a port allowed) or an account id: one path segment. No ``@``: a
+#: group key holding one is refused by the store, as an email could pass for it.
+_INSTANCE_RE = re.compile(r"[A-Za-z0-9._~-]{1,128}(?::[0-9]{1,5})?")
 #: A project, service or app, one or two segments (``acme/api``): no space, no colon.
-_SCOPE_RE = re.compile(r"[A-Za-z0-9._~@-]+(?:/[A-Za-z0-9._~@-]+)?")
-#: A group or event id: one token.
-_ID_RE = re.compile(r"[A-Za-z0-9._:~@-]{1,128}")
+_SCOPE_RE = re.compile(r"[A-Za-z0-9._~-]{1,100}(?:/[A-Za-z0-9._~-]{1,100})?")
+#: A group id: one token. With the parts above, a group key stays under the store's 512.
+_ID_RE = re.compile(r"[A-Za-z0-9._:~-]{1,128}")
+#: A route as a tracker names it, after an optional method: path characters and
+#: parameter brackets only, so a query, fragment, space or email is never kept.
+_ROUTE_RE = re.compile(r"(?:[A-Z]{3,7} )?/[A-Za-z0-9._~/{}:<>*\[\]-]*")
 #: Names the built-in readers' keys start with: an export under one would share
 #: a Sentry export's group keys and workload history.
 _RESERVED_PROVIDERS = frozenset({"sentry", "otel", "opentelemetry", "fp", "event"})
@@ -76,9 +82,9 @@ _SCOPES = ("window", "lifetime")
 
 
 def sniff(head: bytes) -> bool:
-    """A plugin writes the marker first; a re-serialised file may move it."""
+    """The marker is the first key, as the format requires."""
     head = head.lstrip(b"\xef\xbb\xbf").lstrip()
-    return head[:1] == b"{" and _MARK.search(head) is not None
+    return _MARK.match(head) is not None
 
 
 def read(data: bytes) -> ErrorRun:
@@ -90,7 +96,7 @@ def read(data: bytes) -> ErrorRun:
     if not isinstance(doc, Mapping):
         _refuse("the file is not a repowise errors export")
     version = doc.get("repowise_errors_export")
-    if version != _EXPORT_VERSION:
+    if type(version) is not int or version != _EXPORT_VERSION:
         raise EvidenceFormatError(
             f"repowise errors export version {version!r} is not one this repowise reads",
             "upgrade repowise, or write version 1",
@@ -120,7 +126,14 @@ def read(data: bytes) -> ErrorRun:
         seen.add(group.provider_id or "")
         groups.append(group)
     return ErrorRun(
-        FORMAT, tuple(groups), window, {}, max(0, len(issues) - MAX_EVENTS), tool=provider
+        FORMAT,
+        tuple(groups),
+        window,
+        {},
+        max(0, len(issues) - MAX_EVENTS),
+        tool=provider,
+        workload=workload,
+        environment=environment,
     )
 
 
@@ -132,6 +145,9 @@ def _issue(
     environment: str | None,
 ) -> ErrorGroup:
     raw_id = _issue_id(issue.get("id"), where)
+    exc_type = _optional_str(issue, "type")
+    if exc_type is None or not _TYPE_RE.fullmatch(exc_type):
+        _refuse(f"{where} has no type: the error class, one token with no space or @")
     count = issue.get("count")
     if not _is_count(count):
         _refuse(f"{where} has no count: the group's events in the window, a whole number")
@@ -147,7 +163,7 @@ def _issue(
         provider_id=provider_group_key(provider, instance, scope, raw_id),
         workload=workload,
         environment=environment,
-        type=_optional_str(issue, "type"),
+        type=exc_type,
         handled=handled if isinstance(handled, bool) else None,
         level=_optional_str(issue, "level"),
         status=_optional_str(issue, "status"),
@@ -164,7 +180,7 @@ def _issue_id(raw: Any, where: str) -> str:
     if isinstance(raw, int) and not isinstance(raw, bool):
         raw = str(raw)
     if not isinstance(raw, str) or not _ID_RE.fullmatch(raw):
-        _refuse(f"{where} has no id: one token of letters, digits and ._:~@-")
+        _refuse(f"{where} has no id: one token of letters, digits and ._:~-")
     return raw
 
 
@@ -197,15 +213,16 @@ def _sample(raw: Mapping[str, Any], where: str) -> ErrorSample:
     out, dropped = chained(chains)
     event = raw.get("event")
     method = _optional_str(raw, "method")
+    route = _optional_str(raw, "route")
     return ErrorSample(
-        event=event if isinstance(event, str) and _ID_RE.fullmatch(event) else None,
+        event=event if isinstance(event, str) and _EVENT_ID_RE.fullmatch(event) else None,
         at=wall_time(raw.get("at")),
         frames=out,
         release=_optional_str(raw, "release"),
         revision=_optional_str(raw, "commit"),
         # A tracker's route may be a declared template or a transaction name:
         # the converter keeps it only when it proves to be a stored route.
-        transaction=_optional_str(raw, "route"),
+        transaction=route if route and _ROUTE_RE.fullmatch(route) else None,
         method=method.upper() if method and method.isalpha() else None,
         frames_dropped=dropped,
     )
@@ -215,7 +232,7 @@ def _frame_chains(frames: Any, order: Any, platform: str, where: str) -> list[li
     """Sentry-shaped frames as leaf-first lists per chain, the reported exception first."""
     if not isinstance(frames, list) or not all(isinstance(f, Mapping) for f in frames):
         _refuse(f"{where}.frames is not a list of frame objects")
-    if frames and order not in _ORDERS:
+    if (frames or order is not None) and order not in _ORDERS:
         _refuse(f"{where} has frames with no frames_order (leaf_first or caller_first)")
     by_chain: dict[int, list[RawFrame]] = {}
     for f in frames:
@@ -278,7 +295,7 @@ def _optional_str(raw: Mapping[str, Any], key: str) -> str | None:
 
 
 def _is_count(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_INT
 
 
 def _refuse(reason: str) -> NoReturn:

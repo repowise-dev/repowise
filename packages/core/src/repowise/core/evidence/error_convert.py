@@ -160,7 +160,7 @@ def select_series(
         if len(kept) < len(groups):
             cut[f"other_{attr}"] = len(groups) - len(kept)
         groups = kept
-    named = {g.environment for g in groups if g.environment is not None}
+    named = {g.environment for g in groups if g.environment is not None} or {run.environment}
     return groups, (next(iter(named)) if len(named) == 1 else None), cut
 
 
@@ -187,7 +187,7 @@ def file_workload(run: ErrorRun) -> str | None:
     the caller names none; None when they name none. Raises, as
     :func:`select_series` does, when they name several."""
     kept = _one_series(list(run.groups), "workload", None, "--workload")
-    return next((g.workload for g in kept if g.workload is not None), None)
+    return next((g.workload for g in kept if g.workload is not None), run.workload)
 
 
 def sample_commit(sample: ErrorSample) -> str | None:

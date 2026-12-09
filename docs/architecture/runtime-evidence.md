@@ -976,34 +976,35 @@ the same file works offline with `repowise evidence add errors.json --runtime-ro
 
 | Field | Required | Meaning |
 |---|---|---|
-| `repowise_errors_export` | yes, written first | `1`. Another value is refused, not misread |
+| `repowise_errors_export` | yes, the first key | The integer `1`. Another value is refused, not misread. Only a document that opens with it is read as this format |
 | `provider` | yes | The tracker, lowercase letters, digits, `-` and `_` (`datadog`, `rollbar`, `newrelic`). Names the workload, the group key and the run's tool. `sentry`, `otel` and `opentelemetry` are refused: those trackers have their own formats |
-| `instance` | yes | The tracker's host or account, one segment (a port allowed): `api.rollbar.com`, `datadoghq.eu`. Lowercased |
-| `scope` | yes | The project, service or app the issues belong to, one or two `/`-separated segments, no space or colon |
+| `instance` | yes | The tracker's host or account, one segment of letters, digits and `._~-` (a port allowed): `api.rollbar.com`, `datadoghq.eu`. Lowercased |
+| `scope` | yes | The project, service or app the issues belong to, one or two `/`-separated segments of letters, digits and `._~-` |
 | `environment` | no | The environment every issue was filtered to; the run's environment |
 | `window.start`, `window.end` | yes | ISO 8601 with a UTC offset; the window the counts cover |
 | `issues` | yes | A list, `[]` for a window with no errors (stored as an empty run) |
-| `issues[].id` | yes | The tracker's group id, a string or integer, one token. Unique in the file |
-| `issues[].count` | yes | The group's events in the window, a whole number |
+| `issues[].id` | yes | The tracker's group id, a string or integer of letters, digits and `._:~-`, up to 128. Unique in the file |
+| `issues[].type` | yes | The exception class (`KeyError`, `java.lang.IllegalStateException`), one token with no space or `@` |
+| `issues[].count` | yes | The group's events in the window, a whole number up to 2^53 |
 | `issues[].users` | no | Users affected in the window; `null` when the tracker does not say |
-| `issues[].type` | no | The exception class (`KeyError`, `java.lang.IllegalStateException`) |
 | `issues[].handled`, `level`, `status` | no | As the tracker reports them |
 | `issues[].first_seen`, `last_seen` | no | ISO 8601 with a UTC offset; when either is given, `seen_scope` says whether they are the `window`'s or the group's `lifetime` |
 | `issues[].sample` | no | One event of the group: its stack, release and route. `null` when none was fetched |
-| `sample.event`, `sample.at` | no | The event's id (one token) and time |
+| `sample.event`, `sample.at` | no | The event's id (letters, digits and `-`, up to 64; any other is not kept) and time |
 | `sample.release`, `sample.commit` | no | The release as the SDK set it and an explicit commit; a frame joins only when one of them is a full commit SHA |
-| `sample.method`, `sample.route` | no | The request's method and the route it matched. Held to the Sentry transaction rule above: a route is kept only when it is a parameter template a stored route has, or exactly a stored parameterless route |
+| `sample.method`, `sample.route` | no | The request's method and the route it matched, as a path (`/users/{id}`, `GET /users/:id`). A route holding anything but path characters and parameter brackets (a query, a space, an `@`) is not kept, and the rest are held to the Sentry transaction rule above: kept only when it is a parameter template a stored route has, or exactly a stored parameterless route |
 | `sample.platform` | with `stacktrace` | The runtime: `python`, `node`, `javascript`, `java`, `csharp`, `go`, ... |
 | `sample.frames` | one of these two | Structured frames in Sentry's frame shape: `filename`, `abs_path`, `module`, `function`, `lineno`, `colno`, `in_app`, and `chain` (0 for the exception reported, 1 its cause, ...; default 0, below 64). A frame's own `platform` overrides the sample's |
 | `sample.frames_order` | with `frames` | `leaf_first` or `caller_first`: which end of the list raised. No default, so a reversed stack is never read |
 | `sample.stacktrace` | one of these two | The stack as the runtime printed it (a Python traceback, a JVM or .NET trace with `Caused by:`, a Node or Go trace), read by `stack_trace.parse_frames` as an OpenTelemetry `exception.stacktrace` is |
 
 - **Refused, with what to fix**: a missing or malformed required field, an
-  issue id repeated, `frames` with no `frames_order`, a `stacktrace` with no
-  `platform`, a sample with both `frames` and `stacktrace`. A file is stored
+  issue id repeated, `frames` with no `frames_order` (or an unknown one), a
+  `stacktrace` with no `platform`, a sample with both `frames` and `stacktrace`. A file is stored
   whole or not at all.
 - **Ignored**: every other field, so a newer plugin's field never breaks an
-  older repowise. Messages, user ids and emails, request data, URLs, tags and
+  older repowise. A window with no issue still stores an empty run under the
+  document's workload and environment. Messages, user ids and emails, request data, URLs, tags and
   locals are never read, even when the file holds them.
 - **Placement** is the rule above for every reader: frames through
   `frame_resolver` under `--runtime-root` (the plugin's `runtime_root`

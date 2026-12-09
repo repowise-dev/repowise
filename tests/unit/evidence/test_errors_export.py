@@ -193,6 +193,37 @@ def test_issue_without_sample_and_empty_window() -> None:
     assert empty.groups == () and empty.window is not None
 
 
+def test_empty_window_keeps_the_declared_workload_and_environment() -> None:
+    from repowise.core.evidence.error_convert import file_workload, select_series
+
+    run = _read({**_doc("newrelic", None), "issues": []})
+    assert file_workload(run) == "newrelic:api.example.com/acme-api"
+    assert select_series(run, None, None)[1] == "production"
+
+
+def test_a_nested_marker_claims_no_file() -> None:
+    event = {"event_id": "ab" * 16, "platform": "python", "extra": {"repowise_errors_export": 1}}
+    assert detect_profile_format(_bytes(event)) != "errors-export"
+
+
+@pytest.mark.parametrize(
+    ("route", "kept"),
+    [
+        ("/api/users/{id}", "/api/users/{id}"),
+        ("GET /users/[id]", "GET /users/[id]"),
+        ("/api/users/7?token=t0ken", None),
+        ("/users/[alice@example.com]", None),
+        ("/users/[private value]", None),
+        ("UsersController#show", None),
+    ],
+)
+def test_only_a_path_shaped_route_is_kept(route, kept) -> None:
+    doc = _rollbar("1.0")
+    doc["issues"][0]["sample"]["route"] = route
+    (group,) = _read(doc).groups
+    assert group.sample.transaction == kept
+
+
 def test_sentry_export_still_its_own_format() -> None:
     data = _bytes(
         {
@@ -211,6 +242,7 @@ def test_sentry_export_still_its_own_format() -> None:
     "change",
     [
         {"repowise_errors_export": 2},
+        {"repowise_errors_export": True},
         {"provider": None},
         {"provider": "Data Dog"},
         {"provider": "sentry"},
@@ -232,6 +264,11 @@ def test_document_refusals(change: dict) -> None:
     [
         {"id": None},
         {"id": "has space"},
+        {"id": "item@1"},
+        {"type": None},
+        {"type": "Key Error"},
+        {"count": 2**53 + 1},
+        {"sample": {"frames_order": "newest_first", "frames": []}},
         {"count": "3"},
         {"count": None},
         {"seen_scope": None},
