@@ -76,6 +76,11 @@ class NextAction(BaseModel):
         description="The plugin catalog entry a setup step connects, by id (sentry, postgres, "
         "forge); None for any other step.",
     )
+    payoff: str | None = Field(
+        default=None,
+        description="One short line on what a setup step gives, for the band on its view; "
+        "impact keeps the full account. None off the ladder.",
+    )
 
 
 class ActionHorizon(BaseModel):

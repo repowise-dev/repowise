@@ -20,13 +20,19 @@ interface Props {
   className?: string;
 }
 
-export function HostedNudgeSlot({ candidates, repoId, text, action, className }: Props) {
+/** The one tip whose moment applies here, or none (`pickNudge`, read after mount). */
+export function useNudgeId(
+  candidates: readonly (NudgeId | false | null | undefined)[],
+): NudgeId | null {
   const { identity } = useHostedIdentity();
   // Off until read after mount, so SSR and the first client render agree.
   const [tipsShown, setTipsShown] = useState(false);
   useEffect(() => setTipsShown(!config.getHostedTipsHidden()), []);
+  return pickNudge(candidates, identity, tipsShown);
+}
 
-  const id = pickNudge(candidates, identity, tipsShown);
+export function HostedNudgeSlot({ candidates, repoId, text, action, className }: Props) {
+  const id = useNudgeId(candidates);
   if (!id) return null;
   const nudge: Nudge = NUDGES[id];
 

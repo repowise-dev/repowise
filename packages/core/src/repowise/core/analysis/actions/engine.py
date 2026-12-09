@@ -14,6 +14,7 @@ from .context import RepoContext, build_context
 from .facts import RepoFacts
 from .model import (
     HORIZONS,
+    RULE_PAYOFF,
     RULE_RANK,
     RULE_RUNG,
     RULE_VIEW,
@@ -228,9 +229,9 @@ def rank_actions(
     """
     if setup is not None:
         ruled = with_setup(ruled, setup)
-    # Each row says which setup rung it stands on and the web view its payoff
-    # shows on (``None`` off the ladder); added here so a view stored before
-    # rows carried them reads the same.
+    # Each row says which setup rung it stands on, the web view its payoff
+    # shows on and that payoff in one short line (``None`` off the ladder);
+    # added here so a view stored before rows carried them reads the same.
     actions = [
         Ranked(
             weight,
@@ -238,6 +239,7 @@ def rank_actions(
                 **action,
                 "rung": RULE_RUNG.get(action["rule"]),
                 "view": RULE_VIEW.get(action["rule"]),
+                "payoff": RULE_PAYOFF.get(action["rule"]),
             },
         )
         for weight, action in ruled["actions"]

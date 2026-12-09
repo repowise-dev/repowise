@@ -982,7 +982,7 @@
     },
     "tests": {
       "title": "测试",
-      "description": "你的测试覆盖了哪些代码：已导入覆盖率报告时为实测结果，否则根据依赖图推断。",
+      "description": "你的测试覆盖了哪些代码。",
       "promptAction": "复制提示词",
       "cleanTitle": "{files} 个已测量文件中没有未测试的热点",
       "cleanBody": "所有频繁变更或被大量代码依赖的文件都有测试覆盖。",
@@ -3443,6 +3443,21 @@
         "found": "已找到",
         "none": "未找到",
         "na": "不适用"
+      }
+    },
+    "step": {
+      "copyPrompt": "复制给智能体的提示词",
+      "copied": "已复制",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "dismiss": "隐藏此步骤",
+      "refresh": "刷新",
+      "hidden": {
+        "tests": "覆盖率步骤已隐藏，点击显示",
+        "docs": "文档步骤已隐藏，点击显示"
+      },
+      "hosted": {
+        "docs": "或使用 repowise.dev，已含模型"
       }
     }
   }
