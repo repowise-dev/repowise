@@ -240,6 +240,25 @@ public class HostController : ApiController
     assert len(contracts) == 1
 
 
+def test_named_argument_template_syntax_is_read():
+    """C# named-argument form `template: "x"` reads like `template = "x"` (issue #6615)."""
+    content = """\
+[Route("api/r")]
+public class RController : ControllerBase
+{
+    [HttpGet(template: "x")]
+    public IActionResult X() => Ok();
+
+    [HttpPost, Route(template: "z")]
+    public IActionResult Z() => Ok();
+}
+"""
+    assert set(_extract(content)) == {
+        "http::GET::/api/r/x",
+        "http::POST::/api/r/z",
+    }
+
+
 def test_verb_path_followed_by_a_named_argument_keeps_its_path():
     content = """\
 [Route("api/r")]

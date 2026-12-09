@@ -661,3 +661,25 @@ def test_a_workload_filtered_save_keeps_the_baselines_other_workloads(indexed) -
     saved = _check(root, "--save", "base", "--workload", "other", "--format", "json")
     assert saved.exit_code == 0, saved.output
     assert json.loads(saved.stdout)["benchmarks"] == {"go bench results ./strs": 3, "other": 3}
+
+
+def test_a_slower_verdict_is_a_check_result_not_an_error(repo: Path, monkeypatch, instrumented):
+    _fake_runner(monkeypatch, _steady(1.0))
+    assert _invoke("--save", "base", "--", "pytest").exit_code == 0
+    _fake_runner(monkeypatch, _steady(1.5))
+
+    result, event = instrumented(perf_cmd.perf_group, ["measure", "--against", "base", "--", "pytest"])
+
+    assert result.exit_code == 1 and "Slower" in result.stdout
+    assert event["status"] == "check_failed" and event["error_type"] is None
+    assert event["extra"] == {"failure_reason": "slower"}
+
+
+def test_two_modes_record_the_usage_refusal(repo: Path, instrumented) -> None:
+    result, event = instrumented(
+        perf_cmd.perf_group, ["measure", "--save", "a", "--against", "b", "--", "pytest"]
+    )
+
+    assert result.exit_code == 2
+    assert event["status"] == "error"
+    assert event["extra"] == {"failure_reason": "usage"}

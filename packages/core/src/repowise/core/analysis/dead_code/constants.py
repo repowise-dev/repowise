@@ -34,6 +34,13 @@ _DEAD_CODE_EXEMPT_LANGUAGES: frozenset[str] = (
     _NON_CODE_LANGUAGES | _LANG_REGISTRY.dead_code_exempt_languages()
 )
 
+# Languages whose private symbols the unused-internal pass never judges. Rust:
+# the compiler's ``dead_code`` lint already reports these, with macro expansion
+# and types a static graph cannot match. The exempt languages (COBOL) are
+# entered by a runtime the graph cannot see, as in the file and export passes;
+# a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
+_UNJUDGED_INTERNAL_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
+
 # Extensions a JS tool's config file may take.
 _JS_TOOL_EXTS: tuple[str, ...] = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 # A JS tool's config file: ``<tool>.config.<ext>`` and variants like
@@ -1183,12 +1190,14 @@ def _never_flag_suffix_index(
     scans the whole path.
 
     The filter is sound because ``fnmatch.translate`` ends *each* alternative
-    with ``\\Z`` and the join keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z``),
-    so every branch has to match the whole string. A pattern whose text after
-    its last ``*`` is the literal ``S`` can therefore only match a path ending
-    in ``S``: testing it against a path that does not end in ``S`` is wasted
-    work, never a dropped match. Patterns ending in ``*`` constrain nothing at
-    the tail and stay in one always-tried group.
+    with ``\\Z`` (before Python 3.14) or ``\\z`` (Python 3.14+), and the join
+    keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z`` or
+    ``(?s:A)\\z|(?s:B)\\z``), so every branch has to match the whole string.
+    A pattern whose text after its last ``*`` is the literal ``S`` can
+    therefore only match a path ending in ``S``: testing it against a path
+    that does not end in ``S`` is wasted work, never a dropped match. Patterns
+    ending in ``*`` constrain nothing at the tail and stay in one always-tried
+    group.
 
     Branches keep their translated form, so ``fnmatch``'s atomic groups
     behave as in the single alternation; order is irrelevant to a boolean.

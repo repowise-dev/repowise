@@ -40,7 +40,7 @@ from repowise.core.ingestion.framework_routes import django_prefix
 from .flask_views import ClassViews, Handler, _dotted, _keyword, _Module, _string
 
 if TYPE_CHECKING:
-    from repowise.core.workspace.repo_index import RepoIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
     from ..base import ScanContext
 
@@ -556,6 +556,10 @@ class DjangoViews:
             return None
         return DjangoView(self.views, *found)
 
+    def function(self, expr: str) -> IndexedSymbol | None:
+        """The function the URLconf binds, or None when its imports are unresolved."""
+        return self.views.function(self._file, expr)
+
     def function_verbs(self, expr: str) -> list[RouteVerb] | None:
         """A function view's verbs, read from ``@api_view([...])`` or Django's
         ``@require_http_methods([...])`` family, or None when it has none of
@@ -566,7 +570,7 @@ class DjangoViews:
         other decorator may answer some requests itself, as it may on a ``*``
         row; it never brings a verb to the view the list refuses.
         """
-        sym = self.views.function(self._file, expr)
+        sym = self.function(expr)
         module = self.views.module(sym.file_path) if sym is not None else None
         fn = module.functions.get(sym.name) if module is not None and sym is not None else None
         if fn is None or sym is None or module is None or sym.name in module.assigned:

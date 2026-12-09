@@ -115,6 +115,9 @@ class PipelineResult:
     doc_drift_report: Any | None = None
     """``DocDriftReport`` or None — populated by ``_run_doc_drift_analysis``."""
 
+    dead_code_failed: bool = False
+    """The dead-code pass raised, so ``dead_code_report`` is None and the store records it."""
+
     # Traversal stats
     traversal_stats: Any | None = None
     """``TraversalStats`` from the file traverser, or None."""
@@ -359,6 +362,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         git_meta_map=run.git_meta_map,
         git_summary=run.git_summary,
         dead_code_report=run.dead_code_report,
+        dead_code_failed=run.dead_code_failed,
         decision_report=run.decision_report,
         health_report=run.health_report,
         doc_drift_report=run.doc_drift_report,

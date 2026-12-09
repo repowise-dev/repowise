@@ -161,6 +161,10 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
+    #: ``(source, manifest)`` of each error tracker production code reports to,
+    #: while no ``error_event`` run is stored (:func:`unconnected_error_reporters`);
+    #: ``evidence setup``'s loader reads it, the other callers leave it empty.
+    error_reporters: tuple[tuple[str, str], ...] = ()
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -227,6 +231,88 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
     )
+
+
+#: The evidence kind an error tracker's groups are stored as.
+ERROR_KIND = "error_event"
+
+
+async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, str], ...]:
+    """``(source, manifest)`` for each error tracker a manifest of production code
+    declares a runtime dependency reporting to
+    (:func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`), sorted.
+
+    A manifest counts only when its folder holds production code, by the stored
+    ``code_origin`` of the files under it: a manifest's own origin says nothing
+    (``pom.xml`` and ``Cargo.toml`` are ``build`` files wherever they sit), while
+    a test fixture's, an example's or a vendored copy's folder holds no production
+    file. A dev dependency, or one in a ``requirements-test.txt`` (any
+    :data:`~repowise.core.ingestion.external_systems.pypi.DEV_GROUPS` group), does
+    not count either.
+    """
+    from sqlalchemy import select
+
+    from ..ingestion.external_systems.classifier import error_reporter
+    from ..persistence.models import ExternalSystem
+
+    rows = await session.execute(
+        select(ExternalSystem.name, ExternalSystem.ecosystem, ExternalSystem.declared_in).where(
+            ExternalSystem.repository_id == repository_id,
+            ExternalSystem.is_dev_dep.is_(False),
+        )
+    )
+    found = {
+        (source, row.declared_in)
+        for row in rows
+        if (source := error_reporter(row.name, row.ecosystem)) is not None
+        and not _dev_requirements(row.declared_in)
+    }
+    folders = {posixpath.dirname(m) for _, m in found}
+    # One indexed lookup per folder that declares a tracker: a repository has a handful.
+    production = {f for f in folders if await _holds_production_code(session, repository_id, f)}
+    return tuple(sorted(f for f in found if posixpath.dirname(f[1]) in production))
+
+
+def _dev_requirements(manifest: str) -> bool:
+    """Whether *manifest* is a ``requirements-<group>.txt`` of a development group."""
+    from ..ingestion.external_systems.pypi import DEV_GROUPS, requirements_group
+
+    name = posixpath.basename(manifest)
+    return name.startswith("requirements") and requirements_group(name) in DEV_GROUPS
+
+
+async def _holds_production_code(session: Any, repository_id: str, folder: str) -> bool:
+    """Whether a stored ``production`` file sits under *folder* (``""``: the repository)."""
+    from sqlalchemy import select
+
+    from ..persistence.models import HealthFileMetric
+
+    query = select(HealthFileMetric.file_path).where(
+        HealthFileMetric.repository_id == repository_id,
+        HealthFileMetric.code_origin == "production",
+    )
+    if folder:
+        escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(HealthFileMetric.file_path.like(f"{escaped}/%", escape="\\"))
+    return (await session.execute(query.limit(1))).first() is not None
+
+
+async def unconnected_error_reporters(
+    session: Any, repository_id: str
+) -> tuple[tuple[str, str], ...]:
+    """:func:`error_reporters` while no ``error_event`` run is stored; empty once one is."""
+    from sqlalchemy import select
+
+    from ..persistence.models import EvidenceRun
+
+    stored = await session.execute(
+        select(EvidenceRun.id)
+        .where(EvidenceRun.repository_id == repository_id, EvidenceRun.kind == ERROR_KIND)
+        .limit(1)
+    )
+    if stored.first() is not None:
+        return ()
+    return await error_reporters(session, repository_id)
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -1322,6 +1408,33 @@ def _dotnet_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[st
     return {**target, "serves": True}
 
 
+def _native_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
+    """A C or C++ run under gperftools, for the agent to start: never a step.
+
+    Which binary to measure is the agent's call: the build is the project's
+    own, so no command names it. Like the JVM target, the target is shown
+    but not offered (no ``ingest``) until the run exists; the reason carries
+    the ``perf profile`` line, which stores the run itself once the binary
+    is built.
+    """
+    root = stack.root
+    cwd = str(repo_root / root) if root else str(repo_root)
+    name, _ = _named(root, "native run", ".pb.gz")
+    return _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason=(
+            "Build the project first (its build file says how: autotools, CMake or Meson), "
+            "then run `repowise perf profile -- <binary> <args>` with the built binary in "
+            "place of <binary>: it stores the run itself, so no ingest line is needed."
+        ),
+    )
+
+
 def runtime_targets(
     stack: Stack,
     repo_root: Path,
@@ -1398,6 +1511,8 @@ def _unit_targets(
         found = [_jvm_target(stack, repo_root, commit)]
     elif stack.language == "dotnet":
         found = [_dotnet_target(stack, repo_root, commit)]
+    elif stack.language in ("c", "cpp"):
+        found = [_native_target(stack, repo_root, commit)]
     else:
         found = []
     return sorted(found, key=lambda t: CLASS_ORDER.index(t["class"]))
@@ -1491,10 +1606,12 @@ def timed_target(
 
 __all__ = [
     "CLASS_ORDER",
+    "ERROR_KIND",
     "EVIDENCE_STATUS_COMMAND",
     "PERF_PROFILE",
     "PROFILE_DIR",
     "RuntimeInputs",
+    "error_reporters",
     "evidence_ingest_line",
     "is_offered",
     "load_runtime_inputs",
@@ -1503,4 +1620,5 @@ __all__ = [
     "stored_target_classes",
     "stores_run",
     "timed_target",
+    "unconnected_error_reporters",
 ]

@@ -1396,6 +1396,7 @@ def canonical_order(recommendations: Sequence[Recommendation]) -> list[Recommend
             recommendation.suggestion.refactoring_type,
             recommendation.suggestion.file_path,
             recommendation.suggestion.target_symbol,
+            recommendation.suggestion.line_start or 0,
             recommendation.id,
         ),
     )

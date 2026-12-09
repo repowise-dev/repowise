@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { configureApiClient, createAdapterFetch, type ApiRequest } from "./client";
 import {
   createRuntimeEvidenceApi,
+  getErrorGroups,
   getEvidenceTests,
   getMeasured,
   getMeasuredFunctions,
@@ -22,6 +23,13 @@ function serve() {
 
 describe("runtime evidence requests", () => {
   afterEach(() => configureApiClient({ baseUrl: "" }));
+
+  it("asks for the error groups with their limit", async () => {
+    const sent = serve();
+    await getErrorGroups("repo", { limit: 5 });
+    await getErrorGroups("repo");
+    expect(sent).toEqual(["/api/repos/repo/evidence/errors?limit=5", "/api/repos/repo/evidence/errors"]);
+  });
 
   it("sends the run and limit under the server's names", async () => {
     const sent = serve();

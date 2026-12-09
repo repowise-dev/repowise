@@ -6,6 +6,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -45,6 +46,16 @@ def reindex_command(path: str | None, embedder: str, batch_size: int) -> None:
     calls, only embedding API calls. Fast and cheap.
     """
     repo_path = resolve_repo_path(path)
+    from repowise.core.persistence.database import has_db_store
+
+    # Before the embedder is resolved or ``.repowise/`` is created: with no
+    # index there is nothing to embed, whatever embedder is available.
+    if not has_db_store(repo_path):
+        raise reasoned_error(
+            f"{repo_path} has no Repowise index yet, so there is nothing to re-embed.",
+            reason="no_index",
+            next_step="repowise init",
+        )
     ensure_repowise_dir(repo_path)
 
     # Load saved API keys from .repowise/.env (won't overwrite existing env vars)
@@ -178,7 +189,7 @@ async def _reindex_locked(repo_path, embedder_name: str, batch_size: int) -> Non
     await vector_store.close()
     await engine.dispose()
     if provider_error is not None:
-        raise click.ClickException(_circuit_message(provider_error))
+        raise _circuit_error(provider_error)
     # Nothing failed, so the keyless marker has done its job; kept, it would
     # propose this re-embed on every ``update`` of a wiki whose pages all sit
     # below the information floor (no vector is ever written). After a failure
@@ -353,7 +364,10 @@ def _report_reindex(repo_path, store_dir, embedder_name: str, indexed: int, fail
     # an empty vector index as a successful reindex. Exit non-zero so the
     # failure is visible in the exit status, not just in the printed count.
     if indexed == 0 and failed > 0:
-        raise click.Abort()
+        console.print(
+            "[red]Nothing was re-embedded:[/red] every item failed (see the warnings above)."
+        )
+        raise failed_exit("embed_failed")
 
 
 def _refuse_mock_over_semantic_store(store_dir, embedder_impl: object) -> None:
@@ -368,25 +382,28 @@ def _refuse_mock_over_semantic_store(store_dir, embedder_impl: object) -> None:
 
     if not _mock_would_clobber(store_dir, embedder_impl):
         return
-    raise click.ClickException(
+    raise reasoned_error(
         f"The search index at {store_dir} holds {existing_vector_dim(store_dir)}-wide "
         "vectors from a real embedder, and mock test vectors would replace every one "
         "of them, so its vectors were kept. To refresh it, name the embedder that "
         "built it: repowise reindex --embedder <name>. To replace it with test "
-        "vectors anyway, delete that folder and run this reindex again."
+        "vectors anyway, delete that folder and run this reindex again.",
+        reason="mock_would_replace_store",
     )
 
 
-def _circuit_message(error: Exception) -> str:
+def _circuit_error(error: Exception) -> click.ClickException:
     """Why the reindex stopped early: a missing model says its own fix."""
     from repowise.core.providers.embedding.ollama import OllamaModelMissingError
 
     if isinstance(error, OllamaModelMissingError):
-        return str(error)
-    return (
+        return reasoned_error(str(error), reason="embedder_failed")
+    return reasoned_error(
         "Embedding provider failed in two consecutive batches; stopped the reindex "
         "so the same failure is not repeated across the corpus. "
-        f"Last error: {error}"
+        f"Last error: {error}. Check the embedder's key, quota and network.",
+        reason="embedder_failed",
+        next_step="repowise reindex",
     )
 
 
@@ -518,7 +535,7 @@ def _embedder_for(repo_path, embedder_name: str) -> tuple[str, object]:
                 "[yellow]No embedder found, so semantic search stays off.[/yellow] "
                 f"{semantic_search_setup_hint()}"
             )
-            raise click.exceptions.Exit(1)
+            raise failed_exit("no_embedder")
 
     # A named backend that cannot be built is an error, not a run to finish
     # with test vectors. build_embedder has said why; exit 1 the way the
@@ -526,10 +543,10 @@ def _embedder_for(repo_path, embedder_name: str) -> tuple[str, object]:
     embedder_impl = build_embedder(embedder_name, repo_path, fallback=False)
     if embedder_impl is None:
         console.print(
-            "[red]Nothing was re-embedded.[/red] Fix the embedder above, or pass "
-            "[bold]--embedder mock[/bold] for test vectors."
+            "[red]Nothing was re-embedded.[/red] Fix what is named above, then run "
+            f"[bold]repowise reindex --embedder {embedder_name}[/bold] again."
         )
-        raise click.exceptions.Exit(1)
+        raise failed_exit("embedder_unavailable")
     if embedder_name == "mock":
         console.print(
             f"Embedder: [yellow]mock[/yellow] ({reason}). Test vectors, no semantic search."

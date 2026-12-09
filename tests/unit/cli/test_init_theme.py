@@ -99,6 +99,7 @@ def _run(*, embed_failed: int = 0, warnings: tuple[str, ...] = ()) -> SimpleName
         result=SimpleNamespace(embed_failed_pages=embed_failed),
         run_warnings=list(warnings),
         gaps=[],
+        effective_index_only=False,
     )
 
 

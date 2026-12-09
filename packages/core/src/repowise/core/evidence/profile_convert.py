@@ -146,6 +146,7 @@ from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
 from repowise.core.frame_resolver import (
     frame_paths,
     js_starts_function,
+    js_tail,
     parse_clr_frame,
     parse_jvm_frame,
     resolve_frames,
@@ -177,7 +178,7 @@ if TYPE_CHECKING:
 #: The v1 reason for a frame outside the checkout, which the store counts apart.
 _OUTSIDE = "outside_repo"
 #: Frame outcomes that are code nobody here maintains: charged to the repo caller.
-_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated"})
+_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated", "compiler_made"})
 
 #: Frames that block rather than work, by the standard-library file that
 #: defines them (path suffix) and the function's last name segment. Only frames
@@ -361,8 +362,13 @@ def clr_module(frame: ProfileFrame) -> str | None:
 CHILD_PROCESS_PATHS = (
     "/multiprocessing/", "/concurrent/futures/process.py", "/subprocess.py",
     "node:child_process", "node:internal/child_process", "node:cluster",
-    "node:internal/cluster/", "node:worker_threads", "node:internal/worker",
+    "node:internal/cluster/", "node:worker_threads",
 )  # fmt: skip
+#: Node modules, matched whole, that create a worker thread or pass messages to
+#: one: ``Worker`` and its message ports. Other modules under
+#: ``node:internal/worker/`` run in the calling thread (``structuredClone`` is
+#: defined in ``js_transferable``), so a prefix match would misread them.
+NODE_WORKER_MODULES = frozenset({"node:internal/worker", "node:internal/worker/io"})
 CHILD_PROCESS_FUNCTIONS = frozenset(
     {
         "posix.fork", "os.fork", "posix.posix_spawn", "os.posix_spawn", "os.waitpid",
@@ -494,7 +500,7 @@ def is_library_frame(frame: ProfileFrame, reason: str | None) -> bool:
     the JDK's (:data:`_JDK_NAMES`, ``java/util/HashMap.get``); an application's
     own pathless frames are not known to be library code.
     """
-    if reason in ("vendored", "generated"):
+    if reason in ("vendored", "generated", "compiler_made"):
         return True
     if reason != "outside_root" or is_native_frame(frame) or is_import_frame(frame):
         return False
@@ -508,6 +514,8 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
     if frame.function in CHILD_PROCESS_FUNCTIONS or frame.function.startswith(
         _CHILD_PROCESS_PREFIXES
     ):
+        return True
+    if frame.path in NODE_WORKER_MODULES:
         return True
     path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):
@@ -2111,7 +2119,7 @@ def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None
     if (column - 1) * 2 > len(units):
         return None
     head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
-    tail = units[(column - 1) * 2 :].decode("utf-16-le", errors="replace")
+    tail = js_tail(lines, frame.line, column, units=units)
     bound = re.fullmatch(
         rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*"
         r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",

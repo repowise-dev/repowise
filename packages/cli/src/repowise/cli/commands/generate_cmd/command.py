@@ -21,7 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
@@ -103,10 +103,11 @@ def _reject_structural_page_ids(page_ids: tuple[str, ...]) -> None:
 
     if bad:
         joined = ", ".join(bad)
-        raise click.ClickException(
-            f"These pages are built from code, not written by a model, so "
-            f"generate has nothing to write for them: {joined}. They refresh on "
-            "`repowise update`. generate writes the concept and overview pages."
+        raise reasoned_error(
+            f"These pages are built from code, not written by a model, so generate "
+            f"has nothing to write for them: {joined}. They refresh on update.",
+            reason="structural_page",
+            next_step="repowise update",
         )
 
 
@@ -421,7 +422,11 @@ def run_generate(
     if _wrote_nothing_and_failed(outcome):
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
-        raise SystemExit(1)
+        console.print(
+            "[red]No page was written: every planned page failed.[/red] Fix the cause "
+            "above, then run [cyan]repowise generate --unwritten[/cyan]."
+        )
+        raise failed_exit("all_pages_failed")
     return outcome
 
 

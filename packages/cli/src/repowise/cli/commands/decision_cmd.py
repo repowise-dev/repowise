@@ -16,6 +16,7 @@ from rich.table import Table
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.decision_batch import (
+    ID_REMEDY,
     _emit_batch,
     _emit_single,
     _open_store,
@@ -27,6 +28,8 @@ from repowise.cli.commands.decision_batch import (
     _signing_options,
     _split_ids_and_path,
 )
+from repowise.cli.errors import reasoned_error
+from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -101,7 +104,7 @@ def _checkout_with_index(repo_path: Path, fmt: str) -> Path:
         fmt,
         remedy="Run `repowise init` first.",
     )
-    raise click.exceptions.Exit(1)  # emit_refusal already exits; keeps the return type honest
+    raise AssertionError("unreachable")  # emit_refusal exits; keeps the return type honest
 
 
 def _describe_signature(acceptance) -> dict | None:
@@ -523,6 +526,7 @@ def _refuse_partial_flags(fmt: str, *given) -> None:
                 "guidance": guidance,
             },
             fmt,
+            reason="invalid_args",
         )
 
 
@@ -732,7 +736,9 @@ async def _accept_answered_prompts(session, rec, repo_path: Path) -> None:
     try:
         await accept_decision(session, rec, accepter=resolve_accepter(repo_path))
     except AcceptanceRefusedError as exc:
-        raise click.ClickException(f"Cannot accept this decision: {exc}.") from exc
+        raise reasoned_error(
+            f"Cannot accept this decision: {exc}.", reason="acceptance_refused"
+        ) from exc
 
 
 async def _embed_decision(
@@ -1021,6 +1027,7 @@ def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
             f"Decision not found: {decision_id}",
             fmt,
             query=decision_id,
+            remedy=ID_REMEDY,
         )
 
     # Asked of git at read time: affordable for one record on demand, never on
@@ -1459,10 +1466,14 @@ def decision_dismiss(
 def _refuse_agent_force(force: bool, signer: _Signer) -> None:
     """``--force`` retires a pinned decision, which is a person's call, never an agent's."""
     if force and signer.agent:
-        raise click.ClickException(
+        refusal = reasoned_error(
             "--force is for a person: a pinned decision is replaced only by one. "
-            "Ask them, or have them unpin it with `repowise decision unpin <id>`."
+            "Ask them, or have them unpin it with `repowise decision unpin <id>`.",
+            reason="agent_cannot_force",
         )
+        # The next step is a person's, so an agent hands it over, not retries.
+        refusal.exit_code = EXIT_NEEDS_HUMAN
+        raise refusal
 
 
 def _dismissal_confirmed(ids: list[str], *, yes: bool, preview: bool, fmt: str) -> bool:

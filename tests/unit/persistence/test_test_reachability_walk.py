@@ -1124,8 +1124,7 @@ async def test_reads_over_more_files_than_one_statement_can_bind(async_session):
     )
     files = [f"src/gone_{i}.py" for i in range(40_000)] + ["src/a.py", "src/b.py"]
     assert await direct_importers(async_session, repo.id, files) == {
-        "tests/test_a.py",
-        "src/b.py",
+        "src/a.py": {"tests/test_a.py", "src/b.py"},
     }
     assert await direct_dependents(async_session, repo.id, files) == {
         "src/a.py": {"tests/test_a.py", "src/b.py"},

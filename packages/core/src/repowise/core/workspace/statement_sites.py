@@ -32,6 +32,7 @@ wrong):
   statement of the job as a site with no function;
 * Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
   TypeScript and JavaScript, against the repo's ``schema.prisma``;
+* TypeORM repository, entity manager and query builder calls on decorated entities;
 * literal SQL in Go functions that send it themselves (``db.Query(q, ...)``),
   and in a Go module's ``.sql`` files (with no function);
 * literal SQL in Java methods that send it themselves (``JdbcTemplate``,
@@ -92,11 +93,14 @@ from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
+from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
+from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
+from .typeorm_queries import read_typeorm_sites
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 11
+STATEMENT_SITES_VERSION = 12
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2710,6 +2714,7 @@ def read_sites(
     """
     sites = read_python_sites(texts, inputs, graph, origins)
     sites.extend(read_prisma_sites(texts, inputs))
+    sites.extend(read_typeorm_sites(texts, inputs))
     sites.extend(read_go_sites(texts, inputs))
     sites.extend(read_java_sites(texts, inputs))
     scheduled = []
@@ -2756,14 +2761,25 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
-        # TypeScript and JavaScript issue sites only beside a Prisma schema.
-        if path.lower().endswith(".prisma") or (
-            inputs.get("prisma")
-            and path.lower().endswith(_PRISMA_SUFFIXES)
-            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
-        ):
+        if _touches_js(path, text, inputs, helpers):
             return True
     return False
+
+
+def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[str]) -> bool:
+    """The first entity or schema enables its reader, even in an existing checkout."""
+    if path.lower().endswith(".prisma"):
+        return True
+    if not path.lower().endswith(_PRISMA_SUFFIXES):
+        return False
+    if _TYPEORM_ENTITY_RE.search(text) or (
+        inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
+    ):
+        return True
+    return bool(
+        inputs.get("prisma")
+        and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+    )
 
 
 def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
@@ -2898,8 +2914,8 @@ def _java_texts(read: Any) -> dict[str, str]:
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
-    """The files sites are read from: Python and SQL, with a Prisma schema
-    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too,
+    """The files sites are read from: Python and SQL, TypeORM candidates,
+    with a Prisma schema the remaining TypeScript and JavaScript too,
     and with a ``go.mod`` the Go files and every ``go.mod``.
 
     One walk of the repo serves every read (each read once walked it again).
@@ -2919,8 +2935,10 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
         return read_source_files(walked, frozenset(extensions), exclude)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
-    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
-        texts.update({p: c for p, _suffix, c in read(_PRISMA_SUFFIXES)})
+    prisma = any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items())
+    for path, _, source in read(_PRISMA_SUFFIXES):
+        if prisma or _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source):
+            texts[path] = source
     mods = {p: c for p, _suffix, c in read({".mod"})}
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
     if mods:

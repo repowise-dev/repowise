@@ -3415,6 +3415,47 @@ class EvidenceStatementStats(Base):
     __table_args__ = ({"sqlite_with_rowid": False},)
 
 
+class EvidenceErrorGroup(Base):
+    """One production error group in one run (``error_event``,
+    ``evidence.error_groups``).
+
+    ``count`` and ``users`` are the group's totals over the run's window; the
+    ``sample_*`` columns, the route and the frames come from one sample event,
+    joined at that sample's commit. ``raised_symbol_id`` is the function the
+    error was raised in, or NULL with ``raised_reason``. ``frames_json`` holds
+    at most 30 frames as ``{symbol_id, reason, depth, chain}``. No message,
+    user, request or URL is stored.
+    """
+
+    __tablename__ = "evidence_error_groups"
+
+    run_id: Mapped[str] = mapped_column(String(32), _evidence_run_fk(), primary_key=True)
+    group_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    exc_type: Mapped[str] = mapped_column(Text, nullable=False)
+    handled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    users: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: What ``first_seen``/``last_seen``/``count`` cover: ``window``, ``lifetime`` or ``events``.
+    seen_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sample_event: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sample_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    route: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handler_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_symbol_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    raised_line: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    raised_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    frames_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+
 class SymbolHotness(Base):
     """The read model over runtime evidence: one row per measured symbol.
 

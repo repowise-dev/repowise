@@ -220,6 +220,39 @@ def test_a_site_whose_table_is_only_known_at_run_time_keeps_the_join_open() -> N
     assert match_statement(shape, [runtime]).issuer == "ambiguous"
 
 
+_PLATFORM_STATEMENTS = [
+    ("SELECT objects.name FROM storage.objects WHERE bucket_id = $1 AND name = $2", "objects"),
+    ('select "id", "public" from "storage"."buckets" where "id" = $1', "buckets"),
+]
+
+
+@pytest.mark.parametrize(("text", "table"), _PLATFORM_STATEMENTS)
+def test_a_platform_schema_statement_is_never_ambiguous_for_a_runtime_site(text, table) -> None:
+    shape = statement_shape(text)
+    runtime = _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql")
+    match = match_statement(shape, [runtime])
+    assert match.issuer is None
+    assert match.sites == ()
+
+
+@pytest.mark.parametrize(("text", "table"), _PLATFORM_STATEMENTS)
+def test_a_named_site_still_joins_a_platform_schema_statement(text, table) -> None:
+    shape = statement_shape(text)
+    named = replace(
+        _site("app/db.py::read_storage", name=table, verb="select", channel="sql", via="sql"),
+        schema="storage",
+    )
+    match = match_statement(shape, [named])
+    assert match.issuer == "function"
+    assert match.symbol_id == "app/db.py::read_storage"
+
+
+def test_a_statement_with_no_schema_still_meets_a_runtime_site() -> None:
+    shape = statement_shape("SELECT id FROM events WHERE id = $1")
+    runtime = _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql")
+    assert match_statement(shape, [runtime]).issuer == "ambiguous"
+
+
 def test_postgrest_text_never_joins_a_literal_sql_site_and_back() -> None:
     sql_site = _site("a.py::raw", channel="sql")
     assert match_statement(statement_shape(_INSERT), [sql_site]).issuer is None
@@ -586,6 +619,17 @@ def test_filters_read_what_sqlalchemy_emits(text: str, filters: set[str] | None)
     assert shape.filters == (frozenset(filters) if filters is not None else None)
 
 
+def test_an_unnamed_site_naming_the_platform_schema_still_meets_its_statements() -> None:
+    shape = statement_shape(_PLATFORM_STATEMENTS[0][0])
+    storage = replace(
+        _site("app/db.py::fetch_rows", name=None, verb="select", channel="sql", via="sql"),
+        schema="storage",
+    )
+    match = match_statement(shape, [storage])
+    assert match.issuer == "ambiguous"
+    assert match.sites == (storage,)
+    # A site naming a different platform schema still does not.
+    assert match_statement(shape, [replace(storage, schema="auth")]).issuer is None
 @pytest.mark.parametrize(
     "text",
     [
