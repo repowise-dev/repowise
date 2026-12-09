@@ -292,6 +292,36 @@ def test_reads_a_real_index(tmp_path: Path) -> None:
     assert "unused" in out
 
 
+def test_status_says_no_agent_has_called_with_the_connect_command(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    none = _view([], [], setup={"agent_calls": 0, "agent": {"state": "none", "configured": []}})
+    line = status_cmd._agent_line(tmp_path, none)
+    assert line is not None
+    assert "No agent has called this index yet" in line and "repowise agents add" in line
+
+    configured = _view(
+        [], [], setup={"agent_calls": 0, "agent": {"state": "configured", "configured": ["Codex"]}}
+    )
+    line = status_cmd._agent_line(tmp_path, configured)
+    assert "Restart it" in line and "Codex" in line and "repowise agents add" not in line
+
+    called = _view([], [], setup={"agent_calls": 3, "agent": {"state": "called"}})
+    assert status_cmd._agent_line(tmp_path, called) is None
+    assert status_cmd._agent_line(tmp_path, None) is None
+
+
+def test_status_suggests_settings_only_once_unlocked(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / ".repowise").mkdir()
+    monkeypatch.setattr(status_cmd, "suggested_for", lambda _root: ["one"])
+    locked = _view([], [], setup={"unlocks": {"suggested_settings": False}})
+    monkeypatch.setattr(status_cmd, "_load_actions", lambda _root: locked)
+    assert not any("fits this repo" in line for line in status_cmd._closing_lines(tmp_path, None, None))
+
+    unlocked = _view([], [], setup={"unlocks": {"suggested_settings": True}})
+    monkeypatch.setattr(status_cmd, "_load_actions", lambda _root: unlocked)
+    assert any("fits this repo" in line for line in status_cmd._closing_lines(tmp_path, None, None))
+
+
 @pytest.mark.parametrize("outdated_schema", [False, True])
 def test_reads_a_repo_local_index_after_the_folder_is_moved(
     tmp_path: Path, outdated_schema: bool

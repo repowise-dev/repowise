@@ -630,6 +630,7 @@ repowise status --workspace --format json
 - **Workspace:** a **Docs** column (page count) and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and fix command.
 - **Single repo:** an **Update lock** row (JSON `stuck_update_lock`) when a live update has held the lock for more than 30 minutes.
 - **Single repo:** a **Next** block: count worth doing this week (or quarter if quiet) and the first; JSON `next_actions`; `repowise next` lists them.
+- **Single repo:** while no agent has called the index, one line says so with `repowise agents add`; when an agent's config already loads the server, it names the agent to restart and ask about the repo. The suggested-settings line shows once 10 commits have synced since the first index, as the `repowise next` row does (`doctor` too).
 - **JSON `evidence_freshness`:** `reference_commit` (HEAD) and, for `coverage` and `runtime`, `present`, `commit_sha`,
   `ingested_at`, `age_days` and `freshness` (`current`, `stale` or `unknown`); `runtime.runs` counts stored runs. The
   same block `doctor`'s evidence rows read. `null` without a store; `{"error", "fix"}` when the store cannot be read
@@ -2858,6 +2859,7 @@ repowise doctor --workspace --repair
   with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
   virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
   rewrite-hook and hook-script rows give the same fix.
+- **Agent calls** (`agent-calls`): whether an agent has called this index. A `warn` until one has: with no agent configured its fix is `repowise agents add`; when an agent's config loads the server and it has not called, the detail names it to restart and ask one question. `data` is the agent fact `setup.json` keeps (`state` `called`, `configured` or `none`, `first_call_at`, `configured`).
 - **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
   can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
   is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
