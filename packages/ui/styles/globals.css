@@ -964,15 +964,21 @@ body {
    back to per-box — still one shared clock, just not one shared plane.
 
    Under reduced motion the global rule near "Reduced Motion" above collapses
-   this to a single 0.01ms pass, leaving the still silhouette. */
+   this to a single 0.01ms pass, leaving the still silhouette.
+
+   The fill is one plane per theme, picked to sit the same distance from the
+   page in both: inset on the light paper (1.10:1 against bg-root) and
+   elevated on the near-black (1.11:1). Elevated in light is 1.02:1 against
+   bg-root, which drew a waiting page as an empty one. The sweep is light
+   passing in both themes. */
 
 :root {
-  /* Light: elevated is warm paper, so the sweep reads as a shadow passing. */
-  --color-skeleton-sweep: var(--color-bg-inset);
+  --color-skeleton-fill: var(--color-bg-inset);
+  --color-skeleton-sweep: var(--color-bg-overlay);
 }
 
 .dark {
-  /* Dark: the ground is near-black, so the sweep reads as light passing. */
+  --color-skeleton-fill: var(--color-bg-elevated);
   --color-skeleton-sweep: var(--color-bg-overlay);
 }
 

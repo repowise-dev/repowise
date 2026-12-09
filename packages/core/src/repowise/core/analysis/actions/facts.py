@@ -149,7 +149,11 @@ class RuntimeState:
     runs: int = 0
     #: Workload classes the index holds something to run for, in
     #: ``evidence setup`` order: ``entry_point``, ``benchmark``, ``unit_test``.
+    #: Read when no run is stored, or none that may lead a speed answer.
     targets: tuple[str, ...] = ()
+    #: A run that may lead a speed answer is stored (an entry point, a load test
+    #: or production, ``evidence.hotness.LEAD_CLASSES``); test and benchmark runs never do.
+    leads: bool = False
 
 
 @dataclass(frozen=True, slots=True)

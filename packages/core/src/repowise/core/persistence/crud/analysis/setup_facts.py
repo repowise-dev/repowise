@@ -8,6 +8,10 @@ thread.
 The rewrite hook lives in the agent's own settings, which only the CLI reads;
 a caller that knows its state passes it, and without it the distill step is
 reported unavailable.
+
+A caller that serves these facts per request (the web server) passes its own
+*checkout* reader to keep the blocking reads off the request: see
+:func:`checkout_facts`.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -42,8 +47,14 @@ async def load_setup_facts(
     root: str | Path,
     *,
     rewrite_hook: bool | None = None,
+    checkout: Callable[[dict[str, Any]], Awaitable[tuple[dict[str, Any], dict[str, str]]]]
+    | None = None,
 ) -> SetupFacts:
-    """The live setup facts for *repo_id*, whose checkout is *root*."""
+    """The live setup facts for *repo_id*, whose checkout is *root*.
+
+    *checkout* answers the checkout's facts from the index facts already read;
+    without it :func:`checkout_facts` runs in a worker thread.
+    """
     root = Path(root)
     values: dict[str, Any] = {}
     unavailable: dict[str, str] = {}
@@ -58,9 +69,13 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
+    await read("errors", lambda: _error_reporters(session, repo_id))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
-    local, missing = await asyncio.to_thread(_local_facts, root, values)
+    if checkout is None:
+        local, missing = await asyncio.to_thread(checkout_facts, root, values)
+    else:
+        local, missing = await checkout(values)
     unavailable.update(missing)
     from repowise.core.setup_state import read_setup_state, steps_ran
 
@@ -97,6 +112,12 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
     return {"runtime_stored": row.first() is not None}
 
 
+async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+
+    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
+
+
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     from ..decision_discovery import background_records
 
@@ -123,13 +144,38 @@ async def _synced_commits(session: AsyncSession, repo_id: str) -> dict[str, Any]
 # -- the checkout and the machine ---------------------------------------------------
 
 
-def _local_facts(root: Path, known: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+#: ``(root, globs) -> report paths``: :func:`discover_artifacts`, or a caller's cached answer.
+FindReports = Callable[[Path, tuple[str, ...] | None], list[Path]]
+#: ``root -> (path, format)``: :func:`discover_evidence`, or a caller's cached answer.
+FindEvidence = Callable[[Path], list[tuple[Path, str]]]
+
+
+def checkout_facts(
+    root: Path,
+    known: dict[str, Any],
+    *,
+    find_reports: FindReports | None = None,
+    find_evidence: FindEvidence | None = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The facts read from the checkout and the machine, and the ones that failed.
+
+    Blocking: git, the report and profile walks, the ledger, the settings.
+    *known* is the index facts already read. *find_reports* and
+    *find_evidence* replace the two discovery walks for a caller that keeps
+    their answers.
+    """
     out: dict[str, Any] = {}
     missing: dict[str, str] = {}
     readers = (
         ("sync_hook", lambda: _sync(root)),
-        ("coverage", lambda: _reports(root) if known.get("coverage_ingested") is False else {}),
-        ("runtime", lambda: _evidence(root) if known.get("runtime_stored") is False else {}),
+        (
+            "coverage",
+            lambda: _reports(root, find_reports) if known.get("coverage_ingested") is False else {},
+        ),
+        (
+            "runtime",
+            lambda: _evidence(root, find_evidence) if known.get("runtime_stored") is False else {},
+        ),
         ("ledger", lambda: _usage(root)),
         # A failed history read leaves suggestions unread; settings_suggested
         # then reports the history as unavailable.
@@ -180,7 +226,7 @@ def _found(
     return tuple(found)
 
 
-def _reports(root: Path) -> dict[str, Any]:
+def _reports(root: Path, find: FindReports | None = None) -> dict[str, Any]:
     from repowise.core.analysis.health.coverage import CoverageConfig, discover_artifacts
     from repowise.core.repo_config import load_repo_config
 
@@ -189,14 +235,15 @@ def _reports(root: Path) -> dict[str, Any]:
         return {"coverage_reports": ()}
     # Every report, not the first few: the step counts and ingests them all.
     # The discovery walk is bounded on its own.
-    paths = discover_artifacts(root, globs=cfg.artifacts or None)
+    globs = cfg.artifacts or None
+    paths = find(root, globs) if find else discover_artifacts(root, globs=globs)
     return {"coverage_reports": _found(root, paths, [""] * len(paths), cap=None)}
 
 
-def _evidence(root: Path) -> dict[str, Any]:
+def _evidence(root: Path, find: FindEvidence | None = None) -> dict[str, Any]:
     from repowise.core.evidence.found import discover_evidence
 
-    found = discover_evidence(root)
+    found = (find or discover_evidence)(root)
     return {"evidence_files": _found(root, [p for p, _ in found], [k for _, k in found])}
 
 
@@ -281,4 +328,4 @@ def with_current_call(facts: SetupFacts) -> SetupFacts:
     return replace(facts, agent_calls=max(facts.agent_calls or 0, 1))
 
 
-__all__ = ["dismiss_setup", "load_setup_facts", "with_current_call"]
+__all__ = ["checkout_facts", "dismiss_setup", "load_setup_facts", "with_current_call"]

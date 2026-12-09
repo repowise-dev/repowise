@@ -6,6 +6,7 @@ import click
 
 from repowise.cli.ci import CI_FORMATS, EXIT_GATE_FAILED
 from repowise.cli.commands import _tool_adapters as _ta
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.output import format_option, full_option
 
 from .change import _resolve_subject, _score
@@ -122,4 +123,4 @@ def risk_command(
     else:
         _emit_machine(subject, result)
     if failed:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")

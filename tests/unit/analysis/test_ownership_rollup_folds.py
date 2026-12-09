@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 
 from repowise.core.analysis.health.rows import json_field
 from repowise.core.analysis.module_health import aggregate_modules, detail_extras, summarize
-from repowise.core.analysis.owners import aggregate_owners, as_utc, silo_modules
+from repowise.core.analysis.owners import aggregate_owners, silo_modules
 from repowise.core.analysis.reviewers import cochange_paths, suggest_reviewers
+from repowise.core.utc import as_utc
 
 _ROWS = [
     {

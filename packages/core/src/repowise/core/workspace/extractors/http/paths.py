@@ -49,8 +49,9 @@ def normalize_http_path(path: str) -> str:
     if s != "/":
         s = s.rstrip("/")
     # ASP.NET routes commonly omit the leading slash; add one so all
-    # frameworks compare on equal footing.
-    if s and not s.startswith("/") and not s.startswith("http"):
+    # frameworks compare on equal footing. An absolute URL keeps its form; a
+    # route segment that merely starts with "http" (``httpchecks``) does not.
+    if s and not s.startswith(("/", "http://", "https://")):
         s = "/" + s
     # Unify Express :param (must run before {…} so it doesn't eat braces).
     s = re.sub(r":(\w+)", "{param}", s)

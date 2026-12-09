@@ -110,7 +110,12 @@ def test_repo_overview_entry_points_are_ranked(sample_config, sample_repo_struct
     ctx = ContextAssembler(sample_config).assemble_repo_overview(
         replace(sample_repo_structure, entry_points=RAW), {}, [], {}
     )
-    assert ctx.entry_points == RANKED
+    # Through the same production view get_overview's list passes, so the essay
+    # never names a tooling script the list leaves out.
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    assert ctx.entry_points == orientation_entry_points_view(RANKED)
+    assert "tools/scripts/run.py" not in ctx.entry_points
 
 
 def _onboarding_entry_points(slot: str) -> list[str]:
@@ -312,3 +317,14 @@ def test_orientation_view_keeps_a_runtime_plugin_system():
 
     ranked = ["src/plugins/main.py", "docker/entry.sh", "src/main.py"]
     assert orientation_entry_points_view(ranked) == ["src/plugins/main.py", "src/main.py"]
+
+
+def test_orientation_view_drops_hidden_directories():
+    from repowise.core.generation.entry_points import orientation_entry_points_view
+
+    ranked = [
+        "main.ts",
+        "e2e-vault/.obsidian/plugins/sync/main.ts",
+        ".github/scripts/check.js",
+    ]
+    assert orientation_entry_points_view(ranked) == ["main.ts"]

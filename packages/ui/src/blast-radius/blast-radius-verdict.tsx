@@ -22,6 +22,7 @@ import { InfoTip } from "../shared/info-tip";
 import { ProportionBar } from "../shared/proportion-bar";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { formatNumber } from "../lib/format";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { NotChecked } from "./change-review";
 import { notMeasured, reasonHead, testsFigure, testsPlan, type HealthLane, type TestsPlan } from "./change-review-model";
 
@@ -561,6 +562,8 @@ export interface BlastRadiusVerdictProps {
   review?: ChangeReview | null | undefined;
   /** Why `review` is null, from the server. */
   reviewUnavailable?: string | null | undefined;
+  /** The score and tests are still being read: the tests show a labelled placeholder until they land. */
+  reviewPending?: boolean | undefined;
   /** Where the health check stands, for the list of what was not checked. */
   health?: HealthLane | undefined;
   fileHref?: Href;
@@ -569,6 +572,41 @@ export interface BlastRadiusVerdictProps {
    * to check on a wide screen and under it on a narrow one. Omit for none.
    */
   reachPanel?: ReactNode;
+}
+
+/** The tests figure while the review is read: no count is claimed yet. */
+const PENDING_TESTS = { figure: "...", runAll: false, total: 0 };
+
+const PROMPT_DESCRIPTION = {
+  ready: "Every fact on this page, with full paths, for your coding agent to review the change.",
+  pending: "The prompt is written once the change's score and tests are read, in a few seconds.",
+};
+
+/** "Run these tests": a placeholder while the review is read, its selection once it lands, else the blast radius's tests. */
+function testsBlock(
+  pending: boolean,
+  plan: TestsPlan | null,
+  total: number,
+  result: Result,
+): { title: string; hint?: string | undefined; body: ReactNode } {
+  if (pending) return { title: "Run these tests", body: <ReviewPending /> };
+  return {
+    title: "Run these tests",
+    hint: total > 0 ? formatNumber(total) : undefined,
+    body: plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
+  };
+}
+
+/** The tests block while the change is scored and its tests selected: a labelled placeholder. */
+function ReviewPending() {
+  const label = "Scoring the change and selecting its tests...";
+  return (
+    <SkeletonRegion className="space-y-2" label={label} showLabel>
+      <Skeleton className="h-3.5 w-64 max-w-full" />
+      <Skeleton className="h-3.5 w-52 max-w-full" />
+      <Skeleton className="h-3.5 w-40 max-w-full" />
+    </SkeletonRegion>
+  );
 }
 
 /** The review as Markdown: a quiet action, styled like Copy test command. */
@@ -606,6 +644,7 @@ export function BlastRadiusVerdict({
   markdownHref,
   review,
   reviewUnavailable,
+  reviewPending = false,
   health = "not_a_change",
   fileHref,
   reachPanel,
@@ -613,6 +652,7 @@ export function BlastRadiusVerdict({
   const [promptOpen, setPromptOpen] = useState(false);
   const total = changedTotal ?? changedFiles.length;
   const plan = review ? testsPlan(review) : null;
+  // Until the review lands the status reads the blast radius's tests; the figure waits.
   const tests = testsFigure(review, result.test_impact?.recommendations_total ?? 0);
   const partners = missingPartnersTotal(result);
   const status = useMemo(
@@ -622,24 +662,22 @@ export function BlastRadiusVerdict({
         total,
         testsTotal: tests.total,
         runAll: tests.runAll,
+        testsPending: reviewPending,
         missingPartners: partners,
         band: result.structural_impact_band,
       }),
-    [reach, total, tests.total, tests.runAll, partners, result.structural_impact_band],
+    [reach, total, tests.total, tests.runAll, reviewPending, partners, result.structural_impact_band],
   );
   const lanes = notMeasured({
     review,
     reviewUnavailable,
+    reviewPending,
     health,
     notIndexed: reach.changed.filter((m) => m.notIndexed).length,
   });
   const blocks: Record<StepKey, { title: string; hint?: string | undefined; body: ReactNode } | null> = {
     look: riskySpots(reach).length > 0 ? { title: "Look at first", body: <LookFirst reach={reach} fileHref={fileHref} /> } : null,
-    tests: {
-      title: "Run these tests",
-      hint: tests.total > 0 ? formatNumber(tests.total) : undefined,
-      body: plan ? <ReviewTests plan={plan} /> : <TestsToRun result={result} />,
-    },
+    tests: testsBlock(reviewPending, plan, tests.total, result),
     partners: partners > 0 ? { title: "Usually change with these", body: <MissingPartners result={result} fileHref={fileHref} /> } : null,
     ask: { title: "Who to ask", body: <Owners result={result} changed={changedFiles.length} /> },
   };
@@ -653,7 +691,13 @@ export function BlastRadiusVerdict({
       <div className="space-y-4">
         <StatusLine status={status} />
         <div className="max-w-[900px]">
-          <Stats reach={reach} total={total} analyzed={changedFiles.length} tests={tests} healthCheck={healthCheck} />
+          <Stats
+            reach={reach}
+            total={total}
+            analyzed={changedFiles.length}
+            tests={reviewPending ? PENDING_TESTS : tests}
+            healthCheck={healthCheck}
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* The page's one primary action: ink fill; everything else stays quiet. */}
@@ -663,7 +707,7 @@ export function BlastRadiusVerdict({
             className="max-sm:h-10 border-transparent bg-[var(--color-action-primary)] text-[var(--color-text-on-action)] hover:border-transparent hover:bg-[var(--color-action-primary-hover)]"
           />
           {extraActions}
-          <CopyTests result={result} plan={plan} />
+          {!reviewPending && <CopyTests result={result} plan={plan} />}
           {markdownHref && <MarkdownLink href={markdownHref} />}
           <span className="inline-flex items-center">
             <InfoTip content={GLOSSARY} label="What these words mean" />
@@ -692,15 +736,19 @@ export function BlastRadiusVerdict({
       <AiPromptModal
         open={promptOpen}
         onOpenChange={setPromptOpen}
-        getPrompt={(flavor) =>
-          buildBlastRadiusPrompt({
-            input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
-            flavor,
-          })
+        // Built once the review lands, so the prompt never names tests the review would replace.
+        getPrompt={
+          reviewPending
+            ? null
+            : (flavor) =>
+                buildBlastRadiusPrompt({
+                  input: blastPromptInput(result, reach, status, changedFiles, change, changedTotal, healthCheck, review),
+                  flavor,
+                })
         }
         filePath={change?.label ?? null}
         title="Review prompt"
-        description="Every fact on this page, with full paths, for your coding agent to review the change."
+        description={PROMPT_DESCRIPTION[reviewPending ? "pending" : "ready"]}
       />
     </div>
   );

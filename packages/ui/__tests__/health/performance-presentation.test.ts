@@ -14,6 +14,7 @@ import {
   opportunityEvidenceLine,
   opportunityTitle,
   planPresentation,
+  shownActionability,
   siblingFixLabel,
   whyRankedLabel,
   whyRankedPhrase,
@@ -149,6 +150,17 @@ describe("performance presentation", () => {
     expect(planPresentation(opportunity()).label).toBe("Stored plan");
     expect(facetValueLabel("plan_state", "available")).toBe("Stored plan");
     expect(facetValueLabel("actionability", "plan_ready")).toBe("Plan ready");
+  });
+
+  it("offers no plan on a measured hotspot with no next step, and marks it to investigate", () => {
+    // Its stored plan is the generic one no rule backs (Fix first's investigate rule).
+    const hotspot = opportunity({ biomarker_type: "measured_hotspot", investigate: true });
+    expect(planPresentation(hotspot)).toMatchObject({
+      label: "No rule names a fix yet",
+      actionable: false,
+    });
+    expect(shownActionability(hotspot)).toBe("investigate");
+    expect(shownActionability(opportunity())).toBe(opportunity().actionability_state);
   });
 
   it("never calls a plan actionable without an id to fetch it with", () => {

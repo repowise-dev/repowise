@@ -66,22 +66,78 @@ def gap_kind(gap: str) -> str:
     return next((kind for marker, kind in _GAP_KINDS if marker in gap), "other")
 
 
+#: Indexing warning text -> the fixed label of the step that warned, first
+#: match wins. ``index_warnings`` alone cannot say which step degraded a run,
+#: so telemetry also reports these. Read from the phrases the pipeline writes;
+#: the label never carries the warning's text.
+_WARNING_KINDS = (
+    # First: a checkpoint line names the analyses it would recompute.
+    ("checkpoint not saved", "checkpoint"),
+    ("partial clone", "git_partial_clone"),
+    ("Git indexing skipped", "git"),
+    ("the parser could not finish", "parse_skipped"),
+    ("No parser installed", "grammar_missing"),
+    ("grammar unavailable", "grammar_missing"),
+    ("tree-sitter queries", "grammar_queries"),
+    ("Graph build skipped", "graph_resolve"),
+    (" failed after ", "graph_step"),
+    ("Tech stack detection", "graph_frameworks"),
+    ("Framework edge detection", "graph_frameworks"),
+    ("Dynamic edge hints", "graph_frameworks"),
+    ("External dependency manifests", "manifests"),
+    ("API contract detection", "api_contracts"),
+    ("Execution flow tracing", "flows"),
+    ("Dead code detection", "dead_code"),
+    ("Documentation drift", "doc_drift"),
+    ("overage", "coverage"),
+    ("did not map", "coverage"),
+    ("Health analysis", "health"),
+    ("ecision", "decisions"),
+)
+
+
+def _lead(text: str) -> str:
+    """A warning's own phrase, before the ``: <exception>`` most of them end on.
+
+    Matching the whole line would let an exception message that mentions, say,
+    coverage relabel a health warning.
+    """
+    return text.split(": ", 1)[0]
+
+
+def warning_kinds(warnings: list[str]) -> str:
+    """The sorted, comma-joined labels of the steps that warned, ``other`` for unknown text."""
+    return ",".join(
+        sorted(
+            {
+                next((kind for marker, kind in _WARNING_KINDS if marker in _lead(text)), "other")
+                for text in warnings
+            }
+        )
+    )
+
+
 #: Up to this many failed pages are named one by one in the fix command.
 _NAMED_FAILED_PAGES = 3
 
 
-def failed_pages_gap(page_ids: list[str]) -> str:
-    """The gap line for pages the model did not write, ending on the command that writes them.
+def failed_pages_gap(page_ids: list[str], *, from_code: bool = False) -> str:
+    """The gap line for pages the run did not write, ending on the command that writes them.
 
     The documented contract for exit 2 is that the last line names the gap
     and its fix. A few pages are named exactly; past that, ``--unwritten``
     picks up every page still on its placeholder. ``generate`` writes only the
     model-written page types, so any other failure is left to ``--resume``.
+    A run that built its documentation from code (*from_code*) is resumed the
+    same way: ``generate`` needs a model, which such a run did not use and a
+    keyless machine does not have.
     """
     from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
 
     count = len(page_ids)
-    if any(p.split(":", 1)[0] not in MODEL_WRITTEN_PAGE_TYPES for p in page_ids):
+    if from_code:
+        command = "repowise init --resume --no-prose"
+    elif any(p.split(":", 1)[0] not in MODEL_WRITTEN_PAGE_TYPES for p in page_ids):
         command = "repowise init --resume"
     elif count <= _NAMED_FAILED_PAGES:
         command = "repowise generate " + " ".join(f"--page {shlex.quote(p)}" for p in page_ids)
@@ -96,11 +152,12 @@ def run_gaps(
     *,
     failed_page_ids: list[str],
     embed_error: str | None,
+    from_code: bool = False,
 ) -> list[str]:
     """What a finished run was asked for and did not get, one phrase each."""
     gaps = []
     if failed_page_ids:
-        gaps.append(failed_pages_gap(failed_page_ids))
+        gaps.append(failed_pages_gap(failed_page_ids, from_code=from_code))
     if embed_error:
         gaps.append(embed_error.rstrip("."))
     return gaps

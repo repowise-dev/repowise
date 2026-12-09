@@ -21,6 +21,7 @@ def test_reject_structural_page_ids_errors_on_file_page():
     with pytest.raises(click.ClickException) as exc:
         _reject_structural_page_ids(("module_page:src/api", "file_page:src/app.py"))
     assert "file_page:src/app.py" in str(exc.value)
+    assert exc.value.reason == "structural_page"
 
 
 def test_reject_structural_page_ids_allows_concept_pages():
@@ -89,6 +90,24 @@ def test_choose_cascade_prompts_when_modes_diverge(monkeypatch) -> None:
     assert mode == "dependents"
     assert asked["choices"] == ["1", "2", "3"]
     assert asked["default"] == "1"  # default maps to "none"
+
+
+def test_choose_cascade_with_no_terminal_names_the_flag_that_skips_it(monkeypatch) -> None:
+    """Windows reports NUL as a tty, so an agent's run reaches the prompt and reads EOF."""
+    deps = build_page_dependencies(
+        module_groups=[_MG("src", ("a.py",))],
+        scc_groups=[],
+        repo_wide_ids=("repo_overview:demo",),
+    )
+
+    def eof(*_a, **_k):
+        raise EOFError
+
+    monkeypatch.setattr("repowise.cli.commands.generate_cmd.chooser.Prompt.ask", eof)
+    with pytest.raises(click.ClickException) as exc:
+        choose_cascade(_RecordingConsole(), {"file_page:a.py"}, deps)
+    assert exc.value.reason == "prompt_no_tty"
+    assert "Next: repowise generate --unwritten" in exc.value.message
 
 
 def _run(records, deps):

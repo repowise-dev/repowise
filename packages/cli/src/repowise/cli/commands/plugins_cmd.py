@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 from dataclasses import asdict
 from pathlib import Path
 
@@ -107,7 +108,7 @@ def _plugin_rows(records: list) -> list[dict]:
     return rows
 
 
-def _settings_state(rows: list[dict], config: dict) -> None:
+def _settings_state(rows: list[dict], config: dict, environ: dict[str, str]) -> None:
     """Add ``configured``, ``missing``, ``settings`` and ``next_command`` to each row.
 
     ``missing`` is each unset required setting and its fix; ``settings`` is
@@ -121,7 +122,7 @@ def _settings_state(rows: list[dict], config: dict) -> None:
     for row in rows:
         keys = [entry.split(":", 1)[1] for entry in row["seams"] if entry.startswith("setting:")]
         declared = [get(k) for k in keys]
-        _plain, _secrets, missing = source_values(declared, config)
+        _plain, _secrets, missing = source_values(declared, config, environ)
         row["configured"] = not missing
         row["missing"] = [{"key": s.key, "fix": fix_command(s)} for s in missing]
         row["settings"] = [
@@ -129,7 +130,7 @@ def _settings_state(rows: list[dict], config: dict) -> None:
                 "key": s.key,
                 "env": s.env.name if s.env else None,
                 "secret": s.secret,
-                "set": is_set(resolve(s, config).value),
+                "set": is_set(resolve(s, config, environ=environ).value),
             }
             for s in declared
         ]
@@ -169,20 +170,17 @@ def _last_sync(entry: object) -> dict | None:
     }
 
 
-def _source_rows(rows: list[dict], config: dict) -> list[dict]:
+def _source_rows(rows: list[dict], config: dict, environ: dict[str, str]) -> list[dict]:
     """Every source on a fetching seam, with its plugin and how its last sync ended.
 
     ``plugin`` is ``None`` for a source built into repowise.
     """
-    from repowise.core.source_sync import LEDGER_KEY, not_configured, plan_sources, sync_command
-    from repowise.core.workspace.state import read_repo_state
+    from repowise.core.source_sync import ledger_entry, not_configured, plan_sources, sync_command
 
     root = Path.cwd()
-    ledger = read_repo_state(root).get(LEDGER_KEY)
-    ledger = ledger if isinstance(ledger, dict) else {}
     owner = {seam: r["name"] for r in rows for seam in r["seams"]}
     out = []
-    for p in plan_sources(config, root=root):
+    for p in plan_sources(config, environ, root=root):
         refusal = None if p.configured else not_configured(p)
         out.append(
             {
@@ -192,18 +190,18 @@ def _source_rows(rows: list[dict], config: dict) -> list[dict]:
                 "configured": p.configured,
                 "message": refusal["message"] if refusal else None,
                 "next_command": refusal["next_command"] if refusal else sync_command(p.name),
-                "last_sync": _last_sync(ledger.get(p.ledger_id)),
+                "last_sync": _last_sync(ledger_entry(root, p) or None),
             }
         )
     return out
 
 
-def _sources_or_none(rows: list[dict], config: dict) -> list[dict]:
+def _sources_or_none(rows: list[dict], config: dict, environ: dict[str, str]) -> list[dict]:
     """:func:`_source_rows`, or none when a source breaks the listing; the plugins still list."""
     import logging
 
     try:
-        return _source_rows(rows, config)
+        return _source_rows(rows, config, environ)
     except Exception as exc:  # a broken source must not hide every plugin
         logging.getLogger("repowise.plugins").warning("sources not listed: %s", type(exc).__name__)
         return []
@@ -217,18 +215,25 @@ def plugins_report() -> dict:
 
     _import_builtin_seams()
     rows = _plugin_rows(load_plugins())
+    from repowise.cli.ui import repo_environ
+
     try:
         config = load_repo_config(Path.cwd())
     except RepoConfigError:
         config = {}
+    try:
+        # The repo's own .env too, as `repowise sources sync` reads it.
+        environ = repo_environ(Path.cwd())
+    except RepoConfigError:
+        environ = dict(os.environ)
     versions = _versions()
     for row in rows:
         row["version"] = versions.get(row["name"]) if row["source"] == "entry point" else None
-    _settings_state(rows, config)
+    _settings_state(rows, config, environ)
     return {
         "api_version": PLUGIN_API_VERSION,
         "plugins": rows,
-        "sources": _sources_or_none(rows, config),
+        "sources": _sources_or_none(rows, config, environ),
         "seams": {
             name: {"default": registry.default, "implementations": registry.names}
             for name, registry in sorted(seams().items())

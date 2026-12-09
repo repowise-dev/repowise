@@ -8,6 +8,7 @@ into this; ``repowise evidence add`` reads it. One JSON object per run::
       "kind": "profile",                  # one of evidence.kinds (below)
       "commit_sha": "<40 or 64 hex>",     # optional: the commit measured
       "dirty": false,                     # optional: uncommitted changes at measurement
+      "runtime_root": "/app",             # optional, recorded only: where a converted profile's code ran
       "tool": {"name": "pyinstrument", "version": "4.6.2"},   # optional
       "value_kind": "wall",               # profile: cpu | wall
       "unit": "samples",                  # profile: the unit of every value
@@ -28,8 +29,9 @@ into this; ``repowise evidence add`` reads it. One JSON object per run::
 
 The entry list is named by the kind (:mod:`.kinds` holds every kind):
 ``symbols`` (profile), ``benchmarks``, ``tests`` (test_timing), ``queries``
-(query_count), ``routes`` (route_latency) or ``statements``
-(statement_stats). The last two are production kinds: a ``route_latency``
+(query_count), ``routes`` (route_latency), ``statements``
+(statement_stats) or ``errors`` (error_event: one error group per entry,
+with one sample event's stack, :func:`error_entry`). The production kinds: a ``route_latency``
 entry is ``{method, route, count, p50_ms, p95_ms, total_ms, errors}`` (a
 route template, never a requested URL), a ``statement_stats`` entry is
 ``{statement_fp, query, calls, total_ms, mean_ms, rows}`` with ``query`` the
@@ -44,12 +46,18 @@ the function costs: its own time and the built-ins and libraries it called,
 never time spent waiting; ``total`` adds its callees in the repo. A profile
 entry whose ``function`` is ``<module>`` (no ``line``) is the file's module
 body: its time is the file's import time, stored as the row
-``<path>::<module>``.
+``<path>::<module>``. One whose ``function`` is ``<template>`` is a line of a
+template (``line`` is the template's line, as a Jinja frame maps to it),
+stored as the row ``<path>::<template>:<line>``.
 Optional on a profile entry, as shares of ``total``: ``inside``, up to three
 callees by ``name`` and ``kind`` (``own``, ``repo``, ``wait``, ``import``,
 ``native``, ``library``) with an optional ``leaf`` of the same shape (the
 frame the callee's stacks end in) and, on a ``<module>`` entry's ``library``
-item, ``"called": false`` when the run loaded that package and never ran it,
+item, ``"called": false`` when the run loaded that package and never ran it;
+an item may carry ``closure`` (``share``, optional ``line`` and ``name``, or
+``several``):
+the share of ``total`` that reached the callee from a closure the function
+defines, running while the function itself is not;
 and ``drivers``, up to three callers by
 ``function`` (with ``path`` and ``line`` when the caller is repo code). A bad
 item is dropped; the entry stays.
@@ -98,6 +106,21 @@ IMPORT_TIME = "import time"
 def is_import_row(symbol_id: str) -> bool:
     """Whether *symbol_id* is a module body's row (``<path>::<module>``): import time."""
     return symbol_id.endswith("::" + MODULE_FUNCTION)
+
+
+#: A profile entry's ``function`` for a line of a template (``line`` is the template's).
+TEMPLATE_FUNCTION = "<template>"
+
+
+def template_row_id(path: str, line: int) -> str:
+    """The row of *line* of the template at *path*: ``<path>::<template>:<line>``."""
+    return f"{path}::{TEMPLATE_FUNCTION}:{line}"
+
+
+def template_row_line(symbol_id: str) -> int | None:
+    """The template line a template row (:func:`template_row_id`) names; None for any other row."""
+    _, sep, line = symbol_id.rpartition(f"::{TEMPLATE_FUNCTION}:")
+    return int(line) if sep and line.isdigit() else None
 
 
 #: Items of ``inside`` and of ``drivers`` read per entry; more are dropped, lightest first.
@@ -277,8 +300,9 @@ def _read_entries(
 ) -> list[dict[str, Any]]:
     """The valid entries in order; each one not read is counted in *skipped*.
 
-    Two entries are one measurement when their kind's ``identity`` agrees: no
-    finer than the store's key, so two entries never land on one stored row.
+    Two entries are one measurement when their kind's ``identity`` agrees. Two
+    entries that differ here but join to one stored row are told apart by
+    ``ingest.join_entries``, which counts the second as ``duplicate``.
     """
     from .kinds import evidence_kinds
 
@@ -438,8 +462,28 @@ def _inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:
     leaf = raw.get("leaf")
     # One level only: a leaf names no leaf of its own.
     if isinstance(leaf, dict) and "leaf" not in leaf and (read := _inside_item(leaf)):
+        read.pop("closure", None)
         item["leaf"] = read
+    if (closure := _closure_item(raw.get("closure"), share)) is not None:
+        item["closure"] = closure
     return item
+
+
+def _closure_item(raw: Any, item_share: float) -> dict[str, Any] | None:
+    """An ``inside`` item's ``closure``: its ``share`` (at most the item's), and
+    ``several`` or else ``line`` and ``name`` when valid."""
+    share = _share_value(raw.get("share")) if isinstance(raw, dict) else None
+    if share is None or share <= 0 or share > item_share:
+        return None
+    closure: dict[str, Any] = {"share": share}
+    if raw.get("several") is True:
+        closure["several"] = True
+        return closure
+    if (line := _line(raw.get("line"))) is not None:
+        closure["line"] = line
+    if (name := _name(raw.get("name"))[0]) is not None:
+        closure["name"] = name
+    return closure
 
 
 def _module_inside_item(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -581,9 +625,12 @@ _METHOD_RE = re.compile(r"[A-Z]{1,16}")
 #: literal numeric segment (``/v2/2024/report``) is refused too; name it
 #: ``:year`` in the file.
 _VALUE_SEGMENT_RE = re.compile(r"\d+|[^/]*@[^/]*|[0-9a-fA-F-]{16,}")
-#: Longest statement text kept: enough to name its tables and functions for
-#: the statement-site join, never a whole statement.
-STATEMENT_TEXT_MAX = 200
+#: Longest statement text kept, values masked: enough to read its shape at
+#: request time (an ORM's select lists its columns first, so a subquery-eager
+#: load's subquery, which names the load that set it off, sits past the first
+#: thousand characters); longer text is cut, its identity being the
+#: ``statement_fp``. No surface prints the text.
+STATEMENT_TEXT_MAX = 4096
 # One left-to-right pass of PostgreSQL's lexical rules, so a quote inside a
 # comment, a name or another string is read as what it sits in. Quoted text
 # and numbers outside a parameter (``$1``) are values, never kept; a
@@ -627,7 +674,7 @@ def statement_text(value: Any) -> str | None:
 
 def masked_statement(value: Any) -> str | None:
     """:func:`statement_text` before the cut, for the statement-site join only
-    (a PostgREST call names its function past the first 200 characters).
+    (a statement may name what it does past :data:`STATEMENT_TEXT_MAX`).
     Never stored."""
     if not isinstance(value, str):
         return None
@@ -636,24 +683,33 @@ def masked_statement(value: Any) -> str | None:
     return text or None
 
 
+def _method(value: Any) -> str | None:
+    """An HTTP method, upper case; None for anything else."""
+    method = value.strip().upper() if isinstance(value, str) else None
+    return method if method is not None and _METHOD_RE.fullmatch(method) else None
+
+
+def is_route_template(route: str) -> bool:
+    """A template (``/users/:id``), never a URL someone requested: a query
+    string, a fragment or a segment that reads as a value may carry what they
+    typed or who they are."""
+    return (
+        route.startswith("/")
+        and "?" not in route
+        and "#" not in route
+        and not any(_VALUE_SEGMENT_RE.fullmatch(part) for part in route.split("/"))
+    )
+
+
 def route_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     """A ``route_latency`` entry: one route's requests over the run's window."""
-    method = raw.get("method")
-    method = method.strip().upper() if isinstance(method, str) else None
-    if method is None or not _METHOD_RE.fullmatch(method):
+    method = _method(raw.get("method"))
+    if method is None:
         return None, "bad_method"
     route, reason = _name(raw.get("route"))
     if route is None:
         return None, "no_route" if reason == "no_name" else reason
-    # A template (``/users/:id``), never a URL someone requested: a query
-    # string, a fragment or a segment that reads as a value may carry what
-    # they typed or who they are.
-    if (
-        not route.startswith("/")
-        or "?" in route
-        or "#" in route
-        or any(_VALUE_SEGMENT_RE.fullmatch(part) for part in route.split("/"))
-    ):
+    if not is_route_template(route):
         return None, "not_a_route_template"
     count = _count(raw.get("count"))
     if count is None:
@@ -690,18 +746,191 @@ def statement_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | N
     }, None
 
 
+#: An error group's ``level``, as error trackers name it.
+ERROR_LEVELS = frozenset({"fatal", "error", "warning", "info", "debug"})
+#: What an entry's ``first_seen`` / ``last_seen`` / ``count`` cover: the run's window, the
+#: group's life, or the events the file held.
+SEEN_SCOPES = frozenset({"window", "lifetime", "events"})
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
+_EVENT_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+#: An exception type or a group key: one token, no whitespace and no ``@``, so
+#: a message or an email cannot pass for one.
+_TYPE_RE = re.compile(r"[^\s@]{1,512}")
+
+
+def _seen(value: Any) -> datetime | None:
+    """An ISO 8601 time with its offset, in UTC; None for anything else (never a refusal)."""
+    try:
+        at = datetime.fromisoformat(value) if isinstance(value, str) else None
+        return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _frame_path(raw: dict[str, Any]) -> tuple[str | None, str | None]:
+    """A frame's repo-relative path, or None and why: ``outside_repo`` when the
+    converter says so, else the path refused, else the converter's reason (one
+    :func:`.error_groups.frame_reasons` names), else ``unplaced``."""
+    from .error_groups import OUTSIDE_REPO, frame_reasons
+
+    given, said = raw.get("path"), raw.get("reason")
+    path, reason = repo_relative_path(given) if given is not None else (None, None)
+    if path is not None and len(path) <= _LONG_TEXT:
+        return path, None
+    if said == OUTSIDE_REPO:
+        return None, OUTSIDE_REPO
+    if path is not None:
+        return None, "bad_path"
+    if reason is not None:
+        return None, reason
+    return None, said if isinstance(said, str) and said in frame_reasons() else "unplaced"
+
+
+def _error_frame(raw: dict[str, Any], position: int) -> dict[str, Any]:
+    """One frame of a sample stack. ``path`` repo-relative or None (with the
+    converter's ``reason``, or why the path was refused); ``line`` the line
+    that ran, ``start_line`` where its function starts; ``in_app`` true only
+    when said, or when unsaid for a frame that names any path. A ``chain``
+    that is given and not a count reads as None (the entry is refused)."""
+    path, reason = _frame_path(raw)
+    in_app, chain = raw.get("in_app"), raw.get("chain", 0)
+    depth = _count(raw.get("depth"))
+    return {
+        "path": path,
+        "function": _name(raw.get("function"))[0],
+        "line": _line(raw.get("line")),
+        "start_line": _line(raw.get("start_line")),
+        "in_app": in_app if isinstance(in_app, bool) else bool(raw.get("path")),
+        "chain": _count(chain),
+        "depth": position if depth is None else depth,
+        "reason": reason,
+    }
+
+
+#: What a frame that is not an object reads as: an unplaced repository frame,
+#: so ``raised_in`` stops at it rather than naming the frame above.
+_BAD_FRAME = {"in_app": True, "reason": "bad_frame"}
+
+
+def _error_frames(raw: Any) -> list[dict[str, Any]]:
+    """A sample's frames, outermost exception (``chain`` 0) first, leaf first
+    within each exception, as the document orders them."""
+    items = raw if isinstance(raw, list) else ()
+    frames = [_error_frame(f if isinstance(f, dict) else _BAD_FRAME, i) for i, f in enumerate(items)]
+    if any(f["chain"] is None for f in frames):
+        return []
+    return sorted(frames, key=lambda f: f["chain"])
+
+
+def _kept_frames(frames: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """At most *limit* frames in their order, repository (in-app) frames kept
+    before library ones, so a deep library stack never cuts the frame an error
+    was raised in."""
+    if len(frames) <= limit:
+        return frames
+    ranked = sorted(range(len(frames)), key=lambda i: (not frames[i]["in_app"], i))
+    return [frames[i] for i in sorted(ranked[:limit])]
+
+
+def _error_sample(sample: dict[str, Any]) -> dict[str, Any]:
+    """The sample event's id, commit, route and method: a commit that is not a
+    full SHA reads as unknown, a route that is not a template as none."""
+    event = sample.get("event")
+    commit = sample.get("commit_sha")
+    commit = commit.lower() if isinstance(commit, str) else None
+    route, _ = _name(sample.get("route"))
+    method = _method(sample.get("method"))
+    templated = route is not None and method is not None and is_route_template(route)
+    return {
+        "sample_event": event if isinstance(event, str) and _EVENT_ID_RE.fullmatch(event) else None,
+        "sample_commit": commit if is_full_sha(commit) else None,
+        "method": method if templated else None,
+        "route": route if templated else None,
+    }
+
+
+def _error_identity(
+    raw: dict[str, Any], exc_type: str, frames: list[dict[str, Any]], event: str | None
+) -> tuple[str, str | None]:
+    """The entry's fingerprint (the converter's, else one over these frames)
+    and group key (:func:`.error_groups.group_key`)."""
+    from .error_groups import fingerprint, group_key
+
+    given = raw.get("fingerprint")
+    valid = isinstance(given, str) and _FINGERPRINT_RE.fullmatch(given)
+    fp = given if valid else fingerprint(exc_type, frames)
+    specific = any(f["in_app"] and (f["path"] or f["function"]) for f in frames)
+    return fp, group_key(_name(raw.get("group"))[0], fp, specific, event)
+
+
+def _error_type(value: Any) -> tuple[str | None, str | None]:
+    """The exception type: one token (:data:`_TYPE_RE`), or None and why."""
+    exc_type, reason = _name(value)
+    if exc_type is None:
+        return None, "no_type" if reason == "no_name" else reason
+    return (exc_type, None) if _TYPE_RE.fullmatch(exc_type) else (None, "bad_type")
+
+
+def _error_facts(raw: dict[str, Any]) -> dict[str, Any]:
+    """An entry's optional facts, each None when absent or not of its shape."""
+    handled, status = raw.get("handled"), raw.get("status")
+    return {
+        "handled": handled if isinstance(handled, bool) else None,
+        "level": _member(raw.get("level"), ERROR_LEVELS),
+        "status": status if isinstance(status, str) and _REASON_RE.fullmatch(status) else None,
+        "users": _count(raw.get("users")),
+        "first_seen": _seen(raw.get("first_seen")),
+        "last_seen": _seen(raw.get("last_seen")),
+        "seen_scope": _member(raw.get("seen_scope"), SEEN_SCOPES),
+    }
+
+
+def error_entry(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """An ``error_event`` entry: one error group over the run's window
+    (:mod:`.error_groups`). No message, user, request or local is read."""
+    from .error_groups import MAX_FRAMES
+
+    exc_type, reason = _error_type(raw.get("type"))
+    if exc_type is None:
+        return None, reason
+    count = _count(raw.get("count"))
+    if count is None:
+        return None, "no_value"
+    raw_sample = raw["sample"] if isinstance(raw.get("sample"), dict) else {}
+    sample = _error_sample(raw_sample)
+    frames = _error_frames(raw_sample.get("frames"))
+    if raw_sample.get("frames") and not frames:
+        return None, "bad_frames"
+    fp, key = _error_identity(raw, exc_type, frames, sample["sample_event"])
+    if key is None or not _TYPE_RE.fullmatch(key):
+        return None, "no_group" if key is None else "bad_group"
+    return {
+        "group_key": key,
+        "fingerprint": fp,
+        "type": exc_type,
+        **_error_facts(raw),
+        "count": count,
+        **sample,
+        "frames": _kept_frames(frames, MAX_FRAMES),
+        "frames_cut": max(len(frames) - MAX_FRAMES, 0),
+    }, None
+
+
 __all__ = [
     "EVIDENCE_FORMAT",
     "IMPORT_TIME",
     "MODULE_FUNCTION",
     "QUERY_SCOPES",
     "STATEMENT_TEXT_MAX",
+    "TEMPLATE_FUNCTION",
     "TEST_OUTCOMES",
     "VALUE_KINDS",
     "EvidenceDocument",
     "EvidenceFormatError",
     "benchmark_entry",
+    "error_entry",
     "is_import_row",
+    "is_route_template",
     "masked_statement",
     "parse_evidence",
     "profile_entry",
@@ -709,5 +938,7 @@ __all__ = [
     "route_entry",
     "statement_entry",
     "statement_text",
+    "template_row_id",
+    "template_row_line",
     "test_entry",
 ]

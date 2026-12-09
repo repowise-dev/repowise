@@ -17,7 +17,7 @@ from repowise.cli.plugin_scaffold import SEAMS, render_module
 from repowise.core.plugin_testing import check_plugin
 from repowise.core.registry import plugins
 from repowise.core.registry.plugins import PLUGIN_API_VERSION, seams
-from tests.unit.settings.plugin_double import _restore, _tables
+from repowise.core.settings.registry import plugin_settings_set_aside
 
 _DOCS = Path(__file__).resolve().parents[3] / "docs" / "reference" / "PLUGINS_REFERENCE.md"
 _FILES = [
@@ -37,11 +37,11 @@ def isolated(monkeypatch):
     from repowise.cli.commands.plugins_cmd import _import_builtin_seams
 
     _import_builtin_seams()
-    saved_settings = _tables()
     saved_seams = {n: (dict(r._impls), dict(r._owners), r._chosen) for n, r in seams().items()}
     modules = set(sys.modules)
     plugins.reset()
-    yield
+    with plugin_settings_set_aside():
+        yield
     plugins.reset()
     for name, (impls, owners, chosen) in saved_seams.items():
         registry = seams()[name]
@@ -50,7 +50,6 @@ def isolated(monkeypatch):
         registry._owners.clear()
         registry._owners.update(owners)
         registry._chosen = chosen
-    _restore(saved_settings)
     for name in set(sys.modules) - modules:
         if name.startswith("repowise_"):
             del sys.modules[name]
@@ -82,7 +81,7 @@ def test_a_scaffolded_issue_source_loads_and_passes_plugins_check(tmp_path, monk
     assert report["ok"] is True
     assert {(c["kind"], c["name"], c["status"]) for c in report["checks"]} == {
         ("issue-source", "acme", "pass"),
-        ("setting", "plugins.acme.url", "skipped"),
+        ("setting", "REPOWISE_PLUGIN_ACME_URL", "skipped"),
         ("setting", "REPOWISE_PLUGIN_ACME_TOKEN", "skipped"),
     }
 
@@ -136,7 +135,7 @@ def test_agents_md_runs_update_then_checks_the_effect_for_a_fetching_seam(seam, 
     steps = [
         'pip install -e ".[test]"',
         "repowise plugins check",
-        "repowise config set plugins.pg.url",
+        "export REPOWISE_PLUGIN_PG_URL=https://example.com",
         "export REPOWISE_PLUGIN_PG_TOKEN=",
         "repowise sources sync --source pg",
         "repowise update\n",

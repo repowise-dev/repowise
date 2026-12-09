@@ -319,18 +319,22 @@ def _working_tree_dirty_paths(local_path: str) -> frozenset[str] | None:
         try:
             import subprocess
 
-            res = subprocess.run(
+            from repowise.core.git_timeout import run_git_bounded
+
+            # A status past the timeout is stopped, never killed holding the index lock.
+            res = run_git_bounded(
                 [
                     "git",
                     "-C",
                     local_path,
                     "--no-pager",
+                    # Never write the refreshed stat cache, so never take the index lock.
+                    "--no-optional-locks",
                     "status",
                     "--porcelain",
                     "-z",
                     "--untracked-files=normal",
                 ],
-                capture_output=True,
                 timeout=_DIRTY_PATHS_TIMEOUT_S,
                 stdin=subprocess.DEVNULL,
             )
@@ -371,7 +375,10 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
         return set()
     import subprocess
 
-    res = subprocess.run(
+    from repowise.core.git_timeout import run_git_bounded
+
+    # git diff refreshes the index under its lock too.
+    res = run_git_bounded(
         [
             "git",
             "--literal-pathspecs",
@@ -384,7 +391,6 @@ def _line_ending_only(local_path: str, paths: list[str]) -> set[str]:
             "--",
             *paths,
         ],
-        capture_output=True,
         timeout=_DIRTY_PATHS_TIMEOUT_S,
         stdin=subprocess.DEVNULL,
     )
@@ -556,9 +562,10 @@ def freshness_from_repo(
         HEAD mismatch with real file changes on a repo-level response, OR very
         old with no git)
       * ``index_behind``.   The live-vs-indexed comparison ran and reached a
-        definitive answer: ``true`` whenever HEAD has moved (with or without an
-        accompanying ``stale_warning``, which is the sharper, content-scoped
-        signal), ``false`` when the two commits match. Omitted only when the
+        definitive answer: ``true`` whenever HEAD has moved to a different tree
+        (with or without an accompanying ``stale_warning``, which is the
+        sharper, content-scoped signal), ``false`` when the two commits match
+        or their trees are identical. Omitted only when the
         comparison could not run at all (no git, no local path, or no indexed
         commit), so absence means "not evaluated", never "false". Emitting the
         false case matters downstream: a field that is only ever present as
@@ -604,10 +611,10 @@ def freshness_from_repo(
 
     if live_full and indexed_full:
         if live_full != indexed_full:
-            # HEAD moved, so the index *is* behind, true regardless of which
-            # sub-branch below fires. Emitted unconditionally here (rather than
-            # only on the quiet branches) so consumers can compute a rate:
-            # a key that only ever appears as True makes every aggregate 100%.
+            # HEAD moved, so the index is behind unless the trees turn out
+            # identical below. Emitted on both branches (rather than only when
+            # true) so consumers can compute a rate: a key that only ever
+            # appears as True makes every aggregate 100%.
             out["index_behind"] = True
             changed = (
                 _changed_files_between(local_path, indexed_full, live_full) if local_path else None
@@ -620,8 +627,9 @@ def freshness_from_repo(
                 # and a warning that fires when nothing changed trains an agent
                 # to stop reading the field. Checked before the targets branch
                 # because it holds for repo-level responses too, which are
-                # exactly the ones that previously always warned.
-                pass
+                # exactly the ones that previously always warned. The index
+                # holds exactly what HEAD holds, so it is not behind either.
+                out["index_behind"] = False
             elif targets and changed is not None and targets_hit_by_changes(targets, changed):
                 out["stale_warning"] = _checkout.stale_fact(
                     indexed_full[:12],
@@ -710,8 +718,12 @@ def _borrowed_freshness(
     The caller's HEAD stands in for live HEAD, and its working tree for the
     uncommitted edits. The warning names both checkouts and commits instead
     of an update command: updating this index does not describe the caller's.
+
+    ``checkout_borrowed`` marks the answer as another checkout's, so telemetry
+    counts it apart from lag that ``repowise update`` would clear: a worktree
+    on its own branch differs from the main checkout's index by design.
     """
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"checkout_borrowed": True}
     head = read_live_head(str(caller.caller))
     if head:
         out["live_head"] = head[:12]
@@ -890,6 +902,7 @@ _DEBUG_FRESHNESS_KEYS = (
     "indexed_commit",
     "live_head",
     "index_behind",
+    "checkout_borrowed",
     "working_tree_dirty",
 )
 #: Accounting a reader gets from ``_meta.omitted`` and ``<x>_total`` instead.

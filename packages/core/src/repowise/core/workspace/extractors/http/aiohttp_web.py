@@ -33,7 +33,9 @@ _VERBS = rf"{METHODS}|head|options"
 _PATH = r"""\s*(?:r|u)?(?P<q>['"])(?P<path>[^'"]*)(?P=q)"""
 
 # ``web.get("/p", h)`` and ``web.view("/p", h)``.
-_WEB_VERB_RE = re.compile(rf"(?<![\w.])web\s*\.\s*(?P<verb>{_VERBS}|view)\s*\({_PATH}", re.IGNORECASE)
+_WEB_VERB_RE = re.compile(
+    rf"(?<![\w.])web\s*\.\s*(?P<verb>{_VERBS}|view)\s*\({_PATH}", re.IGNORECASE
+)
 # ``web.route("GET", "/p", h)`` and ``router.add_route("GET", "/p", h)``.
 _ROUTE_RE = re.compile(
     r"""(?:(?<![\w.])web\s*\.\s*route|\.\s*add_route)\s*\(\s*(?P<vq>['"])(?P<verb>\w+|\*)(?P=vq)\s*,"""
@@ -42,7 +44,9 @@ _ROUTE_RE = re.compile(
 # ``app.router.add_get("/p", h)`` and ``router.add_view("/p", h)``.
 _ADD_RE = re.compile(rf"\.\s*add_(?P<verb>{_VERBS}|view)\s*\({_PATH}", re.IGNORECASE)
 # ``routes = web.RouteTableDef()``, then ``@routes.get("/p")``.
-_TABLE_RE = re.compile(r"^[ \t]*(?P<var>[A-Za-z_]\w*)\s*=\s*web\s*\.\s*RouteTableDef\s*\(", re.MULTILINE)
+_TABLE_RE = re.compile(
+    r"^[ \t]*(?P<var>[A-Za-z_]\w*)\s*=\s*web\s*\.\s*RouteTableDef\s*\(", re.MULTILINE
+)
 
 
 class _Route(NamedTuple):

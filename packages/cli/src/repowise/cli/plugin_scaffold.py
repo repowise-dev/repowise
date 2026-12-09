@@ -38,7 +38,9 @@ from repowise.core.issues import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("${plugin}", "url", "str", None, "Tracker base URL.")
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Tracker base URL.", destination=True
+)
 TOKEN = plugin_setting("${plugin}", "token", "str", None, "Tracker API token.", secret=True)
 TYPES = {"Bug": "bug", "Incident": "incident", "Story": "feature", "Task": "task"}
 
@@ -92,7 +94,9 @@ from repowise.core.evidence.sources import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("${plugin}", "url", "str", None, "Statistics service base URL.")
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Statistics service base URL.", destination=True
+)
 TOKEN = plugin_setting("${plugin}", "token", "str", None, "Statistics API token.", secret=True)
 
 
@@ -153,9 +157,10 @@ def register():
 """
 
 _FETCH_FINISH = """\
-The source reads two settings: `${url_key}` (plain, kept in
-`.repowise/config.yaml`) and `${token_env}` (a secret, read from the
-environment only). It receives them as `request.settings[URL.key]` and
+The source reads two settings from the environment only: `${url_key}`
+(where the token is sent, so `destination=True` keeps a repository's config
+and `.repowise/.env` from choosing it) and `${token_env}` (a secret). It
+receives them as `request.settings[URL.key]` and
 `request.credentials[TOKEN.key]`. Add or rename settings with
 `plugin_setting(...)`, and list each one in both `settings = (...)` and
 `register_settings(...)`. Remove `TOKEN` from all three places if your system
@@ -200,7 +205,8 @@ SEAMS: dict[str, SeamTemplate] = {
    or `other`. Only `bug` and `incident` count as fixes.
 2. If your tracker does not use `ENG-42` style keys, replace `tracker_keys`
    with your own matcher (`number_refs` finds `#42`). Pass your project keys
-   to `tracker_keys(text, projects=...)` to skip look-alikes.
+   to `tracker_keys(text, projects=...)` to skip look-alikes. A project you
+   pass is never skipped as a standard, even one named `ISO` or `RFC`.
 3. Raise `SourceUnavailable` when the tracker is down or rate limits and
    `SourceRefused` when it rejects the token. Never put the token in a link
    or an exception message.
@@ -557,11 +563,10 @@ def _values(seam: str, plugin: str) -> dict[str, str]:
     from repowise.core import __version__
     from repowise.core.registry.plugins import PLUGIN_API_VERSION
     from repowise.core.settings.plugins import plugin_setting
-    from repowise.core.settings.views import set_command
 
     spec = SEAMS[seam]
     major, minor = __version__.split(".")[:2]
-    url = plugin_setting(plugin, "url", "str", None, "")
+    url = plugin_setting(plugin, "url", "str", None, "", destination=True)
     token = plugin_setting(plugin, "token", "str", None, "", secret=True)
     values = {
         "seam": seam,
@@ -578,7 +583,7 @@ def _values(seam: str, plugin: str) -> dict[str, str]:
         "repowise_min": f"{major}.{minor}",
         "url_key": url.key,
         "token_env": token.key,
-        "set_url": set_command(url.key, "https://example.com"),
+        "set_url": f"export {url.key}=https://example.com",
     }
     values["finish"] = _fill(spec.finish, values)
     values["verify"] = spec.verify

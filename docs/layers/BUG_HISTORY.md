@@ -141,6 +141,9 @@ never more. To turn hooks off, see [HOOKS.md](../agent/HOOKS.md).
   whose subject does not name it as one, and that no bug issue names, is invisible.
   GitHub and GitLab issues need no plugin: set `REPOWISE_PLUGIN_FORGE_TOKEN`
   ([how](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab)).
+  With [repowise-sentry](../../plugins/repowise-sentry/README.md#fixes-from-sentry)
+  configured, a commit Sentry records as resolving an error counts too, quoted
+  as `sentry:API-4F2`.
   The shape filter improves precision only.
 - **The window is fixed.** A file fixed heavily two years ago and quiet since
   reads as clean.

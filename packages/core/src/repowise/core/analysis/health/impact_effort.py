@@ -24,9 +24,9 @@ from typing import Any, Literal
 
 from repowise.core.analysis.health.biomarker_names import canonical_biomarker
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
+from repowise.core.analysis.health.fix_first.model import FIX_TIERS
 from repowise.core.analysis.health.models import primary_finding, split_by_origin
 from repowise.core.analysis.health.queue.eligibility import MIN_WORTH
-from repowise.core.analysis.health.queue.order import TIER_RANK
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
 
@@ -102,7 +102,7 @@ def fix_first_marks(items: Iterable[Any]) -> dict[str, tuple[str, int]]:
         path = field(target, "file_path") if target is not None else None
         tier = field(item, "tier")
         rank = field(item, "rank")
-        if not path or tier not in TIER_RANK or not isinstance(rank, int):
+        if not path or tier not in FIX_TIERS or not isinstance(rank, int):
             continue
         if path not in out or rank + 1 < out[path][1]:
             out[path] = (tier, rank + 1)

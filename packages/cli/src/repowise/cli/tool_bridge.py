@@ -38,6 +38,20 @@ from typing import Any
 from repowise.cli.helpers import run_async
 
 
+class ToolReply(dict):
+    """A tool's reply, plus the reason it noted when the reply is an error.
+
+    Over MCP the reason a tool notes with ``error_reply`` (or the failure
+    shield notes for an exception) becomes the ``mcp_tool_call`` event's
+    ``error_reason``. A bridged call has no such event, so the reason rides out
+    on the reply as an attribute: the dict itself, and so every JSON document
+    built from it, is unchanged. ``_tool_adapters`` ends the command with it as
+    the run's ``failure_reason``.
+    """
+
+    error_reason: str | None = None
+
+
 async def _acall_tool(
     repo_path: Path,
     factory: Callable[[], Awaitable[dict]],
@@ -45,6 +59,33 @@ async def _acall_tool(
     workspace_root: Path | None = None,
     reads_vectors: bool | None = None,
     arguments: Mapping[str, Any] | None = None,
+) -> dict:
+    """Await the tool inside an MCP invocation, so the reason it notes is kept.
+
+    Only the invocation's context is opened. The layers that turn it into an
+    ``mcp_tool_call`` event and savings rows wrap the tool at ``apply()``, and
+    a bridged call awaits the undecorated function, so none of them run here.
+    """
+    from repowise.server.mcp_server._savings import interaction
+
+    with interaction.begin(tool_name) as live:
+        result = await _acall_wired(
+            repo_path, factory, tool_name, workspace_root, reads_vectors, arguments
+        )
+    if not isinstance(result, dict):
+        return result
+    reply = ToolReply(result)
+    reply.error_reason = live.error_reason
+    return reply
+
+
+async def _acall_wired(
+    repo_path: Path,
+    factory: Callable[[], Awaitable[dict]],
+    tool_name: str,
+    workspace_root: Path | None,
+    reads_vectors: bool | None,
+    arguments: Mapping[str, Any] | None,
 ) -> dict:
     """Wire tool state for *repo_path*, await ``factory()``, then tear down."""
     if reads_vectors is None:
@@ -325,4 +366,4 @@ def call_tool(
     )
 
 
-__all__ = ["call_tool"]
+__all__ = ["ToolReply", "call_tool"]

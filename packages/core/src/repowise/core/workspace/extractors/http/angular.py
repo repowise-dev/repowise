@@ -85,12 +85,13 @@ def environment_mounts(ctx: ScanContext) -> dict[str, str]:
                 members[name] = text
     if not members:
         return {}
-    return {_ENV_KEY + _module_path(ctx.rel_path): json.dumps(members, sort_keys=True), _ENV_ANY: ""}
+    return {
+        _ENV_KEY + _module_path(ctx.rel_path): json.dumps(members, sort_keys=True),
+        _ENV_ANY: "",
+    }
 
 
-def _environment_module(
-    rel_path: str, spec: str, mounts: Mapping[str, str]
-) -> str | None:
+def _environment_module(rel_path: str, spec: str, mounts: Mapping[str, str]) -> str | None:
     """The mount value of the environment module *spec* names from *rel_path*.
 
     A relative specifier resolves against the importing file. A ``paths``

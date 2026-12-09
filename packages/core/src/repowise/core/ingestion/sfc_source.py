@@ -1001,6 +1001,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .parser_helpers import prepare_apex_source
 
         return prepare_apex_source(source)
+    if language == "kotlin" and source:
+        from .lang_helpers.source_prep import prepare_kotlin_source
+
+        return prepare_kotlin_source(source)
     if language == "cobol" and source:
         from .cobol import prepare_cobol_source
 
@@ -1010,9 +1014,9 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
 
         return prepare_cpp_source(source)
     if language == "c" and source:
-        from .lang_helpers.preproc_arms import blank_unbalanced_preproc_arms
+        from .lang_helpers.source_prep import prepare_c_source
 
-        return blank_unbalanced_preproc_arms(source)
+        return prepare_c_source(source)
     if language == "csharp" and source:
         from .lang_helpers.preproc_arms import blank_csharp_preproc_arms
 
