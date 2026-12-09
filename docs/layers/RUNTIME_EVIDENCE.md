@@ -354,18 +354,20 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from repowise.core.evidence.sources import SourceBatch, SourceNotDue, evidence_sources
+from repowise.core.evidence.sources import SourceBatch, SourceNotDue, SourceRefused, evidence_sources
 
 SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
 PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
 
 
 class PyroscopeSource:
-    name = "pyroscope"
+    name = f"pyroscope-{SERVICE}"  # one source, and one cursor, per service
     kinds = ("profile",)
     settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
 
     def fetch(self, request):
+        if not os.environ.get("DEPLOYED_SHA"):
+            raise SourceRefused("set DEPLOYED_SHA to the full commit SHA deployed")
         until = datetime.now(UTC).replace(microsecond=0)
         since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
         if until - since < timedelta(minutes=15):
@@ -392,20 +394,23 @@ def register():
     evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
 ```
 
-Then load it as a plugin and sync, by hand or from cron after each deploy:
+Then load it as a plugin and sync, by hand or from cron:
 
 ```bash
 export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
 export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
-repowise sources sync --source pyroscope
+repowise sources sync --source pyroscope-api
 ```
 
 Each sync stores the window since the last one, and `repowise update` syncs it
-too while the variables are set. If the service labels its profiles with the
-commit it runs (Pyroscope's `service_git_ref`), add it to the query so a
-window that spans a deploy holds only the deployed commit's samples. Change
-the profile type for wall time or allocations, and run one source per
-service. Writing your own source for another profiler follows
+too while the variables are set. A window is stored against `DEPLOYED_SHA`, so
+keep it to one deploy: if the service labels its profiles with the commit it
+runs (Pyroscope's `service_git_ref`), add that label to the query, and
+otherwise sync right before each deploy, then set the new `DEPLOYED_SHA`.
+Run it once per service, each with its own `PYROSCOPE_SERVICE` and cursor. For wall time, change
+the profile type to the service's wall-clock one: the pprof reader takes CPU
+and wall time samples, not allocations. Writing your own source for another
+profiler follows
 [Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source).
 
 ### Production errors
