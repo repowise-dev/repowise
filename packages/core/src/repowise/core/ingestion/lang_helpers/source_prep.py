@@ -141,12 +141,14 @@ def prepare_apex_source(source: bytes) -> bytes:
 # never read as code. Ceiling: a string template holding a quote
 # (``"${f("x")}"``) or a nested block comment can end a token early; the
 # ``catch (`` that follows must still end in a trailing comma to be touched.
-_KOTLIN_CATCH_RE = re.compile(
+_KOTLIN_STRING_OR_COMMENT = (
     rb'"""[\s\S]*?"""+|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\''
-    rb"|//[^\r\n]*|/\*[\s\S]*?\*/|(?P<catch>\bcatch[ \t\r\n]*\()"
+    rb"|//[^\r\n]*|/\*[\s\S]*?\*/"
 )
-# A comma with only whitespace and line comments between it and the end.
-_KOTLIN_TRAILING_COMMA_RE = re.compile(rb",(?=(?:\s|//[^\r\n]*)*\Z)")
+_KOTLIN_CATCH_RE = re.compile(_KOTLIN_STRING_OR_COMMENT + rb"|(?P<catch>\bcatch[ \t\r\n]*\()")
+_KOTLIN_STRING_OR_COMMENT_RE = re.compile(_KOTLIN_STRING_OR_COMMENT)
+# A comma with only whitespace and comments between it and the end.
+_KOTLIN_TRAILING_COMMA_RE = re.compile(rb",(?=(?:\s|//[^\r\n]*|/\*[\s\S]*?\*/)*\Z)")
 
 
 def prepare_kotlin_source(source: bytes) -> bytes:
@@ -164,7 +166,7 @@ def prepare_kotlin_source(source: bytes) -> bytes:
     for match in _KOTLIN_CATCH_RE.finditer(source):
         if match["catch"] is None:
             continue  # a string or comment
-        close = _close_paren_of(source, match.end() - 1)
+        close = _kotlin_close_paren_of(source, match.end() - 1)
         if close < 0:
             continue
         # The lookahead's \Z must see the paren's inside only, so search a slice.
@@ -175,6 +177,30 @@ def prepare_kotlin_source(source: bytes) -> bytes:
             spans.append((match.end() + comma.start(), match.end() + comma.end()))
     return _blank_spans(source, spans)
 
+
+
+def _kotlin_close_paren_of(source: bytes, open_: int) -> int:
+    """Index of the ``)`` matching the ``(`` at *open_*, or -1.
+
+    Like ``_close_paren_of``, but a paren inside a string or comment does not
+    count, so ``@Suppress(")")`` does not end the parameter list early.
+    """
+    depth = 0
+    i = open_
+    end = min(open_ + _CPP_PAREN_SCAN_LIMIT, len(source))
+    while i < end:
+        token = _KOTLIN_STRING_OR_COMMENT_RE.match(source, i)
+        if token is not None:
+            i = token.end()
+            continue
+        if source[i] == ord("("):
+            depth += 1
+        elif source[i] == ord(")"):
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
 
 # ``class LEVELDB_EXPORT DB {``: tree-sitter-cpp reads the ALL-CAPS export
 # macro as the class name and ``DB`` as a declarator, so the class node is
