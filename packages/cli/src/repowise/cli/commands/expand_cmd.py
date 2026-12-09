@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli.errors import failed_exit, with_reason
 from repowise.cli.helpers import find_repowise_repo_root
 
 
@@ -28,17 +29,21 @@ def expand_command(ref: str, query: str | None) -> None:
     ``repowise distill``. Looks in the current repo's store first, then the
     user-level fallback store.
     """
-    from repowise.core.distill.markers import MARKER_RE, is_valid_ref
+    from repowise.core.distill.markers import normalize_ref
     from repowise.core.distill.store import OmissionStore
 
-    # Accept a pasted whole marker, not just the bare ref.
-    if not is_valid_ref(ref):
-        match = MARKER_RE.search(ref)
-        if match:
-            ref = match.group("ref")
-    if not is_valid_ref(ref):
-        click.echo(f"Not a valid omission ref: {ref!r} (expected 12 hex chars)", err=True)
-        sys.exit(2)
+    normalized = normalize_ref(ref)
+    if normalized is None:
+        # A mis-invocation, so a usage error (exit 2, as before).
+        raise with_reason(
+            click.BadParameter(
+                f"{ref!r} is not an omission ref. Pass the 12 hex characters after "
+                "'repowise#' in a [repowise#<ref>: ...] marker.",
+                param_hint="REF",
+            ),
+            "invalid_args",
+        )
+    ref = normalized
 
     for db_path in _candidate_stores():
         if not db_path.exists():
@@ -52,8 +57,12 @@ def expand_command(ref: str, query: str | None) -> None:
             _echo_safely(content)
             return
 
-    click.echo(f"No stored content for {ref} (expired, pruned, or never stored here).", err=True)
-    sys.exit(1)
+    click.echo(
+        f"No stored output for {ref}: it expired, was pruned, or was stored from another "
+        "repository (run expand there).\nNext: run the original command again.",
+        err=True,
+    )
+    raise failed_exit("not_found")
 
 
 def _candidate_stores() -> list[Path]:

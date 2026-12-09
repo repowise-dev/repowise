@@ -1,0 +1,69 @@
+name: Publish repowise-sentry to PyPI
+
+# The Sentry evidence-source plugin (plugins/repowise-sentry) ships on its own
+# version line. Tag sentry-v<version>, matching its pyproject.toml, to publish.
+on:
+  push:
+    tags: ['sentry-v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build repowise-sentry
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        # A release build installs from scratch rather than restore a cache.
+        with:
+          version: "0.13.9"
+          enable-cache: false
+
+      - name: Tag matches the package version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' plugins/repowise-sentry/pyproject.toml)
+          if [ "sentry-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match plugins/repowise-sentry version $version"
+            exit 1
+          fi
+
+      - name: Run the plugin's tests
+        run: |
+          uv sync --all-packages --python 3.12
+          uv pip install --python .venv -e "plugins/repowise-sentry[test]"
+          .venv/bin/python -m pytest plugins/repowise-sentry/tests --tb=short
+          .venv/bin/repowise plugins check
+
+      - name: Build sdist and wheel
+        run: uv build plugins/repowise-sentry --out-dir dist
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-sentry
+          path: dist/
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing (OIDC)
+
+    steps:
+      - name: Download dist artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-sentry
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

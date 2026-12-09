@@ -16,6 +16,7 @@ the TypeScript file from this registry.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from collections.abc import Iterable
 
@@ -23,21 +24,39 @@ from .spec import LanguageSpec
 from .specs import ALL_SPECS as _SPECS
 
 # Entry-point filename stems that are conventional across languages rather
-# than owned by any one of them ("bootstrap.php", "entry.ts", "cli.py",
-# "server.go", "main.rs", "app.py", "index.js" …). Language-unique stems
+# than owned by any one of them ("bootstrap.php", "cli.py", "server.go",
+# "main.rs", "app.py", "index.js" …). Language-unique stems
 # (manage/wsgi/asgi/__main__ → python, mod → rust) live on their specs.
 _GENERIC_ENTRY_STEMS: frozenset[str] = frozenset(
-    {"main", "index", "app", "server", "cli", "bootstrap", "entry"}
+    {"main", "index", "app", "server", "cli", "bootstrap"}
 )
 
-# Stems the traverser's is_entry_point *flag* accepts for any language —
-# deliberately a different (tighter on cli/bootstrap/entry, looser on
-# run/start) set than the tour-bonus stems above: the flag is strong
-# evidence, the tour stem a weak bonus. Per-language flag stems
-# (wsgi/asgi → python) live on the specs.
+# Stems that are entry-point evidence on their own, for any language. The
+# traverser flags on this *unioned* with the tour-bonus stems above (see
+# ``traverser._ENTRY_POINT_STEMS``): the two were hand-kept and disagreed both
+# ways, so this one keeps run/start, which the tour set lacks, and inherits
+# cli/bootstrap, which it lacked. Per-language flag stems (wsgi/asgi →
+# python) live on the specs.
+#
+# ``entry`` is no generic stem: it is a bundler convention, so the JS and TS
+# specs carry it (see their ``entry_flag_stems``). Elsewhere ``entry.rs`` and
+# ``Entry.java`` name a type (tokio's timer entry, aeron's annotation entry).
 _GENERIC_ENTRY_FLAG_STEMS: frozenset[str] = frozenset(
     {"main", "index", "app", "run", "server", "start"}
 )
+
+def _basename(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _build_config_languages(specs: tuple[LanguageSpec, ...]) -> dict[str, frozenset[str]]:
+    """Map each build-config file name to the tags of every spec that lists it."""
+    names = {fn for spec in specs for fn in spec.build_config_manifests}
+    return {
+        fn: frozenset(spec.tag for spec in specs if fn in spec.build_config_manifests)
+        for fn in names
+    }
+
 
 # =========================================================================
 # LanguageRegistry
@@ -51,7 +70,15 @@ class LanguageRegistry:
     immutable after construction — all data comes from ``_SPECS``.
     """
 
-    __slots__ = ("_ext_map", "_filename_map", "_specs")
+    __slots__ = (
+        "_build_config_langs",
+        "_ext_map",
+        "_filename_map",
+        "_manifest_glob",
+        "_manifest_names",
+        "_package_manifest_names",
+        "_specs",
+    )
 
     def __init__(self, specs: tuple[LanguageSpec, ...] = _SPECS) -> None:
         self._specs: dict[str, LanguageSpec] = {s.tag: s for s in specs}
@@ -69,6 +96,18 @@ class LanguageRegistry:
             for fn in spec.special_filenames:
                 if fn not in self._filename_map:
                     self._filename_map[fn] = spec.tag
+
+        self._manifest_names: frozenset[str] = frozenset(
+            f for s in specs for f in s.manifest_files
+        )
+        self._package_manifest_names: frozenset[str] = frozenset(
+            f for s in specs for f in s.manifest_files if f not in s.build_config_manifests
+        )
+        self._build_config_langs = _build_config_languages(specs)
+        globs = sorted({g for s in specs for g in s.manifest_globs})
+        self._manifest_glob: re.Pattern[str] | None = (
+            re.compile("|".join(map(fnmatch.translate, globs)), re.IGNORECASE) if globs else None
+        )
 
     # -- Single-spec lookups ---------------------------------------------
 
@@ -89,6 +128,10 @@ class LanguageRegistry:
     def all_extensions(self) -> dict[str, str]:
         """Return ``{ext: tag}`` for all registered extensions."""
         return dict(self._ext_map)
+
+    def all_name_suffixes(self) -> dict[str, str]:
+        """Return ``{lowercase name ending: tag}`` for multi-dot endings."""
+        return {sfx: s.tag for s in self._specs.values() for sfx in s.name_suffixes}
 
     def all_special_filenames(self) -> dict[str, str]:
         """Return ``{filename: tag}`` for all special filenames."""
@@ -126,6 +169,51 @@ class LanguageRegistry:
         """Return tags for languages with no AST parser."""
         return frozenset(s.tag for s in self._specs.values() if s.is_passthrough)
 
+    def dead_code_exempt_languages(self) -> frozenset[str]:
+        """Languages whose external runtime makes static reachability unsound."""
+        return frozenset(s.tag for s in self._specs.values() if s.dead_code_exempt)
+
+    def unparseable_data_languages(self) -> frozenset[str]:
+        """Config/markup/data plus infra passthrough tags, without ``openapi``
+        and ``unknown``.
+
+        The question is "we cannot extract structure from it, and there is none
+        to extract". That is narrower than :meth:`passthrough_languages`, which
+        also catches real code languages still awaiting a grammar (clojure,
+        elixir, haskell). For those, zero symbols is a gap in us rather than a
+        property of the file, so they must stay eligible for the analyses this
+        set exempts.
+
+        ``openapi`` is excluded because ``special_handlers`` extracts from it
+        without a tree-sitter grammar. ``unknown`` is excluded because it is not
+        a data format at all: it is the registry's "no idea what this is"
+        fallback, carrying ``is_passthrough=True`` only because there is no
+        grammar to point at. Callers that do want it say so, via
+        :meth:`unparseable_or_unknown_languages`.
+
+        Three call sites inlined this comprehension before it landed here (the
+        parser's passthrough skip, the traverser's generated-marker skip, and
+        dead code's non-code exemption) and they had already drifted on whether
+        ``unknown`` belonged. Same reasoning as ``core.test_paths``: one
+        spelling, so they cannot disagree.
+        """
+        return frozenset(
+            s.tag
+            for s in self._specs.values()
+            if s.is_passthrough
+            and (not s.is_code or s.is_infra)
+            and s.tag not in ("openapi", "unknown")
+        )
+
+    def unparseable_or_unknown_languages(self) -> frozenset[str]:
+        """:meth:`unparseable_data_languages` plus ``unknown``.
+
+        For callers that must not act on a file whose language was never
+        identified. Dead code is the one today: there, "unknown" means "no
+        evidence of reachability either way", so flagging it would be a guess.
+        """
+        return self.unparseable_data_languages() | {"unknown"}
+
     def infra_languages(self) -> frozenset[str]:
         """Return tags for infrastructure languages."""
         return frozenset(s.tag for s in self._specs.values() if s.is_infra)
@@ -134,9 +222,63 @@ class LanguageRegistry:
         """Return the union of all entry-point filename patterns."""
         return frozenset(p for s in self._specs.values() for p in s.entry_point_patterns)
 
+    # -- Manifest names, by role -------------------------------------------
+    #
+    # The only place that knows manifest file names. A *package manifest*
+    # marks its directory as the root of a distributable unit; *build config*
+    # configures a build without marking one; a *lockfile* pins resolved
+    # versions. Callers that need extra non-manifest names (Dockerfile, runner
+    # configs) compose them onto these sets rather than restating the names.
+    #
+    # Matching rules: exact names compare as the tool spells them (``Gemfile``,
+    # ``Cargo.toml``); globs (``*.csproj``) ignore case, as MSBuild does.
+
     def manifest_filenames(self) -> frozenset[str]:
-        """Return the union of all manifest filenames."""
-        return frozenset(f for s in self._specs.values() for f in s.manifest_files)
+        """Every exact manifest name: package manifests and build config."""
+        return self._manifest_names
+
+    def package_manifest_filenames(self) -> frozenset[str]:
+        """Filenames that mark their directory as the root of a package.
+
+        The single source of truth for "is this directory a package". Both
+        monorepo detection (:mod:`..traverser`) and health's ``module``
+        attribution read this, so registering a language grants a repo in that
+        language monorepo bucketing with no second edit.
+
+        This is :meth:`manifest_filenames` minus each spec's
+        ``build_config_manifests`` — the whole union is not usable directly
+        because it also carries build configuration (``vite.config.js``, the
+        .NET ``Directory.Build.*`` family, ``CMakeLists.txt``) that appears in
+        directories which are not packages, and a false root fragments the
+        module rollup.
+        """
+        return self._package_manifest_names
+
+    def package_manifest_globs(self) -> frozenset[str]:
+        """Glob patterns that mark their directory as a package root (``*.csproj``)."""
+        return frozenset(g for s in self._specs.values() for g in s.manifest_globs)
+
+    def matches_package_manifest_glob(self, name: str) -> bool:
+        """Whether file *name* matches a package-manifest glob, ignoring case."""
+        return self._manifest_glob is not None and self._manifest_glob.match(name) is not None
+
+    def is_package_manifest(self, path: str) -> bool:
+        """Whether *path*'s file name marks its directory as a package root."""
+        name = _basename(path)
+        return name in self._package_manifest_names or self.matches_package_manifest_glob(name)
+
+    def build_config_languages(self, path: str) -> frozenset[str]:
+        """The tags of the languages whose build config *path*'s file name is, empty when none.
+
+        ``CMakeLists.txt`` gives ``{"c", "cpp"}``: a directory holding one is
+        build configuration for those languages, not a package of its own.
+        """
+        return self._build_config_langs.get(_basename(path), frozenset())
+
+    def is_manifest(self, path: str) -> bool:
+        """Whether *path*'s file name is any manifest: a package manifest or build config."""
+        name = _basename(path)
+        return name in self._manifest_names or self.matches_package_manifest_glob(name)
 
     def blocked_dirs(self) -> frozenset[str]:
         """Return the union of all per-language blocked directories."""
@@ -145,6 +287,10 @@ class LanguageRegistry:
     def generated_suffixes(self) -> frozenset[str]:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
+
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
 
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
@@ -165,15 +311,22 @@ class LanguageRegistry:
         return spec.import_support if spec else "none"
 
     def entry_filename_stems(self) -> frozenset[str]:
-        """Generic + per-language entry-point filename stems (tour bonus set)."""
+        """Generic + per-language entry-point filename stems.
+
+        Read by the tour's stem bonus and, minus the glue stems, by
+        :func:`repowise.core.entry_candidacy.conventional_entry_stems` — which
+        both the wiki ranking and the traverser's flag consume.
+        """
         return _GENERIC_ENTRY_STEMS | frozenset(
             stem for s in self._specs.values() for stem in s.entry_stems
         )
 
-    def entry_flag_stems(self) -> frozenset[str]:
-        """Generic + per-language stems for the traverser's is_entry_point flag."""
+    def entry_flag_stems(self, language: str | None = None) -> frozenset[str]:
+        """Generic stems for the traverser's is_entry_point flag, plus
+        *language*'s own, or every language's when *language* is ``None``."""
+        specs = self._specs.values() if language is None else [self._specs.get(language)]
         return _GENERIC_ENTRY_FLAG_STEMS | frozenset(
-            stem for s in self._specs.values() for stem in s.entry_flag_stems
+            stem for s in specs if s is not None for stem in s.entry_flag_stems
         )
 
     def test_stem_prefixes(self) -> tuple[str, ...]:
@@ -187,6 +340,20 @@ class LanguageRegistry:
     def test_infixes(self) -> tuple[str, ...]:
         """Union of test filename infixes, sorted for determinism."""
         return tuple(sorted({p for s in self._specs.values() for p in s.test_infixes}))
+
+    def test_support_extensions(self) -> frozenset[str]:
+        """Extensions of a language whose runnable tests use their own extension.
+
+        Perl's runner collects ``.t`` only, so a ``.pm`` / ``.pl`` in its test
+        tree is support code a test loads, never a test itself.
+        """
+        return frozenset(
+            e for s in self._specs.values() if s.test_extensions for e in s.extensions
+        ) - self.test_extensions()
+
+    def test_extensions(self) -> frozenset[str]:
+        """Union of extensions that mark a file as a test by themselves."""
+        return frozenset(e for s in self._specs.values() for e in s.test_extensions)
 
     def test_fixture_stems(self) -> frozenset[str]:
         """Union of test-fixture filename stems (conftest, spec_helper, …)."""
@@ -217,6 +384,29 @@ class LanguageRegistry:
                 sorted(spec.test_camel_suffixes, key=lambda sfx: (-len(sfx), sfx))
             )
             pattern = re.compile(rf"(?<=[a-z0-9])(?:{alternation})$")
+            for ext in spec.extensions:
+                result.setdefault(ext, pattern)
+        return result
+
+    def camel_test_prefix_res_by_extension(self) -> dict[str, re.Pattern[str]]:
+        """Per-extension case-sensitive camel-boundary test-prefix regexes.
+
+        The mirror of :meth:`camel_test_res_by_extension` for languages
+        whose test-program convention names the file ``Test<Subject>``
+        rather than ``<Subject>Test``. Each language's ``test_camel_prefixes``
+        compile to one anchored pattern (``^(?:Test)(?=[A-Z])``) keyed by
+        that language's own extensions — the uppercase-boundary lookahead is
+        what keeps ``Testing.dpr`` and bare ``Test.dpr`` out.
+        """
+        result: dict[str, re.Pattern[str]] = {}
+        for spec in self._specs.values():
+            if not spec.test_camel_prefixes:
+                continue
+            # Longest-first so a longer prefix wins inside the alternation.
+            alternation = "|".join(
+                sorted(spec.test_camel_prefixes, key=lambda pfx: (-len(pfx), pfx))
+            )
+            pattern = re.compile(rf"^(?:{alternation})(?=[A-Z])")
             for ext in spec.extensions:
                 result.setdefault(ext, pattern)
         return result

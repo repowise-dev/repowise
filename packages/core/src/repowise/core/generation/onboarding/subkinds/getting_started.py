@@ -1,52 +1,65 @@
 """Onboarding subkind: Getting Started.
 
-The page where reading stops and doing starts — clone, install, build,
-run, test. Purely mechanical, grounded in either a recognised manifest
-(``package.json``, ``pyproject.toml``, ``go.mod`` …) or a README section
-that already explains setup.
+The page where reading stops and doing starts. Part one is the user path:
+install the project, use it for the first time, see that it worked. Part two
+is working on the repository itself.
 
-Gate: at least one parsed manifest **or** a README at the repo root with
-a recognisable install/run/build/test heading. Skip for pure-docs or
-config-only repos with no detectable build system.
+The two parts read different documents. The user path comes from the README
+and the user guides (quickstart, install, usage, ``docs/start``), in Markdown or
+reStructuredText; the contributor path comes from CONTRIBUTING and development
+guides. Ranking contributing documents first made the page a guide to
+building the repository's own frontend, and never said how to run the product.
+
+Gate: some setup source exists, a user or contributor document, a declared
+manifest script, or a recognised package ecosystem.
 """
 
 from __future__ import annotations
 
-import re
+import json
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
+from ...entry_points import orientation_entry_points
+from ..docs import DocSection, doc_sections, is_dev_doc, is_user_doc, rank_sections
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals
-from ..slots import SLOT_GETTING_STARTED, SLOT_TITLES
+from ..slots import SLOT_GETTING_STARTED, SLOT_HOW_IT_WORKS, SLOT_TITLES
+from ..surface import Surface, Surfaces
 
-# Heading patterns we treat as "setup-relevant" when scanning a README.
-# Lowercased; matched against the trimmed line after the leading `#`s.
-_README_HEADINGS: tuple[tuple[str, str], ...] = (
-    ("install", "Install"),
-    ("installation", "Install"),
-    ("quickstart", "Quickstart"),
-    ("quick start", "Quickstart"),
-    ("getting started", "Getting Started"),
-    ("setup", "Setup"),
-    ("run", "Run"),
-    ("running", "Run"),
-    ("usage", "Usage"),
-    ("build", "Build"),
-    ("test", "Test"),
-    ("testing", "Test"),
-    ("development", "Development"),
-    ("contributing", "Contributing"),
-)
-
-_README_FILENAMES = ("README.md", "readme.md", "README.MD", "README", "Readme.md")
-_MAX_README_SECTION_CHARS = 800
+_MAX_MANIFEST_SCRIPTS = 16
 _MAX_DEPS_LISTED = 12
+#: Prose range under the default style: user path, then the develop block.
+_WORDS = (800, 1000)
+
+_USER_WORDS = (
+    "install", "quickstart", "quick start", "getting started", "set it up", "set up",
+    "setup", "usage", "first run", "requirements",
+)
+_DEV_WORDS = ("develop", "contribut", "local", "from source", "test", "build", "lint")
+
+_SCRIPT_PRIORITY = {
+    "install": 0,
+    "setup": 1,
+    "dev": 2,
+    "start": 3,
+    "build": 4,
+    "test": 5,
+    "lint": 6,
+    "typecheck": 7,
+    "type-check": 7,
+}
 
 
-@dataclass
-class ReadmeSection:
-    heading: str
-    body: str
+@dataclass(frozen=True)
+class ManifestScript:
+    name: str
+    command: str
+    manifest_path: str
+    working_directory: str
+    invocation: str
+    runner: str
+    source_kind: str = "manifest_script"
 
 
 @dataclass
@@ -55,64 +68,83 @@ class GettingStartedContext:
     package_managers: list[str] = field(default_factory=list)
     runtime_dependencies: list[dict] = field(default_factory=list)
     dev_dependencies: list[dict] = field(default_factory=list)
-    readme_sections: list[ReadmeSection] = field(default_factory=list)
+    #: The user path: README and user-guide sections, best first.
+    user_docs: list[DocSection] = field(default_factory=list)
+    #: The contributor path: CONTRIBUTING and development guides.
+    dev_docs: list[DocSection] = field(default_factory=list)
+    programs: list[str] = field(default_factory=list)
+    commands: list[Surface] = field(default_factory=list)
+    tools: list[Surface] = field(default_factory=list)
+    api: list[Surface] = field(default_factory=list)
+    manifest_scripts: list[ManifestScript] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)
+    #: Wiki pages the reader can open next, by title.
+    neighbours: list[str] = field(default_factory=list)
+    word_budget: tuple[int, int] = _WORDS
 
 
-def _find_readme(source_map: dict[str, bytes]) -> bytes | None:
-    """Return the first repo-root README we can find, or None."""
-    for name in _README_FILENAMES:
-        data = source_map.get(name)
-        if data:
-            return data
-    # Fallback: any path whose basename matches and lives at repo root.
-    for path, data in source_map.items():
-        if "/" not in path and path.lower() in ("readme", "readme.md", "readme.txt"):
-            return data
-    return None
+def _package_runner(path: str, source_map: dict[str, bytes]) -> str:
+    directory = str(PurePosixPath(path).parent)
+    prefixes = ("" if directory == "." else directory + "/", "")
+    normalized_paths = {candidate.replace("\\", "/") for candidate in source_map}
+    for prefix in prefixes:
+        if prefix + "pnpm-lock.yaml" in normalized_paths:
+            return "pnpm"
+        if prefix + "yarn.lock" in normalized_paths:
+            return "yarn"
+        if prefix + "bun.lock" in normalized_paths or prefix + "bun.lockb" in normalized_paths:
+            return "bun"
+        if (
+            prefix + "package-lock.json" in normalized_paths
+            or prefix + "npm-shrinkwrap.json" in normalized_paths
+        ):
+            return "npm"
+    # package.json defines npm-compatible scripts. npm is the conservative
+    # runner only when no repository lockfile establishes another one.
+    return "npm"
 
 
-def _extract_setup_sections(readme: bytes) -> list[ReadmeSection]:
-    """Pull setup-relevant sections out of a README body.
-
-    Stops each section at the next heading of any level, then truncates to
-    keep the prompt budget small.
-    """
-    try:
-        text = readme.decode("utf-8", errors="replace")
-    except Exception:
-        return []
-
-    lines = text.splitlines()
-    sections: list[ReadmeSection] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        heading_match = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
-        if not heading_match:
-            i += 1
+def _manifest_scripts(source_map: dict[str, bytes]) -> list[ManifestScript]:
+    """Extract bounded, exact package.json scripts with their working directory."""
+    manifests = sorted(
+        (
+            (path.replace("\\", "/"), data)
+            for path, data in source_map.items()
+            if PurePosixPath(path.replace("\\", "/")).name.lower() == "package.json"
+        ),
+        key=lambda item: (len(PurePosixPath(item[0]).parts), item[0]),
+    )
+    scripts: list[ManifestScript] = []
+    for path, data in manifests:
+        try:
+            payload = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
-        heading_text = heading_match.group(2).strip().lower()
-        # Match against any of our known setup headings.
-        canonical: str | None = None
-        for pattern, label in _README_HEADINGS:
-            if pattern == heading_text or heading_text.startswith(pattern + " "):
-                canonical = label
-                break
-        if canonical is None:
-            i += 1
+        declared = payload.get("scripts") if isinstance(payload, dict) else None
+        if not isinstance(declared, dict):
             continue
-        # Collect body until the next heading of any depth.
-        body_lines: list[str] = []
-        j = i + 1
-        while j < len(lines) and not re.match(r"^#{1,6}\s+\S", lines[j]):
-            body_lines.append(lines[j])
-            j += 1
-        body = "\n".join(body_lines).strip()
-        if body:
-            sections.append(ReadmeSection(heading=canonical, body=body[:_MAX_README_SECTION_CHARS]))
-        i = j
-    return sections
+        working_directory = str(PurePosixPath(path).parent)
+        runner = _package_runner(path, source_map)
+        ordered_scripts = sorted(
+            declared.items(),
+            key=lambda item: (_SCRIPT_PRIORITY.get(str(item[0]).lower(), 100), str(item[0])),
+        )
+        for name, command in ordered_scripts:
+            if not isinstance(name, str) or not isinstance(command, str):
+                continue
+            scripts.append(
+                ManifestScript(
+                    name=name,
+                    command=command,
+                    manifest_path=path,
+                    working_directory=working_directory,
+                    invocation=f"{runner} run {name}",
+                    runner=runner,
+                )
+            )
+            if len(scripts) >= _MAX_MANIFEST_SCRIPTS:
+                return scripts
+    return scripts
 
 
 def _partition_dependencies(
@@ -120,16 +152,9 @@ def _partition_dependencies(
 ) -> tuple[list[str], list[dict], list[dict]]:
     """Split external_systems into (package_managers, runtime_deps, dev_deps).
 
-    The manifest parsers already record ``ecosystem`` (npm/pypi/cargo/…),
-    ``version`` and ``is_dev_dep``. Anything we can't classify falls into
-    runtime.
-
-    Key names must match what the orchestrator actually emits (see
-    ``pipeline/orchestrator.py``, which builds these dicts straight off
-    ``ExternalSystemRecord``). Reading ``is_dev`` instead of ``is_dev_dep``
-    silently sorted every dev dependency into runtime, and omitting
-    ``version`` made the template's ``{% if d.version %}`` raise under
-    StrictUndefined, which lost the whole getting-started page.
+    Key names must match what the orchestrator emits (``is_dev_dep``,
+    ``version``); a missing ``version`` key would raise under StrictUndefined
+    in the template and lose the page.
     """
     package_managers: list[str] = []
     runtime: list[dict] = []
@@ -145,39 +170,62 @@ def _partition_dependencies(
             "name": sys.get("name", ""),
             "ecosystem": eco,
             "category": sys.get("category", "library"),
-            # Always present, so the template can test it without tripping
-            # StrictUndefined. Normalized to "" because the record's version is
-            # Optional and a None would render as "None".
             "version": str(sys.get("version") or "").strip(),
         }
-        if sys.get("is_dev_dep"):
-            dev.append(entry)
-        else:
-            runtime.append(entry)
+        (dev if sys.get("is_dev_dep") else runtime).append(entry)
 
     return package_managers, runtime[:_MAX_DEPS_LISTED], dev[:_MAX_DEPS_LISTED]
 
 
+def _user_doc_filter(path: str) -> bool:
+    return is_user_doc(path) and not is_dev_doc(path)
+
+
 def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
     package_managers, runtime, dev = _partition_dependencies(signals.external_systems)
-    readme_sections: list[ReadmeSection] = []
-    readme_bytes = _find_readme(signals.source_map)
-    if readme_bytes is not None:
-        readme_sections = _extract_setup_sections(readme_bytes)
-
-    # Gate: need at least one signal source. Without a manifest *and*
-    # without a README setup section, the page would be all speculation.
-    if not package_managers and not readme_sections:
+    sections = doc_sections(signals.doc_sources or signals.source_map)
+    found = signals.surfaces or Surfaces()
+    programs = found.programs
+    typed = [f"{p} " for p in programs]
+    user_docs = rank_sections(
+        sections, typed + list(_USER_WORDS), heading_words=_USER_WORDS,
+        path_filter=_user_doc_filter, char_cap=16000, per_section=3000,
+    )
+    dev_docs = rank_sections(
+        sections, typed + list(_DEV_WORDS + _USER_WORDS), heading_words=_DEV_WORDS,
+        path_filter=is_dev_doc, char_cap=7000, per_section=2400,
+    )
+    manifest_scripts = _manifest_scripts(signals.source_map)
+    if not (package_managers or user_docs or dev_docs or manifest_scripts):
         return None
-
+    neighbours = [SLOT_TITLES[SLOT_HOW_IT_WORKS], *(j.title for j in signals.journeys)]
     return GettingStartedContext(
         repo_name=signals.repo_name,
         package_managers=package_managers,
         runtime_dependencies=runtime,
         dev_dependencies=dev,
-        readme_sections=readme_sections,
-        entry_points=list(getattr(signals.repo_structure, "entry_points", []))[:6],
+        user_docs=user_docs,
+        dev_docs=dev_docs,
+        programs=programs,
+        commands=found.commands[:8],
+        tools=found.tools[:8],
+        api=found.api,
+        manifest_scripts=manifest_scripts,
+        entry_points=orientation_entry_points(signals.repo_structure, limit=6),
+        neighbours=neighbours,
     )
+
+
+def _evidence_references(ctx: object) -> tuple[str, ...]:
+    """The manifests whose scripts the page may run.
+
+    Script keys are untrusted repository text, so they reach the model only
+    inside the bounded evidence channel, never in the prompt's own words. The
+    documentation sections are already in the prompt, each with its span.
+    """
+    if not isinstance(ctx, GettingStartedContext):
+        return ()
+    return tuple(dict.fromkeys(s.manifest_path for s in ctx.manifest_scripts))
 
 
 register(
@@ -186,5 +234,6 @@ register(
         title=SLOT_TITLES[SLOT_GETTING_STARTED],
         template="getting_started.j2",
         build_context=_build,
+        evidence_references=_evidence_references,
     )
 )

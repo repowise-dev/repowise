@@ -44,6 +44,15 @@ class TestHedgeMarkers:
         long_preamble = "The module handles ingestion. " * 40
         assert _answer_is_hedged(long_preamble + "However, the excerpts do not include the value.")
 
+    def test_evidence_that_names_no_answer_detected(self) -> None:
+        assert _answer_is_hedged("The evidence does not identify which caller sets it.")
+        assert _answer_is_hedged("The material does not show the retry count.")
+        assert _answer_is_hedged("The evidence does not specify which default ports it drops.")
+
+    def test_behaviour_described_with_the_same_verbs_not_hedged(self) -> None:
+        assert not _answer_is_hedged("The validator does not show an error on empty input.")
+        assert not _answer_is_hedged("The caller does not specify a timeout, so 5s applies.")
+
     def test_direct_answer_not_hedged(self) -> None:
         assert not _answer_is_hedged("The default is 2, set in git_indexer/_constants.py.")
 
@@ -300,7 +309,7 @@ def _patch_pipeline(monkeypatch, answer_mod, *, with_symbols: bool, symbol: dict
         for i, h in enumerate(hits):
             h["target_path"] = h["page_id"].removeprefix("file_page:")
             h["title"] = h["target_path"]
-            h["summary"] = "Auth service summary."
+            h["summary"] = "Auth service summary. Callers get a bounded, limited list."
             h["snippet"] = ""
             h["page_type"] = "file_page"
             if with_symbols and i == 0:
@@ -355,6 +364,31 @@ async def test_grounded_value_keeps_high_confidence(setup_mcp, monkeypatch):
     result = await get_answer("What is the default value of min_count_policy?")
     assert result["confidence"] == "high"
     assert "High confidence" in result["note"]
+
+
+@pytest.mark.asyncio
+async def test_derived_value_softens_to_medium_not_low(setup_mcp, monkeypatch):
+    """Grounded 2 plus a computed 6 softens to medium.
+
+    ``test_ungrounded_value_caps_confidence_low`` is the negative control: a
+    lone invented value with no grounded sibling still caps at low.
+    """
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.server.mcp_server import get_answer
+
+    _patch_pipeline(monkeypatch, answer_mod, with_symbols=True, symbol=_FN_SYMBOL)
+    _patch_provider(
+        monkeypatch,
+        answer_mod,
+        "min_count_policy returns 2, and the three retry tiers "
+        "multiply it to 6 (pkg/alpha/one.py).",
+    )
+
+    result = await get_answer("What is the default value of min_count_policy?")
+    assert result["confidence"] == "medium"
+    # Still told to verify: the note and hint key off ungrounded_values, not tier.
+    assert "6" in result["note"]
+    assert "next_action_hint" in result
 
 
 @pytest.mark.asyncio
@@ -415,7 +449,7 @@ async def test_value_question_uses_extraction_fast_path(setup_mcp, monkeypatch):
     assert "MIN_COUNT = 2" in result["answer"]
     assert "pkg/alpha/one.py:10" in result["answer"]
     assert result["citations"] == ["pkg/alpha/one.py"]
-    assert result["retrieval"] == []
+    assert "retrieval" not in result
 
 
 @pytest.mark.asyncio
@@ -428,6 +462,72 @@ async def test_mechanism_question_skips_fast_path(setup_mcp, monkeypatch):
 
     result = await get_answer("How does MIN_COUNT influence the retry loop?")
     assert "grounding" not in result
+
+
+def _value_hits(name: str, signature: str) -> list[dict]:
+    sym = {"name": name, "kind": "constant", "signature": signature, "start_line": 7}
+    return [{"target_path": "pkg/models.py", "symbols": [dict(sym, _matched=True)]}]
+
+
+class TestValueExtractionRelevance:
+    """A constant that only contains a question identifier is not the answer."""
+
+    def _extract(self, question: str, name: str, signature: str):
+        from repowise.server.mcp_server.tool_answer.symbols import (
+            _extract_question_identifiers,
+            _extract_value_answer,
+        )
+
+        ids = _extract_question_identifiers(question)
+        return _extract_value_answer(_value_hits(name, signature), ids, question)
+
+    def test_exact_name_is_extracted(self) -> None:
+        out = self._extract(
+            "What is the default of _DOMINANCE_RATIO?", "_DOMINANCE_RATIO", "_DOMINANCE_RATIO = 1.2"
+        )
+        assert out is not None and out["exact_name"]
+
+    def test_identifier_inside_an_unrelated_name_is_not_extracted(self) -> None:
+        # `Symbol` sits inside `SymbolKind`; nothing in the question asks about a kind.
+        question = (
+            "How are has_method edges built from Symbol.parent_name; how does a "
+            "method's parent_name map to its class (e.g. enum constant parent 'E::A')?"
+        )
+        assert self._extract(question, "SymbolKind", "SymbolKind = Literal[") is None
+
+    def test_alias_of_the_named_function_is_not_extracted(self) -> None:
+        question = "What is the timeout for the FTS search leg in get_answer retrieval?"
+        assert (
+            self._extract(question, "_get_answer_raw", "_get_answer_raw = get_answer") is None
+        )
+
+    def test_name_the_question_spells_out_is_extracted_but_not_exact(self) -> None:
+        out = self._extract(
+            "What is the DEFAULT_TIMEOUT config value?",
+            "DEFAULT_TIMEOUT_CONFIG",
+            "DEFAULT_TIMEOUT_CONFIG = Timeout(timeout=5.0)",
+        )
+        assert out is not None and not out.get("exact_name")
+
+    def test_short_name_part_must_appear_in_the_question(self) -> None:
+        # The stemmer drops parts under 3 chars, so `V2` is checked as a token.
+        assert self._extract("What is the MAX limit?", "MAX_V2", "MAX_V2 = 8") is None
+        out = self._extract("What is the MAX v2 limit?", "MAX_V2", "MAX_V2 = 8")
+        assert out is not None and not out.get("exact_name")
+
+
+@pytest.mark.asyncio
+async def test_spelled_out_value_is_medium_not_high(setup_mcp, monkeypatch):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.server.mcp_server import get_answer
+
+    symbol = dict(_SYMBOL, name="MIN_COUNT_FLOOR", signature="MIN_COUNT_FLOOR = 2")
+    _patch_pipeline(monkeypatch, answer_mod, with_symbols=True, symbol=symbol)
+
+    result = await get_answer("What is the floor value of MIN_COUNT?")
+    assert result["grounding"] == "extracted"
+    assert result["confidence"] == "medium"
+    assert "no verification Read needed" not in result["note"]
 
 
 @pytest.mark.asyncio
@@ -660,6 +760,27 @@ async def test_anchor_injects_defining_file_as_dominant_hit():
 
 
 @pytest.mark.asyncio
+async def test_anchor_skips_a_symbol_with_no_file_path():
+    """A pathless symbol must not become a hit."""
+    from repowise.server.mcp_server.tool_answer.symbols import _anchor_symbol_hits
+
+    rows = [
+        _Sym(
+            "extract_all",
+            "",
+            parent_name="DecisionExtractor",
+            qualified_name="DecisionExtractor.extract_all",
+        )
+    ]
+    hits = [{"target_path": "core/pipeline/incremental.py", "score": 3.6}]
+    out, _ = await _anchor_symbol_hits(
+        _FakeSession(rows), "repo1", {"extract_all", "DecisionExtractor"}, hits
+    )
+    assert all(h.get("target_path") for h in out)
+    assert out[0]["target_path"] == "core/pipeline/incremental.py"
+
+
+@pytest.mark.asyncio
 async def test_anchor_unresolvable_homonym_becomes_union():
     """A bare homonym (no qualifier) is not injected as a hit — its full def
     set is returned in homonyms['union'] for the answer-by-union path."""
@@ -694,6 +815,79 @@ async def test_anchor_qualified_miss_records_not_found():
     assert homonyms["qualified_miss"] == ["extract_all"]
     assert not homonyms["union"]  # a qualified miss must NOT fall back to a union
     assert all(not h.get("_symbol_anchored") for h in out)
+
+
+def _spy_repo_reads(monkeypatch) -> list[str]:
+    from repowise.server.mcp_server.tool_answer import symbols
+
+    reads: list[str] = []
+    real = symbols._read_repo_text
+
+    def _spy(repo_root, file_path):
+        reads.append(file_path)
+        return real(repo_root, file_path)
+
+    monkeypatch.setattr(symbols, "_read_repo_text", _spy)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_anchor_bare_homonym_union_drops_a_pathless_row(monkeypatch, tmp_path):
+    """A pathless def must not reach the bare-homonym union: it would be read
+    at an empty path and named in the reply as a file to open (#2346)."""
+    from repowise.server.mcp_server.tool_answer.symbols import _anchor_symbol_hits
+
+    reads = _spy_repo_reads(monkeypatch)
+    rows = [
+        _Sym("extract_all", "a/x.py", parent_name="A", qualified_name="A.extract_all"),
+        _Sym("extract_all", "b/y.py", parent_name="B", qualified_name="B.extract_all"),
+        _Sym("extract_all", "", parent_name="C", qualified_name="C.extract_all"),
+    ]
+    hits = [{"target_path": "c/z.py", "score": 2.0}]
+    _, homonyms = await _anchor_symbol_hits(
+        _FakeSession(rows), "r", {"extract_all"}, hits, repo_root=tmp_path
+    )
+    assert {d["file_path"] for d in homonyms["union"]["extract_all"]} == {"a/x.py", "b/y.py"}
+    assert "" not in reads
+
+
+@pytest.mark.asyncio
+async def test_anchor_narrowed_union_drops_a_pathless_row(monkeypatch, tmp_path):
+    """Same guard on the narrowed branch: the qualifier matches several defs,
+    one of them pathless."""
+    from repowise.server.mcp_server.tool_answer.symbols import _anchor_symbol_hits
+
+    reads = _spy_repo_reads(monkeypatch)
+    rows = [
+        _Sym("extract_all", "a/x.py", parent_name="Alpha", qualified_name="Alpha.extract_all"),
+        _Sym("extract_all", "a/w.py", parent_name="Alpha", qualified_name="Alpha.extract_all"),
+        _Sym("extract_all", "", parent_name="Alpha", qualified_name="Alpha.extract_all"),
+        _Sym("extract_all", "b/y.py", parent_name="Beta", qualified_name="Beta.extract_all"),
+    ]
+    hits = [{"target_path": "c/z.py", "score": 2.0}]
+    _, homonyms = await _anchor_symbol_hits(
+        _FakeSession(rows), "r", {"extract_all", "Alpha"}, hits, repo_root=tmp_path
+    )
+    assert {d["file_path"] for d in homonyms["union"]["extract_all"]} == {"a/x.py", "a/w.py"}
+    assert "" not in reads
+
+
+@pytest.mark.asyncio
+async def test_anchor_homonym_with_one_pathless_twin_anchors_the_real_def():
+    """Once the pathless row is dropped, the one def left is not a homonym: it
+    anchors like any single def instead of forming a union of one real body
+    and one empty path."""
+    from repowise.server.mcp_server.tool_answer.symbols import _anchor_symbol_hits
+
+    rows = [
+        _Sym("extract_all", "a/x.py", parent_name="A", qualified_name="A.extract_all"),
+        _Sym("extract_all", "", parent_name="B", qualified_name="B.extract_all"),
+    ]
+    hits = [{"target_path": "c/z.py", "score": 2.0}]
+    out, homonyms = await _anchor_symbol_hits(_FakeSession(rows), "r", {"extract_all"}, hits)
+    assert not homonyms["union"]
+    assert out[0]["target_path"] == "a/x.py"
+    assert out[0]["_symbol_anchored"] is True
 
 
 @pytest.mark.asyncio
@@ -1044,8 +1238,15 @@ async def test_non_dominant_best_guesses_carry_candidate_excerpts(setup_mcp, mon
 
     A pointers-only reply makes the agent re-acquire all content natively
     (observed as an 8-15 call Grep/Read spree in agent transcripts), so the
-    best_guesses folded into a non-dominant reply carry the top candidates'
-    actual page content beside the synthesized prose.
+    non-dominant reply ships the top candidates' actual page content beside
+    the synthesized prose.
+
+    **Once, not twice.** ``best_guesses`` and ``retrieval`` used to slice the
+    same 1,500-character page excerpt for the same file — 21.3% of one measured
+    payload, duplicated byte for byte — so the guess copy is dropped wherever
+    ``retrieval`` already carries it. The content requirement above is
+    unchanged and is what the second half of this test pins: the excerpt is
+    still in the response, in exactly one place.
     """
     import repowise.server.mcp_server as mcp_mod
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
@@ -1069,10 +1270,11 @@ async def test_non_dominant_best_guesses_carry_candidate_excerpts(setup_mcp, mon
     async def _fake_excerpts(hits, ctx=None):
         for h in hits:
             h["excerpt"] = f"Page content for {h['target_path']}: chunking rationale..."
+        return 0
 
     monkeypatch.setattr(answer_mod, "_hybrid_retrieve", _fake_retrieve)
     monkeypatch.setattr(answer_mod, "_hydrate_hits", _fake_hydrate)
-    monkeypatch.setattr(answer_mod, "_enrich_gated_excerpts", _fake_excerpts)
+    monkeypatch.setattr(answer_mod, "_attach_page_excerpts", _fake_excerpts)
     _patch_provider(monkeypatch, answer_mod, "Uploads chunk at 8MB (pkg/alpha/one.py).")
     (tmp_path / "pkg" / "alpha").mkdir(parents=True)
     (tmp_path / "pkg" / "alpha" / "one.py").write_text("CHUNK = 8\n", encoding="utf-8")
@@ -1082,7 +1284,12 @@ async def test_non_dominant_best_guesses_carry_candidate_excerpts(setup_mcp, mon
     assert result["confidence"] == "medium"  # non-dominant ceiling
     assert result["answer"]
     top = result["best_guesses"][0]
+    assert top["file"] == "pkg/alpha/one.py"
+    assert top["why_relevant"]
+    # The content is in the response exactly once. The medium projection keeps
+    # the actionable best_guess and drops the duplicate retrieval row.
     assert top["excerpt"].startswith("Page content for pkg/alpha/one.py")
+    assert "retrieval" not in result
     # The reply names the ambiguity and points at best_guesses to verify.
     assert "best_guesses" in result["note"]
     assert "ambiguous" in result["note"]
@@ -1192,22 +1399,92 @@ async def test_frame_gated_answer_surfaces_code_rationale(setup_mcp, monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# Gated-path excerpt enrichment
+# Page-content excerpt enrichment
 # ---------------------------------------------------------------------------
 
 
-class TestGatedExcerptEnrichment:
-    """_enrich_gated_excerpts must run its real query against the real Page
+class TestPageExcerptEnrichment:
+    """_attach_page_excerpts must run its real query against the real Page
     model — a silently-swallowed AttributeError here shipped pointers-only
     gated payloads and re-opened the 8-15 call fallback spree the excerpts
     exist to prevent."""
 
     async def test_excerpts_attached_from_real_page_rows(self, factory, populated_db):
         from repowise.server.mcp_server.tool_answer.retrieval import (
-            _enrich_gated_excerpts,
+            _attach_page_excerpts,
         )
 
         hits = [{"page_id": "repo_overview:test-repo", "score": 1.0}]
         ctx = SimpleNamespace(session_factory=factory)
-        await _enrich_gated_excerpts(hits, ctx)
+        missing = await _attach_page_excerpts(hits, ctx)
         assert hits[0].get("excerpt", "").startswith("# Test Repo")
+        assert missing == 0
+
+
+def test_an_answer_admitting_a_gap_is_held_at_medium() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import (
+        _admitted_gap,
+        _admitted_gap_gate,
+        _GradeState,
+    )
+
+    text = "Pages are rendered from `regenerate_paths`. The code that builds it is not included."
+    assert _admitted_gap(text) == "The code that builds it is not included."
+    state = _GradeState(
+        question="how are pages picked", question_ids=set(), answer_text=text, hits=[],
+        citations=[], symbol_bodies=[], served_named_body=False, dominant=True,
+        earn_high=False, uncovered=None, confidence="high",
+    )
+    _admitted_gap_gate(state)
+    assert state.confidence == "medium"
+    assert _admitted_gap("Every page is rendered from the changed paths.") is None
+
+
+def test_a_statement_about_the_code_is_not_an_admitted_gap() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import _admitted_gap
+
+    # "not included in the" is a hedge marker, so the preposition case uses "by".
+    assert _admitted_gap("The header is not included by the signer.") is None
+    assert _admitted_gap("The builder isn't shown, but the renderer is.") is not None
+
+
+def test_an_excerpt_that_stops_short_is_an_admitted_gap() -> None:
+    """The answer says the code it describes was cut from what it was shown."""
+    from repowise.server.mcp_server.tool_answer.confidence import _admitted_gap
+
+    for text in (
+        "The body of `SilenceErrors` is not fully visible in the provided excerpts.",
+        "The checks inside `ExecuteC` are truncated in the retrieved excerpts.",
+        "The exact body of `_weakness` is truncated in the excerpt.",
+    ):
+        assert _admitted_gap(text) == text
+    assert _admitted_gap("The checks are truncated in the excerpts for command.go.") is not None
+    # Code that truncates is behaviour, not a gap in the evidence.
+    for text in (
+        "Long summaries are truncated in the payload builder.",
+        "Long lines are truncated in the excerpt builder.",
+        "Values are truncated in the provided_options map.",
+    ):
+        assert _admitted_gap(text) is None
+
+
+async def test_the_payload_quotes_the_admitted_gap() -> None:
+    from repowise.server.mcp_server.tool_answer.confidence import _Grade
+    from repowise.server.mcp_server.tool_answer.payload import _graded_payload
+
+    gap = "The code that builds regenerate_paths is not included."
+    grade = _Grade(
+        confidence="medium", hedged=False, ratio=1.5, top_score=3.0, second_score=2.0,
+        high_reason=None, ungrounded_values=[], uncovered=[], frame_unsupported=[],
+        exclusivity_over_truncated=False, withheld_implicated=[], lookup_body_truncated=False,
+        named_body_cut=None, admitted_gap=gap,
+    )
+    payload = await _graded_payload(
+        question="how are pages picked", answer_text=f"Pages render. {gap}",
+        citations=["src/render.py"], grade=grade, retrieval_quality="dominant", hits=[],
+        fallback_targets=["src/select.py"], symbol_bodies=[], quotes=[], ctx=None,
+        repository=None, exclude_spec=None,
+    )
+    assert payload["confidence"] == "medium"
+    assert gap in payload["note"]
+    assert "src/select.py" in payload["note"]

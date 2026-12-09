@@ -14,11 +14,9 @@ from __future__ import annotations
 
 from .context import (
     ApiContractContext,
-    ArchitectureDiagramContext,
     ContextAssembler,
     FilePageContext,
     InfraPageContext,
-    LayerPageContext,
     ModulePageContext,
     RepoOverviewContext,
     SccPageContext,
@@ -29,11 +27,9 @@ from .context import (
 
 __all__ = [
     "ApiContractContext",
-    "ArchitectureDiagramContext",
     "ContextAssembler",
     "FilePageContext",
     "InfraPageContext",
-    "LayerPageContext",
     "ModulePageContext",
     "RepoOverviewContext",
     "SccPageContext",

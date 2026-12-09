@@ -1,10 +1,6 @@
 ---
 name: code-health
-description: >
-  Use when the user asks about code health, code quality, complexity, technical debt, which files
-  are risky or hard to maintain, what to refactor next, untested hotspots, or coverage gaps in a
-  Repowise-indexed codebase (.repowise/ directory exists). Also use to get a before/after health
-  read when planning or finishing a refactor.
+description: Code health, tech debt, what to refactor next.
 user-invocable: false
 ---
 
@@ -19,8 +15,8 @@ not just *bigger*.
 
 ## Pick the mode by what you pass
 
-- **Dashboard** — `get_health()` (no targets): a `directive` naming what to fix
-  first, then repo-level KPIs and the lowest-scoring files. Start here for "how
+- **Dashboard**: `get_health()` (no targets): `fix_first`, the ranked list of
+  what to fix first, then repo-level KPIs and the lowest-scoring files. Start here for "how
   healthy is this codebase?" or "what should we clean up?".
 - **Targeted** — `get_health(targets=["src/x.py", "src/y.py"])`: per-file score
   and the specific marker findings driving it. Use before/after a refactor,
@@ -33,14 +29,15 @@ not just *bigger*.
 - `"refactoring"` — deterministic, ranked refactoring suggestions (by impact/effort).
 - `"coverage"` — surface coverage data when it's been ingested.
 - `"trend"` — recent health snapshots + declining / predicted-decline signal.
+- `"errors"`: stored production error groups (Sentry, OpenTelemetry), most users first, with the function each was raised in or why none is named; with `"suspects"`, the changes to read for each. No targets needed.
 
 `include` adds blocks; `only=[...]` subtracts them.
 
 ## How to use the results
 
-1. For "what should I refactor?" → dashboard mode, lead with `directive`, then
-   `get_health(targets=[worst files], include=["refactoring"])` and present the
-   ranked plans, not just the scores.
+1. For "what should I refactor?" → dashboard mode, lead with `fix_first`; open
+   an item with `get_health(fix_id=...)` for its steps and the tests to run,
+   and present the plan, not just the scores.
 2. Rank by `weighted_deficit`, not `score` — the score floors at 1.0.
 3. For a specific file → report the score, the top 2–3 marker findings, and
    what each one means in plain language. Avoid dumping the raw payload.
@@ -51,7 +48,7 @@ not just *bigger*.
 6. Untested-hotspot / coverage questions → tell the user coverage markers
    light up once they ingest a report: `repowise coverage add cov.lcov`
    (LCOV / Cobertura / Clover; a coverage.py `.coverage` also builds the
-   per-test map), then re-run `repowise health`.
+   per-test map), then `repowise health --recompute` to fold it into the scores.
 
 ## CLI equivalents
 

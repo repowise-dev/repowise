@@ -1,9 +1,12 @@
 """Framework-aware synthetic edge detection.
 
 Detects convention-based relationships (Django, FastAPI, Flask, ASP.NET, Rails,
-Laravel, Spring, Express/Nest, Gin/Echo/Chi, Axum/Actix/Rocket, TYPO3, and
-pytest ``conftest.py``) and adds ``edge_type="framework"`` edges that no static
-import graph captures.
+Laravel, Spring, Express/Nest, Angular, Gin/Echo/Chi, Axum/Actix/Rocket, TYPO3, Godot
+``class_name`` globals, pytest ``conftest.py``, JS/TS test-runner setup files,
+helpers a test names by path, Alembic migrations a command loads, the
+extension a VS Code extension test runs, AWS Lambda handlers, and P/Invoke and
+JNI declarations bound to C/C++ functions) and adds
+``edge_type="framework"`` edges that no static import graph captures.
 
 Previously a single ``framework_edges.py`` module; split (PR 3.5) into one
 module per framework behind this façade. The public entry point —
@@ -18,28 +21,50 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from . import (
+    alembic_runner,
     android_manifest,
+    angular,
+    apex_rest,
     aspnet,
+    aura,
+    aws_lambda,
+    camel,
     django,
+    dotnet_discovery,
+    dotnet_roots,
     express,
     fastapi,
     flask,
     flutter,
     go,
+    godot,
     gtest,
+    harmonyos,
     hono,
     jakarta,
+    js_conventions,
     laravel,
+    lwc,
+    mainframe,
     micronaut,
+    native_bridges,
     next_app,
+    pascal_forms,
     pytest_edges,
+    python_job_roots,
     quarkus,
     rails,
     remix,
     rust,
+    salesforce_metadata,
     spring,
+    symfony,
+    test_path_strings,
+    test_runner_setup,
     trpc,
     typo3,
+    visualforce,
+    vscode_extension,
 )
 from .base import DetectionContext, FrameworkHandler, _add_edge_if_new, read_text
 
@@ -53,27 +78,59 @@ if TYPE_CHECKING:
 # order is load-bearing because ``_add_edge_if_new`` is first-wins.
 _HANDLERS: list[FrameworkHandler] = [
     *pytest_edges.HANDLERS,  # always runs
+    *test_runner_setup.HANDLERS,
+    *test_path_strings.HANDLERS,
+    *alembic_runner.HANDLERS,
+    *vscode_extension.HANDLERS,
     *django.HANDLERS,
     *fastapi.HANDLERS,
     *flask.HANDLERS,
+    *python_job_roots.HANDLERS,  # Celery autodiscover and Airflow DAG modules
     *aspnet.HANDLERS,  # ASP.NET edges, then the any-C# extension-method scan
+    *dotnet_discovery.HANDLERS,  # types a .NET framework finds by assembly scan
+    *dotnet_roots.HANDLERS,
     *rails.HANDLERS,
     *laravel.HANDLERS,
+    *symfony.HANDLERS,
     *spring.HANDLERS,
     *jakarta.HANDLERS,
+    *camel.HANDLERS,
+    *apex_rest.HANDLERS,
     *quarkus.HANDLERS,
     *micronaut.HANDLERS,
     *android_manifest.HANDLERS,
+    *harmonyos.HANDLERS,
     *flutter.HANDLERS,
     *express.HANDLERS,
+    *angular.HANDLERS,
+    *lwc.HANDLERS,
+    *pascal_forms.HANDLERS,
     *next_app.HANDLERS,
     *hono.HANDLERS,
     *remix.HANDLERS,
+    # Files a JS framework declared in a package.json loads from where they sit.
+    *js_conventions.HANDLERS,
     *trpc.HANDLERS,
     *go.HANDLERS,
+    # `class_name Foo` registers a project-global identifier other scripts use
+    # with no import at all: Godot's own name table, and the largest remaining
+    # dead-code false positive once scene edges land.
+    *godot.HANDLERS,
     *gtest.HANDLERS,
     *rust.HANDLERS,
     *typo3.HANDLERS,
+    *aws_lambda.HANDLERS,
+    # Salesforce Aura bundles: markup names its Apex controller, controller
+    # functions and child components; nothing is an import.
+    *aura.HANDLERS,
+    # Salesforce Visualforce: markup names its Apex controller and bound members.
+    *visualforce.HANDLERS,
+    # JCL steps to programs and PROCs, COBOL programs to BMS mapsets.
+    *mainframe.HANDLERS,
+    # C# P/Invoke and JNI declarations to the C/C++ functions they bind.
+    *native_bridges.HANDLERS,
+    # Last, so an LWC or Aura handler's own edge to the same file wins.
+    *salesforce_metadata.HANDLERS,
 ]
 
 
@@ -85,6 +142,8 @@ def add_framework_edges(
 ) -> int:
     """Add synthetic edges for framework-mediated relationships.
 
+    *tech_stack* is the names :func:`~repowise.core.ingestion.tech_stack.detect_tech_stack`
+    returns; each handler asks it through :meth:`DetectionContext.uses`.
     Returns the number of edges added.
     """
     path_set = set(parsed_files.keys())

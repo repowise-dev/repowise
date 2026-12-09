@@ -35,7 +35,8 @@ repowise/                              # main repo root
     │   ├── change-review/SKILL.md
     │   ├── code-health/SKILL.md
     │   ├── architectural-decisions/SKILL.md
-    │   └── dead-code-cleanup/SKILL.md
+    │   ├── dead-code-cleanup/SKILL.md
+    │   └── settings/SKILL.md
     ├── CHANGELOG.md
     ├── DEVELOPER.md                   # this file
     └── README.md                      # user-facing docs
@@ -63,8 +64,9 @@ lives at the repo root.
 The `repowise` binary must be on PATH (`/repowise:init` installs it).
 
 **`hooks/hooks.json`** — Registers `SessionStart`
-(`startup|resume|clear` → `repowise-augment`) and `PostToolUse`
-(`Bash|PowerShell|Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*` →
+(`startup|resume|clear` → `repowise-augment`), `SubagentStart`
+(`.*` → `repowise-augment`) and `PostToolUse`
+(`Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*` →
 `repowise-augment`) so context enrichment works as soon as the plugin is
 installed. This mirrors the hooks `repowise init` writes to
 `~/.claude/settings.json`; both firing is safe — see "Hook de-duplication".
@@ -90,7 +92,7 @@ The plugin bundles the same `repowise-augment` `PostToolUse` hook that
 `repowise init` writes to `~/.claude/settings.json`. A user with both installed
 would otherwise get duplicate enrichment on a single tool event. `repowise-augment`
 guards against this: `_emit_response` claims a short-lived, content-keyed lock
-(`_claim_emission` in `packages/cli/src/repowise/cli/commands/augment_cmd.py`)
+(`_claim_emission` in `packages/cli/src/repowise/cli/commands/augment_cmd/command.py`)
 so exactly one of the two firings emits. The guard is fail-open — if anything
 goes wrong it emits rather than risk swallowing a real message.
 
@@ -148,10 +150,11 @@ The plugin version tracks the repowise release it ships alongside (e.g. `0.16.0`
 4. **Only `plugin.json` goes in `plugins/claude-code/.claude-plugin/`.** Everything
    else (`commands/`, `skills/`, `hooks/`) sits at the plugin root. The
    **marketplace** manifest lives at the **repo** root, not the plugin's.
-5. **Default single-repo surface is 11 tools** (the ten flagship tools plus
-   `list_repos`). Workspace mode adds `get_architecture` and
-   `get_blast_radius` automatically (13). Opt-in tools such as
-   `get_conformance` stay off unless configured — see
+5. **Claude Code's default single-repo surface is 10 tools** (the ten
+   flagship tools); a workspace adds `list_repos` (11). Other clients get the
+   five core tools (plus `list_repos` in a workspace). The workspace tools
+   `get_architecture`, `get_blast_radius` and `get_conformance` and the other
+   opt-in tools stay off unless configured; see
    `docs/agent/MCP_TOOLS.md`. Never reference unexposed tools in
    commands/skills.
 6. **Verify CLI flags against the source.** Easy ones to get wrong:

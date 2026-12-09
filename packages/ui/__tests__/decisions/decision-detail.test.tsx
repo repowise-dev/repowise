@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import type { ReactElement } from "react";
 import { DecisionDetail } from "../../src/decisions/decision-detail.js";
@@ -90,19 +90,124 @@ describe("DecisionDetail", () => {
     );
   });
 
-  it("confirms a proposed decision through the dialog and patches via the adapter", async () => {
+  it("confirms a proposed decision in one click and offers an undo", async () => {
     const adapter = makeAdapter();
     renderView(<DecisionDetail decision={makeDecision()} adapter={adapter} />);
 
-    // The action button opens a confirm dialog (shares its label) — scope to it.
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    fireEvent.click(screen.getByRole("button", { name: "Put in force" }));
 
     await waitFor(() =>
       expect(adapter.patchDecision).toHaveBeenCalledWith({ status: "active" }),
     );
-    expect(toastSuccess).toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith(
+      "Decision accepted",
+      expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) }),
+    );
+  });
+
+  // The Undo the toast offers after a review, pressed.
+  async function pressToastUndo(label: string) {
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(label, expect.anything()));
+    const call = toastSuccess.mock.calls.find((c) => c[0] === label)!;
+    await act(async () => {
+      (call[1] as { action: { onClick: () => void } }).action.onClick();
+    });
+  }
+
+  it("puts an accepted decision back where it was when the host can undo a review", async () => {
+    const undoReview = vi.fn(async () => ({ status: "proposed" as const }));
+    const adapter = makeAdapter({ undoReview });
+    renderView(<DecisionDetail decision={makeDecision()} adapter={adapter} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Put in force" }));
+    await pressToastUndo("Decision accepted");
+
+    await waitFor(() => expect(undoReview).toHaveBeenCalledTimes(1));
+    expect(toastSuccess).toHaveBeenCalledWith("Undone. It is back where it was.");
+    expect(adapter.patchDecision).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put in force" })).toBeInTheDocument();
+  });
+
+  it("puts a dismissed decision back too", async () => {
+    const undoReview = vi.fn(async () => ({ status: "proposed" as const }));
+    renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter({ undoReview })} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Dismiss" }));
+    await pressToastUndo("Decision dismissed");
+
+    await waitFor(() => expect(undoReview).toHaveBeenCalledTimes(1));
+    expect(toastSuccess).toHaveBeenCalledWith("Undone. It is back where it was.");
+  });
+
+  it("undoes an accepted decision from the page through the host, showing what it reports", async () => {
+    const undoReview = vi.fn(async () => ({ status: "proposed" as const }));
+    const adapter = makeAdapter({ undoReview });
+    renderView(<DecisionDetail decision={makeDecision({ status: "active" })} adapter={adapter} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    await waitFor(() => expect(undoReview).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "Put in force" })).toBeInTheDocument();
+    expect(toastSuccess).toHaveBeenCalledWith("Undone. It is back where it was.");
+    expect(adapter.patchDecision).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("says why the host refused to undo, and leaves the decision as it was", async () => {
+    const undoReview = vi.fn(async () => {
+      throw new Error("The latest review is Asha's. Accept or dismiss it instead.");
+    });
+    renderView(
+      <DecisionDetail decision={makeDecision({ status: "active" })} adapter={makeAdapter({ undoReview })} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't undo: The latest review is Asha's. Accept or dismiss it instead.",
+      ),
+    );
+    // The toast fires before the pending state clears.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled());
+  });
+
+  it("asks to dismiss from the page's Undo when the host cannot undo a review", async () => {
+    const adapter = makeAdapter();
+    renderView(<DecisionDetail decision={makeDecision({ status: "active" })} adapter={adapter} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(adapter.patchDecision).not.toHaveBeenCalled();
+  });
+
+  it("asks to dismiss instead when the host cannot undo a review", async () => {
+    renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Put in force" }));
+    await pressToastUndo("Decision accepted");
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(toastSuccess).not.toHaveBeenCalledWith("Undone. It is back where it was.");
+  });
+
+  it("dismisses a proposal as a tombstone, not as a deprecation", async () => {
+    // The button sent `deprecated`, which the engine keeps re-deriving on every
+    // index — so a dismissed proposal came back. `dismissed` is the status that
+    // is skipped on re-extraction and hidden from listings.
+    const adapter = makeAdapter();
+    renderView(<DecisionDetail decision={makeDecision()} adapter={adapter} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+
+    await waitFor(() =>
+      expect(adapter.patchDecision).toHaveBeenCalledWith({ status: "dismissed" }),
+    );
   });
 
   it("renders the evolution timeline when the lineage chain is non-trivial", async () => {
@@ -133,25 +238,117 @@ describe("DecisionDetail", () => {
     expect(screen.queryByText(/Invalid Date/i)).not.toBeInTheDocument();
   });
 
-  it("reports staleness as a percentage, like the decisions table does", () => {
-    // It used to render "Staleness: 0.42" here and "42%" in the table — the
-    // same number in two units on two surfaces.
+  it("says when the governed code last moved, once the field is populated", () => {
+    // The line is guarded on the field, which no writer filled until the
+    // staleness pass began deriving it, so it had never rendered.
     renderView(
       <DecisionDetail
-        decision={makeDecision({ staleness_score: 0.42 })}
+        decision={makeDecision({ last_code_change: "2026-03-04T05:06:07Z" })}
         adapter={makeAdapter()}
       />,
     );
-    expect(screen.getByText("Staleness").nextElementSibling).toHaveTextContent(
-      "42%",
+
+    expect(screen.getByText(/Affected files last changed/)).toBeInTheDocument();
+    expect(screen.queryByText(/Invalid Date/i)).not.toBeInTheDocument();
+  });
+
+  it("says nothing about the governed code when the date is unknown", () => {
+    renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter()} />);
+
+    expect(screen.queryByText(/Affected files last changed/)).not.toBeInTheDocument();
+  });
+
+  it("reports what moved as a count, not as a proportion", () => {
+    // Was "Staleness 42%" in a meta ribbon. A proportion has no reading at a
+    // glance; the count it is a proportion of does.
+    renderView(
+      <DecisionDetail
+        decision={makeDecision({
+          staleness_score: 0.42,
+          affected_files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"],
+        })}
+        adapter={makeAdapter()}
+      />,
     );
+    expect(screen.queryByText("Staleness")).not.toBeInTheDocument();
+    expect(screen.queryByText("42%")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/3 of its 6 files have changed since it was recorded/),
+    ).toBeInTheDocument();
+  });
+
+  it("says outright when a record cannot be checked at all", () => {
+    // An unscoped record scores 0.0 and used to render exactly like a record
+    // whose code had not moved. Two meanings, one encoding.
+    renderView(
+      <DecisionDetail
+        decision={makeDecision({ affected_files: [], staleness_score: 0 })}
+        adapter={makeAdapter()}
+      />,
+    );
+    expect(
+      screen.getByText(/names no files, so whether the code moved/),
+    ).toBeInTheDocument();
+  });
+
+  it("states the quiet case rather than leaving it blank", () => {
+    renderView(
+      <DecisionDetail
+        decision={makeDecision({
+          affected_files: ["a.ts", "b.ts"],
+          staleness_score: 0,
+        })}
+        adapter={makeAdapter()}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "All 2 files it names are still tracked and unchanged since it was recorded or last accepted.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("drops confidence from the ribbon, since it restated the source beside it", () => {
+    renderView(
+      <DecisionDetail
+        decision={makeDecision({ confidence: 0.844 })}
+        adapter={makeAdapter()}
+      />,
+    );
+    expect(screen.queryByText("Confidence")).not.toBeInTheDocument();
+    expect(screen.queryByText("84%")).not.toBeInTheDocument();
   });
 
   it("explains what Confirm/Dismiss do next to the buttons", () => {
     renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter()} />);
     expect(
-      screen.getByText(/Confirm marks this as an accurate, current decision/),
+      screen.getByText(/Put in force saves this as a decision your team follows/),
     ).toBeInTheDocument();
+  });
+
+  it("copies the host's review prompt for a candidate, in place of the generic one", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const reviewPrompt = vi.fn((d: DecisionRecord) => `review ${d.id}`);
+    renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter({ reviewPrompt })} />);
+
+    expect(screen.queryByRole("button", { name: /Verify/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("review d1"));
+  });
+
+  it("keeps the verification prompt where no review prompt applies", () => {
+    const reviewPrompt = vi.fn(() => "x");
+    const first = renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter()} />);
+    expect(screen.getByRole("button", { name: "Verify & confirm with AI" })).toBeInTheDocument();
+    first.unmount();
+
+    renderView(
+      <DecisionDetail decision={makeDecision({ status: "active" })} adapter={makeAdapter({ reviewPrompt })} />,
+    );
+    expect(screen.getByRole("button", { name: "Verify with AI" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).not.toBeInTheDocument();
   });
 
   it("offers the enforcement prompt only for active decisions", () => {
@@ -163,6 +360,42 @@ describe("DecisionDetail", () => {
 
     renderView(<DecisionDetail decision={makeDecision()} adapter={makeAdapter()} />);
     expect(screen.queryByRole("button", { name: /Enforce this decision/ })).not.toBeInTheDocument();
+  });
+
+  it("pins a decision in force through the host, and marks it pinned", async () => {
+    const setPinned = vi.fn(async () => undefined);
+    renderView(
+      <DecisionDetail
+        decision={makeDecision({ status: "active", currency: "active" })}
+        adapter={makeAdapter({
+          setPinned,
+          renderRecordPrompts: () => <span>record prompts</span>,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("record prompts")).toBeInTheDocument();
+    expect(screen.queryByText("Pinned")).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+    });
+
+    expect(setPinned).toHaveBeenCalledWith(true);
+    expect(screen.getByText("Pinned")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unpin" })).toBeInTheDocument();
+  });
+
+  it("offers no pin on a background record, or where the host cannot pin", () => {
+    const { unmount } = renderView(
+      <DecisionDetail decision={makeDecision()} adapter={makeAdapter({ setPinned: vi.fn() })} />,
+    );
+    expect(screen.queryByRole("button", { name: "Pin" })).not.toBeInTheDocument();
+    unmount();
+
+    renderView(
+      <DecisionDetail decision={makeDecision({ status: "active" })} adapter={makeAdapter()} />,
+    );
+    expect(screen.queryByRole("button", { name: "Pin" })).not.toBeInTheDocument();
   });
 
   it("renders a host-supplied linked-issues slot, and nothing when omitted", () => {

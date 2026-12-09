@@ -2,45 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 from repowise.server.mcp_server.tool_overview import (
     _compact_overview_content,
     _dedupe_tour_steps,
-    _module_description,
-    _truncate_at_word,
 )
-
-
-class TestTruncateAtWord:
-    def test_short_unchanged(self):
-        assert _truncate_at_word("short", 120) == "short"
-
-    def test_cuts_at_word_boundary_with_ellipsis(self):
-        text = (
-            "Implements the server-side application logic for MCP tooling, "
-            "including budget/risk/meta helpers and request/response handling"
-        )
-        out = _truncate_at_word(text, 120)
-        assert out.endswith("…")
-        # No mid-word fragment: every word emitted exists in the source.
-        for word in out.rstrip("…").split():
-            assert word in text
-
-
-class TestModuleDescription:
-    def test_strips_overview_boilerplate(self):
-        content = "## Overview\n\nThe `core/distill` module is the distillation subsystem."
-        out = _module_description(content)
-        assert not out.startswith("##")
-        assert out.startswith("The `core/distill` module")
-
-    def test_truncates_long_prose_at_word(self):
-        content = "## Overview\n\n" + ("word " * 100)
-        out = _module_description(content, limit=50)
-        assert len(out) <= 51
-        assert out.endswith("…")
-
-    def test_empty_content(self):
-        assert _module_description("") == ""
 
 
 class TestCompactOverviewContent:
@@ -64,6 +31,28 @@ class TestCompactOverviewContent:
 
     def test_empty_content(self):
         assert _compact_overview_content("") == ""
+
+    def test_a_lead_of_title_and_stats_carries_the_summary_under_it(self):
+        # The page built without a model: title and a stats line, then the summary.
+        content = (
+            "# Repository Overview: flask\n\n**Files:** 128 | **Lines:** 16030\n\n"
+            "## Project Summary\n\n\n`flask` is a python codebase of 128 files. "
+            "Execution starts at `src/flask/app.py`.\n\n\n\n"
+            "## System map\n\n```mermaid\nflowchart TB\n```\n\n## Primary Execution Flows\n\n- x"
+        )
+        assert _compact_overview_content(content) == (
+            "# Repository Overview: flask\n\n**Files:** 128 | **Lines:** 16030\n\n"
+            "## Project Summary\n\n`flask` is a python codebase of 128 files. "
+            "Execution starts at `src/flask/app.py`."
+        )
+
+    def test_a_lead_with_prose_is_not_extended(self):
+        content = "# repowise: overview\n\nRepowise indexes code.\n\n## Getting Started\n\nRun it."
+        assert _compact_overview_content(content) == "# repowise: overview\n\nRepowise indexes code."
+
+    def test_a_bold_opening_sentence_is_prose(self):
+        lead = "# x\n\n**Repowise** indexes code. **Usage:** run it."
+        assert _compact_overview_content(f"{lead}\n\n## More\n\nText.") == lead
 
 
 class TestDedupeTourSteps:
@@ -94,3 +83,55 @@ class TestDedupeTourSteps:
 
     def test_empty(self):
         assert _dedupe_tour_steps([]) == []
+
+
+class TestBuildGuidedTourOrder:
+    def test_order_is_contiguous_after_dedupe(self):
+        from types import SimpleNamespace
+
+        from repowise.server.mcp_server.tool_overview import _build_guided_tour
+
+        tour = [
+            {"order": 1, "title": "a.py", "kind": "code", "reason": "entry"},
+            {"order": 2, "title": "b.py", "kind": "code", "reason": "hub"},
+            {"order": 3, "title": "c.py", "kind": "code", "reason": "hub"},
+            {"order": 4, "title": "d.py", "kind": "code", "reason": "infra"},
+        ]
+        page = SimpleNamespace(metadata_json=json.dumps({"guided_tour": tour}))
+        result: dict = {}
+        _build_guided_tour(page, result, {}, want_tour=True)
+
+        orders = [step["order"] for step in result["guided_tour"]]
+        assert orders == list(range(1, len(orders) + 1))
+
+    def test_step_count_is_the_steps_served(self):
+        """The count names the folded tour include=["tour"] serves, asked for or not."""
+        from types import SimpleNamespace
+
+        from repowise.server.mcp_server.tool_overview import _build_guided_tour
+
+        tour = [
+            {"title": "a.py", "kind": "code", "reason": "entry"},
+            {"title": "b.py", "kind": "code", "reason": "hub"},
+            {"title": "c.py", "kind": "code", "reason": "hub"},
+        ]
+        page = SimpleNamespace(metadata_json=json.dumps({"guided_tour": tour}))
+        for want_tour in (False, True):
+            result: dict = {"architecture": {"layers": [], "tour_step_count": 3}}
+            _build_guided_tour(page, result, {}, want_tour=want_tour)
+            assert result["architecture"]["tour_step_count"] == 2
+        assert len(result["guided_tour"]) == 2
+
+
+def test_git_health_without_riskiest_files_sends_no_empty_list():
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_overview.history import _build_git_health
+
+    quiet = SimpleNamespace(
+        file_path="a.py", is_hotspot=False, commit_count_30d=0, commit_count_90d=0
+    )  # fmt: skip
+
+    block = _build_git_health([quiet])
+
+    assert block == {"hotspot_count": 0, "churn_trend": "stable"}

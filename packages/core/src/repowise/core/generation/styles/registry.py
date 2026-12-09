@@ -30,26 +30,29 @@ _MAX_DIRECTIVE_CHARS = 8000
 _STYLES_DIRNAME = "styles"
 
 # ---------------------------------------------------------------------------
-# Built-in styles (see WIKI_STYLES_PLAN.md D1). ``comprehensive`` is inert by
-# design — empty directive and note — so it reproduces the pre-feature output
-# byte-for-byte and never invalidates existing cached pages.
+# Built-in styles (see WIKI_STYLES_PLAN.md D1). ``comprehensive`` carries the
+# default voice and the only word budget; it applies to onboarding pages too,
+# since those are written for the same new engineer.
 # ---------------------------------------------------------------------------
 
 _BUILTIN_STYLES: dict[str, StyleSpec] = {
     "comprehensive": StyleSpec(
         name="comprehensive",
         description="Full, narrative documentation for humans and AI (default).",
+        user_directive=d.COMPREHENSIVE_DIRECTIVE,
+        length_note=d.COMPREHENSIVE_LENGTH,
+        onboarding_condenses=True,
     ),
     "caveman": StyleSpec(
         name="caveman",
-        description="Token-condensed, AI-first pages — terse fragments, ~70% smaller.",
+        description="Token-condensed, AI-first pages in terse fragments, about 70% smaller.",
         user_directive=d.CAVEMAN_DIRECTIVE,
         system_note=d.CAVEMAN_SYSTEM_NOTE,
         onboarding_condenses=True,
     ),
     "reference": StyleSpec(
         name="reference",
-        description="API-manual style — signature-dense, exhaustive, minimal narrative.",
+        description="Signature-dense and exhaustive like an API manual, with little narrative.",
         user_directive=d.REFERENCE_DIRECTIVE,
         system_note=d.REFERENCE_SYSTEM_NOTE,
         onboarding_condenses=False,

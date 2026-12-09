@@ -1,19 +1,22 @@
 """Unit tests for repowise MCP server tools.
 
-Tests all 9 MCP tools using an in-memory SQLite database with pre-populated
+Tests the MCP tools against a per-test SQLite file store with pre-populated
 test data, mirroring the conftest pattern from the REST API tests.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from repowise.core.persistence.database import init_db
+from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     DecisionRecord,
@@ -31,14 +34,42 @@ from repowise.core.providers.embedding.base import MockEmbedder
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
 
+def _sqlite_url(path: Path) -> str:
+    return f"sqlite+aiosqlite:///{path.as_posix()}"
+
+
+@pytest.fixture(scope="session")
+def _store_template(tmp_path_factory) -> Path:
+    """One initialised store per worker, built once and copied by each test.
+
+    A copy takes about 2 ms where ``init_db`` on a fresh store takes about 300.
+    """
+    path = tmp_path_factory.mktemp("store-template") / "wiki.db"
+
+    async def build() -> None:
+        eng = create_engine(_sqlite_url(path))
+        await init_db(eng)
+        await eng.dispose()
+
+    # Its own thread and loop: a session fixture runs outside any test's loop.
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(asyncio.run, build()).result()
+    return path
+
+
 @pytest.fixture
-async def engine():
-    eng = create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    await init_db(eng)
+async def engine(_store_template, tmp_path_factory):
+    """A file store opened the way the server opens one.
+
+    Every session gets its own connection. On a shared in-memory connection a
+    tool leg cancelled at its time budget closes that connection under the
+    legs running beside it, and concurrent closes of one aiosqlite connection
+    never return, so the test hung until the timeout.
+    """
+    path = tmp_path_factory.mktemp("store") / "wiki.db"
+    shutil.copyfile(_store_template, path)
+    eng = create_engine(_sqlite_url(path))
+    await init_db(eng)  # the copy carries the schema stamp: two header reads
     yield eng
     await eng.dispose()
 
@@ -48,9 +79,24 @@ async def factory(engine):
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
+class _SeedSession(AsyncSession):
+    """Commits on every flush, so rows a test seeds reach the tool's own sessions.
+
+    Each session has its own connection, and another connection sees only
+    committed rows; an open write would also hold the store's write lock
+    against the tool. Only an explicit ``flush()`` commits: rows that reach
+    the store through autoflush or ``session.execute(update(...))`` stay
+    uncommitted until a test flushes.
+    """
+
+    async def flush(self, objects=None) -> None:
+        await super().flush(objects)
+        await self.commit()
+
+
 @pytest.fixture
-async def session(factory):
-    async with factory() as s:
+async def session(engine):
+    async with _SeedSession(engine, expire_on_commit=False) as s:
         yield s
         await s.commit()
 
@@ -71,13 +117,13 @@ async def vector_store():
 
 
 @pytest.fixture
-async def repo_id(session: AsyncSession) -> str:
+async def repo_id(session: AsyncSession, tmp_path) -> str:
     """Create a test repository and return its ID."""
     repo = Repository(
         id="repo1",
         name="test-repo",
         url="https://github.com/example/test-repo",
-        local_path="/tmp/test-repo",
+        local_path=str(tmp_path),
         default_branch="main",
         settings_json="{}",
         created_at=_NOW,
@@ -564,7 +610,7 @@ async def populated_db(session: AsyncSession, repo_id: str) -> str:
 
 
 @pytest.fixture
-async def setup_mcp(factory, fts, vector_store, populated_db):
+async def setup_mcp(factory, fts, vector_store, populated_db, tmp_path):
     """Configure the MCP module's global state for testing."""
     import repowise.server.mcp_server as mcp_mod
 
@@ -572,7 +618,7 @@ async def setup_mcp(factory, fts, vector_store, populated_db):
     mcp_mod._fts = fts
     mcp_mod._vector_store = vector_store
     mcp_mod._decision_store = InMemoryVectorStore(embedder=MockEmbedder())
-    mcp_mod._repo_path = "/tmp/test-repo"
+    mcp_mod._repo_path = str(tmp_path)
 
     yield populated_db
 
@@ -585,6 +631,42 @@ async def setup_mcp(factory, fts, vector_store, populated_db):
     mcp_mod._registry = None
     mcp_mod._workspace_root = None
     mcp_mod._embedder_status = None
+    mcp_mod._release_check = None
+    mcp_mod._release_announced = None
+
+
+@pytest.fixture
+async def pr_checkout(setup_mcp, session, tmp_path):
+    """A git checkout of the fixture's files, indexed at its HEAD.
+
+    PR mode selects tests the way ``repowise impacted-tests`` does, which reads
+    the checkout (its tracked files) and the commit the index describes.
+    """
+    import subprocess
+
+    from sqlalchemy import update
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    for path in ("src/auth/service.py", "src/auth/middleware.py", "src/db/models.py"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / "tests/test_service.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    git("add", "src", "tests")
+    git("-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-qm", "seed")
+    head = git("rev-parse", "HEAD")
+    await session.execute(update(Repository).where(Repository.id == "repo1").values(head_commit=head))
+    # Stamped by the indexer: an ordinary test that walks nothing.
+    await session.execute(
+        update(GraphNode).where(GraphNode.is_test == True).values(always_run_reason="")  # noqa: E712
+    )
+    await session.flush()
+    return setup_mcp
 
 
 @pytest.fixture
@@ -637,7 +719,7 @@ async def health_data(session: AsyncSession, populated_db: str) -> str:
                 "function_name": "authenticate",
                 "line_start": 10,
                 "line_end": 80,
-                "details": {"ccn": 15, "cognitive": 30, "nloc": 70},
+                "details": {"ccn": 15, "cognitive": 30, "nloc": 70, "deepest_block": {"start": 40, "end": 52}},
                 "health_impact": 1.2,
                 "reason": "authenticate has cyclomatic complexity 15",
             },
@@ -684,3 +766,120 @@ async def health_data(session: AsyncSession, populated_db: str) -> str:
     )
     await session.commit()
     return rid
+
+
+@pytest.fixture
+def debug_meta(monkeypatch):
+    """Restore the diagnostic ``_meta`` fields, for tests of the accounting itself."""
+    from repowise.server.mcp_server._meta import DEBUG_META_ENV
+
+    monkeypatch.setenv(DEBUG_META_ENV, "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_savings_writes_outside_a_test_repo(monkeypatch):
+    """Keep a tool call in these tests from banking a saving in the real repo.
+
+    Clearing the process-global repo path is not enough: the budget layer falls
+    back to the current working directory, which under pytest is the checkout
+    itself. So a test driving ``tool_middleware`` wrote canonical events into
+    the developer's own ledger, where they look like live traffic and are
+    recognisable only by their synthetic tool names.
+
+    Neutralised at the write rather than at the resolver, because the same
+    resolver decides where omission refs are stored and the budget tests depend
+    on that still working. A test that wants a real event drives the recorder
+    itself.
+    """
+    from repowise.server.mcp_server import _state
+
+    monkeypatch.setattr(_state, "_repo_path", None, raising=False)
+    from repowise.core.savings import recorder
+
+    monkeypatch.setattr(recorder, "record_event", lambda repo_root, payload: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_omission_writes_outside_a_test_repo(monkeypatch, tmp_path):
+    """Send dropped content somewhere disposable, not the developer's store.
+
+    The other half of the same leak. Clearing the repo path is not enough here
+    either: with no root to resolve from, ``default_store_path`` falls back to
+    the current working directory, which under pytest is the checkout, so a
+    test driving the budget layer wrote omission rows into the real
+    ``.repowise``. Twelve of them accumulated there carrying 1,047,171 tokens
+    of fixture padding, and because ``original_tokens`` is honest about the
+    size of synthetic content they read as the largest omissions in the store.
+
+    Redirected at the resolver rather than stubbed out, unlike the savings
+    writer above: the budget tests assert that a dropped value comes back, so
+    the store has to keep working. It just works somewhere else.
+    """
+    from repowise.core.distill import store as store_module
+    from repowise.server.mcp_server._budget import collector
+
+    store = tmp_path / "omissions" / "omissions.db"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    real = store_module.default_store_path
+
+    def resolve(start=None):
+        """Redirect only the rootless fallback, which is the whole leak.
+
+        A test that stands up its own repository and asks for *that* path gets
+        the real answer: several of them write through the budget layer and
+        then read the dropped content back out of the store they named, and a
+        blanket redirect sends the write to one database and the read to
+        another. What has no defensible answer under pytest is ``start=None``,
+        where the resolver falls back to the current working directory and
+        finds the developer's own checkout.
+        """
+        return store if start is None else real(start)
+
+    # Both, and the pair is the point. The collector imported the resolver by
+    # name at module scope, so patching only its source misses the write; every
+    # reader imports it inside the function, so patching only the collector
+    # misses the read.
+    monkeypatch.setattr(store_module, "default_store_path", resolve)
+    monkeypatch.setattr(collector, "default_store_path", resolve)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_change_risk_cache(monkeypatch):
+    """Each test scores its ranges and scans its branches itself; a cached
+    payload or scan would hide its patches."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_change_risk import cache
+
+    monkeypatch.setattr(cache, "_SCORED", OrderedDict())
+    monkeypatch.setattr(cache, "_SCANS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_keyless_replies(monkeypatch):
+    """Each test answers its question itself; a kept keyless reply would hide it."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_answer import cache
+
+    monkeypatch.setattr(cache, "_KEYLESS_REPLIES", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_origin_walks(monkeypatch):
+    """Each test walks git itself; a kept origin walk would hide it."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_answer import origin
+
+    monkeypatch.setattr(origin, "_WALKS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_episode_verdicts(monkeypatch):
+    """Each test asks git itself; a remembered verdict would hide the query."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_answer import episodes
+
+    monkeypatch.setattr(episodes, "_VERDICTS", OrderedDict())

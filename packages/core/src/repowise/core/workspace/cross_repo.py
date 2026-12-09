@@ -1,4 +1,7 @@
-"""Cross-repo intelligence — co-change detection, manifest scanning, overlay persistence.
+"""Cross-repo intelligence: co-change detection, manifest edges, overlay persistence.
+
+Manifest scanning itself lives in :mod:`.manifests`; this module runs it and
+persists what it finds alongside the co-change edges.
 
 Runs during ``repowise update --workspace`` (write path).  The resulting JSON
 is loaded by :class:`CrossRepoEnricher` in the MCP server (read path).
@@ -21,7 +24,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from ..co_change import CO_CHANGE_DECAY_TAU
+from ..fsutils import atomic_write_text
 from .config import WorkspaceConfig, ensure_workspace_data_dir
+from .manifests import (
+    CrossRepoPackageDep,
+    CrossRepoPackageDiagnostic,
+    detect_package_dependencies_with_diagnostics,
+)
 
 _log = logging.getLogger("repowise.workspace.cross_repo")
 
@@ -33,14 +43,14 @@ CROSS_REPO_EDGES_FILENAME = "cross_repo_edges.json"
 
 # Bump when the meaning of the persisted fields changes; ``load_overlay``
 # discards older versions so stale scores never reach consumers that assume
-# the new semantics (v2: strength became a bounded [0,1) session share).
-_OVERLAY_VERSION: int = 2
-
-# Same decay constant as intra-repo co-change (git_indexer.py)
-_CO_CHANGE_DECAY_TAU: float = 180.0
+# the new semantics (v2: strength became a bounded [0,1) session share;
+# v3: co-change rows gained bounded supporting evidence — authors, example
+# commit pairs, max time gap — issue #483; v4: package deps gained
+# ``reached_files``, the provider files the dependent's imports reach).
+_OVERLAY_VERSION: int = 4
 
 _DEFAULT_TIME_WINDOW_HOURS: int = 24
-_DEFAULT_COMMIT_LIMIT: int = 500
+_CROSS_REPO_COMMIT_LIMIT: int = 500
 # Strength is a bounded [0, 1) share (see detect_cross_repo_co_changes), so
 # the floor is a ratio: pairs that co-occur in under ~20% of the less-active
 # file's sessions are coincidence, not coupling.
@@ -60,14 +70,19 @@ _UBIQUITY_MIN_HISTORY: int = 30
 # 2-of-2 sessions (67% after smoothing) cannot outrank sustained coupling
 # like 30-of-40 (73%).
 _STRENGTH_SMOOTHING: float = 1.0
-_MAX_EDGES: int = 200
+# Public: the workspace API reports which of these caps trimmed the overlay.
+MAX_EDGES: int = 200
 # One hyperactive repo pair must not consume the whole edge budget and starve
 # the other pairs out of the overlay.
-_MAX_EDGES_PER_REPO_PAIR: int = 50
+MAX_EDGES_PER_REPO_PAIR: int = 50
 # Per-session cap on files paired per side, guarding the O(N*M) cross-product
 # against sprawling release/codemod sessions.
 _MAX_FILES_PER_SESSION_SIDE: int = 20
-
+# Evidence capture (#483): how many example matched commit pairs survive per
+# co-change pair, and how many distinct authors are recorded. Bounded so a
+# pair backed by hundreds of commit pairs cannot bloat the persisted overlay.
+_MAX_EVIDENCE_COMMIT_PAIRS: int = 3
+_MAX_EVIDENCE_AUTHORS: int = 5
 
 # ---------------------------------------------------------------------------
 # Noise-file filtering
@@ -162,6 +177,21 @@ def _is_noise_path(path: str) -> bool:
 
 
 @dataclass
+class CoChangeEvidence:
+    """Bounded supporting evidence for one cross-repo co-change pair (#483).
+
+    A pair is a temporal, same-author hint; the evidence is what lets a user
+    judge whether the relationship is meaningful. The sample is capped —
+    ``_MAX_EVIDENCE_COMMIT_PAIRS`` example matched commit pairs per pair, so
+    the overlay cannot bloat on pairs backed by hundreds of commit pairs.
+    """
+
+    authors: list[str]  # distinct author emails, dedup, insertion order
+    commit_pairs: list[dict]  # capped [{source_sha, target_sha, date, gap_hours}]
+    max_gap_hours: float  # largest time gap between a matched commit pair
+
+
+@dataclass
 class CrossRepoCoChange:
     source_repo: str
     source_file: str
@@ -170,14 +200,7 @@ class CrossRepoCoChange:
     strength: float  # bounded [0, 1) recency-weighted share of co-sessions
     frequency: int  # distinct work sessions in which both files changed
     last_date: str  # ISO date of most recent co-change
-
-
-@dataclass
-class CrossRepoPackageDep:
-    source_repo: str
-    target_repo: str
-    source_manifest: str
-    kind: str  # npm_local_path, pip_path, cargo_path, go_replace
+    evidence: CoChangeEvidence | None = None  # bounded sample, None pre-#483 overlays
 
 
 @dataclass
@@ -186,7 +209,16 @@ class CrossRepoOverlay:
     generated_at: str = ""
     co_changes: list[CrossRepoCoChange] = field(default_factory=list)
     package_deps: list[CrossRepoPackageDep] = field(default_factory=list)
+    package_diagnostics: list[CrossRepoPackageDiagnostic] = field(default_factory=list)
     repo_summaries: dict[str, dict] = field(default_factory=dict)
+    #: How many pairs cleared the strength/session thresholds before
+    #: ``MAX_EDGES`` / ``MAX_EDGES_PER_REPO_PAIR`` trimmed ``co_changes``.
+    #: Equal to ``len(co_changes)`` when nothing was dropped. Not a count of
+    #: every pair in git history: ``_MAX_FILES_PER_SESSION_SIDE`` bounds each
+    #: session before pairing, so pairs involving an evicted file are in
+    #: neither number.
+    total_co_changes: int = 0
+    total_package_diagnostics: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -194,17 +226,50 @@ class CrossRepoOverlay:
             "generated_at": self.generated_at,
             "co_changes": [asdict(c) for c in self.co_changes],
             "package_deps": [asdict(d) for d in self.package_deps],
+            "package_diagnostics": [asdict(d) for d in self.package_diagnostics],
             "repo_summaries": self.repo_summaries,
+            "total_co_changes": self.total_co_changes or len(self.co_changes),
+            "total_package_diagnostics": self.total_package_diagnostics
+            or len(self.package_diagnostics),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> CrossRepoOverlay:
+        def _co_change(c: dict) -> CrossRepoCoChange:
+            ev = c.get("evidence")
+            evidence = None
+            if isinstance(ev, dict) and (ev.get("commit_pairs") or ev.get("authors")):
+                evidence = CoChangeEvidence(
+                    authors=list(ev.get("authors") or []),
+                    commit_pairs=list(ev.get("commit_pairs") or []),
+                    max_gap_hours=float(ev.get("max_gap_hours", 0.0)),
+                )
+            return CrossRepoCoChange(
+                source_repo=c["source_repo"],
+                source_file=c["source_file"],
+                target_repo=c["target_repo"],
+                target_file=c["target_file"],
+                strength=float(c["strength"]),
+                frequency=int(c["frequency"]),
+                last_date=c.get("last_date", ""),
+                evidence=evidence,
+            )
+
+        co_changes = [_co_change(c) for c in data.get("co_changes", [])]
         return cls(
             version=data.get("version", 1),
             generated_at=data.get("generated_at", ""),
-            co_changes=[CrossRepoCoChange(**c) for c in data.get("co_changes", [])],
+            co_changes=co_changes,
             package_deps=[CrossRepoPackageDep(**d) for d in data.get("package_deps", [])],
+            package_diagnostics=[
+                CrossRepoPackageDiagnostic(**d) for d in data.get("package_diagnostics", [])
+            ],
             repo_summaries=data.get("repo_summaries", {}),
+            total_co_changes=data.get("total_co_changes", len(co_changes)),
+            total_package_diagnostics=data.get(
+                "total_package_diagnostics",
+                len(data.get("package_diagnostics", [])),
+            ),
         )
 
 
@@ -219,6 +284,7 @@ class _GitCommit:
     timestamp: int  # Unix epoch
     files: list[str] = field(default_factory=list)
     author_name: str = ""
+    sha: str = ""  # full commit SHA (%H)
 
     @property
     def author_identity(self) -> str:
@@ -236,7 +302,7 @@ class _GitCommit:
 
 def _parse_git_log(
     repo_path: Path,
-    commit_limit: int = _DEFAULT_COMMIT_LIMIT,
+    commit_limit: int = _CROSS_REPO_COMMIT_LIMIT,
 ) -> list[_GitCommit]:
     """Run ``git log`` and parse into structured commit records.
 
@@ -250,12 +316,13 @@ def _parse_git_log(
                 "log",
                 f"-{commit_limit}",
                 # %x01 separator: author names may contain "|"
-                "--format=%x00%ae%x01%an%x01%ct",
+                "--format=%x00%ae%x01%an%x01%ct%x01%H",
                 "--name-only",
                 "--no-merges",
             ],
             cwd=str(repo_path),
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=60,
             encoding="utf-8",
@@ -277,18 +344,20 @@ def _parse_git_log(
                 commits.append(current)
 
             header = line.lstrip("\x00").strip()
-            parts = header.split("\x01", 2)
-            if len(parts) == 3:
+            parts = header.split("\x01", 3)
+            if len(parts) >= 3:
                 email = parts[0].strip()
                 name = parts[1].strip()
                 try:
                     ts = int(parts[2].strip())
                 except (ValueError, TypeError):
                     ts = 0
+                sha = parts[3].strip() if len(parts) == 4 else ""
                 current = _GitCommit(
                     author_email=email,
                     timestamp=ts,
                     author_name=name,
+                    sha=sha,
                 )
             else:
                 current = None
@@ -380,10 +449,10 @@ def detect_cross_repo_co_changes(
     repo_paths: dict[str, Path],
     *,
     time_window_hours: int = _DEFAULT_TIME_WINDOW_HOURS,
-    commit_limit: int = _DEFAULT_COMMIT_LIMIT,
+    commit_limit: int = _CROSS_REPO_COMMIT_LIMIT,
     min_score: float = _MIN_CROSS_REPO_SCORE,
     min_sessions: int = _MIN_CO_SESSIONS,
-) -> list[CrossRepoCoChange]:
+) -> tuple[list[CrossRepoCoChange], int]:
     """Find files across repos that the same author changes in the same
     work sessions.
 
@@ -401,9 +470,14 @@ def detect_cross_repo_co_changes(
        recent work that also touched the partner"
     6. Keep pairs with >= min_sessions co-sessions and strength >= min_score,
        cap per repo pair, then globally
+
+    Returns the capped list and the number of pairs that cleared step 6's
+    thresholds before capping, so the caller can say how much it is showing.
+    That total is measured after step 3's per-session file cap, so it bounds
+    what this miner scored, not what git history contains.
     """
     if len(repo_paths) < 2:
-        return []
+        return [], 0
 
     now_ts = time.time()
     window_seconds = time_window_hours * 3600
@@ -429,7 +503,7 @@ def detect_cross_repo_co_changes(
     repo_commits = _drop_ubiquitous_files(filtered)
 
     if len(repo_commits) < 2:
-        return []
+        return [], 0
 
     # Step 3: Group all commits by author identity, tagged with repo alias
     author_commits: dict[str, list[tuple[str, _GitCommit]]] = defaultdict(list)
@@ -443,6 +517,10 @@ def detect_cross_repo_co_changes(
     pair_scores: dict[tuple[str, str, str, str], float] = defaultdict(float)
     pair_freq: dict[tuple[str, str, str, str], int] = defaultdict(int)
     pair_last_ts: dict[tuple[str, str, str, str], int] = {}
+    # Evidence capture (#483): per-pair bounded sample of matched commits.
+    pair_evidence: dict[tuple[str, str, str, str], dict] = defaultdict(
+        lambda: {"authors": [], "commit_pairs": [], "max_gap_hours": 0.0}
+    )
 
     for tagged_commits in author_commits.values():
         tagged_commits.sort(key=lambda x: x[1].timestamp)
@@ -450,7 +528,7 @@ def detect_cross_repo_co_changes(
         for session in _build_sessions(tagged_commits, window_seconds):
             last_ts = max(c.timestamp for _, c in session)
             age_days = max((now_ts - last_ts) / 86400.0, 0.0)
-            weight = math.exp(-age_days / _CO_CHANGE_DECAY_TAU)
+            weight = math.exp(-age_days / CO_CHANGE_DECAY_TAU)
 
             # Files per repo for this session, with how many of the
             # session's commits touched each one
@@ -495,6 +573,41 @@ def detect_cross_repo_co_changes(
                             pair_freq[key] += 1
                             if key not in pair_last_ts or last_ts > pair_last_ts[key]:
                                 pair_last_ts[key] = last_ts
+                            # Evidence (#483): one example matched commit pair
+                            # per session — the commits in each repo that
+                            # touched the two files — capped per pair and
+                            # deduped by (source_sha, target_sha).
+                            ev = pair_evidence[key]
+                            src_commit = next(
+                                (c for _, c in session if c.sha and fa in c.files),
+                                None,
+                            )
+                            tgt_commit = next(
+                                (c for _, c in session if c.sha and fb in c.files),
+                                None,
+                            )
+                            if src_commit is not None and tgt_commit is not None:
+                                gap = abs(src_commit.timestamp - tgt_commit.timestamp) / 3600.0
+                                ev["max_gap_hours"] = max(ev["max_gap_hours"], gap)
+                                for email in (src_commit.author_email, tgt_commit.author_email):
+                                    if email and email not in ev["authors"]:
+                                        ev["authors"].append(email)
+                                pair = (src_commit.sha, tgt_commit.sha)
+                                if len(ev["commit_pairs"]) < _MAX_EVIDENCE_COMMIT_PAIRS and not any(
+                                    p["source_sha"] == pair[0] and p["target_sha"] == pair[1]
+                                    for p in ev["commit_pairs"]
+                                ):
+                                    ev["commit_pairs"].append(
+                                        {
+                                            "source_sha": pair[0][:8],
+                                            "target_sha": pair[1][:8],
+                                            "date": datetime.fromtimestamp(
+                                                last_ts, tz=UTC
+                                            ).strftime("%Y-%m-%d"),
+                                            "gap_hours": round(gap, 1),
+                                        }
+                                    )
+                            ev["authors"] = ev["authors"][:_MAX_EVIDENCE_AUTHORS]
 
     # Step 5+6: Normalize to a bounded share, filter, and build results
     results: list[CrossRepoCoChange] = []
@@ -514,10 +627,16 @@ def detect_cross_repo_co_changes(
             continue
         last_ts = pair_last_ts.get((src_repo, src_file, tgt_repo, tgt_file), 0)
         last_date = (
-            datetime.fromtimestamp(last_ts, tz=UTC).strftime("%Y-%m-%d")
-            if last_ts > 0
-            else ""
+            datetime.fromtimestamp(last_ts, tz=UTC).strftime("%Y-%m-%d") if last_ts > 0 else ""
         )
+        ev = pair_evidence.get((src_repo, src_file, tgt_repo, tgt_file))
+        evidence = None
+        if ev and (ev["commit_pairs"] or ev["authors"]):
+            evidence = CoChangeEvidence(
+                authors=ev["authors"][:_MAX_EVIDENCE_AUTHORS],
+                commit_pairs=ev["commit_pairs"][:_MAX_EVIDENCE_COMMIT_PAIRS],
+                max_gap_hours=round(ev["max_gap_hours"], 1),
+            )
         results.append(
             CrossRepoCoChange(
                 source_repo=src_repo,
@@ -527,6 +646,7 @@ def detect_cross_repo_co_changes(
                 strength=round(strength, 3),
                 frequency=freq,
                 last_date=last_date,
+                evidence=evidence,
             )
         )
 
@@ -537,352 +657,21 @@ def detect_cross_repo_co_changes(
     capped: list[CrossRepoCoChange] = []
     for r in results:
         pair_key = (r.source_repo, r.target_repo)
-        if per_pair[pair_key] >= _MAX_EDGES_PER_REPO_PAIR:
+        if per_pair[pair_key] >= MAX_EDGES_PER_REPO_PAIR:
             continue
         per_pair[pair_key] += 1
         capped.append(r)
-        if len(capped) >= _MAX_EDGES:
+        if len(capped) >= MAX_EDGES:
             break
-    return capped
-
-
-# ---------------------------------------------------------------------------
-# Package / manifest dependency detection
-# ---------------------------------------------------------------------------
-
-
-def _resolve_target_repo(
-    relative_ref: str,
-    source_repo_path: Path,
-    repo_paths: dict[str, Path],
-) -> str | None:
-    """Resolve a relative path reference to a repo alias, or None."""
-    try:
-        target_abs = (source_repo_path / relative_ref).resolve()
-        for alias, repo_path in repo_paths.items():
-            if target_abs == repo_path.resolve() or str(target_abs).startswith(
-                str(repo_path.resolve())
-            ):
-                return alias
-    except Exception:
-        pass
-    return None
-
-
-def _scan_package_json(
-    repo_path: Path,
-    repo_paths: dict[str, Path],
-    alias: str,
-) -> list[CrossRepoPackageDep]:
-    """Scan package.json for local file: references to sibling repos."""
-    results: list[CrossRepoPackageDep] = []
-    pkg_json = repo_path / "package.json"
-    if not pkg_json.is_file():
-        return results
-
-    try:
-        data = json.loads(pkg_json.read_text(encoding="utf-8"))
-    except Exception:
-        return results
-
-    for dep_key in ("dependencies", "devDependencies", "peerDependencies"):
-        deps = data.get(dep_key, {})
-        if not isinstance(deps, dict):
-            continue
-        for _name, version in deps.items():
-            if isinstance(version, str) and version.startswith("file:"):
-                rel_path = version[5:]  # strip "file:"
-                target = _resolve_target_repo(rel_path, repo_path, repo_paths)
-                if target and target != alias:
-                    results.append(
-                        CrossRepoPackageDep(
-                            source_repo=alias,
-                            target_repo=target,
-                            source_manifest="package.json",
-                            kind="npm_local_path",
-                        )
-                    )
-
-    # Check workspaces field
-    workspaces = data.get("workspaces", [])
-    if isinstance(workspaces, dict):
-        workspaces = workspaces.get("packages", [])
-    # Workspaces are globs — we just check if they point to sibling repos
-    for ws in workspaces if isinstance(workspaces, list) else []:
-        if isinstance(ws, str) and ".." in ws:
-            target = _resolve_target_repo(ws.rstrip("/*"), repo_path, repo_paths)
-            if target and target != alias:
-                results.append(
-                    CrossRepoPackageDep(
-                        source_repo=alias,
-                        target_repo=target,
-                        source_manifest="package.json",
-                        kind="npm_workspace",
-                    )
-                )
-
-    return results
-
-
-def _scan_pyproject_toml(
-    repo_path: Path,
-    repo_paths: dict[str, Path],
-    alias: str,
-) -> list[CrossRepoPackageDep]:
-    """Scan pyproject.toml for path dependencies."""
-    results: list[CrossRepoPackageDep] = []
-    toml_path = repo_path / "pyproject.toml"
-    if not toml_path.is_file():
-        return results
-
-    try:
-        # Use tomllib (Python 3.11+) or tomli
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore[no-redef]
-        with open(toml_path, "rb") as f:
-            data = tomllib.load(f)
-    except Exception:
-        return results
-
-    # Poetry path dependencies
-    poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
-    for _name, spec in poetry_deps.items() if isinstance(poetry_deps, dict) else []:
-        if isinstance(spec, dict) and "path" in spec:
-            target = _resolve_target_repo(spec["path"], repo_path, repo_paths)
-            if target and target != alias:
-                results.append(
-                    CrossRepoPackageDep(
-                        source_repo=alias,
-                        target_repo=target,
-                        source_manifest="pyproject.toml",
-                        kind="pip_path",
-                    )
-                )
-
-    # PEP 621 dependencies with path (uncommon but possible via tool configs)
-    for group_key in ("dependencies", "optional-dependencies"):
-        group = data.get("project", {}).get(group_key, {})
-        if isinstance(group, dict):
-            for _name, spec in group.items():
-                if isinstance(spec, dict) and "path" in spec:
-                    target = _resolve_target_repo(spec["path"], repo_path, repo_paths)
-                    if target and target != alias:
-                        results.append(
-                            CrossRepoPackageDep(
-                                source_repo=alias,
-                                target_repo=target,
-                                source_manifest="pyproject.toml",
-                                kind="pip_path",
-                            )
-                        )
-
-    return results
-
-
-def _scan_cargo_toml(
-    repo_path: Path,
-    repo_paths: dict[str, Path],
-    alias: str,
-) -> list[CrossRepoPackageDep]:
-    """Scan Cargo.toml for path dependencies."""
-    results: list[CrossRepoPackageDep] = []
-    cargo_path = repo_path / "Cargo.toml"
-    if not cargo_path.is_file():
-        return results
-
-    try:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore[no-redef]
-        with open(cargo_path, "rb") as f:
-            data = tomllib.load(f)
-    except Exception:
-        return results
-
-    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-        deps = data.get(section, {})
-        for _name, spec in deps.items():
-            if isinstance(spec, dict) and "path" in spec:
-                target = _resolve_target_repo(spec["path"], repo_path, repo_paths)
-                if target and target != alias:
-                    results.append(
-                        CrossRepoPackageDep(
-                            source_repo=alias,
-                            target_repo=target,
-                            source_manifest="Cargo.toml",
-                            kind="cargo_path",
-                        )
-                    )
-
-    return results
-
-
-def _scan_go_mod(
-    repo_path: Path,
-    repo_paths: dict[str, Path],
-    alias: str,
-) -> list[CrossRepoPackageDep]:
-    """Scan go.mod for replace directives pointing to sibling repos."""
-    results: list[CrossRepoPackageDep] = []
-    go_mod = repo_path / "go.mod"
-    if not go_mod.is_file():
-        return results
-
-    try:
-        content = go_mod.read_text(encoding="utf-8")
-    except Exception:
-        return results
-
-    # Parse "replace" directives: `replace foo => ../sibling`
-    in_replace_block = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("replace ("):
-            in_replace_block = True
-            continue
-        if in_replace_block and stripped == ")":
-            in_replace_block = False
-            continue
-
-        # Single-line replace or inside block
-        if stripped.startswith("replace ") or in_replace_block:
-            parts = stripped.replace("replace ", "").split("=>")
-            if len(parts) == 2:
-                target_path = parts[1].strip().split()[0]  # first token after =>
-                if target_path.startswith("..") or target_path.startswith("./"):
-                    target = _resolve_target_repo(target_path, repo_path, repo_paths)
-                    if target and target != alias:
-                        results.append(
-                            CrossRepoPackageDep(
-                                source_repo=alias,
-                                target_repo=target,
-                                source_manifest="go.mod",
-                                kind="go_replace",
-                            )
-                        )
-
-    return results
-
-
-def _scan_csproj(
-    repo_path: Path,
-    repo_paths: dict[str, Path],
-    alias: str,
-) -> list[CrossRepoPackageDep]:
-    """Scan every .csproj for cross-repo references.
-
-    Two patterns are recognised:
-
-    1. ``<ProjectReference Include="..\\..\\OtherRepo\\Foo.csproj"/>`` — a
-       relative path that resolves into a sibling indexed repo. Emits
-       ``kind="dotnet_project_ref"``.
-
-    2. ``<PackageReference Include="MyOrg.SharedLib"/>`` whose package id
-       matches a sibling repo's ``<AssemblyName>`` or ``.csproj`` filename.
-       Emits ``kind="dotnet_nuget_internal"`` — the "internal NuGet
-       feed" pattern enterprise teams use when their shared libs live
-       in a separate repo.
-
-    Skips ``bin``/``obj``/``packages``/``.vs``/``TestResults`` build outputs.
-    """
-    from xml.etree import ElementTree as ET
-
-    from repowise.core.fs_walk import iter_glob
-
-    results: list[CrossRepoPackageDep] = []
-    skip = {"bin", "obj", ".vs", "packages", "node_modules", ".git", "TestResults"}
-
-    # Pre-compute the assembly-name → repo-alias map so we can resolve
-    # internal-NuGet references in a second pass. Each *selected* workspace
-    # repo is walked from its own root; iter_glob's nested-git pruning keeps
-    # any physically-nested unselected repo out of the scan.
-    assembly_to_repo: dict[str, str] = {}
-    for sib_alias, sib_path in repo_paths.items():
-        for csproj in iter_glob(sib_path, "*.csproj"):
-            if any(part in skip for part in csproj.parts):
-                continue
-            try:
-                tree = ET.parse(csproj)
-            except (ET.ParseError, OSError):
-                continue
-            assembly_name = csproj.stem  # default: filename minus extension
-            for elem in tree.getroot().iter():
-                tag = elem.tag.split("}", 1)[1] if elem.tag.startswith("{") else elem.tag
-                if tag == "AssemblyName" and elem.text:
-                    assembly_name = elem.text.strip()
-                    break
-            assembly_to_repo[assembly_name] = sib_alias
-
-    for csproj in iter_glob(repo_path, "*.csproj"):
-        if any(part in skip for part in csproj.parts):
-            continue
-        try:
-            tree = ET.parse(csproj)
-        except (ET.ParseError, OSError):
-            continue
-        try:
-            rel_manifest = csproj.relative_to(repo_path).as_posix()
-        except ValueError:
-            rel_manifest = csproj.name
-
-        for elem in tree.getroot().iter():
-            tag = elem.tag.split("}", 1)[1] if elem.tag.startswith("{") else elem.tag
-            include = elem.get("Include") if elem.attrib else None
-            if not include:
-                continue
-            if tag == "ProjectReference":
-                rel = include.replace("\\", "/")
-                target = _resolve_target_repo(rel, csproj.parent, repo_paths)
-                if target and target != alias:
-                    results.append(
-                        CrossRepoPackageDep(
-                            source_repo=alias,
-                            target_repo=target,
-                            source_manifest=rel_manifest,
-                            kind="dotnet_project_ref",
-                        )
-                    )
-            elif tag == "PackageReference":
-                pkg = include.strip()
-                target = assembly_to_repo.get(pkg)
-                if target and target != alias:
-                    results.append(
-                        CrossRepoPackageDep(
-                            source_repo=alias,
-                            target_repo=target,
-                            source_manifest=rel_manifest,
-                            kind="dotnet_nuget_internal",
-                        )
-                    )
-
-    return results
-
-
-def detect_package_dependencies(
-    repo_paths: dict[str, Path],
-) -> list[CrossRepoPackageDep]:
-    """Scan all repos for manifest-based cross-repo dependencies."""
-    results: list[CrossRepoPackageDep] = []
-    seen: set[tuple[str, str, str]] = set()  # (source, target, kind)
-
-    for alias, path in repo_paths.items():
-        for scanner in (
-            _scan_package_json,
-            _scan_pyproject_toml,
-            _scan_cargo_toml,
-            _scan_go_mod,
-            _scan_csproj,
-        ):
-            for dep in scanner(path, repo_paths, alias):
-                key = (dep.source_repo, dep.target_repo, dep.kind)
-                if key not in seen:
-                    seen.add(key)
-                    results.append(dep)
-
-    return results
+    if len(capped) < len(results):
+        _log.info(
+            "Co-change mining kept %d of %d qualifying pairs (caps: %d total, %d per repo pair)",
+            len(capped),
+            len(results),
+            MAX_EDGES,
+            MAX_EDGES_PER_REPO_PAIR,
+        )
+    return capped, len(results)
 
 
 # ---------------------------------------------------------------------------
@@ -894,6 +683,7 @@ def _build_repo_summaries(
     repo_paths: dict[str, Path],
     co_changes: list[CrossRepoCoChange],
     package_deps: list[CrossRepoPackageDep],
+    package_diagnostics: list[CrossRepoPackageDiagnostic] | None = None,
 ) -> dict[str, dict]:
     """Build per-repo summary stats."""
     summaries: dict[str, dict] = {}
@@ -907,9 +697,17 @@ def _build_repo_summaries(
         edge_counts[pd.source_repo] += 1
         edge_counts[pd.target_repo] += 1
 
+    diagnostic_counts: dict[str, int] = defaultdict(int)
+    diagnostic_codes: dict[str, set[str]] = defaultdict(set)
+    for diagnostic in package_diagnostics or []:
+        diagnostic_counts[diagnostic.repo] += 1
+        diagnostic_codes[diagnostic.repo].add(diagnostic.code)
+
     for alias in repo_paths:
         summaries[alias] = {
             "cross_repo_edge_count": edge_counts.get(alias, 0),
+            "package_diagnostics_emitted": diagnostic_counts.get(alias, 0),
+            "package_diagnostic_codes": sorted(diagnostic_codes.get(alias, set())),
         }
 
     return summaries
@@ -924,10 +722,9 @@ def save_overlay(overlay: CrossRepoOverlay, workspace_root: Path) -> Path:
     """Save overlay to ``.repowise-workspace/cross_repo_edges.json``."""
     data_dir = ensure_workspace_data_dir(workspace_root)
     out_path = data_dir / CROSS_REPO_EDGES_FILENAME
-    out_path.write_text(
-        json.dumps(overlay.to_dict(), indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    # Atomic: the MCP enricher reads these artifacts from a separate
+    # process and must never observe a half-written file.
+    atomic_write_text(out_path, json.dumps(overlay.to_dict(), indent=2, ensure_ascii=False))
     return out_path
 
 
@@ -965,6 +762,27 @@ def load_overlay(workspace_root: Path) -> CrossRepoOverlay | None:
 # ---------------------------------------------------------------------------
 
 
+def _current_overlay(workspace_root: Path, repo_paths: dict[str, Path]) -> CrossRepoOverlay | None:
+    """The stored overlay, when it covers *repo_paths* and is newer than each repo's index."""
+    from .config import WORKSPACE_DATA_DIR
+
+    stored = load_overlay(workspace_root)
+    if stored is None or set(stored.repo_summaries) != set(repo_paths):
+        return None
+    try:
+        written = (workspace_root / WORKSPACE_DATA_DIR / CROSS_REPO_EDGES_FILENAME).stat().st_mtime
+        # Every index run rewrites state.json, so a later one means new commits.
+        if any(
+            (path / ".repowise" / "state.json").stat().st_mtime > written
+            for path in repo_paths.values()
+            if (path / ".repowise" / "state.json").is_file()
+        ):
+            return None
+    except OSError:
+        return None
+    return stored
+
+
 async def run_cross_repo_analysis(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
@@ -992,6 +810,15 @@ async def run_cross_repo_analysis(
         _log.debug("Skipping cross-repo analysis — fewer than 2 indexed repos")
         return CrossRepoOverlay()
 
+    # Co-changes and package deps come from git history and manifests, which
+    # move only with a repo. With none changed (a settings edit) the stored
+    # overlay is still the answer, as long as it covers exactly these repos and
+    # no repo was re-indexed after it was written.
+    if not changed_repos:
+        stored = _current_overlay(workspace_root, repo_paths)
+        if stored is not None:
+            return stored
+
     _log.info(
         "Running cross-repo analysis across %d repos (changed: %s)",
         len(repo_paths),
@@ -1001,20 +828,34 @@ async def run_cross_repo_analysis(
     # Co-change detection (CPU-bound git subprocess calls)
     import asyncio
 
-    co_changes = await asyncio.to_thread(detect_cross_repo_co_changes, repo_paths)
+    co_changes, total_co_changes = await asyncio.to_thread(detect_cross_repo_co_changes, repo_paths)
 
     # Package dependency detection (file I/O)
-    package_deps = await asyncio.to_thread(detect_package_dependencies, repo_paths)
+    package_deps, package_diagnostics, total_package_diagnostics = await asyncio.to_thread(
+        detect_package_dependencies_with_diagnostics,
+        repo_paths,
+    )
+    from .package_reach import attach_reached_files
+
+    await attach_reached_files(package_deps, repo_paths)
 
     # Build summaries
-    repo_summaries = _build_repo_summaries(repo_paths, co_changes, package_deps)
+    repo_summaries = _build_repo_summaries(
+        repo_paths,
+        co_changes,
+        package_deps,
+        package_diagnostics,
+    )
 
     overlay = CrossRepoOverlay(
         version=_OVERLAY_VERSION,
         generated_at=datetime.now(UTC).isoformat(),
         co_changes=co_changes,
         package_deps=package_deps,
+        package_diagnostics=package_diagnostics,
         repo_summaries=repo_summaries,
+        total_co_changes=total_co_changes,
+        total_package_diagnostics=total_package_diagnostics,
     )
 
     # Persist

@@ -7,19 +7,23 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import (
     Page,
     PageVersion,
+    Repository,
     _new_uuid,
     _now_utc,
 )
-from ._shared import _parse_dt
+from ._shared import _BATCH_SIZE, _parse_dt
 
 # ---------------------------------------------------------------------------
 # Page CRUD (with versioning)
@@ -62,8 +66,10 @@ def _apply_page_upsert(
     title: str,
     content: str,
     summary: str,
+    digest: str,
     target_path: str,
     source_hash: str,
+    content_hash: str,
     model_name: str,
     provider_name: str,
     input_tokens: int,
@@ -80,6 +86,7 @@ def _apply_page_upsert(
     created_at: datetime,
     updated_at: datetime,
     now: datetime,
+    snapshotted: list[tuple[str, str]] | None = None,
 ) -> Page:
     """Apply the insert / version-snapshot / idempotent-touch branch for one
     page against a PRE-RESOLVED ``existing`` row.
@@ -87,7 +94,9 @@ def _apply_page_upsert(
     Extracted verbatim from :func:`upsert_page` so the single-page and batch
     callers share one implementation of the version semantics. Does NOT flush:
     the caller owns the flush (one per call for ``upsert_page``, one per batch
-    for :func:`upsert_pages_from_generated`).
+    for :func:`upsert_pages_from_generated`). A page that gets a new snapshot
+    has ``(page id, owning repository id)`` appended to *snapshotted*, so the
+    caller can trim its history.
     """
     if existing is not None:
         # The page keeps the prose it already has (see
@@ -115,6 +124,24 @@ def _apply_page_upsert(
         # from the page's own bytes, so they can legitimately change while the
         # content hash does not: a renamed page, or one whose siblings moved.
         # A field left out here is frozen at whatever the first run wrote.
+        #
+        # ``confidence`` belongs here for the same reason ``freshness_status``
+        # does: it is decided by *how* the page was written, not by what the
+        # page says, so it can move while the bytes do not. A stub renders
+        # identically whether the run never asked for prose or asked and lost
+        # the call, and its ``source_hash`` is a hash of that render, so both
+        # transitions land in this branch with every compared field equal:
+        #
+        #   * a keyless page written at 0.3 by a version that stamped both
+        #     stub kinds alike stays 0.3 forever, on every subsequent run,
+        #     because nothing else would ever write the corrected value;
+        #   * a provider outage over an existing keyless stub records the
+        #     failure in ``metadata_json`` (right below) while leaving the
+        #     confidence saying nothing went wrong.
+        #
+        # The second is the one that matters: the marker and the number would
+        # disagree on the same row, and they are meant to be two halves of one
+        # statement.
         if (
             existing.content == content
             and existing.source_hash == source_hash
@@ -122,13 +149,21 @@ def _apply_page_upsert(
         ):
             existing.title = title
             existing.summary = summary
+            # Git signals and identifiers in the digest move without the prose.
+            existing.digest = digest
             existing.target_path = target_path
             existing.freshness_status = freshness_status
+            existing.confidence = confidence
             existing.metadata_json = meta_json
             existing.parent_page_id = parent_page_id
             existing.display_order = display_order
             existing.section_number = section_number
             existing.structural_key = structural_key
+            # The reuse key describes the *subject*, so it can change while
+            # the bytes do not (the same file documented under a new style).
+            # Refresh it on the touch path so an unchanged page still picks
+            # up the current renderer fingerprint (issue #1089).
+            existing.content_hash = content_hash or existing.content_hash
             return existing
 
         # Archive the current state before overwriting
@@ -149,14 +184,18 @@ def _apply_page_upsert(
             archived_at=now,
         )
         session.add(snapshot)
+        if snapshotted is not None:
+            snapshotted.append((existing.id, existing.repository_id))
 
         # Update Page in place (preserves created_at)
         existing.page_type = page_type
         existing.title = title
         existing.content = content
         existing.summary = summary
+        existing.digest = digest
         existing.target_path = target_path
         existing.source_hash = source_hash
+        existing.content_hash = content_hash or existing.content_hash
         existing.model_name = model_name
         existing.provider_name = provider_name
         existing.input_tokens = input_tokens
@@ -181,8 +220,10 @@ def _apply_page_upsert(
         title=title,
         content=content,
         summary=summary,
+        digest=digest,
         target_path=target_path,
         source_hash=source_hash,
+        content_hash=content_hash,
         model_name=model_name,
         provider_name=provider_name,
         input_tokens=input_tokens,
@@ -213,8 +254,10 @@ async def upsert_page(
     title: str,
     content: str,
     summary: str = "",
+    digest: str = "",
     target_path: str,
     source_hash: str,
+    content_hash: str = "",
     model_name: str,
     provider_name: str,
     input_tokens: int = 0,
@@ -236,6 +279,11 @@ async def upsert_page(
     First call  → inserts Page at version=1.
     Subsequent  → archives the current Page as a PageVersion, then updates the
                   Page in-place (version += 1, created_at preserved).
+
+    ``content_hash`` is the cross-run reuse key: a stable digest of the page's
+    subject folded with a renderer fingerprint, surviving RAG-context drift
+    that invalidates ``source_hash`` on every full run (issue #1089). Empty
+    when the caller has no subject digest (pre-key callers keep working).
     """
     now = _now_utc()
     meta_json = json.dumps(metadata or {})
@@ -243,6 +291,7 @@ async def upsert_page(
     existing_result = await session.execute(select(Page).where(Page.id == page_id))
     existing = existing_result.scalar_one_or_none()
 
+    snapshotted: list[tuple[str, str]] = []
     page = _apply_page_upsert(
         session,
         existing,
@@ -253,8 +302,10 @@ async def upsert_page(
         title=title,
         content=content,
         summary=summary,
+        digest=digest,
         target_path=target_path,
         source_hash=source_hash,
+        content_hash=content_hash,
         model_name=model_name,
         provider_name=provider_name,
         input_tokens=input_tokens,
@@ -271,38 +322,74 @@ async def upsert_page(
         created_at=created_at or now,
         updated_at=updated_at or now,
         now=now,
+        snapshotted=snapshotted,
     )
     await session.flush()
+    await _trim_snapshotted(session, snapshotted)
     return page
 
 
 async def load_prior_pages(
     session: AsyncSession,
     repository_id: str,
+    page_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return a ``page_id → PriorPage`` map for cross-run cache reuse.
 
     Loads every existing wiki page for the repository so the generator can
-    short-circuit the LLM call when the freshly rendered prompt produces a
-    matching ``source_hash`` under the same model. Returns an empty dict if
-    nothing has been generated yet.
+    short-circuit the LLM call when the page's subject still matches under
+    the same model — keyed on ``content_hash`` when one is stored, else on
+    the freshly rendered prompt's ``source_hash``. Returns an empty dict if
+    nothing has been generated yet. Rows a model never wrote (``template``
+    provider — keyless stubs, or stubs left by failed provider calls) carry
+    their ``provider_name`` so the reuse gate can refuse to copy them
+    (issue #1089). *page_ids* narrows the read to those pages.
     """
     # Import lazily — keeps persistence independent of generation models at
     # module-load time.
+    from repowise.core.generation.models import STUB_FALLBACK_ERROR
     from repowise.core.generation.page_generator import PriorPage
 
-    result = await session.execute(select(Page).where(Page.repository_id == repository_id))
     prior: dict[str, Any] = {}
-    for row in result.scalars():
+    for row in await _prior_rows(session, repository_id, page_ids):
+        try:
+            metadata = json.loads(row.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        # A failed provider response is unfinished paid work, not a cache hit.
+        # Reusing it drops the failure marker when GeneratedPage is rebuilt and
+        # can let a resumed upgrade stamp placeholder prose as model-written.
+        if STUB_FALLBACK_ERROR in metadata:
+            continue
         prior[row.id] = PriorPage(
             source_hash=row.source_hash,
+            content_hash=row.content_hash or "",
             model_name=row.model_name,
             content=row.content,
+            digest=row.digest or "",
             input_tokens=row.input_tokens,
             output_tokens=row.output_tokens,
             cached_tokens=row.cached_tokens,
+            metadata=metadata,
+            provider_name=row.provider_name,
+            freshness_status=row.freshness_status or "",
+            summary=row.summary or "",
         )
     return prior
+
+
+async def _prior_rows(
+    session: AsyncSession, repository_id: str, page_ids: list[str] | None
+) -> list[Page]:
+    query = select(Page).where(Page.repository_id == repository_id)
+    if page_ids is None:
+        return list((await session.execute(query)).scalars())
+    rows: list[Page] = []
+    unique = list(dict.fromkeys(page_ids))
+    for i in range(0, len(unique), _BATCH_SIZE):
+        batch = query.where(Page.id.in_(unique[i : i + _BATCH_SIZE]))
+        rows.extend((await session.execute(batch)).scalars())
+    return rows
 
 
 async def upsert_page_from_generated(
@@ -325,8 +412,10 @@ async def upsert_page_from_generated(
         title=gp.title,  # type: ignore[attr-defined]
         content=gp.content,  # type: ignore[attr-defined]
         summary=getattr(gp, "summary", "") or "",
+        digest=getattr(gp, "digest", "") or "",
         target_path=gp.target_path,  # type: ignore[attr-defined]
         source_hash=gp.source_hash,  # type: ignore[attr-defined]
+        content_hash=getattr(gp, "content_hash", "") or "",
         model_name=gp.model_name,  # type: ignore[attr-defined]
         provider_name=gp.provider_name,  # type: ignore[attr-defined]
         input_tokens=gp.input_tokens,  # type: ignore[attr-defined]
@@ -343,6 +432,132 @@ async def upsert_page_from_generated(
         created_at=_parse_dt(gp.created_at),  # type: ignore[attr-defined]
         updated_at=_parse_dt(gp.updated_at),  # type: ignore[attr-defined]
     )
+
+
+#: ``wiki.page_versions_keep`` when no config sets it; the registry holds the same.
+DEFAULT_PAGE_VERSIONS_KEEP = 10
+
+
+#: Highest cap the setting accepts; any SQL integer bind holds it.
+MAX_PAGE_VERSIONS_KEEP = 100_000
+
+
+def page_versions_keep(repo_root: Path | str | None) -> int | None:
+    """How many earlier versions each page keeps: ``wiki.page_versions_keep``.
+
+    The default when there is no root or the config does not set it. ``None``
+    when the config cannot be read or holds a value the setting refuses: a
+    user who set a higher cap must not lose history to a typo, so the caller
+    trims nothing until the value is fixed.
+    """
+    if not repo_root:
+        return DEFAULT_PAGE_VERSIONS_KEEP
+    try:
+        from repowise.core.settings.writers import current
+
+        resolved = current(repo_root, "wiki.page_versions_keep")
+    except Exception:  # a broken config.yaml must not fail a page write
+        return None
+    value = resolved.value
+    if resolved.problem is not None or isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not 1 <= value <= MAX_PAGE_VERSIONS_KEEP:
+        return None
+    return value
+
+
+async def prune_page_versions(
+    session: AsyncSession,
+    keep: int,
+    *,
+    page_ids: Iterable[str] | None = None,
+    repository_id: str | None = None,
+) -> int:
+    """Delete all but the *keep* newest versions of each page; return rows deleted.
+
+    *page_ids* limits the trim to those pages, in chunks that each cost one
+    DELETE through the ``page_id`` index. Without it every page in the store
+    (or in *repository_id*) is trimmed, which reads the whole table once.
+    The live page is a ``wiki_pages`` row and is never touched here.
+
+    Newest is the highest ``version``, then the latest ``archived_at`` (two
+    writers racing on one page can snapshot the same version), then the id.
+    """
+    if keep < 1:
+        raise ValueError(f"keep must be at least 1, got {keep}")
+    keep = min(keep, MAX_PAGE_VERSIONS_KEEP)
+    chunks: list[list[str] | None]
+    if page_ids is None:
+        chunks = [None]
+    else:
+        unique = list(dict.fromkeys(page_ids))
+        chunks = [
+            unique[i : i + _PAGE_SELECT_CHUNK] for i in range(0, len(unique), _PAGE_SELECT_CHUNK)
+        ]
+    deleted = 0
+    for chunk in chunks:
+        recency = (
+            func.row_number()
+            .over(
+                partition_by=PageVersion.page_id,
+                order_by=(
+                    PageVersion.version.desc(),
+                    PageVersion.archived_at.desc(),
+                    PageVersion.id.desc(),
+                ),
+            )
+            .label("recency")
+        )
+        ranked = select(PageVersion.id, recency)
+        if chunk is not None:
+            ranked = ranked.where(PageVersion.page_id.in_(chunk))
+        if repository_id is not None:
+            ranked = ranked.where(PageVersion.repository_id == repository_id)
+        sub = ranked.subquery()
+        stmt = delete(PageVersion).where(
+            PageVersion.id.in_(select(sub.c.id).where(sub.c.recency > keep))
+        )
+        # "fetch" drops the deleted rows from the session too, so a snapshot the
+        # caller loaded earlier is not flushed or read back after it is gone.
+        result = await session.execute(stmt, execution_options={"synchronize_session": "fetch"})
+        deleted += result.rowcount or 0
+    return deleted
+
+
+async def _trim_snapshotted(session: AsyncSession, snapshotted: list[tuple[str, str]]) -> None:
+    """Hold each page that just took a snapshot to its owning repository's cap.
+
+    Page ids are global, so a write can resolve a page another repository
+    owns; the snapshot belongs to that owner and is trimmed by the owner's
+    cap, never by the writer's.
+    """
+    by_owner: dict[str, list[str]] = {}
+    for page_id, owner in snapshotted:
+        by_owner.setdefault(owner, []).append(page_id)
+    for owner, page_ids in by_owner.items():
+        local_path = (
+            await session.execute(select(Repository.local_path).where(Repository.id == owner))
+        ).scalar_one_or_none()
+        keep = page_versions_keep(local_path)
+        if keep is not None:
+            await prune_page_versions(session, keep, page_ids=page_ids, repository_id=owner)
+
+
+async def page_versions_over_cap(session: AsyncSession, repository_id: str, keep: int) -> bool:
+    """Whether any of *repository_id*'s pages holds more than *keep* earlier versions.
+
+    Counts through the ``(repository_id, page_id)`` index alone, so it costs
+    milliseconds where a trim of the whole table costs seconds, and another
+    repository's history in a shared store never sets it off.
+    """
+    over = (
+        select(PageVersion.page_id)
+        .where(PageVersion.repository_id == repository_id)
+        .group_by(PageVersion.page_id)
+        .having(func.count() > keep)
+        .limit(1)
+    )
+    return (await session.execute(over)).first() is not None
 
 
 # Chunk the id SELECT to stay under SQLite's host-parameter limit (same reason
@@ -368,9 +583,10 @@ async def upsert_pages_from_generated(
     :func:`_apply_page_upsert` (version snapshot on content change, no-op touch
     on metadata-only change, insert on new).
 
-    NOT a drop-in for the per-page durability sinks: this flushes once at the
-    end, so an interrupt mid-batch persists nothing. The ``on_page_ready``
-    streaming sinks must keep calling :func:`upsert_page_from_generated`.
+    It flushes once at the end, so an interrupt mid-batch persists nothing of
+    the batch. A streaming sink that commits per page must keep calling
+    :func:`upsert_page_from_generated`; one that commits per batch (init's
+    incremental sink) can call this.
 
     Assumes ``generated_pages`` carries no duplicate ``page_id`` (true by
     construction: ids are deterministic, one page per target).
@@ -393,6 +609,7 @@ async def upsert_pages_from_generated(
 
     now = _now_utc()
     out: list[Page] = []
+    snapshotted: list[tuple[str, str]] = []
     for gp in pages:
         out.append(
             _apply_page_upsert(
@@ -407,8 +624,10 @@ async def upsert_pages_from_generated(
                 title=gp.title,
                 content=gp.content,
                 summary=getattr(gp, "summary", "") or "",
+                digest=getattr(gp, "digest", "") or "",
                 target_path=gp.target_path,
                 source_hash=gp.source_hash,
+                content_hash=getattr(gp, "content_hash", "") or "",
                 model_name=gp.model_name,
                 provider_name=gp.provider_name,
                 input_tokens=gp.input_tokens,
@@ -425,9 +644,11 @@ async def upsert_pages_from_generated(
                 created_at=_parse_dt(gp.created_at) or now,
                 updated_at=_parse_dt(gp.updated_at) or now,
                 now=now,
+                snapshotted=snapshotted,
             )
         )
     await session.flush()
+    await _trim_snapshotted(session, snapshotted)
     return out
 
 
@@ -460,13 +681,29 @@ async def backfill_related_pages(
 
     from repowise.core.generation.related_pages import attach_related_pages
 
+    # Five columns, not whole ORM rows. The recompute reads nothing but the
+    # id, type, title, target path and metadata, while ``select(Page)`` also
+    # drags every page's rendered ``content`` across the wire — megabytes on a
+    # repo of any size, for a metadata field. The whole live page set is still
+    # read: ``attach_related_pages`` resolves neighbours against the page set it
+    # is handed, so narrowing the *rows* (to the affected pages and one hop)
+    # rather than the *columns* would silently resolve fewer neighbours and
+    # need a periodic full pass to heal itself. Narrowing columns costs nothing
+    # in accuracy.
     result = await session.execute(
-        select(Page).where(
+        select(
+            Page.id,
+            Page.page_type,
+            Page.title,
+            Page.target_path,
+            Page.metadata_json,
+        ).where(
             Page.repository_id == repository_id,
             Page.freshness_status != "tombstone",
         )
     )
-    rows = [r for r in result.scalars() if r.id not in (skip_page_ids or set())]
+    skip = skip_page_ids or set()
+    rows = [r for r in result.all() if r.id not in skip]
     if not rows:
         return 0
 
@@ -495,7 +732,7 @@ async def backfill_related_pages(
         pagerank=pagerank,
     )
 
-    changed = 0
+    updates: dict[str, str] = {}
     for row, shim, before in zip(rows, shims, prior_related, strict=True):
         after = shim.metadata.get("related_pages")
         if after is None:
@@ -512,8 +749,28 @@ async def backfill_related_pages(
             )
         if after == before:
             continue
-        row.metadata_json = json.dumps(shim.metadata)
-        changed += 1
+        updates[row.id] = json.dumps(shim.metadata)
+
+    # ORM rows are hydrated only for the pages whose metadata actually moved,
+    # which on a steady-state update is usually none of them.
+    changed = 0
+    ids = list(updates)
+    for i in range(0, len(ids), _PAGE_SELECT_CHUNK):
+        batch = ids[i : i + _PAGE_SELECT_CHUNK]
+        page_rows = (
+            (
+                await session.execute(
+                    select(Page).where(
+                        Page.repository_id == repository_id, Page.id.in_(batch)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for page in page_rows:
+            page.metadata_json = updates[page.id]
+            changed += 1
     if changed:
         await session.flush()
     return changed
@@ -522,6 +779,35 @@ async def backfill_related_pages(
 async def get_page(session: AsyncSession, page_id: str) -> Page | None:
     """Return a Page by its page_id, or None."""
     return await session.get(Page, page_id)
+
+
+async def set_page_pinned(session: AsyncSession, page_id: str, pinned: bool) -> Page | None:
+    """Set the user-requested pin on a page (issue #812).
+
+    A pinned page is regenerated on every reindex regardless of the normal
+    selection heuristic, so the doc a user asked for keeps following the
+    code instead of silently disappearing again. Returns None when no such
+    page exists.
+    """
+    page = await get_page(session, page_id)
+    if page is None:
+        return None
+    page.pinned = pinned
+    await session.flush()
+    return page
+
+
+@dataclass(frozen=True)
+class PageListing:
+    """Which pages a listing returns, and in what order and window."""
+
+    page_type: str | None = None
+    has_prose: bool | None = None
+    include_tombstones: bool = True
+    limit: int = 100
+    offset: int = 0
+    sort_by: str = "updated_at"
+    order: str = "desc"
 
 
 async def list_pages(
@@ -551,29 +837,137 @@ async def list_pages(
     reader-facing count or listing, where a tombstoned page (its file is gone)
     should not be shown or counted.
     """
-    q = select(Page).where(Page.repository_id == repository_id)
-    if page_type is not None:
-        q = q.where(Page.page_type == page_type)
-    if not include_tombstones:
+    listing = PageListing(
+        page_type=page_type,
+        has_prose=has_prose,
+        include_tombstones=include_tombstones,
+        limit=limit,
+        offset=offset,
+        sort_by=sort_by,
+        order=order,
+    )
+    q = _filter_page_listing(select(Page), repository_id, listing)
+    result = await session.execute(q)
+    return list(result.scalars().all())
+
+
+# The columns a page listing sends, without the two heavy ones.
+_SUMMARY_COLUMNS = (
+    Page.id,
+    Page.repository_id,
+    Page.page_type,
+    Page.title,
+    Page.target_path,
+    Page.source_hash,
+    Page.model_name,
+    Page.provider_name,
+    Page.input_tokens,
+    Page.output_tokens,
+    Page.cached_tokens,
+    Page.generation_level,
+    Page.version,
+    Page.confidence,
+    Page.freshness_status,
+    Page.human_notes,
+    Page.parent_page_id,
+    Page.display_order,
+    Page.section_number,
+    Page.structural_key,
+    Page.created_at,
+    Page.updated_at,
+)
+# The metadata keys a summary row promotes; only blobs that mention one are read.
+SUMMARY_METADATA_KEYS = ("layer_id", "is_chapter", "nav_title")
+
+
+async def list_outline_labels(session: AsyncSession, repository_id: str) -> list[Any]:
+    """Every outline page's id, parent and navigation label, for naming rows in place.
+
+    The outline is the overview, onboarding, module and walkthrough pages: a
+    few hundred rows at most, read with their metadata only where it names a
+    chosen label.
+    """
+    from types import SimpleNamespace
+
+    from repowise.core.generation.nav_titles import NAV_TITLE_KEY, page_nav_title
+
+    rows = await session.execute(
+        select(
+            Page.id,
+            Page.parent_page_id,
+            Page.page_type,
+            Page.title,
+            case((Page.metadata_json.contains(NAV_TITLE_KEY), Page.metadata_json), else_=None),
+        ).where(
+            Page.repository_id == repository_id,
+            Page.page_type.in_(("repo_overview", "onboarding", "module_page", "flow_page")),
+            Page.freshness_status != "tombstone",
+        )
+    )
+    return [
+        SimpleNamespace(
+            id=pid,
+            parent_page_id=parent,
+            nav_title=page_nav_title(page_type, title or "", meta),
+        )
+        for pid, parent, page_type, title, meta in rows.tuples().all()
+    ]
+
+
+async def list_page_summaries(
+    session: AsyncSession, repository_id: str, listing: PageListing
+) -> list[Any]:
+    """:func:`list_pages` as column rows, without ``content``.
+
+    Each row carries ``content_chars`` (the body's length, counted by the
+    database) and ``metadata_json`` only when the blob holds a key in
+    :data:`SUMMARY_METADATA_KEYS`, else ``None``. No ORM entities are built:
+    on an 8.8k-page wiki loading full pages to drop their bodies cost
+    seconds per listing.
+    """
+    # The window is picked over ids first: sorting the full rows would carry
+    # every page's length and metadata blob through the sort on every trip.
+    window = _filter_page_listing(select(Page.id), repository_id, listing)
+    mentions_key = or_(*(Page.metadata_json.contains(k) for k in SUMMARY_METADATA_KEYS))
+    q = (
+        select(
+            *_SUMMARY_COLUMNS,
+            func.length(Page.content).label("content_chars"),
+            case((mentions_key, Page.metadata_json), else_=None).label("metadata_json"),
+        )
+        .where(Page.id.in_(window.scalar_subquery()))
+        .order_by(*_listing_order(listing.sort_by, listing.order))
+    )
+    return list((await session.execute(q)).all())
+
+
+def _filter_page_listing(q: Any, repository_id: str, listing: PageListing) -> Any:
+    """The filters, order and window shared by both page listings."""
+    q = q.where(Page.repository_id == repository_id)
+    if listing.page_type is not None:
+        q = q.where(Page.page_type == listing.page_type)
+    if not listing.include_tombstones:
         q = q.where(Page.freshness_status != "tombstone")
-    if has_prose is not None:
+    if listing.has_prose is not None:
         from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
 
         q = q.where(Page.page_type.in_(sorted(MODEL_WRITTEN_PAGE_TYPES)))
-        if has_prose:
+        if listing.has_prose:
             q = q.where(Page.provider_name != "template")
         else:
             q = q.where(Page.provider_name == "template")
-    _sort_cols = {
+    order = _listing_order(listing.sort_by, listing.order)
+    return q.order_by(*order).limit(listing.limit).offset(listing.offset)
+
+
+def _listing_order(sort_by: str, order: str) -> tuple[Any, Any]:
+    """The listing's sort, with the id breaking ties so pages never overlap."""
+    sort_col = {
         "updated_at": Page.updated_at,
         "confidence": Page.confidence,
         "created_at": Page.created_at,
-    }
-    sort_col = _sort_cols.get(sort_by, Page.updated_at)
-    q = q.order_by(sort_col.asc() if order == "asc" else sort_col.desc())
-    q = q.limit(limit).offset(offset)
-    result = await session.execute(q)
-    return list(result.scalars().all())
+    }.get(sort_by, Page.updated_at)
+    return (sort_col.asc() if order == "asc" else sort_col.desc(), Page.id.asc())
 
 
 async def get_page_versions(
@@ -586,7 +980,11 @@ async def get_page_versions(
     result = await session.execute(
         select(PageVersion)
         .where(PageVersion.page_id == page_id)
-        .order_by(PageVersion.version.desc())
+        .order_by(
+            PageVersion.version.desc(),
+            PageVersion.archived_at.desc(),
+            PageVersion.id.desc(),
+        )
         .limit(limit)
     )
     return list(result.scalars().all())
@@ -604,3 +1002,261 @@ async def get_stale_pages(
         )
     )
     return list(result.scalars().all())
+
+
+#: Page types a scoped ``update`` can re-render for one file. Every other
+#: Page types the changed-file renderer can refresh from one file path. Whole-
+#: repository deterministic targets are handled separately below by exact id.
+_FILE_SCOPED_PAGE_TYPES = frozenset({"file_page", "symbol_spotlight"})
+
+# Deterministic pages that describe the complete repository rather than one
+# file.  A scoped file render cannot refresh these, but update already rebuilds
+# the complete graph and can render an exact id from that view without a model.
+# Keep this deliberately narrow: module/overview/onboarding pages are
+# model-written (bar the ``is_model_free`` ones) and belong to
+# ``repowise generate --stale``; layer pages are
+# retired and swept independently.
+_UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES = frozenset({"scc_page"})
+
+# Model-written whole-repository pages an update re-renders only while they are
+# still the keyless rendering: refreshing one costs no tokens and writes over
+# no prose. Once a model has written one it waits for ``generate --stale``,
+# like every other page a model writes.
+_UPDATE_WIDE_STUB_PAGE_TYPES = frozenset({"flow_page"})
+
+
+async def get_stale_update_targets(
+    session: AsyncSession,
+    repository_id: str,
+) -> tuple[list[str], set[str]]:
+    """Return the stale pages an ordinary update can heal without a model.
+
+    The first item contains file paths for the existing file-scoped renderer.
+    The second contains exact ids for deterministic whole-repository pages,
+    which must be rendered from the complete parsed/graph view.  Returning both
+    from one query keeps the up-to-date fast path to a single store read.
+    """
+    from repowise.core.generation.models import MODEL_FREE_PAGE_TYPES, is_model_free
+
+    # Metadata only where it decides: a file page's is the bulk of the row.
+    model_free_meta = case(
+        (Page.page_type.in_(MODEL_FREE_PAGE_TYPES), Page.metadata_json), else_=None
+    )
+    result = await session.execute(
+        select(
+            Page.id, Page.page_type, Page.target_path, Page.provider_name, model_free_meta
+        ).where(
+            Page.repository_id == repository_id,
+            Page.page_type.in_(
+                sorted(
+                    _FILE_SCOPED_PAGE_TYPES
+                    | _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES
+                    | _UPDATE_WIDE_STUB_PAGE_TYPES
+                    | MODEL_FREE_PAGE_TYPES
+                )
+            ),
+            Page.freshness_status.in_(["stale", "expired"]),
+        )
+    )
+    stale_paths: list[str] = []
+    deterministic_ids: set[str] = set()
+    for page_id, page_type, target_path, provider_name, metadata_json in result:
+        if page_type in MODEL_FREE_PAGE_TYPES:
+            if is_model_free(metadata_json):
+                deterministic_ids.add(page_id)
+            continue
+        if page_type in _UPDATE_WIDE_STUB_PAGE_TYPES:
+            if provider_name == "template":
+                deterministic_ids.add(page_id)
+            continue
+        if page_type in _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES:
+            deterministic_ids.add(page_id)
+            continue
+        file_path = (target_path or "").split("::", 1)[0]
+        if file_path:
+            stale_paths.append(file_path)
+    return list(dict.fromkeys(stale_paths)), deterministic_ids
+
+
+async def get_stale_structural_file_paths(
+    session: AsyncSession,
+    repository_id: str,
+) -> list[str]:
+    """File paths whose file-scoped pages are marked ``stale`` or ``expired``.
+
+    Covers ``file_page`` rows (``target_path`` is the file) and
+    ``symbol_spotlight`` rows (``target_path`` is ``<file>::<symbol>``), which
+    are the two page kinds a scoped ``update`` re-renders for a file. The
+    caller feeds these paths into the same regeneration list the renderer
+    staleness path uses, so an already-stale page is reconciled even when HEAD
+    has not moved.
+    """
+    stale_paths, _ = await get_stale_update_targets(session, repository_id)
+    return stale_paths
+
+
+def load_stale_structural_file_paths(repo_path: Any) -> list[str]:
+    """Sync entry point for :func:`_load_stale_structural_file_paths_async`.
+
+    Called from synchronous CLI code and from ``check_repo_staleness``, which
+    the async workspace update calls from inside a running loop. ``asyncio.run``
+    refuses to nest, so that one caller gets its own loop on a worker thread.
+    """
+    import asyncio
+    import concurrent.futures
+    from pathlib import Path
+
+    path_obj = Path(repo_path)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                lambda: asyncio.run(_load_stale_structural_file_paths_async(path_obj))
+            ).result()
+    return asyncio.run(_load_stale_structural_file_paths_async(path_obj))
+
+
+def load_stale_update_targets(repo_path: Any) -> tuple[list[str], set[str]]:
+    """Sync entry point returning both file paths and whole-repo page ids."""
+    import asyncio
+    import concurrent.futures
+    from pathlib import Path
+
+    path_obj = Path(repo_path)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                lambda: asyncio.run(_load_stale_update_targets_async(path_obj))
+            ).result()
+    return asyncio.run(_load_stale_update_targets_async(path_obj))
+
+
+async def _load_stale_structural_file_paths_async(repo_path: Any) -> list[str]:
+    """Load the stale file-scoped page paths for *repo_path* from its store.
+
+    Returns ``[]`` when no store is reachable: no configured database URL and
+    no local ``wiki.db``. A store that is reachable but fails to answer raises,
+    because reading that as "nothing is stale" would silently retire the
+    reconciliation this exists for.
+    """
+    from pathlib import Path
+
+    import structlog
+
+    from ..database import (
+        create_engine,
+        create_session_factory,
+        get_configured_db_url,
+        get_repo_db_path,
+        get_session,
+        resolve_db_url,
+    )
+    from .repository import get_repository_by_path
+
+    logger = structlog.get_logger(__name__)
+    path_obj = Path(repo_path)
+
+    if get_configured_db_url() is None and not get_repo_db_path(path_obj).exists():
+        return []
+
+    url = resolve_db_url(path_obj)
+    engine = create_engine(url)
+    try:
+        sf = create_session_factory(engine)
+        async with get_session(sf) as session:
+            repo = await get_repository_by_path(session, str(path_obj))
+            if repo is None:
+                return []
+            return await get_stale_structural_file_paths(session, repo.id)
+    except Exception as exc:
+        logger.warning("load_stale_structural_file_paths_failed", error=str(exc))
+        raise
+    finally:
+        await engine.dispose()
+
+
+async def _load_stale_update_targets_async(repo_path: Any) -> tuple[list[str], set[str]]:
+    """Load all no-model stale targets for an ordinary update."""
+    from pathlib import Path
+
+    import structlog
+
+    from ..database import (
+        create_engine,
+        create_session_factory,
+        get_configured_db_url,
+        get_repo_db_path,
+        get_session,
+        resolve_db_url,
+    )
+    from .repository import get_repository_by_path
+
+    logger = structlog.get_logger(__name__)
+    path_obj = Path(repo_path)
+
+    if get_configured_db_url() is None and not get_repo_db_path(path_obj).exists():
+        return [], set()
+
+    engine = create_engine(resolve_db_url(path_obj))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(path_obj))
+            if repo is None:
+                return [], set()
+            return await get_stale_update_targets(session, repo.id)
+    except Exception as exc:
+        logger.warning("load_stale_update_targets_failed", error=str(exc))
+        raise
+    finally:
+        await engine.dispose()
+
+
+async def get_stale_file_page_ages(
+    session: AsyncSession,
+    repository_id: str,
+) -> dict[str, float]:
+    """``{file_path: staleness_age_seconds}`` for stale/expired file pages.
+
+    The cascade-budget ordering in
+    :meth:`~repowise.core.ingestion.change_detector.ChangeDetector.get_affected_pages`
+    consumes this so a constrained regeneration run bubbles the *oldest* stale
+    pages to the top rather than reordering purely by importance (issues #847 /
+    #851). Staleness age is measured from ``updated_at`` — the last time the
+    page was regenerated — so the page whose prose lagged the code longest
+    carries the largest value.
+
+    Only ``file_page`` rows are returned: the cascade reaches file paths, and
+    the module / SCC / repo-wide containers are derived from the selected files
+    rather than selected themselves. Returns an empty dict when nothing is
+    stale (or the repository has no file pages), which keeps the pure-importance
+    ordering.
+    """
+    result = await session.execute(
+        select(Page.id, Page.target_path, Page.updated_at).where(
+            Page.repository_id == repository_id,
+            Page.page_type == "file_page",
+            Page.freshness_status.in_(["stale", "expired"]),
+        )
+    )
+    now = datetime.now(UTC)
+    ages: dict[str, float] = {}
+    for _pid, target_path, updated_at in result:
+        if not target_path:
+            continue
+        if updated_at is None:
+            ages[target_path] = float("inf")
+            continue
+        dt = updated_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        ages[target_path] = max(0.0, (now - dt).total_seconds())
+    return ages

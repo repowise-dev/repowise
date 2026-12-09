@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 
 from repowise.core.providers.embedding.base import Embedder
 
+from ..batches import chunked
 from ..search import SearchResult
-from ._base import VectorStore, iter_embed_chunks
+from ._base import VectorStore, cap_embed_text, iter_embed_chunks
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -60,7 +61,7 @@ class PgVectorStore(VectorStore):
         self._embedder = embedder
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([text])
+        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
         vec_str = _encode(vectors[0])
 
         from sqlalchemy.sql import text as sa_text
@@ -114,8 +115,10 @@ class PgVectorStore(VectorStore):
             await session.commit()
         return True
 
-    async def search(self, query: str, limit: int = 10) -> list[SearchResult]:
-        q_vecs = await self._embedder.embed([query])
+    async def search(
+        self, query: str, limit: int = 10, *, kind: str = "query"
+    ) -> list[SearchResult]:
+        q_vecs = await self._embedder.embed([query], kind=kind)
         return await self.search_by_vector(q_vecs[0], limit)
 
     async def search_by_vector(self, vector: list[float], limit: int = 10) -> list[SearchResult]:
@@ -150,11 +153,13 @@ class PgVectorStore(VectorStore):
             for r in raw
         ]
 
-    async def search_many(self, queries: list[str], limit: int = 10) -> list[list[SearchResult]]:
+    async def search_many(
+        self, queries: list[str], limit: int = 10, *, kind: str = "query"
+    ) -> list[list[SearchResult]]:
         """One embedder call for all queries; per-query SELECTs share a session."""
         if not queries:
             return []
-        q_vecs = await self._embedder.embed(list(queries))
+        q_vecs = await self._embedder.embed(list(queries), kind=kind)
 
         from sqlalchemy.sql import text as sa_text
 
@@ -226,6 +231,21 @@ class PgVectorStore(VectorStore):
                 sa_text("SELECT id FROM wiki_pages WHERE embedding IS NOT NULL")
             )
             return {r[0] for r in rows.fetchall()}
+
+    async def existing_page_ids(self, page_ids: set[str]) -> set[str]:
+        if not page_ids:
+            return set()
+        from sqlalchemy import bindparam
+        from sqlalchemy.sql import text as sa_text
+
+        stmt = sa_text("SELECT id FROM wiki_pages WHERE embedding IS NOT NULL AND id IN :ids")
+        stmt = stmt.bindparams(bindparam("ids", expanding=True))
+        present: set[str] = set()
+        async with self._session_factory() as session:
+            for batch in chunked(sorted(page_ids)):
+                rows = await session.execute(stmt, {"ids": list(batch)})
+                present.update(rows.scalars())
+        return present
 
     async def get_page_summary_by_path(self, path: str) -> dict | None:
         """Return {'summary': str, 'key_exports': list[str]} for a previously-indexed page, or None.

@@ -61,3 +61,20 @@ export function githubLoginFromEmail(email: string | null | undefined): string |
     .match(/^(?:\d+\+)?([a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38})@users\.noreply\.github\.com$/);
   return m?.[1] ?? null;
 }
+
+/**
+ * A git remote as the page a person opens: `github.com/owner/repo` and its
+ * https URL, from HTTPS, scp-style SSH or `ssh://` remotes on any host.
+ * Credentials in the remote are dropped. Null for a local path or anything
+ * else that is not a host and a path.
+ */
+export function remoteWebUrl(remote: string | null | undefined): { label: string; href: string } | null {
+  if (!remote) return null;
+  const trimmed = remote.trim().replace(/\.git$/, "").replace(/\/+$/, "");
+  const m =
+    trimmed.match(/^(?:https?|ssh|git):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/i) ??
+    trimmed.match(/^[^@/\s]+@([^:/\s]+):(?!\/)(.+)$/);
+  if (!m?.[1] || !m[2]) return null;
+  const label = `${m[1].toLowerCase()}/${m[2]}`;
+  return { label, href: `https://${label}` };
+}

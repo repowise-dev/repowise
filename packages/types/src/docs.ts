@@ -22,6 +22,13 @@ export interface DocPageSummary {
   repository_id: string;
   page_type: string;
   title: string;
+  /**
+   * What a navigation row calls the page: short, correctly cased, with no
+   * trailing "Overview" and no path. Absent on reference pages (named by
+   * their path) and from a backend older than this field; readers fall back
+   * to `title`, which stays the page's own heading.
+   */
+  nav_title?: string | null;
   target_path: string;
   source_hash: string;
   model_name: string;
@@ -48,6 +55,26 @@ export interface DocPageSummary {
    */
   content?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * Which layer of the architecture spine this page belongs to, stamped at
+   * generation time. Promoted out of `metadata` because a *list* needs it: the
+   * docs tree groups modules under their layer from this stamp, and a listing
+   * drops the metadata blob. Absent or `null` means no layer claimed the page
+   * — a repo with no curated spine, or a page the grouping leaves where it is.
+   */
+  layer_id?: string | null;
+  layer_name?: string | null;
+  /**
+   * Whether this module page heads a chapter: a subsystem's landing page,
+   * with the module pages of its directory nested under it.
+   *
+   * Promoted out of `metadata` for the same reason as the layer stamp: a
+   * chapter's `page_type` is `module_page`, exactly like the pages beneath it,
+   * so a listing that drops the blob cannot tell a chapter from an ordinary
+   * module that happens to have children. Absent on every page written before
+   * chapters shipped, which reads as `false`.
+   */
+  is_chapter?: boolean;
   human_notes: string | null;
   /**
    * Position in the wiki outline, computed once at generation time so every
@@ -64,6 +91,13 @@ export interface DocPageSummary {
 
 export interface DocPage extends DocPageSummary {
   content: string;
+  /**
+   * The page's agent digest: the questions it answers, its identifiers,
+   * public API and git signals. Indexed and served to agents beside
+   * `content`, kept off the body, shown by the reader on request. Absent or
+   * empty on pages that carry none.
+   */
+  digest?: string;
   metadata: Record<string, unknown>;
 }
 

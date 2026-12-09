@@ -44,6 +44,24 @@ class TestStoriesAndBench:
         assert _matches("packages/ui/src/Card.stories.ts")
         assert _matches("apps/web/Foo.stories.mdx")
 
+    def test_storybook_config_files_are_entry_points(self):
+        # Storybook loads main/preview/manager by path from .storybook/.
+        for name in ("main", "preview", "manager"):
+            for ext in (".ts", ".tsx", ".js", ".jsx", ".mdx"):
+                assert _matches(f".storybook/{name}{ext}")
+                assert _matches(f"packages/ui/.storybook/{name}{ext}")
+        # Same filenames outside .storybook/ are ordinary source.
+        assert not _matches("src/preview.ts")
+        assert not _matches("src/main.ts")
+        assert not _matches("packages/ui/src/manager.js")
+        assert not _matches("preview.tsx")
+
+    def test_vscode_test_cli_config(self):
+        # @vscode/test-cli loads .vscode-test.{js,mjs,cjs} by name.
+        assert _matches(".vscode-test.mjs")
+        assert _matches("packages/vscode/.vscode-test.js")
+        assert not _matches("src/vscode-test.mjs")
+
     def test_bench_files(self):
         assert _matches("packages/zod/bench/arr.bench.ts")
         assert _matches("bench/parse.bench.js")
@@ -58,24 +76,17 @@ class TestCodegenAndConvention:
         assert _matches("packages/api/src/__generated__/schema.ts")
         assert _matches("packages/api/src/generated/openapi.ts")
 
-    def test_next_app_router_conventions(self):
-        assert _matches("apps/web/middleware.ts")
-        assert _matches("apps/web/app/sitemap.ts")
-        assert _matches("apps/web/app/robots.ts")
-        assert _matches("apps/web/app/manifest.ts")
-        assert _matches("apps/web/app/icon.tsx")
-        assert _matches("apps/web/app/opengraph-image.tsx")
-        assert _matches("apps/web/app/global-error.tsx")
-        assert _matches("apps/web/instrumentation.ts")
+    def test_framework_convention_files_are_left_to_framework_facts(self):
+        # Anchored from the package.json that depends on the framework, so a
+        # repo without it keeps these names flaggable.
+        assert not _matches("apps/web/middleware.ts")
+        assert not _matches("apps/web/app/sitemap.ts")
+        assert not _matches("apps/web/instrumentation.ts")
+        assert not _matches("src/routes/+page.svelte")
 
     def test_remix_entries(self):
         assert _matches("app/entry.client.tsx")
         assert _matches("app/entry.server.ts")
-
-    def test_sveltekit_conventions(self):
-        assert _matches("src/routes/+page.svelte")
-        assert _matches("src/routes/+layout.ts")
-        assert _matches("src/routes/api/+server.ts")
 
 
 class TestNeverFlagDoesNotLeak:

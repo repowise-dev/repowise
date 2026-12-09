@@ -12,14 +12,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
+from repowise.core.pipeline.index_persistence import publish_index_persistence
+
 
 async def index_repo_full(
     repo_path: Path,
     *,
-    commit_depth: int = 500,
+    commit_depth: int = _DEFAULT_COMMIT_LIMIT,
     exclude_patterns: list[str] | None = None,
     include_submodules: bool = False,
     include_nested_repos: bool = False,
+    follow_renames: bool = False,
+    require_git_success: bool = False,
+    require_health_success: bool = False,
     progress: Any | None = None,
 ) -> Any:
     """Run the full pipeline (index-only, no LLM docs) and persist everything.
@@ -33,6 +39,7 @@ async def index_repo_full(
         create_session_factory,
         get_session,
         init_db,
+        refresh_planner_stats,
         upsert_repository,
     )
     from repowise.core.persistence.database import resolve_db_url
@@ -45,12 +52,27 @@ async def index_repo_full(
         exclude_patterns=exclude_patterns or None,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
+        follow_renames=follow_renames,
         generate_docs=False,
         progress=progress,
     )
 
+    # The ordinary full-index fallback keeps Git and health best-effort for
+    # backward compatibility. A configuration-driven rebuild is different:
+    # advancing the dependency fingerprints after either required phase was
+    # swallowed by the orchestrator would permanently strand stale rows.
+    if require_git_success and getattr(result, "git_summary", None) is None:
+        raise RuntimeError("Git indexing failed during a required configuration rebuild")
+    if require_health_success and getattr(result, "health_report", None) is None:
+        raise RuntimeError("Health analysis failed during a required configuration rebuild")
+
+    from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
+
+    # The rewrite below would leave a prior update's graph snapshot stale.
+    invalidate_seed_edge_cache(repo_path)
     url = resolve_db_url(repo_path)
     engine = create_engine(url)
+    stale_page_ids: list[str] = []
     try:
         await init_db(engine)
         sf = create_session_factory(engine)
@@ -59,8 +81,73 @@ async def index_repo_full(
                 session,
                 name=result.repo_name,
                 local_path=str(repo_path),
+                stamp_head=True,
             )
-            await persist_pipeline_result(result, session, repo.id)
+            stale_page_ids = (
+                await persist_pipeline_result(
+                    result,
+                    session,
+                    repo.id,
+                    replace_full_git_history=require_git_success,
+                    scan_commit_health=False,
+                )
+                or []
+            )
+        # After commit, so the scan never holds the write lock; the rest drains in the background.
+        from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
+
+        await refresh_commit_health_after_update(sf, repo.id, str(repo_path), background=True)
+        # Every store is final: the views the overview and dashboard read. Written
+        # after the commit-health rows, whose commit would otherwise drop them.
+        from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
+
+        async with get_session(sf) as session:
+            await write_read_snapshots(session, repo.id)
+        await refresh_planner_stats(engine)
+
+        from repowise.core.pipeline.cleanup_debt import (
+            clear_cleanup_debt,
+            load_cleanup_debt,
+            record_cleanup_debt,
+        )
+
+        debt = load_cleanup_debt(repo_path)
+        fts_cleanup_ids = set(stale_page_ids) | debt["fts"]
+        if fts_cleanup_ids:
+            from repowise.core.persistence.search import FullTextSearch
+
+            try:
+                fts = FullTextSearch(engine)
+                await fts.ensure_index()
+                await fts.delete_many(sorted(fts_cleanup_ids))
+                clear_cleanup_debt(repo_path, "fts", fts_cleanup_ids)
+            except Exception:
+                record_cleanup_debt(repo_path, "fts", fts_cleanup_ids)
+                raise
+
+        vector_cleanup_ids = set(stale_page_ids) | debt["vectors"]
+        if vector_cleanup_ids:
+            from repowise.core.persistence.vector_store.numpy_store import (
+                legacy_store_present,
+                vectors_dir,
+            )
+
+            store_dir = vectors_dir(repo_path)
+            if store_dir.exists() or legacy_store_present(store_dir):
+                from repowise.core.persistence.vector_store import NumpyVectorStore
+                from repowise.core.providers.embedding.base import MockEmbedder
+
+                # Deletion does not embed or validate vector dimensions, so a
+                # mock instance can safely open a real-embedder store here.
+                try:
+                    vector_store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
+                    await vector_store.delete_many(sorted(vector_cleanup_ids))
+                    clear_cleanup_debt(repo_path, "vectors", vector_cleanup_ids)
+                except Exception:
+                    record_cleanup_debt(repo_path, "vectors", vector_cleanup_ids)
+                    raise
+            else:
+                clear_cleanup_debt(repo_path, "vectors", vector_cleanup_ids)
     finally:
         await engine.dispose()
 
@@ -70,4 +157,5 @@ async def index_repo_full(
 
         save_knowledge_graph_json(repo_path, kg)
 
+    await publish_index_persistence(repo.id, repo_path)
     return result

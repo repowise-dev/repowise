@@ -2,17 +2,18 @@ import * as React from "react";
 import type { Commit, CommitStats } from "@repowise-dev/types/git";
 import { CommitRiskHistogram } from "./commit-risk-histogram";
 import { CommitRiskScatter } from "./commit-risk-scatter";
+import { formatNumber } from "../lib/format";
 
 export interface CommitDistributionProps {
   stats: CommitStats | null;
-  /** A recency sample, not the risk-sorted feed — see the note below. */
+  /** A recency sample, not the feed, which can be sorted by size; see the note below. */
   recent: Commit[];
   /** Opening one commit. The host decides what that means. */
   onSelect?: ((sha: string) => void) | undefined;
 }
 
 /**
- * The two views of how the change-risk score behaves in this repo.
+ * Two views of how the supporting diff-shape score behaves in this repo.
  *
  * They stay a pair. The histogram says where the tercile cuts fall, the
  * scatter says what commit shape lands you above them, and neither answers the
@@ -53,9 +54,9 @@ export function CommitDistribution({ stats, recent, onSelect }: CommitDistributi
           Size against diffusion
         </h3>
         <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
-          The {recent.length.toLocaleString()} most recent commits, on their own
-          recency sample rather than the feed above: that defaults to risk-sorted,
-          so reusing it would plot only the top tercile and call it the spread.
+          The {formatNumber(recent.length)} most recent commits, on their own
+          recency sample rather than the feed above: sorted by size, that would
+          plot only the top tercile and call it the spread.
           Big and scattered is what the model penalises.
           {onSelect ? " Click a dot to open it." : ""}
         </p>

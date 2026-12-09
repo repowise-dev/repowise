@@ -27,6 +27,9 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.decisions.lifecycle import is_governing
+from repowise.core.analysis.decisions.scope import binds_to_paths
+from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionRecord, GitMetadata
 
@@ -94,7 +97,15 @@ _MAX_PRELUDE_COMMITS_PER_HIT = 2
 # have to thread through the orchestrator.
 _MAX_SYMBOL_DOC_CHARS = 120
 _MATCHED_SYMBOL_DOC_CHARS = 400
+# A hit's fallback text is a one-line LLM summary or a 200-char page opener,
+# so 800 is already generous for those.
 _MAX_CHARS_PER_HIT_SUMMARY = 800
+# A real page excerpt is a different thing and gets its own cap. It was
+# sharing the summary cap, which truncated fetched page content to less than
+# half of what the fetch had asked the database for. This value must stay at
+# or above the fetch size — tool_answer.answer checks that at import time,
+# since the fetch size lives in another module.
+_MAX_CHARS_PER_HIT_EXCERPT = 1500
 
 
 def is_why_question(question: str) -> bool:
@@ -117,17 +128,30 @@ async def fetch_relevant_decisions(
     repo_id: str,
     target_paths: list[str],
     *,
+    question: str | None = None,
+    exclude_spec: Any = None,
     limit: int = _MAX_DECISIONS_INJECTED,
 ) -> list[dict]:
-    """Return up to ``limit`` decisions touching any of ``target_paths``.
+    """Return up to ``limit`` decisions bearing on the question or its top hits.
 
-    Scans active+proposed decisions (skips deprecated/superseded — those are
-    historical and shouldn't drive a current answer). Ranks by overlap with
-    target_paths: a decision touching three of the top hits is more relevant
-    than one touching only the fifth. Ties broken by status preference
-    (active > proposed) and confidence.
+    First the decisions in force that answer *question* itself, ranked as
+    ``get_why`` ranks a question (same corpus, same relevance floor), so a
+    recorded reason is found whichever files retrieval surfaced. Then those
+    touching ``target_paths``, ranked by overlap: a decision touching three of
+    the top hits is more relevant than one touching only the fifth, ties broken
+    by lane (an accepted decision over a candidate) and confidence. Only
+    active+proposed records: deprecated and superseded ones are history.
+
+    Each row carries the lane, not the status column, because these rows are
+    rendered into a model prompt. A candidate labelled ``active`` reads to the
+    model as something the repository has settled on, which is exactly the
+    claim nobody has made about it.
     """
-    if not target_paths:
+    from repowise.core.analysis.decisions.policy_store import layer_mode
+
+    if layer_mode(getattr(ctx, "path", None)) == "off":
+        return []
+    if not target_paths and not question:
         return []
     targets_set = set(target_paths)
     async with get_session(ctx.session_factory) as session:
@@ -138,35 +162,74 @@ async def fetch_relevant_decisions(
             )
         )
         all_decisions = list(res.scalars().all())
+        currencies = await decision_currencies(session, repo_id, all_decisions)
+        answering = await _decisions_answering(session, repo_id, question, exclude_spec)
+    by_id = {d.id: d for d in all_decisions}
+    answering = [by_id[i] for i in answering if i in by_id][:limit]
 
     scored: list[tuple[int, float, DecisionRecord]] = []
     for d in all_decisions:
+        # Ranked by overlap count, so a footprint would outrank a record
+        # naming one file exactly, and this renders into the prompt.
+        if not binds_to_paths(d.scope_basis):
+            continue
         try:
             affected = set(json.loads(d.affected_files_json or "[]"))
         except (json.JSONDecodeError, TypeError):
             affected = set()
         overlap = len(affected & targets_set)
-        if overlap == 0:
+        currency = currencies.get(d.id)
+        # Accepted once and withdrawn since: not a reason to put to the model.
+        if overlap == 0 or (currency is not None and not is_governing(currency)):
             continue
-        # Active outranks proposed at the same overlap; confidence breaks
-        # ties within a status. Negative tuple element so higher = better
-        # after ascending sort.
-        status_rank = 0 if d.status == "active" else 1
-        scored.append((-overlap, status_rank, d))
+        # An accepted decision outranks a candidate at the same overlap;
+        # confidence breaks ties within a lane. Negative tuple element so
+        # higher = better after ascending sort.
+        lane_rank = 0 if currency is not None else 1
+        scored.append((-overlap, lane_rank, d))
 
     scored.sort(key=lambda t: (t[0], t[1], -(t[2].confidence or 0.0)))
-    selected = [d for _, _, d in scored[:limit]]
-    return [_decision_to_dict(d) for d in selected]
+    chosen = {d.id for d in answering}
+    selected = answering + [d for _, _, d in scored if d.id not in chosen]
+    return [_decision_to_dict(d, currencies.get(d.id)) for d in selected[:limit]]
 
 
-def _decision_to_dict(d: DecisionRecord) -> dict:
-    """Compact projection — only fields the LLM needs to ground rationale."""
+async def _decisions_answering(
+    session: Any, repo_id: str, question: str | None, exclude_spec: Any
+) -> list[str]:
+    """Ids of the decisions in force that clear ``get_why``'s floor for *question*, best-first.
+
+    Empty with no question, and on any failure: the path-overlap lane beside it
+    must not be lost to an error here.
+    """
+    from repowise.core.persistence.crud.authority import accepted_decision_ids
+    from repowise.server.mcp_server.tool_why.loading import _decision_corpus
+    from repowise.server.mcp_server.tool_why.ranking import _score_keyword_matches
+
+    if not question:
+        return []
+    try:
+        corpus = await _decision_corpus(session, repo_id, exclude_spec)
+        in_force = await accepted_decision_ids(session, repo_id, governing_only=True)
+        ranked = _score_keyword_matches(corpus, question, set())
+    except Exception:
+        return []
+    return [d.id for _, d in ranked if d.id in in_force]
+
+
+def _decision_to_dict(d: DecisionRecord, currency: str | None) -> dict:
+    """Compact projection — only fields the LLM needs to ground rationale.
+
+    ``lane`` is ``accepted`` or ``candidate``, and it replaces the status
+    column because this string is rendered verbatim into a model prompt.
+    """
     rationale = (d.rationale or "").strip()
     if len(rationale) > _DECISION_RATIONALE_CHARS:
         rationale = rationale[:_DECISION_RATIONALE_CHARS].rstrip() + "…"
     return {
         "title": d.title,
-        "status": d.status,
+        "lane": "accepted" if currency is not None else "candidate",
+        "currency": currency,
         "decision": (d.decision or "").strip(),
         "rationale": rationale,
     }
@@ -189,6 +252,7 @@ async def build_structured_prelude(
     section headers):
 
         Top symbols by relevance: ...
+        Calls made by <entry>, in source order: ...
         Recent significant commits: ...
         Decision records: ...
 
@@ -202,12 +266,17 @@ async def build_structured_prelude(
     if top_symbols:
         sections.append(f"Top symbols by relevance: {top_symbols}")
 
+    # Read from the call graph, so the order is a fact, not a guess.
+    sequence = next((h["_call_sequence"] for h in hits if h.get("_call_sequence")), "")
+    if sequence:
+        sections.append(sequence)
+
     commits_line = await _recent_commits_summary(hits, ctx, repo_id)
     if commits_line:
         sections.append(f"Recent significant commits: {commits_line}")
 
     if decisions:
-        titles = "; ".join(f"{d['title']} ({d['status']})" for d in decisions)
+        titles = "; ".join(f"{d['title']} ({d['lane']})" for d in decisions)
         sections.append(f"Decision records touching these files: {titles}")
 
     if not sections:
@@ -302,6 +371,7 @@ def build_context_block(
     decisions: list[dict] | None = None,
     *,
     max_chars_per_hit: int = _MAX_CHARS_PER_HIT_SUMMARY,
+    max_chars_per_excerpt: int = _MAX_CHARS_PER_HIT_EXCERPT,
 ) -> str:
     """Format the LLM prompt body: prelude + decisions block + per-hit excerpts.
 
@@ -315,15 +385,20 @@ def build_context_block(
         parts.append(prelude.rstrip())
     if decisions:
         parts.append(_format_decisions_block(decisions))
-    parts.append(_format_hits_block(hits, max_chars_per_hit))
+    parts.append(_format_hits_block(hits, max_chars_per_hit, max_chars_per_excerpt))
     return "\n\n".join(p for p in parts if p)
 
 
 def _format_decisions_block(decisions: list[dict]) -> str:
     """Pull the ADRs to the front of the prompt where the LLM grounds intent."""
-    lines = ["## Architectural decisions touching these files"]
+    lines = [
+        "## Recorded decisions bearing on this question",
+        "An accepted decision is the repository's recorded reason. When one "
+        "answers the question, lead with it and name it by its title.",
+    ]
     for i, d in enumerate(decisions, start=1):
-        lines.append(f"[D{i}] {d['title']} ({d['status']})")
+        review = ", needs review" if d.get("currency") == "needs_review" else ""
+        lines.append(f"[D{i}] {d['title']} ({d['lane']}{review})")
         if d.get("decision"):
             lines.append(f"    decision: {d['decision']}")
         if d.get("rationale"):
@@ -331,16 +406,24 @@ def _format_decisions_block(decisions: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _format_hits_block(hits: list[dict], max_chars_per_hit: int) -> str:
+def _format_hits_block(
+    hits: list[dict],
+    max_chars_per_hit: int,
+    max_chars_per_excerpt: int = _MAX_CHARS_PER_HIT_EXCERPT,
+) -> str:
     """Format the per-hit excerpts. Mirrors the prior tool_answer behaviour."""
     parts: list[str] = []
     for i, h in enumerate(hits, start=1):
-        # Prefer a real page excerpt when one was attached (the ambiguous-
-        # retrieval / always-synthesize path enriches non-dominant hits with
-        # actual page content so the LLM reads across the candidates, not just
-        # one-line summaries). Falls back to the summary/snippet otherwise.
-        body_src = h.get("excerpt") or h.get("summary") or h.get("snippet") or ""
-        body = body_src[:max_chars_per_hit]
+        # Prefer a real page excerpt when one was attached, so the LLM reads
+        # the page's actual prose rather than a one-line summary of it. It is
+        # capped separately: the excerpt's size was already decided by the
+        # fetch, and re-applying the (smaller) summary cap here threw away
+        # content the query had paid for.
+        excerpt = h.get("excerpt") or ""
+        if excerpt:
+            body = excerpt[:max_chars_per_excerpt]
+        else:
+            body = (h.get("summary") or h.get("snippet") or "")[:max_chars_per_hit]
         # Tag expanded hits so the LLM knows they didn't surface in retrieval
         # directly — useful context when deciding how much weight to put on
         # them in the answer.
@@ -368,8 +451,31 @@ def _format_hits_block(hits: list[dict], max_chars_per_hit: int) -> str:
                     block.append(f"          docstring: {trimmed}")
                 src = s.get("source_excerpt")
                 if src:
-                    block.append("          source:")
+                    block.append(f"          source{_line_span(s.get('start_line'), src)}:")
                     for line in src.splitlines():
                         block.append(f"              {line}")
+        block.extend(_grounding_lines(h.get("_grounding") or []))
         parts.append("\n".join(block))
     return "\n\n".join(parts)
+
+
+def _grounding_lines(grounding: list[dict]) -> list[str]:
+    """The implementation bodies behind a hit (``tool_answer.grounding``)."""
+    if not grounding:
+        return []
+    lines = ["    implementation (read from source):"]
+    for g in grounding:
+        owner = f"{g['parent']}::" if g.get("parent") else ""
+        span = _line_span(g["start_line"], g["source"])
+        lines.append(f"      - {owner}{g['name']} in {g['path']}{span}:")
+        lines.extend(f"              {line}" for line in g["source"].splitlines())
+        if g.get("truncated"):
+            lines.append(f"              ... (body continues to line {g['end_line']})")
+    return lines
+
+
+def _line_span(start: int | None, src: str) -> str:
+    """`` (lines a-b)`` for a body slice read from *start*, so the answer can cite lines."""
+    if not start or start < 1:
+        return ""
+    return f" (lines {start}-{start + src.count(chr(10))})"

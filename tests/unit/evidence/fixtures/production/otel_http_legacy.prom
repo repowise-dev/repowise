@@ -1,0 +1,10 @@
+# HELP http_server_duration_milliseconds Measures the duration of inbound HTTP requests.
+# TYPE http_server_duration_milliseconds histogram
+http_server_duration_milliseconds_bucket{http_flavor="1.1",http_method="POST",http_route="/orders/{id}",http_scheme="http",http_status_code="201",http_target="/orders/7?token=s3cret",le="5.0"} 2
+http_server_duration_milliseconds_bucket{http_flavor="1.1",http_method="POST",http_route="/orders/{id}",http_scheme="http",http_status_code="201",http_target="/orders/7?token=s3cret",le="25.0"} 6
+http_server_duration_milliseconds_bucket{http_flavor="1.1",http_method="POST",http_route="/orders/{id}",http_scheme="http",http_status_code="201",http_target="/orders/7?token=s3cret",le="+Inf"} 6
+http_server_duration_milliseconds_count{http_flavor="1.1",http_method="POST",http_route="/orders/{id}",http_scheme="http",http_status_code="201",http_target="/orders/7?token=s3cret"} 6
+http_server_duration_milliseconds_sum{http_flavor="1.1",http_method="POST",http_route="/orders/{id}",http_scheme="http",http_status_code="201",http_target="/orders/7?token=s3cret"} 60
+http_server_duration_milliseconds_bucket{http_flavor="1.1",http_method="GET",http_scheme="http",http_status_code="200",http_target="/orders/7",le="+Inf"} 3
+http_server_duration_milliseconds_count{http_flavor="1.1",http_method="GET",http_scheme="http",http_status_code="200",http_target="/orders/7"} 3
+http_server_duration_milliseconds_sum{http_flavor="1.1",http_method="GET",http_scheme="http",http_status_code="200",http_target="/orders/7"} 9

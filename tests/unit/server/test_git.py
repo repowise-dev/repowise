@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from httpx import AsyncClient
 
+from repowise.core.analysis.change_health.commit_scan import current_fingerprint
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from tests.unit.server.conftest import create_test_repo
@@ -31,7 +32,7 @@ async def _insert_git_metadata(session_factory, repo_id: str) -> None:
             top_authors_json=json.dumps([{"name": "Alice", "commits": 30}]),
             significant_commits_json=json.dumps([{"sha": "abc", "message": "init"}]),
             co_change_partners_json=json.dumps(
-                [{"file_path": "src/utils.py", "co_change_count": 5}]
+                [{"file_path": "src/utils.py", "co_change_count": 5, "frequency": 5}]
             ),
             is_hotspot=True,
             is_stable=False,
@@ -46,6 +47,7 @@ async def _insert_git_metadata(session_factory, repo_id: str) -> None:
             commit_count_capped=True,
             original_path="src/old_main.py",
             fix_symbol_counts_json=json.dumps({"src/main.py::run": 3}),
+            primary_owner_line_pct=0.45,
         )
         await crud.upsert_git_metadata(
             session,
@@ -103,12 +105,16 @@ async def test_file_detail_carries_symbol_fix_counts(client: AsyncClient, app) -
     assert resp.status_code == 200, resp.text
     git = resp.json()["git"]
     assert git["fix_symbol_counts"] == {"src/main.py::run": 3}
+    # The blame line share rides beside the commit share, never in its place.
+    assert git["primary_owner_line_pct"] == 0.45
+    assert git["primary_owner_commit_pct"] == 0.6
 
     # A file the rollup never touched reports an empty map, not a missing key,
     # so a consumer can index into it unconditionally.
     resp = await client.get(f"/api/repos/{repo['id']}/files/src/utils.py")
     assert resp.status_code == 200
     assert resp.json()["git"]["fix_symbol_counts"] == {}
+    assert resp.json()["git"]["primary_owner_line_pct"] is None
 
 
 @pytest.mark.asyncio
@@ -252,13 +258,129 @@ async def test_get_commits_sorted_by_risk(client: AsyncClient, app) -> None:
     items = payload["items"]
     # Risk-descending review-priority order.
     assert [c["short_sha"] for c in items] == ["bbbbbbbb", "cccccccc", "aaaaaaaa"]
-    top = items[0]
-    assert top["change_risk_score"] == 8.5
-    # Repo-relative normalization: the top commit is the highest percentile and
-    # falls in the top tercile (portable, not the absolute calibration band).
-    assert top["risk_percentile"] > items[-1]["risk_percentile"]
-    assert top["review_priority"] == "high"
-    assert items[-1]["review_priority"] == "low"
+    assert items[0]["change_risk_score"] == 8.5
+
+
+async def _insert_scored(session_factory, repo_id: str, scores: list[float]) -> list[str]:
+    """One commit per score, oldest first; returns their shas in that order."""
+    from datetime import UTC, datetime
+
+    shas = [f"{i:02d}" * 5 for i in range(len(scores))]
+    rows = [
+        {
+            "sha": sha,
+            "author_name": "Ann",
+            "author_email": "ann@example.com",
+            "committed_at": datetime.fromtimestamp(1000 * (i + 1), tz=UTC),
+            "subject": f"commit {i}",
+            "change_risk_score": score,
+            "change_risk_level": "low",
+        }
+        for i, (sha, score) in enumerate(zip(shas, scores, strict=True))
+    ]
+    async with get_session(session_factory) as session:
+        await crud.upsert_git_commits_bulk(session, repo_id, rows)
+    return shas
+
+
+@pytest.mark.asyncio
+async def test_a_commit_ranks_against_earlier_commits_only(client: AsyncClient, app) -> None:
+    """A later, larger commit does not move an earlier commit's rank."""
+    repo = await create_test_repo(client)
+    scores = [float(i) for i in range(1, 10)]
+    shas = await _insert_scored(app.state.session_factory, repo["id"], scores)
+
+    async def _rank(sha: str) -> tuple[float | None, str | None]:
+        data = (await client.get(f"/api/repos/{repo['id']}/commits/{sha}")).json()
+        return data["risk_percentile"], data["review_priority"]
+
+    # The ninth commit is the first with eight before it, and tops them.
+    assert await _rank(shas[8]) == (100.0, "high")
+    # Too few commits before the first eight to rank them, as for a live change.
+    assert await _rank(shas[7]) == (None, None)
+
+    await _insert_scored(app.state.session_factory, repo["id"], [*scores, 50.0])
+    assert await _rank(shas[8]) == (100.0, "high")
+
+
+@pytest.mark.asyncio
+async def test_the_high_band_filters_the_repository_not_the_page(client: AsyncClient, app) -> None:
+    """The filter keeps the commits whose own rank is high, across the repository."""
+    repo = await create_test_repo(client)
+    # Eight to rank against, then 9.0 (high), 0.5 (low) and 10.0 (high again).
+    scores = [float(i) for i in range(1, 9)] + [9.0, 0.5, 10.0]
+    shas = await _insert_scored(app.state.session_factory, repo["id"], scores)
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits", params={"kind": "high", "limit": 1})
+    assert resp.status_code == 200
+    payload = resp.json()
+
+    assert payload["total"] == 2
+    assert payload["items"][0]["sha"] == shas[10]
+    assert all(c["review_priority"] == "high" for c in payload["items"])
+    stats = (await client.get(f"/api/repos/{repo['id']}/commits/stats")).json()
+    assert stats["high_priority_count"] == payload["total"]
+
+
+@pytest.mark.asyncio
+async def test_the_fixes_filter_counts_the_whole_repository(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_git_commits_bulk(
+            session,
+            repo["id"],
+            [
+                {
+                    "sha": "ffffffff44",
+                    "author_name": "Ann",
+                    "author_email": "ann@example.com",
+                    "committed_at": datetime.fromtimestamp(4000, tz=UTC),
+                    "subject": "fix: a real one",
+                    "lines_added": 3,
+                    "lines_deleted": 1,
+                    "files_changed": 1,
+                    "dirs_changed": 1,
+                    "subsystems_changed": 1,
+                    "entropy": 0.1,
+                    "is_fix": True,
+                    "author_experience": 3,
+                    "change_risk_score": 1.0,
+                    "change_risk_level": "low",
+                }
+            ],
+        )
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits", params={"kind": "fixes"})
+    assert resp.status_code == 200
+    payload = resp.json()
+
+    assert payload["total"] == 1
+    assert [c["short_sha"] for c in payload["items"]] == ["ffffffff"]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_kind_is_rejected_rather_than_ignored(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits", params={"kind": "spicy"})
+
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_the_feed_defaults_to_recency(client: AsyncClient, app) -> None:
+    """Risk order shows only the top tercile, so it is no longer the default."""
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits")
+
+    assert [c["short_sha"] for c in resp.json()["items"]] == [
+        "aaaaaaaa",
+        "cccccccc",
+        "bbbbbbbb",
+    ]
 
 
 @pytest.mark.asyncio
@@ -284,9 +406,183 @@ async def test_get_commit_detail_has_drivers(client: AsyncClient, app) -> None:
     assert data["author_experience"] == 3
     # Re-scoring the stored features reproduces the persisted score exactly.
     assert data["change_risk_score"] == 8.5
-    assert len(data["drivers"]) == 7  # la, ld, nf, nd, ns, entropy, exp
+    # The reportable drivers only: nf/nd/ns still enter the score, but their
+    # fitted signs are collinearity with diff size, so they explain nothing.
     feats = {d["feature"] for d in data["drivers"]}
-    assert {"la", "exp", "entropy"} <= feats
+    assert feats == {"la", "ld", "entropy", "exp"}
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_names_the_files_without_a_checkout(
+    client: AsyncClient, app
+) -> None:
+    """Stored at index time, so hosted answers this too."""
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+    await _insert_git_metadata(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_git_commit_files_bulk(
+            session,
+            repo["id"],
+            [
+                {
+                    "sha": "bbbbbbbb22",
+                    "file_path": "src/main.py",
+                    "lines_added": 30,
+                    "lines_deleted": 4,
+                },
+                {
+                    "sha": "bbbbbbbb22",
+                    "file_path": "gone.py",
+                    "lines_added": 1,
+                    "lines_deleted": 1,
+                },
+            ],
+        )
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits/bbbbbbbb")
+
+    assert resp.status_code == 200
+    files = resp.json()["files"]
+    # Biggest churn first.
+    assert [f["path"] for f in files] == ["src/main.py", "gone.py"]
+    assert files[0]["lines_added"] == 30
+    # Joined from the per-file git rollup.
+    assert files[0]["prior_fixes"] == 4
+    # An untracked path reports unknown, which is not zero.
+    assert files[1]["prior_fixes"] is None
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_is_empty_of_files_on_an_older_index(
+    client: AsyncClient, app
+) -> None:
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits/bbbbbbbb")
+
+    assert resp.status_code == 200
+    assert resp.json()["files"] == []
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_reports_what_the_commit_did_to_health(
+    client: AsyncClient, app
+) -> None:
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        stored = await crud.get_repository(session, repo["id"])
+        await crud.upsert_commit_health_bulk(
+            session,
+            repo["id"],
+            [
+                {
+                    **current_fingerprint(stored.local_path),
+                    "sha": "bbbbbbbb22",
+                    "status": "partial",
+                    "introduced_count": 2,
+                    "worsened_count": 1,
+                    "resolved_count": 4,
+                    "files_analyzed": 3,
+                    "files_skipped": 1,
+                    "findings_stored": 1,
+                }
+            ],
+            [
+                {
+                    "sha": "bbbbbbbb22",
+                    "change_finding_id": "f0",
+                    "position": 0,
+                    "change_kind": "worsened",
+                    "dimension": "defect",
+                    "biomarker_type": "complex_method",
+                    "severity": "critical",
+                    "severity_before": "high",
+                    "file_path": "src/main.py",
+                    "symbol": "run",
+                    "line_start": 12,
+                    "line_end": 60,
+                    "attribution_basis": "added_lines",
+                    "reason": "run has cyclomatic complexity 26",
+                }
+            ],
+        )
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits/bbbbbbbb")
+
+    assert resp.status_code == 200
+    health = resp.json()["health"]
+    assert health["status"] == "partial"
+    assert (health["introduced_count"], health["worsened_count"]) == (2, 1)
+    assert health["resolved_count"] == 4
+    # One finding stored against three counted: the cap, reported honestly.
+    (finding,) = health["findings"]
+    assert finding["severity_before"] == "high"
+    assert finding["path"] == "src/main.py"
+    assert finding["attribution_basis"] == "added_lines"
+    assert (health["improved_count"], health["moved_count"]) == (0, 0)
+    assert finding["moved_from"] is None
+
+
+@pytest.mark.asyncio
+async def test_commit_detail_names_where_a_moved_finding_came_from(
+    client: AsyncClient, app
+) -> None:
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+    async with get_session(app.state.session_factory) as session:
+        stored = await crud.get_repository(session, repo["id"])
+        await crud.upsert_commit_health_bulk(
+            session,
+            repo["id"],
+            [
+                {
+                    **current_fingerprint(stored.local_path),
+                    "sha": "bbbbbbbb22",
+                    "status": "available",
+                    "worsened_count": 1,
+                    "improved_count": 2,
+                    "moved_count": 7,
+                    "findings_stored": 1,
+                }
+            ],
+            [
+                {
+                    "sha": "bbbbbbbb22",
+                    "change_finding_id": "f0",
+                    "position": 0,
+                    "change_kind": "worsened",
+                    "dimension": "defect",
+                    "biomarker_type": "complex_method",
+                    "severity": "critical",
+                    "file_path": "src/pkg/run.py",
+                    "symbol": "run",
+                    "attribution_basis": "moved",
+                    "reason": "run has cyclomatic complexity 26",
+                    "moved_from_path": "src/main.py",
+                    "moved_from_symbol": "run",
+                }
+            ],
+        )
+
+    health = (await client.get(f"/api/repos/{repo['id']}/commits/bbbbbbbb")).json()["health"]
+
+    assert (health["improved_count"], health["moved_count"]) == (2, 7)
+    assert health["findings"][0]["moved_from"] == {"path": "src/main.py", "symbol": "run"}
+
+
+@pytest.mark.asyncio
+async def test_an_unscanned_commit_has_no_health_block(client: AsyncClient, app) -> None:
+    """Absent, not empty — "not analysed" is not "changed nothing"."""
+    repo = await create_test_repo(client)
+    await _insert_git_commits(app.state.session_factory, repo["id"])
+
+    resp = await client.get(f"/api/repos/{repo['id']}/commits/bbbbbbbb")
+
+    assert resp.status_code == 200
+    assert resp.json()["health"] is None
 
 
 @pytest.mark.asyncio
@@ -393,9 +689,14 @@ async def test_commits_authorship_filter(client: AsyncClient, app) -> None:
     assert agents.json()["total"] == 1
     assert agents.json()["items"][0]["agent_name"] == "claude-code"
 
+    # No commit carries a human attestation: unmarked commits are unknown, never human.
     humans = await client.get(f"/api/repos/{repo['id']}/commits", params={"authorship": "human"})
-    assert humans.json()["total"] == 3
-    assert all(c["agent_name"] is None for c in humans.json()["items"])
+    assert humans.json()["total"] == 0
+    unknown = await client.get(
+        f"/api/repos/{repo['id']}/commits", params={"authorship": "unknown"}
+    )
+    assert unknown.json()["total"] == 3
+    assert all(c["attribution"] == "unknown" for c in unknown.json()["items"])
 
 
 @pytest.mark.asyncio
@@ -441,9 +742,15 @@ async def test_agent_trend(client: AsyncClient, app) -> None:
     resp = await client.get(f"/api/repos/{repo['id']}/commits/agent-trend")
     assert resp.status_code == 200
     data = resp.json()
+    assert data["enabled"] is True
     assert data["total_commits"] == 4
     assert data["agent_commits"] == 1
-    assert data["agent_pct"] == 25.0
+    assert data["unknown_commits"] == 3
+    assert data["human_attested_commits"] == 0
+    # 1 of 4 commits has a known source: below the floor, so no share is shown.
+    assert data["coverage_pct"] == 25.0
+    assert data["agent_pct_of_covered"] is None
+    assert data["suppressed_reason"] == "coverage_below_floor"
     assert data["agent_names"] == [{"name": "claude-code", "count": 1}]
     # All four fixture commits share the epoch-1970 month bucket.
     assert len(data["buckets"]) == 1

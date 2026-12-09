@@ -13,11 +13,57 @@ registered subcommand of a group.
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import os
 import re
 import sys
 import time
 
 import click
+
+from repowise.cli.exit_codes import IntendedExit
+
+
+def _stdout_closed(exc: BaseException) -> bool:
+    """True when *exc* is a write to a stdout pipe whose reader has exited.
+
+    POSIX raises ``BrokenPipeError``. Windows raises a plain ``OSError`` with
+    ``EINVAL`` from the flush instead (seen on ``repowise config list | head``),
+    so that form counts too, but only when it names no file: an ``EINVAL`` from
+    opening a bad path carries its filename. Either way stdout must not be a
+    terminal, since only a redirected stdout can lose its reader.
+    """
+    windows_form = (
+        sys.platform == "win32"
+        and isinstance(exc, OSError)
+        and exc.errno == errno.EINVAL
+        and exc.filename is None
+    )
+    if not (isinstance(exc, BrokenPipeError) or windows_form):
+        return False
+    try:
+        return not sys.stdout.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _record_group_leaves(exc: BaseException) -> None:
+    """Record the class names a task-group crash stamped on its raised leaf.
+
+    Read off the exception or its direct cause, so a command that turns the
+    leaf into a reasoned exit keeps the siblings it was raised beside.
+    """
+    from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
+
+    leaves = getattr(exc, GROUP_LEAF_TYPES_ATTR, None) or getattr(
+        exc.__cause__, GROUP_LEAF_TYPES_ATTR, None
+    )
+    if isinstance(leaves, tuple) and leaves:
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(error_leaves=",".join(leaves), error_leaf_count=len(leaves))
+
 
 #: A well-formed long option name, e.g. ``--provider`` or ``--no-cost-tracking``.
 _LONG_OPT = re.compile(r"--[A-Za-z][\w-]*")
@@ -44,13 +90,163 @@ def _option_name(token: str) -> str:
     return token[:2]
 
 
+#: A reason is a short snake_case slug. Anything else (a path, a message) a
+#: command put in ``reason`` by mistake is dropped, never sent.
+_REASON = re.compile(r"[a-z][a-z0-9_]{0,47}")
+#: The statuses an ``Exit`` may name for itself (:func:`repowise.cli.errors.with_reason`).
+_EXIT_STATUSES = frozenset({"check_failed"})
+
+
+def _failure_reason(exc: BaseException) -> str | None:
+    """The coarse reason slug *exc* ends the command with, or None.
+
+    A ``reason`` attached at the raise site (:mod:`repowise.cli.errors`) wins.
+    Otherwise a refused or missing option names itself by its parameter's
+    declared name (``invalid_runs``, ``missing_workload``): that name comes from
+    the command's code, never from what was typed. An unknown option has no
+    reason, since its name is the user's text.
+    """
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and _REASON.fullmatch(reason):
+        return reason
+    if isinstance(exc, click.BadParameter) and exc.param is not None and exc.param.name:
+        prefix = "missing" if isinstance(exc, click.MissingParameter) else "invalid"
+        return f"{prefix}_{exc.param.name}"
+    return None
+
+
+def _report_reason(exc: BaseException) -> None:
+    """Record *exc*'s :func:`_failure_reason` on this run's event, when it has one."""
+    reason = _failure_reason(exc)
+    if reason:
+        from repowise.cli.platform import telemetry
+
+        telemetry.add_command_outcome(failure_reason=reason)
+
+
+def _option_names(cmd: click.Command | None) -> set[str]:
+    """Every option name *cmd* declares, both halves of a ``--x/--no-x`` pair."""
+    return {
+        name
+        for param in getattr(cmd, "params", ())
+        for name in (*param.opts, *param.secondary_opts)
+        if name.startswith("-")
+    }
+
+
+def _own_args(argv: list[str]) -> list[str]:
+    """*argv* up to and including the first bare ``--``.
+
+    What follows ``--`` is another program's command line (``perf measure --
+    pytest -k slow``): its option names are the user's, not repowise's, so
+    they are never recorded. The ``--`` itself stays, as the sign one was given.
+    """
+    return argv[: argv.index("--") + 1] if "--" in argv else argv
+
+
 class InstrumentedGroup(click.Group):
-    """Root group that emits one telemetry event per invocation."""
+    """Root group that emits one telemetry event per invocation.
+
+    Also the lazy half of the CLI registry: a command can be registered
+    as a ``"module:attr"`` string and is imported only when it is the one
+    being run. Dispatching ``repowise status`` used to import all ~35
+    command modules; now it imports one.
+
+    ``--help`` still resolves everything, because Click needs each
+    command's ``short_help`` to render the listing. That is deliberate:
+    the alternative is a duplicated static help map that drifts, and
+    ``--help`` is human-interactive while hooks, MCP and scripts never
+    call it.
+    """
+
+    def __init__(self, *args, discover_plugins: bool = False, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        #: name -> "module:attr", for commands not yet imported.
+        self._lazy_commands: dict[str, str] = {}
+        #: Only the real root discovers plugins; True once it has.
+        self._plugins_pending = discover_plugins
+
+    def _load_plugin_commands(self) -> bool:
+        """Load installed plugins once and attach any commands they registered.
+
+        Deferred to an unknown name or a listing because discovery costs
+        about 100 ms, which every hook fire would otherwise pay.
+        """
+        if not self._plugins_pending:
+            return False
+        self._plugins_pending = False
+        from repowise.core.registry import cli_registry
+        from repowise.core.registry.plugins import load_plugins
+
+        load_plugins()
+        cli_registry.apply(self, replace=False)
+        return True
+
+    def main(self, *args, **kwargs):
+        # Click expands wildcards in arguments on Windows by default, so a
+        # quoted ``--report "artifacts/**/lcov.info"`` arrived as several
+        # arguments, without the pruning the commands apply. A command that
+        # takes a glob expands it itself, the same on every platform.
+        kwargs.setdefault("windows_expand_args", False)
+        return super().main(*args, **kwargs)
+
+    def add_lazy_command(self, name: str, target: str) -> None:
+        """Register *name* without importing the module that defines it."""
+        # Last registration wins, which is what ``click.Group.add_command``
+        # does and therefore what plugin overrides have always relied on.
+        # Without this drop, an already-resolved (or eagerly registered)
+        # command of the same name would keep winning in ``get_command``,
+        # silently inverting precedence between a plugin and the OSS CLI.
+        self.commands.pop(name, None)
+        self._lazy_commands[name] = target
+
+    def add_command(self, cmd: click.Command, name: str | None = None) -> None:
+        """Attach *cmd*, superseding any lazy registration of the same name."""
+        super().add_command(cmd, name)
+        self._lazy_commands.pop(name or cmd.name or "", None)
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        """Every command name, resolved and unresolved, importing nothing."""
+        self._load_plugin_commands()
+        return sorted({*super().list_commands(ctx), *self._lazy_commands})
+
+    def get_command(self, ctx: click.Context, name: str) -> click.Command | None:
+        """Resolve one command, importing its module on first use."""
+        resolved = super().get_command(ctx, name)
+        if resolved is not None:
+            return resolved
+        target = self._lazy_commands.get(name)
+        if target is None:
+            if self._load_plugin_commands():
+                return self.get_command(ctx, name)
+            return None
+        from repowise.core.registry import LazyCommand
+
+        command = LazyCommand(name, target).load()
+        # Cached on the group, so a second lookup in the same process
+        # (``--help`` after dispatch, telemetry's tail match) is free.
+        self.add_command(command, name)
+        return command
 
     def invoke(self, ctx: click.Context):
         from repowise.cli.platform import telemetry
 
-        telemetry.maybe_show_notice()
+        # Not for ``uninstall``. Reading the consent state resolves
+        # ``~/.repowise/``, and that resolution creates the directory even on a
+        # pure read, so this ran before any command code and put back the
+        # directory the previous ``uninstall --all`` had deleted. The command
+        # then reported machine-wide state ``removed`` on every run, forever.
+        #
+        # Two other writes to the same directory had to be stopped for the same
+        # reason (the spool on the way out, the self-heal stamp in ``main``).
+        # This is the earliest of the three, which is why it survived them.
+        # Read from the unparsed args, not from ``ctx.invoked_subcommand``:
+        # Click sets that inside ``MultiCommand.invoke``, which is the call we
+        # are wrapping, so up here it is still None for every command and the
+        # guard silently never fired.
+        pending = getattr(ctx, "protected_args", None) or ctx.args
+        if not pending or pending[0] != "uninstall":
+            telemetry.maybe_show_notice()
 
         # The unparsed tail (subcommand + its args) is captured now, before
         # ``super().invoke`` may consume it.
@@ -70,16 +266,49 @@ class InstrumentedGroup(click.Group):
             elif code == 130:
                 status = "interrupted"
             else:
-                status = "error"
-                error_type = "Exit"
+                # A verdict the command reached names its own status.
+                named = getattr(exc, "status", None)
+                status = named if named in _EXIT_STATUSES else "error"
+                error_type = None if named in _EXIT_STATUSES else "Exit"
+                _report_reason(exc)
             raise
         except SystemExit as exc:
             if exc.code in (0, None):
                 status = "ok"
             elif exc.code == 130:
                 status = "interrupted"
+            elif isinstance(exc, IntendedExit):
+                status = exc.status
+                _report_reason(exc)
             else:
-                status = "error"
+                # Mirror the ``Exit`` branch above and name the class, or this
+                # bucket records a failure with no error type at all. Commands
+                # that raise ``SystemExit`` directly rather than via
+                # ``ctx.exit()`` all land here, so leaving it unset loses the
+                # only diagnostic the event carries. Prefer the chained cause
+                # when there is one: a bare ``SystemExit(1)`` says nothing on
+                # its own, whereas the exception that forced the exit does.
+                # ``from None`` is honoured — a suppressed context is the
+                # author saying it is not the explanation.
+                cause = exc.__cause__
+                if cause is None and not exc.__suppress_context__:
+                    cause = exc.__context__
+                # A task group's wrapper is not an explanation either: the exit
+                # is the leaf that ended the run, and its siblings are recorded
+                # below.
+                if isinstance(cause, BaseExceptionGroup):
+                    cause = None
+                if cause is not None and _stdout_closed(cause):
+                    # Rich's console catches a closed pipe itself: it points
+                    # stdout at devnull and raises ``SystemExit(1)`` while
+                    # handling the ``BrokenPipeError``. Same outcome as the
+                    # closed-pipe branch below, so record it the same way.
+                    telemetry.add_command_outcome(pipe_closed=True)
+                else:
+                    status = "error"
+                    error_type = type(cause).__name__ if cause else "SystemExit"
+                    _report_reason(exc)
+                    _record_group_leaves(exc)
             raise
         except (KeyboardInterrupt, click.exceptions.Abort):
             # User cancelled (Ctrl-C / declined a prompt). Not a failure — long-
@@ -95,14 +324,38 @@ class InstrumentedGroup(click.Group):
             # branch must sit *before* the ClickException one below.
             status = "usage_error"
             error_type = type(exc).__name__  # class name only, never the message
+            _report_reason(exc)
+            from repowise.cli._usage_hints import add_usage_hint
+
+            add_usage_hint(exc)
             raise
         except click.ClickException as exc:
             status = "error"
             error_type = type(exc).__name__  # class name only, never the message
+            # Only the exception that actually ends the command reports its
+            # reason. Recording at the raise site instead attributed a failure
+            # to runs that caught it and went on to succeed.
+            _report_reason(exc)
+            _record_group_leaves(exc)
             raise
         except Exception as exc:
+            if _stdout_closed(exc):
+                # The reader went away (``repowise status | head``): the command
+                # did its job. Python's documented fix: point stdout at devnull
+                # so the flush at exit cannot raise again, then exit 1.
+                telemetry.add_command_outcome(pipe_closed=True)
+                with contextlib.suppress(OSError, ValueError):
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                raise SystemExit(1) from None
             status = "error"
             error_type = type(exc).__name__
+            # A task-group crash raises one leaf and stamps the class names of
+            # its siblings on it. `error_type` can only name the one, which
+            # cannot say whether a crash-looping server has a single fault or
+            # several. Read here rather than in the command, so every host of a
+            # task group is covered and an interrupt - handled above, and not a
+            # failure - never lands in the failure dimension.
+            _record_group_leaves(exc)
             raise
         finally:
             # ``invoked_subcommand`` is only populated once ``super().invoke``
@@ -134,11 +387,11 @@ class InstrumentedGroup(click.Group):
         subcommand of a group — so positional arguments (which may be file
         paths) are never logged.
         """
-        flags = [_option_name(tok) for tok in sys.argv[1:] if tok.startswith("-")]
-
         subcommand: str | None = None
+        declared = set(ctx.help_option_names) | {"--"} | _option_names(self)
         try:
             cmd = self.get_command(ctx, command)
+            declared |= _option_names(cmd)
             if isinstance(cmd, click.MultiCommand):
                 known = set(cmd.list_commands(ctx))
                 for tok in tail:
@@ -146,7 +399,11 @@ class InstrumentedGroup(click.Group):
                         continue
                     if tok in known:
                         subcommand = tok
+                        declared |= _option_names(cmd.get_command(ctx, tok))
                     break
         except Exception:
             pass
-        return subcommand, flags
+        # Only names the commands declare: an option-shaped value (``--workload
+        # --x``) or a timed command's own option is the user's text.
+        names = (_option_name(tok) for tok in _own_args(sys.argv[1:]) if tok.startswith("-"))
+        return subcommand, [name for name in names if name in declared]

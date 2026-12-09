@@ -8,15 +8,20 @@ neighbor list, and optional tour step reference.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import structlog
 
 from repowise.core.ids import file_path_of
+from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES
 
 logger = structlog.get_logger(__name__)
+
+
+def _caller_edges(kg: dict) -> list[dict]:
+    """A doc naming a file is not a caller: it must not demote an entry point."""
+    return [e for e in kg.get("edges", []) if e.get("type") not in DOCUMENTATION_EDGE_TYPES]
 
 
 @dataclass
@@ -47,6 +52,9 @@ class KnowledgeGraphContext:
         data: dict | None = None,
     ):
         self._file_to_layer: dict[str, dict] = {}
+        # id(layer) -> its node ids as a set, built on first use: a set per
+        # lookup made scoring every file quadratic in the layer size.
+        self._layer_node_sets: dict[int, frozenset[str]] = {}
         self._file_to_tour: dict[str, dict] = {}
         self._file_to_node: dict[str, dict] = {}
         self._layers: list[dict] = []
@@ -73,9 +81,14 @@ class KnowledgeGraphContext:
 
     def _load(self, path: Path, repo_root: Path | None = None) -> None:
         try:
-            with open(path) as f:
-                kg = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+            # Explicit utf-8: a bare open() decodes with the locale codec,
+            # which is cp1252 on a default Windows install. An undefined byte
+            # (0x81/0x8D/0x8F/0x90/0x9D) raises UnicodeDecodeError, and since
+            # that is a ValueError rather than an OSError it escaped the
+            # handler below and took the whole generation run down. Matches
+            # analysis/knowledge_graph.py, which loads the same artifact.
+            kg = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
             logger.warning("kg_context_load_failed", path=str(path), error=str(e))
             return
 
@@ -115,7 +128,7 @@ class KnowledgeGraphContext:
                 if (repo_root / fp).exists():
                     self._file_to_tour[fp] = step
 
-        for edge in kg.get("edges", []):
+        for edge in _caller_edges(kg):
             src = edge.get("source", "")
             tgt = edge.get("target", "")
             self._edges_by_source.setdefault(src, []).append(edge)
@@ -137,7 +150,10 @@ class KnowledgeGraphContext:
         node_id = f"file:{file_path}"
 
         incoming = self._edges_by_target.get(node_id, [])
-        layer_node_ids = set(layer.get("nodeIds", []))
+        layer_node_ids = self._layer_node_sets.get(id(layer))
+        if layer_node_ids is None:
+            layer_node_ids = frozenset(layer.get("nodeIds", []))
+            self._layer_node_sets[id(layer)] = layer_node_ids
         cross_layer_in = [
             e for e in incoming
             if e.get("type") == "imports" and e["source"] not in layer_node_ids
@@ -186,23 +202,9 @@ class KnowledgeGraphContext:
         """Curated wiki modules from the KG artifact (empty when uncurated)."""
         return self._modules if self._loaded else []
 
-    def iter_import_edges(self) -> Iterator[tuple[str, str]]:
-        """Yield (source_file, target_file) for every file->file imports edge.
-
-        Feeds the deterministic architecture-diagram builder, which aggregates
-        these into module- and layer-level dependency counts. Empty when the KG
-        isn't loaded.
-        """
-        if not self._loaded:
-            return
-        for edges in self._edges_by_source.values():
-            for e in edges:
-                if e.get("type") != "imports":
-                    continue
-                src = e.get("source", "")
-                tgt = e.get("target", "")
-                if src.startswith("file:") and tgt.startswith("file:"):
-                    yield src[5:], tgt[5:]
+    def get_entry_points(self) -> list[str]:
+        """The curated entry-point paths, ranked (empty when not loaded)."""
+        return list(self._project.get("entry_points") or []) if self._loaded else []
 
     def get_tour(self) -> list[dict]:
         return self._tour if self._loaded else []

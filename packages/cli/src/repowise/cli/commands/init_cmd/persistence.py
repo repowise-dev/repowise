@@ -17,14 +17,33 @@ from repowise.cli._repo_session import open_repo_db
 from repowise.cli.helpers import (
     config_fingerprint,
     get_head_commit,
+    head_commit_ts,
+    load_config,
     load_state,
     run_async,
     save_config,
     save_state,
+    stamp_offered_slots,
 )
 from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_json
+from repowise.core.analysis.decisions import mining_state
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
+from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.models import count_stub_fallbacks
+from repowise.core.index_scope import (
+    dropped_files_scope,
+    file_page_scope,
+    stamp_index_scope,
+)
+from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.pipeline.index_persistence import (
+    IndexWrite,
+    apply_index_persistence,
+    publish_index_persistence,
+)
+from repowise.core.repo_config import config_dependency_fingerprints
 
 logger = structlog.get_logger(__name__)
 
@@ -39,9 +58,14 @@ async def build_resume_controller(repo_path: Path, *, resume: bool) -> tuple[Any
     leaves a resumable, persisted index behind.
     """
     from repowise.core.pipeline.resume import ResumeController
+    from repowise.core.update_lock import holds_init_lock
 
     engine, sf, repo_id = await open_repo_db(repo_path)
-    return ResumeController(sf, repo_id, resume=resume), engine
+    # An overlapping init that lost the lock must not reap the owner's live rows.
+    controller = ResumeController(
+        sf, repo_id, resume=resume, reap_abandoned=holds_init_lock(repo_path)
+    )
+    return controller, engine
 
 
 # Chunk size for the preserved-page FTS backfill — keeps the IN (...) below
@@ -81,30 +105,137 @@ async def _index_preserved_pages(sf: Any, fts: Any, preserved_page_ids: set[str]
             async with get_session(sf) as session:
                 rows = (
                     await session.execute(
-                        select(Page.id, Page.title, Page.content).where(Page.id.in_(batch))
+                        select(
+                            Page.id,
+                            Page.title,
+                            Page.content,
+                            Page.summary,
+                            Page.target_path,
+                            Page.digest,
+                        ).where(Page.id.in_(batch), Page.freshness_status != "tombstone")
                     )
                 ).all()
-            for page_id, title, content in rows:
-                await fts.index(page_id, title or "", content or "")
+            await fts.index_many(
+                [
+                    (
+                        page_id,
+                        title or "",
+                        content or "",
+                        summary or "",
+                        target_path or "",
+                        digest or "",
+                    )
+                    for page_id, title, content, summary, target_path, digest in rows
+                ]
+            )
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("persist.preserved_fts_backfill_failed", error=str(exc))
 
 
-async def persist_result(result: Any, repo_path: Path) -> None:
+async def _delete_page_vectors(
+    engine: Any, repo_path: Path, store: Any, page_ids: set[str]
+) -> None:
+    """Delete retired vectors, opening an existing fast-mode store only for cleanup."""
+    if not page_ids:
+        return
+    try:
+        if store is not None:
+            await store.delete_many(sorted(page_ids))
+            return
+        from repowise.cli.providers.vector_store import store_holds_vectors
+        from repowise.core.persistence.vector_store import NumpyVectorStore
+        from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        store_dir = vectors_dir(repo_path)
+        if not store_holds_vectors(store_dir):
+            return
+        # Delete-only: the mock never writes a vector here.
+        temporary = NumpyVectorStore(store_dir, embedder=MockEmbedder())
+        try:
+            await temporary.delete_many(sorted(page_ids))
+        finally:
+            await temporary.close()
+    except Exception:
+        await engine.dispose()
+        raise
+
+
+async def _load_search_cleanup_debt(
+    session: Any, repo_id: str, repo_path: Path
+) -> dict[str, set[str]]:
+    """Seed pre-existing tombstones once, then load pending search cleanup."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+    from repowise.core.pipeline.cleanup_debt import (
+        load_cleanup_debt,
+        seed_tombstone_cleanup_debt,
+        tombstone_cleanup_seeded,
+    )
+
+    if not tombstone_cleanup_seeded(repo_path):
+        legacy_ids = set(
+            (
+                await session.execute(
+                    select(Page.id).where(
+                        Page.repository_id == repo_id, Page.freshness_status == "tombstone"
+                    )
+                )
+            ).scalars()
+        )
+        seed_tombstone_cleanup_debt(repo_path, legacy_ids)
+    return load_cleanup_debt(repo_path)
+
+
+async def persist_result(
+    result: Any,
+    repo_path: Path,
+    progress: Any | None = None,
+    timings: Any | None = None,
+) -> None:
     """Persist a PipelineResult to the local SQLite database.
 
     Handles both index-only (no pages) and full (with pages + FTS) modes.
+
+    *progress* is optional, and closing the phase is all it is used for here.
+    The full-text index used to be written a page at a time, which was minutes
+    of silence on a large wiki and earned a bar with a real denominator; it is
+    one statement now, and nothing else persistence does is proportional to
+    the page count, so the phase the CLI opens stays indeterminate.
+
+    *timings* splits that span into its SQL and full-text halves, which the
+    single ``persist`` number cannot distinguish.
     """
     from datetime import UTC, datetime
 
-    from repowise.core.persistence import FullTextSearch, get_session, upsert_repository
-    from repowise.core.persistence.crud import upsert_generation_job
+    from repowise.core.persistence import (
+        FullTextSearch,
+        get_session,
+        refresh_planner_stats,
+        upsert_repository,
+    )
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+        upsert_generation_job,
+    )
     from repowise.core.pipeline import (
         persist_analysis,
         persist_generation,
         persist_pipeline_result,
         sweep_stale_generated_pages,
+        timed,
+        tombstone_absent_file_pages,
     )
+    from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
+    from repowise.core.pipeline.persist import (
+        persist_routes,
+        persist_statement_sites,
+        persist_symbol_analysis,
+        sweep_store_hygiene,
+    )
+    from repowise.core.pipeline.progress import substep
 
     engine, sf, _repo_id = await open_repo_db(repo_path, repo_name=result.repo_name)
 
@@ -113,6 +244,7 @@ async def persist_result(result: Any, repo_path: Path) -> None:
     # analysis + generation outputs here (avoids re-persisting a rehydrated
     # graph and a redundant full index write).
     index_done = bool(getattr(result, "index_persisted_incrementally", False))
+    store = getattr(result, "vector_store", None)
 
     fts = None
     if result.generated_pages:
@@ -120,10 +252,18 @@ async def persist_result(result: Any, repo_path: Path) -> None:
         await fts.ensure_index()
 
     async with get_session(sf) as session:
+        # Slice 1 (#5338): this function commits one domain at a time instead of
+        # once at the end, so a dropped connection costs the domain in flight
+        # rather than the whole persist. Committing mid-session would normally
+        # expire every loaded row; nothing here re-reads a mutated row from the
+        # database afterwards, so expiry is off rather than re-fetching `repo`
+        # after every boundary.
+        session.expire_on_commit = False
         repo = await upsert_repository(
             session,
             name=result.repo_name,
             local_path=str(repo_path),
+            stamp_head=True,
         )
         # Persist the detected tech stack into the repository's settings
         # blob. Merge into any pre-existing settings so we don't clobber
@@ -141,10 +281,43 @@ async def persist_result(result: Any, repo_path: Path) -> None:
                 existing = {}
             existing["tech_stack"] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
+        traversal_stats = getattr(result, "traversal_stats", None)
+        if traversal_stats is not None:
+            record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
+        # Commit boundary 1 of 5: the repository row and its settings.
+        with timed(timings, "persist.commit.repository"):
+            await session.commit()
+        debt = await _load_search_cleanup_debt(session, repo.id, repo_path)
         swept_page_ids: list[str] = []
         if index_done:
-            await persist_analysis(result, session, repo.id)
-            await persist_generation(result, session, repo.id)
+            # Health runs after the INDEX checkpoint and mutates the in-memory
+            # symbol complexities. Reconcile them again in this final required
+            # transaction: it heals a best-effort checkpoint failure, and if
+            # this write also fails the ledger below cannot claim ANALYSIS is
+            # complete with parser-default complexity still on disk. When the
+            # ANALYSIS checkpoint landed, it already wrote these rows from the
+            # same reports, and nothing since has changed them: writing them
+            # again cost as long as the checkpoint itself on a large repo. The
+            # ceiling: a best-effort step the checkpoint logged and skipped (a
+            # drift or snapshot write) waits for the next index, not this one.
+            if not getattr(result, "analysis_persisted_incrementally", False):
+                with timed(timings, "persist.analysis"):
+                    if getattr(result, "health_report", None) is not None:
+                        await persist_symbol_analysis(
+                            session, repo.id, getattr(result, "parsed_files", None)
+                        )
+                    await persist_analysis(result, session, repo.id)
+            # Both re-read the working tree: minutes on a large repo.
+            with substep(progress, "persist.sites"):
+                with timed(timings, "persist.routes"):
+                    await persist_routes(result, session, repo.id)
+                with timed(timings, "persist.statement_sites"):
+                    await persist_statement_sites(result, session, repo.id)
+            # Commit boundary 2 of 5: analysis.
+            with timed(timings, "persist.commit.analysis"):
+                await session.commit()
+            with timed(timings, "persist.generation"):
+                await persist_generation(result, session, repo.id)
             # persist_generation has already upserted the current pages, so the
             # sweep only retires structurally-keyed pages this run did not
             # reproduce. Without it the incremental-index path (every normal
@@ -155,15 +328,74 @@ async def persist_result(result: Any, repo_path: Path) -> None:
             # 1:1 with a layer); types that are neither stay protected. Pages a
             # resumed run skipped count as reproduced — they are absent from
             # ``generated_pages`` precisely because they already exist.
-            swept_page_ids = await sweep_stale_generated_pages(
+            swept_page_ids += await sweep_stale_generated_pages(
                 session,
                 repo.id,
                 result.generated_pages,
                 getattr(result, "authoritative_page_types", None),
                 getattr(result, "preserved_page_ids", None),
             )
+            swept_page_ids += await sweep_store_hygiene(
+                session, repo.id, getattr(result, "parsed_files", None)
+            )
+            await apply_index_persistence(
+                session,
+                repo.id,
+                IndexWrite(
+                    "full",
+                    result.parsed_files,
+                ),
+            )
         else:
-            swept_page_ids = await persist_pipeline_result(result, session, repo.id)
+            swept_page_ids = await persist_pipeline_result(
+                result, session, repo.id, scan_commit_health=False
+            )
+        # The vector side of what the branch retired goes before the SQL side
+        # commits. A drop between them then leaves embeddings gone and rows
+        # present, which the next run re-creates — never the reverse, where a
+        # committed deletion keeps an embedding nothing will ever remove.
+        regenerated_ids = {page.page_id for page in result.generated_pages or []}
+        vector_ids = (
+            set(swept_page_ids)
+            | (debt["vectors"] - regenerated_ids)
+            # Records persist_analysis deleted on the branch above; the
+            # pipeline-result branch returns its own with the swept ids.
+            | await take_deleted_decision_vector_ids(session)
+        )
+        record_cleanup_debt(repo_path, "vectors", vector_ids)
+        await _delete_page_vectors(engine, repo_path, store, vector_ids)
+        clear_cleanup_debt(repo_path, "vectors", vector_ids)
+        # Commit boundary 3 of 5: generation and its structural sweep (or the
+        # pipeline result), together with the vector deletions that retire them.
+        with timed(timings, "persist.commit.generation"):
+            await session.commit()
+        clear_cleanup_debt(repo_path, "vectors", regenerated_ids)
+        record_cleanup_debt(repo_path, "fts", set(swept_page_ids))
+        persisted_repo_id = repo.id
+
+        # Tombstone pages whose file is simply gone. The other tombstone path
+        # reads a diff, and an init compares nothing, so until here a page
+        # written before its file was deleted stayed ``fresh`` through every
+        # later index. Outside the branch above because both branches need it.
+        # Its ids join the swept ones so they leave the vector store and the
+        # full-text index together, below, after this session closes.
+        tombstoned: list[str] = []
+        try:
+            tombstoned = await tombstone_absent_file_pages(session, repo.id, repo_path)
+        except Exception as exc:  # one stale page must not fail a whole index
+            logger.warning("tombstone_absent_sweep_failed", error=str(exc))
+        swept_page_ids = [*swept_page_ids, *tombstoned]
+        # Same ordering as the sweep above, for the same reason: the embeddings
+        # go before the rows that name them, so an interruption cannot leave a
+        # committed tombstone pointing at an embedding nothing will delete.
+        tombstoned_ids = set(tombstoned)
+        record_cleanup_debt(repo_path, "vectors", tombstoned_ids)
+        await _delete_page_vectors(engine, repo_path, store, tombstoned_ids)
+        clear_cleanup_debt(repo_path, "vectors", tombstoned_ids)
+        record_cleanup_debt(repo_path, "fts", tombstoned_ids)
+        # Commit boundary 4 of 5: the tombstone sweep.
+        with timed(timings, "persist.commit.prune"):
+            await session.commit()
 
         # Record a completed GenerationJob so the web UI can show
         # "last synced" / "last re-indexed" timestamps.
@@ -186,29 +418,48 @@ async def persist_result(result: Any, repo_path: Path) -> None:
         job.failed_pages = stub_fallbacks
         job.started_at = now
         job.finished_at = now
+        # Commit boundary 5 of 5: the generation job record.
+        with timed(timings, "persist.commit.job"):
+            await session.commit()
 
-        # Drop swept pages from the vector store *before* the SQL session
-        # commits. The vector store is a separate engine/file (pgvector DB,
-        # LanceDB dir, or in-memory) so there is no SQLite write-lock conflict,
-        # and the delete is idempotent. Keeping the SQL commit last as the
-        # durable source of truth means an interrupted run self-heals: the
-        # vector embedding is already gone, the SQL rows follow on commit.
-        if swept_page_ids:
-            store = getattr(result, "vector_store", None)
-            if store is not None:
-                await store.delete_many(swept_page_ids)
+        # Nothing is deleted from the vector store here: each batch of retired
+        # pages was deleted immediately before the commit that made its SQL side
+        # durable, which is the ordering the invariant needs. Deleting after the
+        # commits would leave a committed row whose embedding outlives it.
 
     # FTS deletes/indexing run outside the session: the FTS index lives in the
     # *same* SQLite file as the session, so touching it while the session still
     # holds a write lock raises "database is locked". The swept-id delete must
     # therefore stay here (it cannot move ahead of the SQL commit like the
     # vector delete can); it is idempotent and narrow (orphan FTS rows only).
-    if fts is not None and swept_page_ids:
-        await fts.delete_many(swept_page_ids)
-    if fts is not None and result.generated_pages:
-        for page in result.generated_pages:
-            await fts.index(page.page_id, page.title, page.content)
-    await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
+    try:
+        with timed(timings, "persist.fts"):
+            cleanup_ids = set(swept_page_ids) | debt["fts"]
+            record_cleanup_debt(repo_path, "fts", cleanup_ids)
+            if fts is None and (cleanup_ids or getattr(result, "preserved_page_ids", None)):
+                fts = FullTextSearch(engine)
+                await fts.ensure_index()
+            if fts is not None and cleanup_ids:
+                await fts.delete_many(sorted(cleanup_ids))
+                clear_cleanup_debt(repo_path, "fts", cleanup_ids)
+            if fts is not None and result.generated_pages:
+                await fts.index_pages(result.generated_pages)
+            await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
+    except Exception:
+        await engine.dispose()
+        raise
+
+    # After commit, so the scan never holds the write lock. No background drain:
+    # an init that has returned must leave wiki.db alone, since callers archive or
+    # cache it at once (a drain wrote into the store for minutes after a workspace
+    # init exited). What the inline budget leaves, the next update scans.
+    if not index_done:
+        from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
+
+        with timed(timings, "persist.commit_health"):
+            await refresh_commit_health_after_update(
+                sf, persisted_repo_id, str(repo_path), background=False
+            )
 
     # Stamp the analysis (+ generation) phases in the resume ledger now that
     # they're persisted, so a future resume can skip them too.
@@ -224,7 +475,15 @@ async def persist_result(result: Any, repo_path: Path) -> None:
         if result.generated_pages:
             await ledger.mark_completed(ResumePhase.GENERATION)
 
+    with timed(timings, "persist.planner_stats"):
+        await refresh_planner_stats(engine)
     await engine.dispose()
+    # Closed here rather than after the indexing loop: the preserved-page
+    # backfill and the ledger stamp are persistence too, and a phase that
+    # stopped short of them reported a different span per run mode.
+    if progress is not None:
+        progress.on_phase_done("persist")
+    await publish_index_persistence(persisted_repo_id, repo_path)
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +499,47 @@ def git_tier_for_run_mode(run_mode: str) -> str:
     ``repowise update`` know which tier already exists on disk.
     """
     return "essential" if run_mode == "fast" else "full"
+
+
+#: The ``index_scope`` sections that describe documentation.
+_DOCS_SCOPE_KEYS = ("content_provenance", "file_pages", "provider", "search")
+
+
+def keep_prior_documentation(
+    state: dict[str, Any], prior_state: dict[str, Any], run_mode: str
+) -> None:
+    """Restore the documentation stamps a fast run would otherwise clear from *state*.
+
+    Fast mode writes and removes no pages, so over an index that has them the
+    pages stay and so must what state says about them. The git tier stays
+    this run's: fast re-indexed git at the essential tier.
+    """
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    prior_mode = resolve_docs_mode(prior_state)
+    if run_mode != "fast" or prior_mode == "none":
+        return
+    state.update(docs_mode_state_fields(prior_mode))
+    state["total_pages"] = prior_state.get("total_pages", 0)
+    for key in ("provider", "model"):
+        if prior_state.get(key):
+            state[key] = prior_state[key]
+    _restore_docs_scope(state["index_scope"], prior_state, prior_mode)
+
+
+def _restore_docs_scope(
+    scope: dict[str, Any], prior_state: dict[str, Any], prior_mode: str
+) -> None:
+    """Put the prior run's documentation sections back into this run's *scope*."""
+    from repowise.core.index_scope import resolve_index_scope
+
+    prior_scope = resolve_index_scope(prior_state)
+    for key in _DOCS_SCOPE_KEYS:
+        scope[key] = prior_scope[key]
+    if scope["content_provenance"] in ("none", "unknown"):
+        # A state older than index_scope records only the docs mode.
+        scope["content_provenance"] = "model" if prior_mode == "llm" else "template"
+    scope["analysis"]["skipped"] = [s for s in scope["analysis"]["skipped"] if s != "generation"]
 
 
 def effective_run_mode_for_resume(repo_path: Path, run_mode: str, resume: bool) -> str:
@@ -262,18 +562,99 @@ def effective_run_mode_for_resume(repo_path: Path, run_mode: str, resume: bool) 
 # ---------------------------------------------------------------------------
 
 
+def apply_git_history_coverage_state(state: dict[str, Any], result: Any) -> None:
+    """Replace achieved Git coverage, clearing stale data when unavailable.
+
+    A run that walked git also wrote every row under the current history
+    rules, so it stamps their version and the next update does not walk again.
+    """
+    summary = getattr(result, "git_summary", None)
+    if summary is None:
+        return
+    state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
+    coverage = getattr(summary, "history_coverage", None)
+    if coverage is None:
+        state.pop("git_history_coverage", None)
+    else:
+        state["git_history_coverage"] = coverage.to_dict()
+
+
+def _stamp_full_init_scope(
+    state: dict[str, Any],
+    result: Any,
+    provider: Any,
+    *,
+    resolved_commit_limit: int,
+    max_file_pages: int | None,
+    embedder_name_resolved: str,
+    repo_path: Path,
+) -> None:
+    """Attach the canonical scope receipt for a successful model-backed init."""
+    from repowise.core.generation.selection import count_documentable_files
+
+    unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
+    if getattr(result, "generation_scope", None):
+        pages = result.generation_scope
+    elif hasattr(result, "parsed_files"):
+        pages = file_page_scope(
+            configured_cap=max_file_pages,
+            eligible=count_documentable_files(result.parsed_files),
+            generated_pages=result.generated_pages,
+        )
+    else:
+        pages = {"effective_cap": None, "eligible": None, "generated": None, "omitted": None}
+    from repowise.cli.providers import semantic_search_command, semantic_search_status
+
+    semantic = semantic_search_status(
+        embedder_name_resolved,
+        getattr(result, "embed_failed_pages", 0),
+        getattr(result, "vector_store", None),
+    )
+    stamp_index_scope(
+        state,
+        {"commit_limit": resolved_commit_limit, "max_file_pages": max_file_pages},
+        run_mode="standard",
+        content_provenance="model",
+        git_tier="full",
+        git_commit_cap=resolved_commit_limit,
+        dropped_files=dropped_files_scope(getattr(result, "traversal_stats", None)),
+        file_pages={"configured_cap": max_file_pages, **pages},
+        analysis={"unavailable": unavailable, "skipped": []},
+        provider={
+            "name": provider.provider_name,
+            "model": provider.model_name,
+            "embedder": embedder_name_resolved,
+            "reused": False,
+            "model_cost_possible": True,
+        },
+        search={
+            "full_text": "available",
+            "semantic": semantic,
+            "next_command": (
+                semantic_search_command(repo_path, embedder_name_resolved)
+                if semantic == "unavailable"
+                else None
+            ),
+        },
+        upgrade={"status": "not_applicable", "retryable": False, "completed_stages": []},
+    )
+
+
 def save_full_state_and_config(
     *,
     repo_path: Path,
     result: Any,
     provider: Any,
     phase_timings: dict[str, float],
+    degraded: list[str] | None = None,
     embedder_name_resolved: str,
     exclude_patterns: list[str],
     commit_limit: int | None,
     resolved_commit_limit: int,
     resolved_reasoning: str,
+    max_file_pages: int | None = None,
     include_submodules: bool = False,
+    save_key: bool = True,
 ) -> None:
     """Persist state.json + config for a completed full-mode (docs) init run."""
 
@@ -313,6 +694,23 @@ def save_full_state_and_config(
     # Full-mode docs runs always index the FULL git tier.
     state["run_mode"] = "standard"
     state["git_tier"] = "full"
+    apply_git_history_coverage_state(state, result)
+    # The docs model ran every decision lane, so none is left for a later run.
+    record_decision_lanes(state, repo_path, ran_with_model=True)
+    # Same ledger write the index-only path makes, so a model-backed init also
+    # reads "ran" from the first status page (#6031).
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), head
+    )
+    _stamp_full_init_scope(
+        state,
+        result,
+        provider,
+        resolved_commit_limit=resolved_commit_limit,
+        max_file_pages=max_file_pages,
+        embedder_name_resolved=embedder_name_resolved,
+        repo_path=repo_path,
+    )
     # Same pattern as git_tier: `repowise update` reads this back so its
     # graph rebuild keeps the init run's submodule boundary semantics.
     state["include_submodules"] = include_submodules
@@ -320,12 +718,32 @@ def save_full_state_and_config(
     state["total_tokens"] = total_tokens
     if phase_timings:
         state["phase_timings"] = phase_timings
+    # What this run degraded on. A scripted run exits 0 either way, so without
+    # this an agent records a clean index for a run that skipped, say, execution
+    # flow tracing entirely.
+    #
+    # Cleared first, because ``state`` is the *previous* run's dict read back
+    # from disk. Only setting it would let one bad run mark a repo degraded
+    # forever: the re-run that fixed the problem writes no key, the stale list
+    # is re-serialised verbatim, and every later ``update`` carries it on. The
+    # key describes this run or it is absent.
+    state.pop("degraded", None)
+    if degraded:
+        state["degraded"] = list(degraded)
     kg = getattr(result, "knowledge_graph_result", None)
     if kg is not None:
         state["knowledge_graph"] = build_kg_state(kg)
     # A full init/index genuinely brings the store to the current store format
     # (its pages are the concept tree), so stamp the terminal version rather
     # than clamping at the reindex gate a routine persist would stop below.
+    #
+    # The same run offered every registered onboarding slot its signals, so
+    # record which ones. A slot absent from a fresh index was refused by its
+    # gate, not missed, and the missing-slot notice must not report it.
+    # Read back rather than passed in: init writes ``enable_onboarding: false``
+    # to config.yaml before it reaches here, and only when it is false, so the
+    # file is the run's own answer by the time this runs.
+    stamp_offered_slots(state, enabled=bool(load_config(repo_path).get("enable_onboarding", True)))
     save_state(repo_path, state, full_index=True)
 
     if kg is not None:
@@ -338,12 +756,55 @@ def save_full_state_and_config(
         provider.provider_name,
         provider.model_name,
         embedder_name_resolved,
-        embedding_model=resolve_embedding_model(embedder_name_resolved),
+        embedding_model=resolve_embedding_model(embedder_name_resolved, repo_path=repo_path),
         exclude_patterns=exclude_patterns if exclude_patterns else None,
         commit_limit=resolved_commit_limit if commit_limit is not None else None,
         reasoning=resolved_reasoning,
+        save_key=save_key,
     )
 
     # Re-save state with the fingerprint now that config.yaml is written.
-    state["config_fingerprint"] = config_fingerprint(repo_path)
+    stamp_fresh_index(state, repo_path, result)
     save_state(repo_path, state, full_index=True)
+
+
+def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> None:
+    """Stamp what a just-finished init built, so the first update finds nothing to redo.
+
+    Every init path calls this after its config.yaml writes, since the config
+    fingerprint reads them.
+    """
+    from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
+
+    state["config_fingerprint"] = config_fingerprint(repo_path)
+    state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
+    # This init records only a provider the repo chose, so there is no
+    # inherited one for a later review to find.
+    state[PIN_REVIEWED_KEY] = True
+    # This index's health rows were written by the current analyzer, so start
+    # tracking it here — otherwise a fresh install carries no stamp and the
+    # first analyzer change after it cannot tell it needs a re-score.
+    state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    # Same reasoning for the security scanner (#3072): this run just scanned
+    # every file, so start tracking its version here too.
+    state["security_scanner_version"] = SECURITY_SCANNER_VERSION
+    # The pages were just rendered by this release's structural renderer.
+    # Unstamped, the first update would read the index as pre-stamp and
+    # re-render the whole wiki it had only just written.
+    from repowise.cli.commands.update_cmd.command import _current_renderer_fingerprint
+
+    state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    # This run just scored every file, so the periodic re-score cadence starts
+    # now. Without the stamp the gate reads "never re-scored" and the very next
+    # update re-scores the whole repo that init had only just finished scoring.
+    #
+    # Only when there really is a report. The health phase swallows its own
+    # failures and returns None, and nothing is persisted for a None report, so
+    # stamping there would suppress the first update's re-score - the only thing
+    # that would have repopulated the missing rows. Same rule the two
+    # update-side writers follow: they stamp only on a re-score that returned
+    # True. None (no git) is left unstamped too: the gate cannot fire without a
+    # head_ts either, so there is nothing to suppress.
+    _head_ts = head_commit_ts(repo_path) if getattr(result, "health_report", None) else None
+    if _head_ts is not None:
+        state["last_full_rescore_at"] = _head_ts

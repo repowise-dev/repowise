@@ -10,10 +10,13 @@ the LLM to:
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 import structlog
 
+from repowise.core.generation.entry_points import orientation_entry_points
+from repowise.core.generation.layers import layer_key
 from repowise.core.ids import file_path_of, kg_file_path_of
 
 logger = structlog.get_logger(__name__)
@@ -181,6 +184,7 @@ async def _enrich_layers(
     # position: positional joins silently corrupt every name when a model
     # returns batch-relative indices.
     by_id = {layer["id"]: layer for layer in enriched if layer.get("id")}
+    taken: list[str] = []
 
     for batch_start in range(0, len(layers), _LAYER_BATCH_SIZE):
         batch = layers[batch_start : batch_start + _LAYER_BATCH_SIZE]
@@ -194,10 +198,13 @@ async def _enrich_layers(
                 "id": layer.get("id", ""),
                 "heuristic_label": layer["name"],
                 "file_count": len(file_paths),
+                "folders": _folder_breakdown(file_paths),
                 "top_files": top_files,
             })
 
-        user_prompt = _build_layer_naming_prompt(batch_context, tech_stack, repo_structure)
+        user_prompt = _build_layer_naming_prompt(
+            batch_context, tech_stack, repo_structure, taken_names=taken
+        )
         batch_ids = {layer.get("id") for layer in batch}
 
         try:
@@ -226,17 +233,57 @@ async def _enrich_layers(
                         target["description"] = item["description"]
         except Exception as exc:
             logger.warning("kg_layer_naming_batch_failed", error=str(exc))
+        taken.extend(layer["name"] for layer in batch)
 
+    _dedupe_layer_names(enriched)
     return enriched
+
+
+def _dedupe_layer_names(layers: list[dict]) -> None:
+    """Make every layer name unique, in place.
+
+    Batches are named independently, so two layers can come back with the same
+    name. The first layer in display order keeps it; a later one is qualified
+    with its id slug, which is unique by construction.
+    """
+    seen: set[str] = set()
+    for layer in layers:
+        name = layer["name"]
+        if name.casefold() in seen:
+            qualifier = layer_key(str(layer.get("id") or "")).replace("-", " ")
+            name = f"{layer['name']} ({qualifier})"
+            suffix = 2
+            while name.casefold() in seen:
+                name = f"{layer['name']} ({qualifier} {suffix})"
+                suffix += 1
+            layer["name"] = name
+        seen.add(name.casefold())
+
+
+_FOLDER_DEPTH = 2
+_TOP_FOLDERS = 5
+
+
+def _folder_breakdown(file_paths: list[str]) -> list[tuple[str, int]]:
+    """``(folder, file count)`` for a layer's largest folders, two segments deep.
+
+    The top files are ranked by PageRank, so a layer that is mostly one area
+    but headed by another reads as the head; the counts show the majority.
+    """
+    counts = Counter(
+        "/".join(p.split("/")[:-1][:_FOLDER_DEPTH]) or "(root)" for p in file_paths
+    )
+    return counts.most_common(_TOP_FOLDERS)
 
 
 def _build_layer_naming_prompt(
     batch_context: list[dict],
     tech_stack: list[dict],
     repo_structure: Any,
+    taken_names: list[str] | None = None,
 ) -> str:
     tech_names = [t.get("name", "") for t in tech_stack[:10] if t.get("name")]
-    entry_points = list(repo_structure.entry_points)[:5] if repo_structure else []
+    entry_points = orientation_entry_points(repo_structure, limit=5)
 
     lines = [
         "Assign a concise semantic name (2-4 words) and a one-sentence description "
@@ -250,13 +297,24 @@ def _build_layer_naming_prompt(
         f"Tech stack: {', '.join(tech_names) if tech_names else 'unknown'}",
         f"Entry points: {', '.join(entry_points) if entry_points else 'none detected'}",
         "",
-        "Communities:",
     ]
+    if taken_names:
+        lines += [
+            "Names already given to other communities (every name must be unique): "
+            + ", ".join(taken_names),
+            "",
+        ]
+    lines.append("Communities:")
 
     for ctx in batch_context:
         lines.append(f"\n--- Community \"{ctx['id']}\" ---")
         lines.append(f"Heuristic label: {ctx['heuristic_label']}")
         lines.append(f"File count: {ctx['file_count']}")
+        folders = ctx.get("folders") or []
+        if folders:
+            shown = ", ".join(f"{folder} {n}" for folder, n in folders)
+            rest = ctx["file_count"] - sum(n for _, n in folders)
+            lines.append(f"Files by folder: {shown}" + (f", other folders {rest}" if rest else ""))
         lines.append(f"Top files: {', '.join(ctx['top_files'][:10])}")
 
     lines.append("")
@@ -282,7 +340,7 @@ async def _generate_tour(
 ) -> list[dict]:
     """Generate guided tour from enriched layers + entry points."""
     pagerank = graph_builder.pagerank()
-    entry_points = list(repo_structure.entry_points)[:10] if repo_structure else []
+    entry_points = orientation_entry_points(repo_structure, limit=10)
     top_files = sorted(pagerank.keys(), key=lambda p: pagerank.get(p, 0.0), reverse=True)[:15]
 
     layer_summaries = []
@@ -421,25 +479,34 @@ def build_deterministic_tour(
 # ---------------------------------------------------------------------------
 
 
+# A file's own page outranks another page on the same target: an API contract
+# page is the only page an API file gets, but never beats a file page.
+_FILE_PAGE_TYPES = frozenset({"file_page", "infra_page"})
+
+
 def _backfill_summaries(kg_result: Any, generated_pages: list[Any]) -> None:
     """Populate node summaries from generated wiki pages (zero LLM cost)."""
-    page_summaries: dict[str, str] = {}
+    page_summaries: dict[str, tuple[bool, str]] = {}
     for p in generated_pages:
         summary = getattr(p, "summary", None) or ""
         target = getattr(p, "target_path", None) or ""
-        if summary and target:
-            page_summaries[target] = summary
+        if not (summary and target):
+            continue
+        own = getattr(p, "page_type", None) in _FILE_PAGE_TYPES
+        if own or not page_summaries.get(target, (False, ""))[0]:
+            page_summaries[target] = (own, summary)
 
     for node in kg_result.nodes:
         # Any file-level node (any presentation type — file/config/service/
-        # pipeline/schema/document). Only fill empties: a page summary is the
-        # richest source, and the deterministic curation floor is applied
-        # *after* this backfill so it never blocks a real page summary.
+        # pipeline/schema/document). A page written this run is the richest and
+        # newest source, so it replaces what the node holds: the floor an
+        # index-only init or update already applied, or a summary carried
+        # from an older page.
         if not str(node.get("id", "")).startswith("file:"):
             continue
         path = node.get("filePath") or file_path_of(node["id"]) or node["id"]
-        if path in page_summaries and not node.get("summary"):
-            node["summary"] = page_summaries[path]
+        if path in page_summaries:
+            node["summary"] = page_summaries[path][1]
 
 
 # ---------------------------------------------------------------------------

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import jinja2
 import pytest
 
+from repowise.core.generation.context.module_facts import build_module_facts
 from repowise.core.generation.context_assembler import (
     ApiContractContext,
-    ArchitectureDiagramContext,
     FilePageContext,
     InfraPageContext,
     ModulePageContext,
@@ -18,11 +19,8 @@ from repowise.core.generation.context_assembler import (
     SymbolSpotlightContext,
     _TopFile,
 )
-from repowise.core.generation.page_generator.structural import (
-    as_markdown,
-    oneline,
-    signature,
-)
+from repowise.core.generation.page_generator.structural import register_filters
+from repowise.core.generation.structural_labels import resolve_structural_labels
 from repowise.core.ingestion.models import PackageInfo
 
 # ---------------------------------------------------------------------------
@@ -51,9 +49,8 @@ def jinja_env() -> jinja2.Environment:
     # The same filters PageGenerator registers. Structural templates render
     # page content rather than a prompt, so they lean on these to keep
     # docstrings and signatures inside a table cell or list item.
-    env.filters.setdefault("oneline", oneline)
-    env.filters.setdefault("as_markdown", as_markdown)
-    env.filters.setdefault("signature", signature)
+    register_filters(env)
+    env.globals["labels"] = resolve_structural_labels(None)
     return env
 
 
@@ -89,7 +86,6 @@ def file_page_ctx() -> FilePageContext:
         ],
         imports=["from python_pkg import models"],
         exports=["Calculator"],
-        file_source_snippet="class Calculator:\n    pass",
         pagerank_score=0.5,
         betweenness_score=0.2,
         community_id=0,
@@ -118,6 +114,90 @@ def test_file_page_contains_file_path(jinja_env, file_page_ctx):
     assert file_page_ctx.file_path in result
 
 
+@pytest.fixture(scope="module")
+def bare_file_page_ctx() -> FilePageContext:
+    """A file the graph knows nothing about: no symbols, no edges, no docstring.
+
+    Config files, data files and the unparsed tail of a large repo all land
+    here, so this is not a corner case — it is a large share of the file pages
+    a real wiki contains.
+    """
+    return FilePageContext(
+        file_path="python_pkg/settings.py",
+        language="python",
+        docstring=None,
+        symbols=[],
+        imports=[],
+        exports=[],
+        pagerank_score=0.0,
+        betweenness_score=0.0,
+        community_id=0,
+        dependents=[],
+        dependencies=[],
+        is_api_contract=False,
+        is_entry_point=False,
+        is_test=False,
+        parse_errors=[],
+        estimated_tokens=10,
+    )
+
+
+def test_file_page_omits_a_section_it_cannot_fill(jinja_env, bare_file_page_ctx):
+    """A heading with nothing under it is worse than no heading.
+
+    An empty section still costs a reader a stop and still puts its words into
+    the search index, where the same four sentences repeated across thousands
+    of pages are noise that matches everything and distinguishes nothing.
+    """
+    result = render(jinja_env, "file_page.j2", bare_file_page_ctx)
+    assert "## Public API" not in result
+    assert "## Depends on" not in result
+    assert "## Used by" not in result
+
+
+def test_file_page_keeps_the_sections_it_can_fill(jinja_env, file_page_ctx):
+    """The other half of the rule: a populated file still renders everything."""
+    result = render(jinja_env, "file_page.j2", file_page_ctx)
+    assert "## Overview" in result
+    assert "## Public API" in result
+    assert "## Depends on" in result
+    assert "## Used by" in result
+
+
+def test_file_page_leaves_no_gap_where_a_section_was_dropped(
+    jinja_env, file_page_ctx, bare_file_page_ctx
+):
+    """Dropping a section must not leave the blank lines that framed it.
+
+    Every section is conditional, so the run of blank lines between two of them
+    depends on which ones rendered. Asserting the invariant here is what stops
+    a later edit from silently reintroducing the gaps.
+    """
+    for ctx in (file_page_ctx, bare_file_page_ctx):
+        result = render(jinja_env, "file_page.j2", ctx)
+        assert "\n\n\n" not in result
+        assert not result.startswith("\n")
+
+
+def test_file_page_always_says_what_the_file_is(jinja_env, bare_file_page_ctx):
+    """Overview stays unconditional — it is generated, so it is never empty.
+
+    It is also what ``_extract_summary`` reads back as the page summary shown
+    in search results and the wiki list, so a file page without it would be a
+    blank row there.
+    """
+    result = render(jinja_env, "file_page.j2", bare_file_page_ctx)
+    assert "## Overview" in result
+    assert bare_file_page_ctx.file_path in result
+    assert "_No " not in result
+
+
+def test_file_page_renders_no_question_block(jinja_env, file_page_ctx):
+    """A templated "What does X export?" says nothing the page's own
+    identifiers do not, and repeated it across every file page."""
+    assert "## Questions this page answers" not in render(jinja_env, "file_page.j2", file_page_ctx)
+
+
 # ---------------------------------------------------------------------------
 # module_page.j2
 # ---------------------------------------------------------------------------
@@ -125,7 +205,7 @@ def test_file_page_contains_file_path(jinja_env, file_page_ctx):
 
 @pytest.fixture(scope="module")
 def module_page_ctx() -> ModulePageContext:
-    return ModulePageContext(
+    ctx = ModulePageContext(
         title="Calculation Engine",
         language="python",
         total_symbols=5,
@@ -137,6 +217,8 @@ def module_page_ctx() -> ModulePageContext:
         files=["python_pkg/calculator.py", "python_pkg/models.py"],
         directories=["python_pkg"],
     )
+    ctx.facts = build_module_facts(ctx, [], None)
+    return ctx
 
 
 def test_module_page_renders_without_error(jinja_env, module_page_ctx):
@@ -220,7 +302,7 @@ def symbol_spotlight_ctx() -> SymbolSpotlightContext:
         decorators=[],
         is_async=False,
         complexity_estimate=1,
-        callers=["main.py"],
+        call_sites=[{"caller": "run", "caller_file": "main.py"}],
     )
 
 
@@ -239,35 +321,97 @@ def test_symbol_spotlight_contains_symbol_name(jinja_env, symbol_spotlight_ctx):
     assert symbol_spotlight_ctx.symbol_name in result
 
 
-# ---------------------------------------------------------------------------
-# architecture_diagram.j2
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture(scope="module")
-def architecture_diagram_ctx() -> ArchitectureDiagramContext:
-    return ArchitectureDiagramContext(
-        repo_name="my-repo",
-        nodes=["pkg/a.py", "pkg/b.py"],
-        edges=[("pkg/a.py", "pkg/b.py")],
-        communities={0: ["pkg/a.py"], 1: ["pkg/b.py"]},
-        scc_groups=[],
+def unimported_spotlight_ctx() -> SymbolSpotlightContext:
+    """A symbol nothing resolved a call to, and with no docstring."""
+    return SymbolSpotlightContext(
+        symbol_name="_normalise",
+        qualified_name="python_pkg.calculator._normalise",
+        kind="function",
+        signature="def _normalise(value: str) -> str:",
+        docstring=None,
+        file_path="python_pkg/calculator.py",
+        decorators=[],
+        is_async=False,
+        complexity_estimate=1,
     )
 
 
-def test_architecture_diagram_renders_without_error(jinja_env, architecture_diagram_ctx):
-    result = render(jinja_env, "architecture_diagram.j2", architecture_diagram_ctx)
-    assert result
+def test_spotlight_says_in_one_line_when_no_call_resolved(jinja_env, unimported_spotlight_ctx):
+    """No importer dump: the file page lists the module's importers."""
+    result = render(jinja_env, "symbol_spotlight.j2", unimported_spotlight_ctx)
+    used = result.split("## Where it is used", 1)[1].strip()
+    assert used.count("\n") == 0
+    assert "No uses of it were resolved." in used
 
 
-def test_architecture_diagram_has_heading(jinja_env, architecture_diagram_ctx):
-    result = render(jinja_env, "architecture_diagram.j2", architecture_diagram_ctx)
-    assert "##" in result
+def test_spotlight_lists_its_resolved_callers(jinja_env, symbol_spotlight_ctx):
+    result = render(jinja_env, "symbol_spotlight.j2", symbol_spotlight_ctx)
+    assert "Used in 1 resolved place." in result
+    assert "- `run` in `main.py`" in result
 
 
-def test_architecture_diagram_mentions_mermaid(jinja_env, architecture_diagram_ctx):
-    result = render(jinja_env, "architecture_diagram.j2", architecture_diagram_ctx)
-    assert "mermaid" in result.lower()
+@pytest.fixture(scope="module")
+def widely_called_spotlight_ctx() -> SymbolSpotlightContext:
+    """A helper called from 939 places, the size that once produced a 46k-char page."""
+    return SymbolSpotlightContext(
+        symbol_name="fixtures_dir",
+        qualified_name="pkg.paths.fixtures_dir",
+        kind="function",
+        signature="def fixtures_dir() -> Path:",
+        docstring="Path to the fixtures directory.",
+        file_path="pkg/paths.py",
+        decorators=[],
+        is_async=False,
+        complexity_estimate=1,
+        call_sites=[{"caller": f"use_{i}", "caller_file": f"pkg/m{i}.py"} for i in range(939)],
+    )
+
+
+def test_spotlight_caps_the_call_site_list_and_keeps_the_true_count(
+    jinja_env, widely_called_spotlight_ctx
+):
+    """The embedder drops text past 30,000 chars, so the list stops at 25 while
+    the summary line keeps the real total."""
+    result = render(jinja_env, "symbol_spotlight.j2", widely_called_spotlight_ctx)
+
+    listed = re.findall(r"^- `use_\d+` in `pkg/m\d+\.py`$", result, re.M)
+    assert len(listed) == 25
+    assert "Used in 939 resolved places." in result
+    assert "and 914 more." in result
+    assert len(result) < 30_000
+
+
+def test_spotlight_still_describes_a_symbol_that_has_no_docstring(
+    jinja_env, unimported_spotlight_ctx
+):
+    """The Overview sentence stays even though it reads like a placeholder.
+
+    It is the page summary — ``_extract_summary`` skips the metadata line and
+    the signature fence and lands on it — and it names the symbol, its kind and
+    its file, which is the identifier-bearing text the page exists to carry.
+    Deleting it would blank the summary for every undocumented symbol.
+    """
+    result = render(jinja_env, "symbol_spotlight.j2", unimported_spotlight_ctx)
+    assert "## Overview" in result
+    assert "_normalise" in result
+    assert "python_pkg/calculator.py" in result
+
+
+def test_spotlight_leaves_no_gap_where_a_section_was_dropped(
+    jinja_env, symbol_spotlight_ctx, unimported_spotlight_ctx
+):
+    for ctx in (symbol_spotlight_ctx, unimported_spotlight_ctx):
+        result = render(jinja_env, "symbol_spotlight.j2", ctx)
+        assert "\n\n\n" not in result
+        assert not result.startswith("\n")
+
+
+def test_spotlight_renders_no_question_block_or_source_copy(jinja_env, symbol_spotlight_ctx):
+    result = render(jinja_env, "symbol_spotlight.j2", symbol_spotlight_ctx)
+    assert "## Questions" not in result
+    assert "## Implementation" not in result
+
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +485,7 @@ def scc_page_ctx() -> SccPageContext:
     return SccPageContext(
         scc_id="scc-0",
         files=["pkg/a.py", "pkg/b.py"],
-        cycle_description="Circular dependency cycle: pkg/a.py → pkg/b.py",
+        cycle_description="Static import cycle: pkg/a.py → pkg/b.py",
         total_symbols=10,
     )
 

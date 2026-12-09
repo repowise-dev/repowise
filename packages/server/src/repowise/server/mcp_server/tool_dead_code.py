@@ -4,185 +4,131 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.dead_code.risk_factors import (
-    RISK_CAP_CONFIDENCE,
-    effective_safe_to_delete,
-    path_risk_factors,
+from repowise.core.analysis.dead_code.models import DeadCodeKind
+from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.serving import (
+    TIER_FLOORS,
+    FindingFilters,
+    apply_filters,
+    build_summary,
+    build_tiers,
+    compute_impact,
+    coverage_line,
+    dead_code_finding_id,
+    excluded_kinds,
+    merge_summary_counts,
+    rollup_by_directory,
+    rollup_by_owner,
+    serialize_finding,
+    serve_findings,
+    split_production,
+    summary_counts,
+)
+from repowise.core.analysis.finding_registry import excluded_types, is_shown, served_previews
+from repowise.core.components.store import dead_code_failed
+from repowise.core.persistence.crud import get_dead_code_findings
+from repowise.core.persistence.crud.analysis.dead_code import (
+    finding_origins,
+    production_languages,
 )
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import (
-    DeadCodeFinding,
-    GitMetadata,
-)
+from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
+from repowise.server.mcp_server._federation import Federation, merge_findings
 from repowise.server.mcp_server._helpers import (
+    _cross_repo_cut,
     _get_exclude_spec,
     _get_repo,
     _is_workspace_mode,
-    _resolve_all_contexts,
     _resolve_repo_context,
+    attach_ignored_arguments,
     filter_rows_by_attr,
+    resolve_enum_argument,
 )
+from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-
-
-@dataclass
-class _FindingFilters:
-    """Filter parameters shared by the single-repo and workspace code paths."""
-
-    kind: str | None
-    safe_only: bool
-    min_confidence: float
-    directory: str | None
-    owner: str | None
-    excluded_kinds: set[str] = field(default_factory=set)
-
-
-def _compute_excluded_kinds(
-    *,
-    no_unreachable: bool,
-    no_unused_exports: bool,
-    include_internals: bool,
-    include_zombie_packages: bool,
-) -> set[str]:
-    """Derive the set of finding kinds to exclude from the scope flags."""
-    excluded: set[str] = set()
-    if no_unreachable:
-        excluded.add("unreachable_file")
-    if no_unused_exports:
-        excluded.add("unused_export")
-    if not include_internals:
-        excluded.add("unused_internal")
-    if not include_zombie_packages:
-        excluded.add("zombie_package")
-    return excluded
-
-
-def _apply_finding_filters(findings: list, filters: _FindingFilters) -> list:
-    """Apply the kind/safety/confidence/directory/owner filters in order."""
-    filtered = findings
-    if filters.kind:
-        filtered = [f for f in filtered if f.kind == filters.kind]
-    elif filters.excluded_kinds:
-        filtered = [f for f in filtered if f.kind not in filters.excluded_kinds]
-    if filters.safe_only:
-        filtered = [f for f in filtered if _effective_safe(f)]
-    if filters.min_confidence > 0:
-        filtered = [f for f in filtered if f.confidence >= filters.min_confidence]
-    if filters.directory:
-        prefix = filters.directory.rstrip("/") + "/"
-        filtered = [f for f in filtered if f.file_path.startswith(prefix)]
-    if filters.owner:
-        owner_lower = filters.owner.lower()
-        filtered = [
-            f for f in filtered if f.primary_owner and f.primary_owner.lower() == owner_lower
-        ]
-    return filtered
+from repowise.server.mcp_server._savings.interaction import error_reply
 
 
 async def _get_dead_code_all_repos(
-    filters: _FindingFilters,
+    filters: FindingFilters,
     limit: int,
     tier: str | None,
     apply_limit_note: Callable[[dict[str, Any]], None],
 ) -> dict:
     """Aggregate dead-code findings across every repo in the workspace."""
-    contexts = await _resolve_all_contexts()
-    merged_findings: list[dict] = []
-    total_all = 0
-    total_deletable = 0
-    total_safe = 0
-    merged_by_kind: dict[str, int] = {}
 
-    for ctx in contexts:
+    async def _one_repo(
+        ctx: Any,
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
-
-            all_query = select(DeadCodeFinding).where(
-                DeadCodeFinding.repository_id == repository.id,
-                DeadCodeFinding.status == "open",
-            )
-            all_result = await session.execute(all_query)
+            failed = await dead_code_failed(session, repository.id)
             repo_findings = filter_rows_by_attr(
-                list(all_result.scalars().all()), "file_path", _get_exclude_spec(ctx.path)
+                await get_dead_code_findings(session, repository.id, include_withheld=True),
+                "file_path",
+                _get_exclude_spec(ctx.path),
             )
+            repo_findings, withheld = filters.split_withheld(repo_findings)
+            repo_findings, gated = filters.split_gated(repo_findings)
+            origins = await finding_origins(session, repository.id, repo_findings)
+        served, outside = split_production(
+            serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
+        )
+        serialized = [
+            serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
+        ]
+        return serialized, summary_counts(served), withheld, gated, outside, failed
 
-            git_meta_map = await _load_git_meta_map(session, repository.id, repo_findings)
+    fed = Federation()
+    answered = await fed.run(_one_repo)
+    merged_findings = merge_findings((ctx.alias, part[0]) for ctx, part in answered)
+    merged_withheld: dict[str, dict] = {}
+    merged_gated: dict[str, dict] = {}
+    merged_outside: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside, _) in answered:
+        for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
+            for name, entry in held.items():
+                merged = into.setdefault(name, {**entry, "count": 0})
+                merged["count"] += entry["count"]
+        for origin, count in outside.items():
+            merged_outside[origin] = merged_outside.get(origin, 0) + count
 
-        repo_filtered = _apply_finding_filters(repo_findings, filters)
+    summary = build_summary(
+        merge_summary_counts([part[1] for _, part in answered]),
+        len(merged_findings),
+        filters,
+        merged_withheld,
+        merged_gated,
+        merged_outside,
+    )
+    tiers = build_tiers(merged_findings, limit, tier)
+    _drop_empty_tier_descriptions(tiers)
 
-        for f in repo_filtered:
-            serialized = _serialize_finding(f, git_meta_map)
-            serialized["repo"] = ctx.alias
-            merged_findings.append(serialized)
-
-        # Accumulate summary stats from unfiltered findings
-        total_all += len(repo_findings)
-        total_deletable += sum(f.lines for f in repo_findings if _effective_safe(f))
-        total_safe += sum(1 for f in repo_findings if _effective_safe(f))
-        for f in repo_findings:
-            merged_by_kind[f.kind] = merged_by_kind.get(f.kind, 0) + 1
-
-    # Sort merged findings by confidence descending
-    merged_findings.sort(key=lambda d: (-d["confidence"], -d["lines"]))
-
-    summary = {
-        "total_findings": total_all,
-        "filtered_findings": len(merged_findings),
-        "deletable_lines": total_deletable,
-        "safe_to_delete_count": total_safe,
-        "by_kind": merged_by_kind,
-    }
-
-    tiers = _build_tiers_from_dicts(merged_findings, limit, tier)
-
-    # Cross-repo confidence adjustment for workspace-wide findings
-    _adjust_dead_code_cross_repo(tiers, None)
-
+    unfinished = [ctx.alias for ctx, part in answered if part[5]]
     result_ws: dict[str, Any] = {
+        "headline": _headline(summary, tiers, unfinished=unfinished),
         "workspace": True,
         "summary": summary,
         "tiers": tiers,
-        "impact": _compute_impact(tiers),
+        "impact": compute_impact(tiers),
     }
     apply_limit_note(result_ws)
     result_ws["_meta"] = _build_meta()
+    _attach_preview(result_ws)
+    fed.annotate(result_ws, merged_findings)
     return result_ws
 
 
-def _build_tiers_from_dicts(
-    merged_findings: list[dict], limit: int, tier: str | None
-) -> dict[str, Any]:
-    """Build the high/medium/low tier structure from pre-serialized dicts."""
-    high = [f for f in merged_findings if f["confidence"] >= 0.8]
-    medium = [f for f in merged_findings if 0.5 <= f["confidence"] < 0.8]
-    low = [f for f in merged_findings if f["confidence"] < 0.5]
-
-    def _tier_from_dicts(items: list[dict], desc: str) -> dict:
-        return {
-            "description": desc,
-            "count": len(items),
-            "lines": sum(f["lines"] for f in items),
-            "safe_count": sum(1 for f in items if f["safe_to_delete"]),
-            "findings": items[:limit],
-            "truncated": len(items) > limit,
-        }
-
-    tiers: dict[str, Any] = {}
-    if tier is None or tier == "high":
-        tiers["high"] = _tier_from_dicts(high, _TIER_DESC_HIGH)
-    if tier is None or tier == "medium":
-        tiers["medium"] = _tier_from_dicts(medium, _TIER_DESC_MEDIUM)
-    if tier is None or tier == "low":
-        tiers["low"] = _tier_from_dicts(low, _TIER_DESC_LOW)
-    return tiers
+# The four kinds the analyzer writes, taken from the enum it writes them with
+# rather than re-listed here, so a fifth kind never reads as a caller's typo.
+_DEAD_CODE_KINDS = frozenset(k.value for k in DeadCodeKind)
 
 
 async def _load_git_meta_map(session: Any, repository_id: Any, findings: list) -> dict[str, Any]:
@@ -199,26 +145,34 @@ async def _load_git_meta_map(session: Any, repository_id: Any, findings: list) -
     return {g.file_path: g for g in git_res.scalars().all()}
 
 
-_TIER_DESC_HIGH = (
-    "High confidence (>=0.8): No references found in the codebase. "
-    "Strong cleanup candidates — review (especially runtime-loaded files) before deleting."
-)
-_TIER_DESC_MEDIUM = (
-    "Medium confidence (0.5-0.8): Likely unused but may have indirect references. "
-    "Review before deleting."
-)
-_TIER_DESC_LOW = (
-    "Low confidence (<0.5): Potentially used via dynamic imports or reflection. Investigate first."
-)
+def _resolve_min_confidence(value: float | str, ignored: list[dict[str, Any]]) -> float:
+    """Resolve ``min_confidence`` to a float, accepting this tool's tier names.
+
+    The response is organised by ``high`` / ``medium`` / ``low`` and each tier
+    description states its band, so those are the words a caller reaches for;
+    the parameter used to reject them outright (#1496). A numeric string is
+    accepted too, because widening the annotation to ``float | str`` is what
+    lets one through in the first place.
+    """
+    if isinstance(value, bool) or not isinstance(value, str):
+        return float(value)
+    name = value.strip()
+    if name in TIER_FLOORS:
+        return TIER_FLOORS[name]
+    try:
+        return float(name)
+    except ValueError:
+        resolve_enum_argument(name, TIER_FLOORS, argument="min_confidence", ignored=ignored)
+        return RISK_CAP_CONFIDENCE
 
 
-@mcp.tool()
+@mcp.tool(surface_order=100, artifact_type="dead_code", presentation="dead_code", evidence_basis="inferred")
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
-    min_confidence: float = RISK_CAP_CONFIDENCE,
+    min_confidence: float | str = RISK_CAP_CONFIDENCE,
     safe_only: bool = False,
-    limit: int = 20,
+    limit: int = 10,
     tier: str | None = None,
     directory: str | None = None,
     owner: str | None = None,
@@ -227,27 +181,28 @@ async def get_dead_code(
     include_zombie_packages: bool = True,
     no_unreachable: bool = False,
     no_unused_exports: bool = False,
+    finding_id: str | None = None,
+    include_unverified: bool = False,
 ) -> dict:
     """Unused exports, unreachable files, zombie packages — tiered by confidence.
 
-    Run before a cleanup sprint, not a targeted fix. Findings tier
-    high/medium/low with per-directory and per-owner rollups; workspace
-    mode lowers confidence on findings other repos import.
+    For a cleanup sweep, not a targeted fix. Production code only; the
+    summary counts the rest by origin. Unbound call sites are not counted;
+    summary.call_resolution_basis names only languages with 10%+ guessed edges.
 
     Args:
-        repo: usually omitted.
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
-        min_confidence: floor, default 0.4 (0.7 = cleanup-ready only).
-        safe_only: deletion-ready findings only (no runtime-load risk).
-        limit: max findings per tier (clamped to 25).
-        tier: "high" (>=0.8) | "medium" | "low".
-        directory: path-prefix filter.
-        owner: primary-owner filter.
-        group_by: "directory" | "owner" rollup.
-        include_internals: also scan private symbols (more false positives).
-        include_zombie_packages: monorepo package findings (default true).
-        no_unreachable: skip file-level reachability findings.
-        no_unused_exports: skip public-export findings.
+        min_confidence: default 0.4 (0.7 = cleanup-ready), or a tier name.
+        tier: "high" | "medium" | "low".
+        safe_only: deletion-ready findings only.
+        limit: max findings per tier (up to 25).
+        directory, owner: path-prefix or primary-owner filter.
+        group_by: "directory" | "owner".
+        include_internals: also scan private symbols.
+        include_zombie_packages, no_unreachable, no_unused_exports,
+            include_unverified: switch finding kinds on or off.
+        finding_id: one finding by its ``id``, any status, every field.
+        repo: usually omitted.
     """
     # MCP transport rejects payloads above ~25k tokens. A single serialized
     # finding is ~400 chars, so 3 tiers x ~25 findings keeps us under budget
@@ -257,18 +212,33 @@ async def get_dead_code(
     limit = min(max(limit, 1), max_per_tier)
     limit_clamped = requested_limit > max_per_tier
 
-    filters = _FindingFilters(
+    # Validated before anything is fetched: an unrecognised kind or tier is
+    # dropped rather than filtered on, so the answer is the unfiltered one plus
+    # a note, not "No dead code found matching your filters" over 445 findings.
+    ignored: list[dict[str, Any]] = []
+    kind = resolve_enum_argument(kind, _DEAD_CODE_KINDS, argument="kind", ignored=ignored)
+    tier = resolve_enum_argument(tier, TIER_FLOORS, argument="tier", ignored=ignored)
+    confidence_floor = _resolve_min_confidence(min_confidence, ignored)
+
+    filters = FindingFilters(
         kind=kind,
         safe_only=safe_only,
-        min_confidence=min_confidence,
+        min_confidence=confidence_floor,
         directory=directory,
         owner=owner,
-        excluded_kinds=_compute_excluded_kinds(
+        excluded_kinds=excluded_kinds(
             no_unreachable=no_unreachable,
             no_unused_exports=no_unused_exports,
             include_internals=include_internals,
             include_zombie_packages=include_zombie_packages,
         ),
+        # Naming a kind, or ``include_internals`` for ``unused_internal``, is the
+        # explicit request a provisional kind needs; a hidden kind stays out.
+        withheld_kinds=excluded_types(
+            requested=[k for k in (kind, "unused_internal" if include_internals else None) if k],
+            include_provisional=include_unverified,
+        ),
+        include_unverified=include_unverified,
     )
 
     def _maybe_limit_note(target: dict[str, Any]) -> None:
@@ -281,260 +251,278 @@ async def get_dead_code(
 
     # --- repo="all": aggregate dead code across all repos ---
     if repo == "all":
-        return await _get_dead_code_all_repos(filters, limit, tier, _maybe_limit_note)
+        if finding_id:
+            fed = Federation()
+            probes = await fed.run(
+                lambda ctx: get_dead_code(
+                    repo=ctx.alias if _is_workspace_mode() else None,
+                    min_confidence="low",
+                    finding_id=finding_id,
+                )
+            )
+            # Workspace order decides between two repos that both claim the id.
+            for _, resolved in probes:
+                if resolved.get("resolved"):
+                    resolved["workspace"] = True
+                    return fed.annotate(resolved)
+            return fed.annotate(
+                {
+                    "mode": "finding",
+                    "finding_id": finding_id,
+                    "finding": None,
+                    "resolved": False,
+                    "workspace": True,
+                    "_meta": _build_meta(),
+                }
+            )
+        result_ws = await _get_dead_code_all_repos(filters, limit, tier, _maybe_limit_note)
+        attach_ignored_arguments(result_ws, ignored)
+        return result_ws
 
     # --- Single repo path ---
     ctx = await _resolve_repo_context(repo)
+    if finding_id:
+        return await _finding_by_id(ctx, finding_id, filters)
     # Findings beyond the per-tier limit are persisted, not silently dropped —
     # the response carries an expandable [repowise#<ref>] marker for them.
     collector = OmissionCollector("get_dead_code", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
+        failed = await dead_code_failed(session, repository.id)
 
-        # Fetch all open findings for summary computation
-        all_query = select(DeadCodeFinding).where(
-            DeadCodeFinding.repository_id == repository.id,
-            DeadCodeFinding.status == "open",
+        # Fetch all open findings for summary computation. Withheld kinds are
+        # read too, so the summary can count what it leaves out.
+        every_finding = await get_dead_code_findings(session, repository.id, include_withheld=True)
+        if directory and not await _knows_directory(session, repository.id, directory, every_finding):
+            # Without this, a mistyped directory reads as a clean one.
+            return error_reply(
+                "not_found",
+                {
+                    "error": f"No indexed file is under directory {directory!r}.",
+                    "hint": "Pass a repository-relative directory, such as 'packages/core'.",
+                },
+            )
+        every_shown_kind, withheld = filters.split_withheld(every_finding)
+        all_findings, gated = filters.split_gated(every_shown_kind)
+        resolution_basis = await call_resolution_bases(
+            session, repository.id, cache_key=index_state_key(repository)
         )
-        all_result = await session.execute(all_query)
-        all_findings = list(all_result.scalars().all())
+        origins = await finding_origins(session, repository.id, all_findings)
 
-        # Phase 4: load git metadata for "last meaningful change" enrichment
-        git_meta_map = await _load_git_meta_map(session, repository.id, all_findings)
+    served, outside = split_production(
+        serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
+    )
+    filtered = apply_filters(served, filters)
+    reference_repository = ctx.alias or repository.name
+    serialized = [serialize_finding(f, repository=reference_repository) for f in filtered]
 
-    # --- Apply filters ---
-    filtered = _apply_finding_filters(all_findings, filters)
+    def _keep_overflow(name: str, beyond: list[dict]) -> None:
+        collector.add(
+            f"{name}-tier findings beyond limit={limit} ({len(beyond)} dropped)",
+            "\n".join(json.dumps(f, separators=(",", ":")) for f in beyond),
+        )
 
-    # --- Build tiered structure ---
-    tiers = _build_tiers(filtered, limit, tier, git_meta_map, collector)
-
-    # --- Summary across ALL open findings (unfiltered) ---
-    by_kind: dict[str, int] = {}
-    for f in all_findings:
-        by_kind[f.kind] = by_kind.get(f.kind, 0) + 1
-
-    summary = {
-        "total_findings": len(all_findings),
-        "filtered_findings": len(filtered),
-        "deletable_lines": sum(f.lines for f in all_findings if _effective_safe(f)),
-        "safe_to_delete_count": sum(1 for f in all_findings if _effective_safe(f)),
-        "by_kind": by_kind,
-    }
-
-    # Cross-repo confidence adjustment (Phase 3)
-    _adjust_dead_code_cross_repo(tiers, ctx.alias)
+    tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
+    counts = summary_counts(served)
+    summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
-
-    # --- Grouping views ---
     if group_by == "directory":
-        result["by_directory"] = _rollup_by_directory(filtered)
+        result["by_directory"] = rollup_by_directory(serialized)
     elif group_by == "owner":
-        result["by_owner"] = _rollup_by_owner(filtered)
-
-    # --- Impact estimate ---
-    result["impact"] = _compute_impact(tiers)
+        result["by_owner"] = rollup_by_owner(serialized)
+    result["impact"] = compute_impact(tiers)
 
     _maybe_limit_note(result)
 
+    # How much of the call graph these findings rest on, per language. A
+    # reachability finding is only as strong as the edges that reached.
+    _attach_resolution_basis(summary, resolution_basis)
+    _drop_empty_tier_descriptions(tiers)
+    result = {"headline": _headline(summary, tiers, unfinished=failed), **result}
+    # A list that holds every match can read as exhaustive; say what no pass judged.
+    if _shows_every_match(tiers) and (
+        line := coverage_line(
+            await _production_languages(ctx),
+            private_listed=_private_shown(include_internals, filters),
+            private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
+        )
+    ):
+        result = {"headline": result["headline"], "coverage": line, **result}
+
     result["_meta"] = _build_meta(repository=repository)
+    _attach_preview(result)
+    attach_ignored_arguments(result, ignored)
     collector.attach(result)
     return result
 
 
-def _adjust_dead_code_cross_repo(tiers: dict, repo_alias: str | None) -> None:
-    """Reduce confidence for dead code findings that have cross-repo consumers.
+async def _finding_by_id(ctx: Any, finding_id: str, filters: FindingFilters) -> dict:
+    """One finding by its ``id``, whatever its triage status, with every field.
 
-    Mutates findings in-place within the tier dicts.
+    A finding resolved, dismissed or acknowledged since it was listed still
+    answers, and says its ``status``. A gated finding answers too; a kind the
+    registry withholds does not, as lists never showed it.
     """
-    enricher = _state._cross_repo_enricher
-    if enricher is None or not enricher.has_data or not _is_workspace_mode():
-        return
-
-    for tier_data in tiers.values():
-        for finding in tier_data.get("findings", []):
-            alias = finding.get("repo", repo_alias)
-            if not alias:
-                continue
-            file_path = finding.get("file_path", "")
-            consumers = enricher.has_cross_repo_consumers(alias, file_path)
-            if consumers:
-                original = finding["confidence"]
-                finding["confidence"] = round(original * 0.5, 2)
-                consumer_repos = sorted(set(c["repo"] for c in consumers))
-                finding["cross_repo_note"] = (
-                    f"Confidence reduced: {len(consumers)} cross-repo consumer(s) "
-                    f"in {', '.join(consumer_repos)}."
-                )
-            # Also check if other repos depend on this repo via package deps
-            if alias and finding.get("kind") == "unused_export":
-                depending = enricher.get_repos_depending_on(alias)
-                if depending and not consumers:
-                    original = finding["confidence"]
-                    finding["confidence"] = round(original * 0.3, 2)
-                    finding["cross_repo_note"] = (
-                        f"This export may be consumed by: {', '.join(depending)}. "
-                        "Verify before deletion."
-                    )
-
-
-def _find_last_meaningful_change(gm: Any) -> str | None:
-    """Find the date of the last feature/fix commit (not style/chore) from git metadata."""
-    if gm is None:
-        return None
-    sig_json = getattr(gm, "significant_commits_json", None)
-    _cat_json = getattr(gm, "commit_categories_json", None)
-    # If we have significant commits, the most recent one is the best proxy
-    # for "last meaningful change" (significant commits already filter noise)
-    if sig_json:
-        try:
-            commits = json.loads(sig_json)
-            if commits:
-                return commits[0].get("date")  # most recent first
-        except (json.JSONDecodeError, TypeError):
-            pass
-    return None
-
-
-def _effective_safe(f: Any) -> bool:
-    """Re-derive deletion-readiness for a DeadCodeFinding ORM row.
-
-    Mirrors the API/CLI: the persisted boolean is only ever downgraded, never
-    trusted blindly, so config/bootstrap/database/environment/script files (and
-    findings written before risk factors existed) never read as safe-to-delete.
-    """
-    return effective_safe_to_delete(f.confidence, f.file_path, f.safe_to_delete)
-
-
-def _serialize_finding(f: Any, git_meta_map: dict | None = None) -> dict:
-    """Serialize a single DeadCodeFinding to dict."""
-    result = {
-        "kind": f.kind,
-        "file_path": f.file_path,
-        "symbol_name": f.symbol_name,
-        "confidence": f.confidence,
-        "reason": f.reason,
-        "safe_to_delete": _effective_safe(f),
-        "risk_factors": list(path_risk_factors(f.file_path)),
-        "lines": f.lines,
-        "last_commit_at": f.last_commit_at.isoformat() if f.last_commit_at else None,
-        "primary_owner": f.primary_owner,
-        "age_days": f.age_days,
-    }
-    # Phase 4: add last meaningful change date
-    if git_meta_map:
-        gm = git_meta_map.get(f.file_path)
-        meaningful = _find_last_meaningful_change(gm)
-        if meaningful:
-            result["last_meaningful_change"] = meaningful
-    return result
-
-
-def _build_tiers(
-    findings: list,
-    limit: int,
-    tier_filter: str | None,
-    git_meta_map: dict | None = None,
-    collector: OmissionCollector | None = None,
-) -> dict:
-    """Split findings into high/medium/low confidence tiers.
-
-    With a *collector*, findings beyond the per-tier limit are captured for
-    the omission store instead of being silently truncated.
-    """
-    high = sorted(
-        [f for f in findings if f.confidence >= 0.8],
-        key=lambda f: (-f.confidence, -f.lines),
-    )
-    medium = sorted(
-        [f for f in findings if 0.5 <= f.confidence < 0.8],
-        key=lambda f: (-f.confidence, -f.lines),
-    )
-    low = sorted(
-        [f for f in findings if f.confidence < 0.5],
-        key=lambda f: (-f.confidence, -f.lines),
-    )
-
-    def _tier_block(name: str, items: list, description: str) -> dict:
-        beyond_limit = items[limit:]
-        if beyond_limit and collector is not None:
-            collector.add(
-                f"{name}-tier findings beyond limit={limit} ({len(beyond_limit)} dropped)",
-                "\n".join(
-                    json.dumps(_serialize_finding(f, git_meta_map), separators=(",", ":"))
-                    for f in beyond_limit
-                ),
-            )
-        return {
-            "description": description,
-            "count": len(items),
-            "lines": sum(f.lines for f in items),
-            "safe_count": sum(1 for f in items if _effective_safe(f)),
-            "findings": [_serialize_finding(f, git_meta_map) for f in items[:limit]],
-            "truncated": len(items) > limit,
-        }
-
-    tiers = {}
-    if tier_filter is None or tier_filter == "high":
-        tiers["high"] = _tier_block("high", high, _TIER_DESC_HIGH)
-    if tier_filter is None or tier_filter == "medium":
-        tiers["medium"] = _tier_block("medium", medium, _TIER_DESC_MEDIUM)
-    if tier_filter is None or tier_filter == "low":
-        tiers["low"] = _tier_block("low", low, _TIER_DESC_LOW)
-    return tiers
-
-
-def _rollup_by_directory(findings: list) -> list[dict]:
-    """Group findings by top-level directory."""
-    dirs: dict[str, dict] = {}
-    for f in findings:
-        parts = f.file_path.split("/")
-        # Use first two path segments as directory key, or just the first
-        dir_key = "/".join(parts[:2]) if len(parts) > 2 else parts[0]
-        if dir_key not in dirs:
-            dirs[dir_key] = {"directory": dir_key, "count": 0, "lines": 0, "safe_count": 0}
-        dirs[dir_key]["count"] += 1
-        dirs[dir_key]["lines"] += f.lines
-        if _effective_safe(f):
-            dirs[dir_key]["safe_count"] += 1
-
-    return sorted(dirs.values(), key=lambda d: -d["lines"])
-
-
-def _rollup_by_owner(findings: list) -> list[dict]:
-    """Group findings by primary owner."""
-    owners: dict[str, dict] = {}
-    for f in findings:
-        name = f.primary_owner or "unowned"
-        if name not in owners:
-            owners[name] = {"owner": name, "count": 0, "lines": 0, "safe_count": 0}
-        owners[name]["count"] += 1
-        owners[name]["lines"] += f.lines
-        if _effective_safe(f):
-            owners[name]["safe_count"] += 1
-
-    return sorted(owners.values(), key=lambda o: -o["lines"])
-
-
-def _compute_impact(tiers: dict) -> dict:
-    """Compute total impact across tiers."""
-    total_lines = 0
-    safe_lines = 0
-    for tier_data in tiers.values():
-        total_lines += tier_data["lines"]
-        # Approximate safe lines from findings in the tier
-        for f in tier_data["findings"]:
-            if f["safe_to_delete"]:
-                safe_lines += f["lines"]
-
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        rows = await get_dead_code_findings(
+            session, repository.id, status=None, include_withheld=True
+        )
+        rows, _withheld = filters.split_withheld(rows)
+        reference_repository = ctx.alias or repository.name
+        match = next(
+            (
+                row
+                for row in serve_findings(rows, **_cross_repo_cut(ctx.alias))
+                if finding_id in {row.id, dead_code_finding_id(row, reference_repository)}
+            ),
+            None,
+        )
+        git_meta_map = await _load_git_meta_map(session, repository.id, [match] if match else [])
+    finding = None
+    if match is not None:
+        finding = serialize_finding(
+            match, git_meta_map, repository=reference_repository, detail=True
+        )
+        finding["status"] = match.status
+        if match.note:
+            finding["note"] = match.note
     return {
-        "total_lines_reclaimable": total_lines,
-        "safe_lines_reclaimable": safe_lines,
-        "recommendation": (
-            "Start with the 'high' tier — these have no references in the graph and are the "
-            "strongest cleanup candidates. Confirm each (runtime-loaded config/bootstrap/database "
-            "files are flagged but never auto-marked safe), then review 'medium' tier with your team."
-            if total_lines > 0
-            else "No dead code found matching your filters."
+        "mode": "finding",
+        "finding_id": finding_id,
+        "finding": finding,
+        "resolved": match is not None,
+        "_meta": _build_meta(
+            repository=repository,
+            targets=[match.file_path] if match else None,
         ),
     }
+
+
+async def _knows_directory(
+    session: Any, repository_id: Any, directory: str, findings: list[Any]
+) -> bool:
+    """Whether a finding or an indexed file sits under *directory*, as the filter
+    matches it. An unreachable file can be a finding with no graph node."""
+    prefix = directory.rstrip("/") + "/"
+    if any(f.file_path.startswith(prefix) for f in findings):
+        return True
+    row = await session.execute(
+        select(GraphNode.node_id)
+        .where(
+            GraphNode.repository_id == repository_id,
+            GraphNode.node_type == "file",
+            GraphNode.node_id.startswith(prefix, autoescape=True),
+        )
+        .limit(1)
+    )
+    return row.first() is not None
+
+
+async def _production_languages(ctx: Any) -> list[str]:
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        return await production_languages(session, repository.id)
+
+
+def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
+    """Whether a call with *include_internals* lists ``unused_internal``: the
+    registry withholds a hidden type even when asked for it."""
+    return include_internals and is_shown(
+        "unused_internal",
+        requested=["unused_internal"],
+        include_provisional=filters.include_unverified,
+    )
+
+
+def _shows_every_match(tiers: dict[str, Any]) -> bool:
+    """Whether the tiers list every finding that matched, none cut by the limit."""
+    return all(len(t["findings"]) == t["count"] for t in tiers.values())
+
+
+#: Said when the last index run did not finish the pass: its zero is not a
+#: clean result, and any rows are an earlier run's.
+UNFINISHED = (
+    "Dead-code analysis did not finish on the last index run{where}, so this is not a "
+    "clean result. Run `repowise init` to rerun it."
+)
+
+
+def _headline(
+    summary: dict[str, Any], tiers: dict[str, Any], *, unfinished: bool | list[str] = False
+) -> str:
+    """One line on what the call shows and what it left out, so an empty list
+    beside withheld findings never reads as "no dead code".
+
+    *unfinished* is True, or the workspace repos, when the last index run did
+    not finish the pass."""
+    shown = sum(len(t["findings"]) for t in tiers.values())
+    matching = sum(t["count"] for t in tiers.values())
+    line = f"{shown} shown" + (f" of {matching} matching" if matching > shown else "")
+    withheld = summary.get("withheld_types") or {}
+    held = sum(int(entry.get("count") or 0) for entry in withheld.values())
+    if held:
+        line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
+    if outside := sum((summary.get("outside_production") or {}).values()):
+        line += f", {outside} outside production code (see summary.outside_production)"
+    return line + "." + _unfinished_note(unfinished)
+
+
+def _unfinished_note(unfinished: bool | list[str]) -> str:
+    if not unfinished:
+        return ""
+    where = f" for {', '.join(unfinished)}" if isinstance(unfinished, list) else ""
+    return " " + UNFINISHED.format(where=where)
+
+
+#: A language whose call edges are at least this share guesses is listed in
+#: ``summary.call_resolution_basis``. Measured over the per-language call
+#: graphs of 40 local indexes: Python, Go, TypeScript and PHP sit at 0 to 0.09,
+#: while the graphs where name matches carry real weight (C++ 0.11 to 0.49,
+#: Java 0.24, some JavaScript 0.20 to 0.81, C# 0.60) all start at 0.1.
+#: Compared on the share as reported, to two decimals.
+MATERIAL_GUESSED_SHARE = 0.1
+
+
+def _attach_resolution_basis(summary: dict[str, Any], bases: list[dict[str, Any]]) -> None:
+    """Per-language call-graph basis, for the languages it should warn about.
+
+    A finding rests on resolved edges only, and unbound call sites are never
+    counted; the tool description says so once instead of every reply. A
+    language with a material guessed share is still listed, so an agent is
+    warned where a finding is weak.
+    """
+    material = [
+        {
+            k: v
+            for k, v in entry.items()
+            if k != "unresolved_call_sites" and (k, v) != ("note", RESOLVED_NOTE)
+        }
+        for entry in bases
+        if entry.get("guessed_share") is None or entry["guessed_share"] >= MATERIAL_GUESSED_SHARE
+    ]
+    if material:
+        summary["call_resolution_basis"] = material
+
+
+def _drop_empty_tier_descriptions(tiers: dict[str, Any]) -> None:
+    """An empty tier keeps its counts; its description only explains findings it has none of."""
+    for block in tiers.values():
+        if isinstance(block, dict) and not block.get("count"):
+            block.pop("description", None)
+
+
+def _attach_preview(result: dict[str, Any]) -> None:
+    """``_meta.preview = {"dead_code": {language: note}}`` for the preview
+    languages the tiers list a finding on; absent when none."""
+    rows = (
+        f
+        for t in result.get("tiers", {}).values()
+        if isinstance(t, dict)
+        for f in t.get("findings", [])
+        if isinstance(f, dict)
+    )
+    served = served_previews("dead_code", rows, kind="kind", get=lambda r, k: r.get(k))
+    if served:
+        result["_meta"]["preview"] = {"dead_code": served}

@@ -38,9 +38,16 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.code_origin import prefer_production
+from repowise.core.exclusion import is_excluded, spec_key
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.models import GraphEdge, Page, WikiSymbol
 from repowise.core.test_paths import is_test_related_path
-from repowise.server.mcp_server.tool_answer.retrieval import _question_terms
+from repowise.server.mcp_server._graph_files import (
+    file_ext,
+    keep_projected_edge,
+    per_index,
+)
 
 # Edge kinds that form the file-level dependency graph. ``imports`` is
 # file-to-file already; ``calls`` is symbol-to-symbol and gets projected to
@@ -48,11 +55,6 @@ from repowise.server.mcp_server.tool_answer.retrieval import _question_terms
 # are either not directed dependency flow or not answer-bearing, so they stay
 # out of the path search.
 _FLOW_EDGE_TYPES = ("imports", "calls")
-
-# Confidence floor for ``calls`` edges. Imports are always 1.0; calls average
-# 0.90 but have a low-confidence tail (heuristic resolution). 0.5 keeps every
-# genuine call and drops the noise. Imports are never filtered.
-_FLOW_CALLS_CONF_FLOOR = 0.5
 
 # Depth cap for the path search. Endpoints connect in 2-4 hops on the measured
 # graph; past 4 a "path" is a coincidence, not a flow.
@@ -95,19 +97,13 @@ def _basename_stem(path: str) -> str:
     return stem.lower()
 
 
-def _ext(path: str) -> str:
-    """Lower-case file extension (``retrieval.py`` -> ``py``), ``""`` if none."""
-    base = os.path.basename(path)
-    return base.rsplit(".", 1)[1].lower() if "." in base else ""
-
-
 def _is_plumbing(path: str) -> bool:
     """Package glue and tests: legitimate import hops but never a flow endpoint.
 
     ``__init__.py`` re-exports and test modules bridge unrelated files in the
     graph (a test imports both ends of the codebase), so they make good BFS
     coincidences and bad injected answers. Kept out of anchors and injection;
-    they may still be traversed as interior nodes.
+    ``__init__.py`` may still be traversed as an interior node; a test may not.
 
     Test material means the union, fixtures included: a factory module bridges
     the graph exactly the way a test does. The rules come from
@@ -131,6 +127,24 @@ def _token_matches_stem(token: str, stem: str) -> bool:
     return token + "s" == stem or token == stem + "s"
 
 
+async def _symbol_anchor_files(session: Any, repo_id: str, question_ids: set[str]) -> list[str]:
+    """Files defining a function, method or class the question names, in path order."""
+    if not question_ids:
+        return []
+    res = await session.execute(
+        select(WikiSymbol.file_path)
+        .where(
+            WikiSymbol.repository_id == repo_id,
+            WikiSymbol.name.in_(sorted(question_ids)),
+            WikiSymbol.kind.in_(("function", "method", "class", "interface")),
+        )
+        # Insertion order here decides which anchors survive the
+        # _FLOW_MAX_ANCHORS cap, so it must not be the engine's whim.
+        .order_by(WikiSymbol.file_path)
+    )
+    return prefer_production(list(dict.fromkeys(fp for (fp,) in res.all() if fp)))
+
+
 async def _resolve_question_anchors(
     session: Any,
     repo_id: str,
@@ -149,35 +163,28 @@ async def _resolve_question_anchors(
     Returns ``{file_path: source}`` where source is ``"symbol"`` or
     ``"module"``. These are the endpoints the path search connects.
     """
-    anchors: dict[str, str] = {}
-
-    # Named symbols -> defining files.
-    if question_ids:
-        res = await session.execute(
-            select(WikiSymbol.file_path).where(
-                WikiSymbol.repository_id == repo_id,
-                WikiSymbol.name.in_(list(question_ids)),
-                WikiSymbol.kind.in_(("function", "method", "class", "interface")),
-            )
-        )
-        for (fp,) in res.all():
-            if fp:
-                anchors.setdefault(fp, "symbol")
+    anchors: dict[str, str] = dict.fromkeys(
+        await _symbol_anchor_files(session, repo_id, question_ids), "symbol"
+    )
 
     # Module-name matches. Build a stem -> file_page paths map once, then keep
     # tokens that resolve tightly (not the generic ones).
-    tokens = {t for t in _question_terms(question) if len(t) >= 4}
+    # Sorted for the same reason as the query above: this loop's order is the
+    # anchor insertion order.
+    # Imported here, not at module scope: `tool_answer.retrieval` pulls in the
+    # `tool_answer` package, whose __init__ imports `answer`, which imports this
+    # module. At module scope that cycle makes this file unimportable first.
+    from repowise.server.mcp_server.tool_answer.retrieval import _question_terms
+
+    tokens = sorted({t for t in _question_terms(question) if len(t) >= 4})
     if tokens:
-        res = await session.execute(
-            select(Page.target_path).where(
-                Page.repository_id == repo_id,
-                Page.page_type == "file_page",
-            )
+        stem_to_paths = await per_index(
+            session,
+            repo_id,
+            "file_page_stems",
+            lambda: _file_page_stems(session, repo_id),
+            persist=True,
         )
-        stem_to_paths: dict[str, list[str]] = {}
-        for (tp,) in res.all():
-            if tp:
-                stem_to_paths.setdefault(_basename_stem(tp), []).append(tp)
         for token in tokens:
             for stem, paths in stem_to_paths.items():
                 if not _token_matches_stem(token, stem):
@@ -191,12 +198,35 @@ async def _resolve_question_anchors(
     return anchors
 
 
-async def _load_file_adjacency(session: Any, repo_id: str) -> dict[str, set[str]]:
+async def _file_page_stems(session: Any, repo_id: str) -> dict[str, list[str]]:
+    """Each file page's basename stem, to the paths of the pages carrying it."""
+    res = await session.execute(
+        select(Page.target_path)
+        .where(
+            Page.repository_id == repo_id,
+            Page.page_type == "file_page",
+        )
+        # Same reason as the symbol query: this feeds anchor insertion order.
+        .order_by(Page.target_path)
+    )
+    stem_to_paths: dict[str, list[str]] = {}
+    for (tp,) in res.all():
+        if tp:
+            stem_to_paths.setdefault(_basename_stem(tp), []).append(tp)
+    return stem_to_paths
+
+
+async def _load_file_adjacency(session: Any, repo_id: str) -> dict[str, list[str]]:
     """Undirected file-level adjacency from imports + projected calls edges.
 
     Both directions are added: a flow can be read caller->callee or the reverse,
     and the endpoints are anchored, not oriented. ``calls`` edges are projected
     from symbol node_ids onto their files and self-loops dropped.
+
+    Neighbours come back **sorted**. Built as sets to dedupe, returned as lists
+    because BFS walks them: set iteration order over strings moves with the
+    per-process hash seed, so which of several equal-length paths was found
+    changed between runs on identical data.
     """
     res = await session.execute(
         select(
@@ -211,29 +241,59 @@ async def _load_file_adjacency(session: Any, repo_id: str) -> dict[str, set[str]
     )
     adj: dict[str, set[str]] = {}
     for src, tgt, etype, conf in res.all():
-        if etype == "calls":
-            if (conf or 0.0) < _FLOW_CALLS_CONF_FLOOR:
-                continue
-            src = src.split("::", 1)[0]
-            tgt = tgt.split("::", 1)[0]
-        if not src or not tgt or src == tgt:
-            continue
-        # A flow the answer traverses is single-language: cross-extension edges
-        # (a Python module and a same-named TypeScript re-export, a test that
-        # imports both ends) are graph coincidences, not dependency flow. Keeping
-        # them lets BFS stitch unrelated files across package boundaries.
-        if _ext(src) != _ext(tgt):
+        src = file_of_symbol(src or "")
+        tgt = file_of_symbol(tgt or "")
+        if not keep_projected_edge(src, tgt, etype, conf):
             continue
         adj.setdefault(src, set()).add(tgt)
         adj.setdefault(tgt, set()).add(src)
-    return adj
+    return {node: sorted(neighbours) for node, neighbours in adj.items()}
 
 
-def _bfs_path(adj: dict[str, set[str]], src: str, dst: str, max_depth: int) -> list[str] | None:
+async def file_adjacency(
+    session: Any, repo_id: str, exclude_spec: Any = None
+) -> dict[str, list[str]]:
+    """:func:`_load_file_adjacency`, built once per index state. Read-only.
+
+    With *exclude_spec*, excluded files are gone both as keys and as
+    neighbours, so no walk passes through one. The raw adjacency is what goes
+    to disk; the filtered copy is kept in memory per rule set, since the rules
+    can change without the index moving.
+    """
+    raw = await per_index(
+        session,
+        repo_id,
+        "file_adjacency",
+        lambda: _load_file_adjacency(session, repo_id),
+        persist=True,
+    )
+    if not exclude_spec:
+        return raw
+
+    async def _filtered() -> dict[str, list[str]]:
+        return {
+            node: [n for n in neighbours if not is_excluded(n, exclude_spec)]
+            for node, neighbours in raw.items()
+            if not is_excluded(node, exclude_spec)
+        }
+
+    return await per_index(
+        session,
+        repo_id,
+        f"file_adjacency:{hash(spec_key(exclude_spec))}",
+        _filtered,
+    )
+
+
+def _bfs_path(adj: dict[str, list[str]], src: str, dst: str, max_depth: int) -> list[str] | None:
     """Shortest file path between ``src`` and ``dst`` (inclusive), or None.
 
     Bidirectional BFS bounded to ``max_depth`` hops and ``_FLOW_MAX_VISITED``
     nodes. Returns the node sequence ``[src, ..., dst]``.
+
+    Frontiers are lists, not sets: with several shortest paths the one found is
+    whichever neighbour is reached first, so the walk has to be ordered for the
+    result to be. ``parents`` already dedupes, so no node is queued twice.
     """
     if src == dst:
         return [src]
@@ -247,8 +307,8 @@ def _bfs_path(adj: dict[str, set[str]], src: str, dst: str, max_depth: int) -> l
     # forward side would never close a path longer than the forward reach.
     fwd: dict[str, Any] = {src: None}
     bwd: dict[str, Any] = {dst: None}
-    fwd_frontier = {src}
-    bwd_frontier = {dst}
+    fwd_frontier = [src]
+    bwd_frontier = [dst]
     fwd_depth = 0
     bwd_depth = 0
     visited = 0
@@ -258,18 +318,11 @@ def _bfs_path(adj: dict[str, set[str]], src: str, dst: str, max_depth: int) -> l
             frontier, parents, other = fwd_frontier, fwd, bwd
         else:
             frontier, parents, other = bwd_frontier, bwd, fwd
-        nxt: set[str] = set()
-        for node in frontier:
-            for nb in adj.get(node, ()):
-                if nb in parents:
-                    continue
-                parents[nb] = node
-                visited += 1
-                if nb in other:
-                    return _stitch(fwd, bwd, nb)
-                nxt.add(nb)
-            if visited > _FLOW_MAX_VISITED:
-                return None
+        nxt, meet, visited = _advance(adj, frontier, parents, other, visited)
+        if meet is not None:
+            return _stitch(fwd, bwd, meet)
+        if visited > _FLOW_MAX_VISITED:
+            return None
         if expand_fwd:
             fwd_frontier = nxt
             fwd_depth += 1
@@ -278,6 +331,35 @@ def _bfs_path(adj: dict[str, set[str]], src: str, dst: str, max_depth: int) -> l
             bwd_depth += 1
         expand_fwd = not expand_fwd
     return None
+
+
+def _advance(
+    adj: dict[str, list[str]],
+    frontier: list[str],
+    parents: dict[str, Any],
+    other: dict[str, Any],
+    visited: int,
+) -> tuple[list[str], str | None, int]:
+    """One BFS hop from *frontier*: the next frontier, the node where the two
+    sides meet (or None), and the running visit count. Stops early past the
+    visit cap, as the caller then gives up."""
+    nxt: list[str] = []
+    for node in frontier:
+        for nb in adj.get(node, ()):
+            # A test imports both ends of the codebase, so a path through one
+            # connects files that do not call each other. A test endpoint (the
+            # other side's root) is still reachable.
+            endpoint = nb in other and other[nb] is None
+            if nb in parents or (is_test_related_path(nb) and not endpoint):
+                continue
+            parents[nb] = node
+            visited += 1
+            if nb in other:
+                return nxt, nb, visited
+            nxt.append(nb)
+        if visited > _FLOW_MAX_VISITED:
+            break
+    return nxt, None, visited
 
 
 def _stitch(fwd: dict[str, Any], bwd: dict[str, Any], meet: str) -> list[str]:
@@ -296,12 +378,37 @@ def _stitch(fwd: dict[str, Any], bwd: dict[str, Any], meet: str) -> list[str]:
     return left + right
 
 
+def _grounded_paths(
+    adj: dict[str, list[str]], endpoints: list[str], retrieved: set[str]
+) -> list[list[str]]:
+    """The bounded shortest path between each pair of *endpoints* that is grounded."""
+    paths: list[list[str]] = []
+    for i in range(len(endpoints)):
+        for j in range(i + 1, len(endpoints)):
+            path = _bfs_path(adj, endpoints[i], endpoints[j], _FLOW_MAX_DEPTH)
+            if path and len(path) >= 2 and _is_grounded(path, retrieved):
+                paths.append(path)
+    return paths
+
+
+def _is_grounded(path: list[str], retrieved: set[str]) -> bool:
+    """Whether *path* is a flow the question asked about, not a walk to a file name.
+
+    A module anchor only matched a file name (``level`` -> ``levels.py``). When
+    retrieval also returned that file, or the question named a symbol in it,
+    any path within the depth cap counts. Otherwise only a direct neighbour
+    does: a longer path to it runs through hub files and joins unrelated code.
+    """
+    return len(path) == 2 or (path[0] in retrieved and path[-1] in retrieved)
+
+
 async def expand_via_flow_path(
     session: Any,
     repo_id: str,
     hits: list[dict],
     question: str,
     question_ids: set[str],
+    exclude_spec: Any = None,
 ) -> tuple[list[dict], list[list[str]]]:
     """Inject the graph path between question-anchored endpoints into ``hits``.
 
@@ -323,28 +430,32 @@ async def expand_via_flow_path(
     # language (``symbols.ts`` for a ``symbols.py`` question) is not an endpoint.
     # Dropping off-language anchors here keeps the pairwise BFS from stitching
     # two coincidental cross-package matches of a generic token.
-    primary_ext = _ext(top_hit) if top_hit else ""
+    primary_ext = file_ext(top_hit) if top_hit else ""
     if primary_ext:
-        anchors = {p: src for p, src in anchors.items() if _ext(p) == primary_ext}
+        anchors = {p: src for p, src in anchors.items() if file_ext(p) == primary_ext}
     if len(anchors) < _FLOW_MIN_QUESTION_ANCHORS:
         return hits, []
 
     # Endpoints to connect: the question-derived anchors, plus the confident top
     # hit as a bridge (a question often names one endpoint and the top hit is
     # the other). Cap the set so the pairwise BFS stays cheap.
-    endpoints = list(anchors)
+    #
+    # Retrieval rank decides who survives the cap. The anchors arrive in path
+    # order, so a plain cap would keep the six alphabetically-first files — a
+    # stable bias toward whichever package sorts early. A file retrieval already
+    # ranked is the better endpoint, and unranked anchors keep path order behind
+    # them, which leaves the whole thing deterministic either way.
+    rank = {h.get("target_path"): i for i, h in enumerate(hits) if h.get("target_path")}
+    endpoints = sorted(anchors, key=lambda p: (rank.get(p, len(hits)), p))
     if top_hit and top_hit not in anchors:
         endpoints.append(top_hit)
     endpoints = endpoints[:_FLOW_MAX_ANCHORS]
 
-    adj = await _load_file_adjacency(session, repo_id)
+    adj = await file_adjacency(session, repo_id, exclude_spec)
 
-    paths: list[list[str]] = []
-    for i in range(len(endpoints)):
-        for j in range(i + 1, len(endpoints)):
-            path = _bfs_path(adj, endpoints[i], endpoints[j], _FLOW_MAX_DEPTH)
-            if path and len(path) >= 2:
-                paths.append(path)
+    retrieved = {file_of_symbol(h.get("target_path") or "") for h in hits}
+    retrieved.update(p for p, src in anchors.items() if src == "symbol")
+    paths = _grounded_paths(adj, endpoints, retrieved)
 
     if not paths:
         return hits, []
@@ -354,8 +465,10 @@ async def expand_via_flow_path(
     # coincidental basename match is rejected), but injecting it as extra hits
     # just hands the agent pass-through files to drill into for a two-file
     # question. Shortest paths first so a direct neighbor beats a 4-hop
-    # coincidence; capped at _FLOW_MAX_INJECT.
-    paths.sort(key=len)
+    # coincidence; capped at _FLOW_MAX_INJECT. The path itself breaks a length
+    # tie, so `flow_path` and the injected node order do not depend on which of
+    # two equally short paths happened to be enumerated first.
+    paths.sort(key=lambda p: (len(p), p))
     path_nodes: list[str] = []
     seen_nodes: set[str] = set()
     for path in paths:

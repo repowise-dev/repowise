@@ -5,6 +5,7 @@ One dataclass per template; extracted from the former context_assembler.py.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,7 +22,6 @@ class FilePageContext:
     symbols: list[dict[str, Any]]
     imports: list[str]
     exports: list[str]
-    file_source_snippet: str
     pagerank_score: float
     betweenness_score: float
     community_id: int
@@ -37,6 +37,9 @@ class FilePageContext:
     file_category: str = "code"
     rag_context: list[str] = field(default_factory=list)
     git_metadata: dict | None = None
+    # Files that change in the same commits as this one and that the import
+    # graph does not explain: [{"path", "commits", "last"}]. Coupling a reader
+    # cannot see from the code, decoded from the git metadata's partner cell.
     co_change_pages: list[dict] = field(default_factory=list)
     dead_code_findings: list[dict] = field(default_factory=list)
     depth: str = "standard"
@@ -53,8 +56,8 @@ class FilePageContext:
     decision_records: list[dict] = field(default_factory=list)
     # KG layer context (populated when knowledge graph available)
     kg_layer_name: str = ""
-    # Stable slug id of the layer (``layer:<slug>``) — used to join a file
-    # page to its layer page; ``kg_layer_name`` is the mutable display label.
+    # Stable slug id of the layer (``layer:<slug>``) — the key the docs tree
+    # groups on; ``kg_layer_name`` is the mutable display label, never a key.
     kg_layer_id: str = ""
     kg_layer_description: str = ""
     kg_layer_role: str = ""
@@ -62,6 +65,13 @@ class FilePageContext:
     kg_tour_step: dict | None = None
     kg_tags: list[str] = field(default_factory=list)
     kg_node_summary: str = ""
+    # The words the file's own source uses, bounded and ordered
+    # most-distinguishing first. See ``context/file_vocabulary.py`` for what
+    # goes in it and why, including why it is not the repo-level vocabulary in
+    # ``concept_tree/vocabulary.py``. Empty when the file yields nothing, in
+    # which case the template drops the section rather than rendering an empty
+    # heading.
+    file_vocabulary: str = ""
 
 
 @dataclass
@@ -75,15 +85,18 @@ class SymbolSpotlightContext:
     decorators: list[str]
     is_async: bool
     complexity_estimate: int
-    callers: list[str]
-    source_body: str | None = None
+    # Resolved calls *to* this symbol from production code:
+    # [{"caller", "caller_file"}], most confident first.
+    call_sites: list[dict] = field(default_factory=list)
+    # How many resolved calls come from test files; counted, not listed.
+    test_call_sites: int = 0
 
 
 @dataclass
 class ModulePageContext:
     # The page's display title. A concept group spans several directories and
     # is named for what it does, so this is prose ("Ingestion Pipeline") and
-    # not a path. Same split as LayerPageContext's layer_name/layer_id: what
+    # not a path. Same split as the layer name/id pair on a file page: what
     # the reader sees is separate from what the page is keyed by, and only the
     # key is stable across regenerations.
     title: str
@@ -103,8 +116,28 @@ class ModulePageContext:
     # A rollup page summarises a subsystem directory whose detail lives on the
     # child concept pages below it, rather than owning files of its own.
     is_rollup: bool = False
-    # Child concept pages this rollup sits above: [{"title", "path", "summary"}].
+    # Pages for the parts below this one: [{"title", "path", "files", "summary",
+    # "names"}]; a thin layer with a single part is looked through.
     child_pages: list[dict] = field(default_factory=list)
+    # READMEs beside the module's code, nearest first: [{"path", "text"}].
+    readmes: list[dict] = field(default_factory=list)
+    # Test files that import the module: [{"file", "tests"}].
+    tests: list[dict] = field(default_factory=list)
+    # Commits in 90 days and where changes and bug fixes cluster.
+    git_activity: dict = field(default_factory=dict)
+    # The prose length the page is asked for, scaled by the module's size.
+    words: tuple[int, int] = (500, 800)
+    # Sibling packages a package roll-up covers: [{"path", "files"}].
+    packages: list[dict] = field(default_factory=list)
+    # What the page's packages publish, computed from manifests and re-exports:
+    # [{"name", "kind", "file", "signature", "doc", "alias_of"}]; past the budget, names only.
+    public_api: list[dict] = field(default_factory=list)
+    # Public API entries past the hard cap, counted, not listed.
+    public_api_omitted: int = 0
+    # Exact source for the central symbols: [{"file", "symbol", "lines",
+    # "truncated", "code"}], then one-line signatures for files with no excerpt.
+    code_excerpts: list[dict] = field(default_factory=list)
+    declared_files: list[str] = field(default_factory=list)
     # Git-derived subsystem health, aggregated over the page's member files.
     # All degrade to zero/empty when no git metadata is available, so the
     # template renders nothing rather than a wrong number.
@@ -137,25 +170,14 @@ class ModulePageContext:
     # Top files inside the module by PageRank, for the "key files" section.
     key_files: list[dict] = field(default_factory=list)
     top_owners: list[dict] = field(default_factory=list)
+    # What the model writes the page from: parts, import edges between them,
+    # key files, neighbours and a traced flow. See ``module_facts.py``.
+    facts: dict = field(default_factory=dict)
 
-
-@dataclass
-class LayerPageContext:
-    layer_name: str
-    layer_description: str
-    file_count: int
-    # Stable slug id (``layer:<slug>``) — the layer page's target_path and
-    # page_id derive from this, never from the mutable ``layer_name``.
-    layer_id: str = ""
-    key_files: list[dict] = field(default_factory=list)
-    deps_out: list[dict] = field(default_factory=list)
-    deps_in: list[dict] = field(default_factory=list)
-    tour_steps: list[dict] = field(default_factory=list)
-    entry_points: list[str] = field(default_factory=list)
-    edge_connectors: list[str] = field(default_factory=list)
-    # Deterministic per-layer architecture diagram (mermaid source), embedded
-    # into the page after generation. Empty when the KG can't produce one.
-    diagram_mermaid: str = ""
+    @property
+    def facts_json(self) -> str:
+        """The facts as the prompt shows them: readable JSON, arrows left unescaped."""
+        return json.dumps(self.facts, indent=1, ensure_ascii=False)
 
 
 @dataclass
@@ -195,15 +217,15 @@ class RepoOverviewContext:
     # Phase 2: third-party dependencies + headline architectural decisions
     external_systems: list[dict] = field(default_factory=list)
     decision_records: list[dict] = field(default_factory=list)
-
-
-@dataclass
-class ArchitectureDiagramContext:
-    repo_name: str
-    nodes: list[str]
-    edges: list[tuple[str, str]]
-    communities: dict[int, list[str]]
-    scc_groups: list[list[str]]
+    # What the model writes the front page from: the README, commands,
+    # walkthroughs, parts and defined terms (``page_generator.front_page``).
+    # ``None`` on a keyless run, whose page renders from the fields above.
+    material: Any = None
+    # Per-package file counts and observed languages, largest first. Counted
+    # from the run's own parsed files rather than written by the model, so the
+    # table they feed reads the same on every render. Empty when the repository
+    # has no packages to tabulate.
+    package_stats: list[dict] = field(default_factory=list)
 
 
 @dataclass

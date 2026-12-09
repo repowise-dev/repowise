@@ -1,68 +1,34 @@
 import { apiGet } from "./client";
+import type {
+  CostGroupResponse,
+  CostSummaryResponse,
+  SavingsAgentRow,
+  SavingsBreakdownRow,
+  SavingsFilesRow,
+  SavingsOpportunityRow,
+  SavingsOutputCalibration,
+  SavingsOutputModelRow,
+  SavingsResponse,
+} from "@repowise-dev/types/generated/http";
 
 // ---------------------------------------------------------------------------
-// Types
+// Types: the generated wire shapes, so a new server field reaches the page
+// without a hand-kept copy drifting behind it.
 // ---------------------------------------------------------------------------
 
-export interface CostGroup {
-  group: string;
-  calls: number;
-  input_tokens: number;
-  output_tokens: number;
-  cost_usd: number;
-}
-
-export interface CostSummary {
-  total_cost_usd: number;
-  total_calls: number;
-  total_input_tokens: number;
-  total_output_tokens: number;
-  since: string | null;
-}
-
-export interface DistillSavingsGroup {
-  group: string;
-  events: number;
-  raw_tokens: number;
-  distilled_tokens: number;
-  saved_tokens: number;
-}
-
-export interface McpDropGroup {
-  tool: string;
-  events: number;
-  tokens: number;
-  /** "counterfactual" (answer replaced raw exploration) or "truncation" (budget drop). */
-  kind?: string;
-}
-
-export interface DistillSavings {
-  available: boolean;
-  events: number;
-  raw_tokens: number;
-  distilled_tokens: number;
-  saved_tokens: number;
-  estimated_usd_saved: number;
-  pricing_model: string;
-  /** How the pricing model was resolved (Phase 1 model-aware pricing). */
-  pricing_agent: string;
-  pricing_source: string;
-  per_filter: DistillSavingsGroup[];
-  per_day: DistillSavingsGroup[];
-  /** Unified MCP savings — counterfactual ledger + truncation drops. */
-  mcp_events: number;
-  mcp_tokens: number;
-  /** Count of counterfactual MCP queries answered ("N MCP queries answered"). */
-  mcp_queries: number;
-  mcp_per_tool: McpDropGroup[];
-  /** Raw (non-distilled) agent commands a filter would have caught. */
-  missed_events: number;
-  missed_tokens_est: number;
-  missed_window_days: number;
-  /** Full re-reads of unchanged files a targeted get_symbol would have replaced. */
-  reread_events: number;
-  reread_tokens_est: number;
-}
+export type CostGroup = CostGroupResponse;
+export type CostSummary = CostSummaryResponse;
+/** What agents avoided in one repository. `available: false` means nothing
+ *  has been measured here, which is not the same as a measured zero. */
+export type Savings = SavingsResponse;
+export type {
+  SavingsAgentRow,
+  SavingsBreakdownRow,
+  SavingsFilesRow,
+  SavingsOpportunityRow,
+  SavingsOutputCalibration,
+  SavingsOutputModelRow,
+};
 
 // ---------------------------------------------------------------------------
 // API functions
@@ -87,11 +53,11 @@ export async function getCostSummary(
   });
 }
 
-export async function getDistillSavings(
+export async function getSavings(
   repoId: string,
-  since?: string,
-): Promise<DistillSavings> {
-  return apiGet<DistillSavings>(`/api/repos/${repoId}/distill-savings`, {
-    since,
+  opts: { days?: number } = {},
+): Promise<Savings> {
+  return apiGet<Savings>(`/api/repos/${repoId}/savings`, {
+    days: opts.days,
   });
 }

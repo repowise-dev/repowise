@@ -2,14 +2,16 @@
 
 A purely structural tree (biggest folder first) reads like a dependency graph.
 The differentiator here is that a file's importance folds in *execution* signal:
-whether it is an entry point, how close it sits to one along the import graph,
-and whether the guided tour visits it. That is blended with centrality and a
-light size term, with test/dead files down-weighted. The renderer's density
-caps then surface execution-relevant nodes first at every zoom depth.
+whether it is an entry point, how close it sits to one along the dependency and
+call graphs, and whether the guided tour visits it. That is blended with
+centrality and a light size term, with test/dead files down-weighted. The
+renderer's density caps then surface execution-relevant nodes first at every
+zoom depth.
 
 Two stages:
   1. ``compute_file_signals`` — per-file signals, incl. BFS distance from the
-     entry points over import edges (``on_flow`` = reachable).
+     entry points over dependency *and* projected call edges (``on_flow`` =
+     reachable).
   2. ``score_tree`` — per-file raw importance, rolled up to parents, then
      normalized within each sibling set into ``importance`` (0..1) +
      ``sibling_rank`` (1 = most important sibling).
@@ -20,13 +22,33 @@ Pure: no DB, no session.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from .models import ZoomNode
+from repowise.core.ingestion.models import (
+    EXECUTION_EDGE_TYPES,
+    FILE_DEPENDENCY_EDGE_TYPES,
+)
 
-# Edge types that represent "uses at runtime" for reachability. Symbol-level
-# containment edges are already excluded upstream (file-only architecture view).
-_FLOW_EDGE_TYPES = frozenset({"imports", "depends_on"})
+from .models import ZoomNode, evolve
+
+# Edge types that represent "uses at runtime" for reachability: the persisted
+# file-dependency and execution edge types. "depends_on" is a knowledge-graph
+# export label, never a persisted edge_type, so it does not belong here; the
+# file-dependency set brings in framework and dynamic wiring beside "imports".
+#
+# The call graph is a union with the file-dependency set, not a replacement for
+# it, and the measurement is one-sided. Walking calls *alone* reaches strictly
+# fewer files on every repository tried: 45.1% -> 9.8% on Ocelot, 42.3% -> 1.9%
+# on eShopOnWeb, 39.7% -> 15.3% on flask. A call edge joins two functions, so it
+# can never express the module-level wiring — a router importing its handlers, a
+# package __init__ pulling in its submodules — that is how execution actually
+# arrives at most files. Taking the union instead adds what calls know on top:
+# 20.6% -> 38.6% on celery, 45.1% -> 52.8% on Ocelot, 44.4% -> 51.1% on
+# PowerToys.
+#
+# These types only ever match if the caller passed projected call edges in; the
+# view's own edges are file-level and carry none of them.
+_FLOW_EDGE_TYPES = FILE_DEPENDENCY_EDGE_TYPES | EXECUTION_EDGE_TYPES
 
 _SIZE_WEIGHT = {"simple": 0.0, "moderate": 0.5, "complex": 1.0}
 
@@ -195,7 +217,7 @@ def score_tree(
             ranked = sorted(children, key=lambda c: (-raw[c], updated[c].name))
             top = raw[ranked[0]] or 1.0
             for rank, cid in enumerate(ranked, start=1):
-                updated[cid] = replace(
+                updated[cid] = evolve(
                     updated[cid],
                     importance=raw[cid] / top,
                     sibling_rank=rank,
@@ -204,6 +226,6 @@ def score_tree(
                 normalize_children(cid)
 
     # The root has no siblings; pin it to full importance.
-    updated[root_id] = replace(updated[root_id], importance=1.0, sibling_rank=1)
+    updated[root_id] = evolve(updated[root_id], importance=1.0, sibling_rank=1)
     normalize_children(root_id)
     return updated

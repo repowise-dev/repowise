@@ -1,28 +1,22 @@
 """Ground data-shape questions ("what fields does each entry in X contain?").
 
-A data-shape question names a data blob / row / record and asks for its field
-set. Fuzzy retrieval scatters across every file that *touches* the blob and
-gates low, so the tool hands back a best_guesses pointer list and the agent
-drills with Read/get_symbol to find the fields itself. But the answer usually
-lives verbatim in source: a documented ``{...}`` shape in a docstring near the
-identifier, and/or the concrete keys consumers pull off the parsed value
-(``partner.get("co_change_count")``). This module mines that field set directly
-so the tool answers in one call.
-
-Precision-first: every reported field is a quoted token lifted from source, so a
-field with no source backing can never be synthesised. Two grounding sources,
-precision-ordered: a documented brace shape (authoritative -> high) beats mined
-key accesses (usage-inferred -> medium). Returns ``None`` (the caller falls
-through to normal retrieval) unless a shape is genuinely grounded.
+Fuzzy retrieval scatters across every file that touches a blob, but the field
+set usually lives verbatim in source: a documented ``{...}`` shape (high) or the
+keys consumers read off the value (medium). Every field is a quoted token lifted
+from source; ``None`` means nothing was grounded and retrieval runs as normal.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from repowise.core.exclusion import build_exclude_spec, is_excluded
+from repowise.server.mcp_server._meta import answer_hint as _answer_hint
+from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server.tool_answer.config import (
     _DATA_SHAPE_ACCESS_WINDOW,
     _DATA_SHAPE_DOC_WINDOW,
@@ -63,20 +57,60 @@ _CONTAINMENT_VERBS = ("contain", "consist", "comprise", "hold", "look like", "ma
 
 _WORD = re.compile(r"[a-z_]+")
 
+# Longer than this with no `?` is a pasted report, not a question. Generous:
+# genuine one-line shape questions are well under it.
+_BARE_QUESTION_MAX_CHARS = 400
+
+# Only `?` matters below; the other splits bound a question sentence so it
+# cannot swallow the prose around it.
+_SENTENCE_SPLIT = re.compile(r"(?<=[.?!])\s+|\n+")
+
+
+def _interrogative_clauses(question: str) -> list[str]:
+    """The parts of ``question`` that are actually asking something.
+
+    A sentence ending in `?` is a question. A short input with no `?` is itself
+    the question (people rarely punctuate); a longer one is a report and gets
+    no clauses.
+    """
+    clauses = [s.strip() for s in _SENTENCE_SPLIT.split(question) if s.strip().endswith("?")]
+    if clauses:
+        return clauses
+    if len(question) <= _BARE_QUESTION_MAX_CHARS:
+        return [question]
+    return []
+
 
 def _is_data_shape_question(question: str, question_ids: set[str]) -> bool:
     """Whether ``question`` asks for the field set of a named data blob.
 
-    Requires (a) a named identifier (something to ground on) and (b) a lexical
-    data-shape cue: a shape noun (field/key/column/schema/...), or a container
-    noun (entry/record/element/...) paired with a containment verb. Mechanism
-    questions ("how does X work") carry neither and fall through. The cue is a
-    cheap gate only; the miner is the real precision gate (it returns nothing
-    unless the fields are grounded in source), so a false-positive cue is safe.
+    Requires (a) a named identifier anywhere in the text, something to ground on,
+    and (b) a lexical data-shape cue **inside an interrogative clause**: a shape
+    noun (field/key/column/schema/...), or a container noun
+    (entry/record/element/...) paired with a containment verb. Mechanism
+    questions ("how does X work") carry neither and fall through.
+
+    The clause restriction matters for pasted bodies: shape nouns like `field`
+    appear incidentally in most bug reports, and without it the miner would
+    answer a question nobody asked before retrieval runs.
     """
     if not question or not question_ids:
         return False
-    low = question.lower()
+    return any(_clause_carries_shape_cue(c) for c in _interrogative_clauses(question))
+
+
+# "What is the risk of changing how X stores its keys" asks about a change, not
+# for the field set: the shape noun only names the thing being changed.
+_CHANGE_CUE = re.compile(
+    r"\b(?:risks? of|risky|impact of|blast radius|would break|breaks? if|changing|refactor\w*)\b",
+    re.I,
+)
+
+
+def _clause_carries_shape_cue(clause: str) -> bool:
+    if _CHANGE_CUE.search(clause):
+        return False
+    low = clause.lower()
     words = set(_WORD.findall(low))
     if words & _SHAPE_NOUNS:
         return True
@@ -85,9 +119,18 @@ def _is_data_shape_question(question: str, question_ids: set[str]) -> bool:
 
 # --- Source mining --------------------------------------------------------
 
-_QUOTED_FIELD = re.compile(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
-_BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
-_COMMENT_LEAD = ("#", "*", "//", "--")
+# The closing quote must match the opening one: ``"doesn't" : "don't"`` holds no
+# field.
+_QUOTED_FIELD = re.compile(r"""(['"])([A-Za-z_][A-Za-z0-9_]*)\1""")
+# A token right after ``:`` or ``|`` is a value (``{"fts": "ok"}``,
+# ``{path: "vendored" | "generated"}``), not a key.
+_VALUE_LEAD = re.compile(r"[:|]\s*$")
+_QUOTED_TEXT = re.compile(r"(['\"]).*?\1")
+# ``(?<!\$)``: a ``${...}`` template interpolation is code, not a shape.
+_BRACE_GROUP = re.compile(r"(?<!\$)\{([^{}]*)\}")
+# A block comment opens with ``/*`` (JSDoc ``/**``); ``*`` leads one of its lines
+# only before a space, ``/`` or the end: Python's ``**{...}`` and ``*args`` are code.
+_COMMENT_LINE = re.compile(r"^(?:#|//|--|/\*|\*(?:\s|/|$))")
 
 
 def _neg_str(s: str) -> tuple[int, ...]:
@@ -96,6 +139,9 @@ def _neg_str(s: str) -> tuple[int, ...]:
     Lets a ``max()`` tie-break toward the alphabetically-first path.
     """
     return tuple(-ord(c) for c in s)
+
+
+_MAX_SHAPE_IDENTIFIERS = 4
 
 
 def _specific_identifiers(question_ids: set[str]) -> list[str]:
@@ -111,7 +157,9 @@ def _specific_identifiers(question_ids: set[str]) -> list[str]:
         for q in question_ids
         if len(q) >= _DATA_SHAPE_MIN_IDENT_LEN and ("_" in q or any(c.isupper() for c in q))
     ]
-    return sorted(kept, key=len, reverse=True)
+    # Each one costs a whole-repo grep run one after another; a pasted issue
+    # body names dozens. Name tie-break keeps the cut deterministic.
+    return sorted(kept, key=lambda q: (-len(q), q))[:_MAX_SHAPE_IDENTIFIERS]
 
 
 # Pathspecs limiting the grep to source and excluding heavy/vendored dirs. The
@@ -147,6 +195,10 @@ def _run_grep(
     repo_root: Path, args: list[str], identifier: str
 ) -> subprocess.CompletedProcess | None:
     """Run a bounded, transport-safe ``git grep`` variant; ``None`` on failure."""
+    from repowise.server.mcp_server import _state
+
+    if not _state.git_available():
+        return None
     try:
         return subprocess.run(
             # --no-pager + stdin=DEVNULL are load-bearing: this can run inside a
@@ -183,17 +235,10 @@ def _run_grep(
 def _grep_identifier_files(repo_root: Path, identifier: str, spec: object = None) -> list[str]:
     """Source files naming ``identifier`` (whole word), repo-relative.
 
-    Tracked ``git grep`` first (fast, skips ignored/vendored). If the tree isn't
-    a git checkout (returncode 128), retry with ``--no-index`` so the tool still
-    grounds its answer on a non-git tree - both are fast C greps, never the
-    per-file Python read that wedges on a large tree. Returns the full match set;
-    the caller orders (doc files first) then caps, so the documenting file is
-    never dropped by an unlucky order.
-
-    ``--no-index`` scans the raw filesystem and ignores ``.gitignore``, so a
-    gitignored stale wheel / vendored copy can surface as a match. The compiled
-    ``spec`` (gitignore + ``exclude_patterns``) filters those out authoritatively,
-    matching every other MCP read path.
+    Tracked ``git grep`` first; on a non-git tree (returncode 128) retry with
+    ``--no-index``, which ignores ``.gitignore``, so ``spec`` filters the hits
+    like every other MCP read path. Returns the full match set; the caller
+    orders then caps, so the documenting file is never dropped.
     """
     proc = _run_grep(repo_root, [], identifier)
     if proc is not None and proc.returncode == 128:
@@ -209,12 +254,10 @@ def _grep_identifier_files(repo_root: Path, identifier: str, spec: object = None
 
 def _read_lines(repo_root: Path, rel_path: str) -> list[str] | None:
     """Read a repo-relative file's lines, refusing any path outside the root."""
-    try:
-        abs_path = (repo_root / rel_path).resolve()
-        abs_path.relative_to(repo_root.resolve())
-        return abs_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, ValueError):
-        return None
+    from repowise.server.mcp_server._helpers import read_repo_file_text
+
+    text = read_repo_file_text(repo_root, rel_path, allow_extracted=False)
+    return text.splitlines() if text is not None else None
 
 
 def _docstring_line_set(lines: list[str]) -> set[int]:
@@ -242,7 +285,12 @@ def _fields_in_order(text: str) -> list[str]:
     """Quoted field-name tokens inside ``text``, in order, deduped, >=2 chars."""
     seen: list[str] = []
     for m in _QUOTED_FIELD.finditer(text):
-        tok = m.group(1)
+        tok = m.group(2)
+        before = text[: m.start()]
+        unquoted = _QUOTED_TEXT.sub("", before)
+        # After ``:``/``|``, or inside ``[...]`` (``{"status": ["queued"]}``): a value.
+        if _VALUE_LEAD.search(before) or unquoted.count("[") > unquoted.count("]"):
+            continue
         if len(tok) >= 2 and tok not in seen:
             seen.append(tok)
     return seen
@@ -255,35 +303,82 @@ def _mention_lines(lines: list[str], identifier: str) -> list[int]:
 
 
 def _doc_shape_in_file(
-    lines: list[str], identifier: str, mentions: list[int]
+    lines: list[str], identifier: str, mentions: list[int], backtick_doc: bool = True
 ) -> tuple[list[str], int] | None:
     """A documented ``{...}`` field shape near an identifier mention, if any.
 
     A brace group counts only when it is in documentation context (inside a
-    docstring, on a comment line, or wrapped in RST/markdown backticks), carries
-    >= _DATA_SHAPE_MIN_FIELDS quoted tokens, and sits within
-    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier. Returns
-    ``(fields, line)`` for the first such brace, or ``None``.
+    docstring, on a comment line, or, in Python, wrapped in RST/markdown
+    backticks; a backtick in TypeScript opens a template literal, which is
+    code), carries >= _DATA_SHAPE_MIN_FIELDS quoted tokens, and sits within
+    _DATA_SHAPE_DOC_WINDOW lines of a mention of the identifier on a line the
+    documentation is about (:func:`_owned_span`). Returns ``(fields, line)`` for
+    the first such brace, or ``None``.
     """
     text = "\n".join(lines)
     doc_lines = _docstring_line_set(lines)
+    comment_lines = {i for i, ln in enumerate(lines, 1) if _COMMENT_LINE.match(ln.lstrip())}
     for m in _BRACE_GROUP.finditer(text):
         start_line = text.count("\n", 0, m.start()) + 1
-        line_str = lines[start_line - 1] if start_line - 1 < len(lines) else ""
-        stripped = line_str.lstrip()
-        doc_ctx = start_line in doc_lines or stripped.startswith(_COMMENT_LEAD) or "`" in line_str
-        if not doc_ctx:
+        span = _owned_span(lines, start_line, doc_lines, comment_lines)
+        # A backtick in Python prose (RST/markdown) counts, but not inside a
+        # triple-quoted expression _owned_span already refused.
+        loose = backtick_doc and start_line not in doc_lines
+        if span is None and loose and "`" in lines[start_line - 1]:
+            span = (start_line - _DATA_SHAPE_DOC_WINDOW, start_line + _DATA_SHAPE_DOC_WINDOW)
+        if span is None:
             continue
         fields = _fields_in_order(m.group(1))
         if len(fields) < _DATA_SHAPE_MIN_FIELDS:
             continue
-        # The mention must sit near the brace, on either side: the identifier is
-        # named then its shape documented (``blob is a list of {...}``), or the
-        # shape is commented just above the field declaration (``# {...}`` then
-        # ``field: type``). Both are common documentation styles.
-        if not any(abs(start_line - ml) <= _DATA_SHAPE_DOC_WINDOW for ml in mentions):
-            continue
-        return fields, start_line
+        lo = max(span[0], start_line - _DATA_SHAPE_DOC_WINDOW)
+        hi = min(span[1], start_line + _DATA_SHAPE_DOC_WINDOW)
+        if any(lo <= ml <= hi for ml in mentions):
+            return fields, start_line
+    return None
+
+
+_DOCSTRING_OPEN = re.compile(r"^[rRuUbBfF]?(?:\"{3}|'{3})")
+_DEF_LINE = re.compile(r"^\s*(?:async\s+def|def|class)\s")
+
+
+def _block(line: int, members: set[int]) -> tuple[int, int]:
+    """First and last line of the run of *members* holding *line*."""
+    lo, hi = line, line
+    while lo - 1 in members:
+        lo -= 1
+    while hi + 1 in members:
+        hi += 1
+    return lo, hi
+
+
+def _owned_span(
+    lines: list[str], brace: int, doc_lines: set[int], comment_lines: set[int]
+) -> tuple[int, int] | None:
+    """The lines whose names the doc holding the brace at *brace* is about.
+
+    A docstring documents itself and the ``def``/``class`` it opens under (back
+    to that line, or the one line above for an attribute docstring); a name the
+    body uses after it, or a def above that one, is another name. A comment
+    documents its own block, the line just above it and the code line after it;
+    a name further away belongs to another line. ``None`` when the brace is in
+    neither, including a triple-quoted string that is an expression, not a
+    docstring.
+    """
+    if brace in doc_lines:
+        lo, hi = _block(brace, doc_lines)
+        if not _DOCSTRING_OPEN.match(lines[lo - 1].lstrip()):
+            return None
+        owner = lo - 1
+        for i in range(lo - 1, max(lo - 1 - _DATA_SHAPE_DOC_WINDOW, 0), -1):
+            if _DEF_LINE.match(lines[i - 1]):
+                owner = i
+                break
+        return owner, hi
+    if brace in comment_lines:
+        lo, hi = _block(brace, comment_lines)
+        after = next((i for i in range(hi + 1, len(lines) + 1) if lines[i - 1].strip()), hi)
+        return lo - 1, after
     return None
 
 
@@ -296,14 +391,10 @@ def _alias_keys_on_documented_lines(
 ) -> list[tuple[str, int]]:
     """Alias keys a documented field is read as a fallback for.
 
-    Targets one idiom precisely: ``<recv>.get("<A>") or <recv>.get("<B>")`` - the
-    same receiver reads two keys joined by ``or``, so when one is a documented
-    field the other is an alias for it (``partner.get("co_change_count") or
-    partner.get("count")`` -> ``count``; ``... or partner.get("path")`` ->
-    ``path``). Requiring the ``or`` fallback and a shared receiver keeps this tight:
-    an assignment that merely co-mentions a documented key on a different record
-    (``meta["prior_defect_count"] = ...meta["file_path"]``) or a test assertion
-    does not match. Returns ``(alias, line)`` for keys not in ``doc_fields``.
+    Targets one idiom: ``<recv>.get("<A>") or <recv>.get("<B>")`` where one key
+    is documented, so the other is its alias. The ``or`` and the shared receiver
+    keep incidental co-mentions out. Returns ``(alias, line)`` for keys not in
+    ``doc_fields``.
     """
     out: list[tuple[str, int]] = []
     for idx, line in enumerate(lines, 1):
@@ -369,13 +460,16 @@ def _accessed_fields_in_file(
     return found
 
 
-def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | None:
+def mine_data_shape(
+    repo_root: Path | None, question_ids: set[str], scope: str | None = None
+) -> dict | None:
     """Ground the field set of a named data blob directly from source.
 
     Blocking (subprocess grep + file reads) - call via ``asyncio.to_thread``.
     Tries each specific identifier the question named; the first that grounds
     wins. Returns ``None`` when nothing is grounded so the caller falls through
-    to normal retrieval.
+    to normal retrieval. Under a *scope* only files inside it ground: a shape
+    from elsewhere answers a question the caller did not ask.
 
     Return shape::
 
@@ -397,13 +491,13 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
     except Exception:
         return None
 
-    # Compile the repo's exclusion rules once per query. The grep fallbacks
-    # (esp. ``git grep --no-index`` on a non-git tree) don't honour .gitignore,
-    # so filter their hits the same way every other MCP read path does.
+    # ``--no-index`` ignores .gitignore, so grep hits are filtered through this.
     exclude_spec = build_exclude_spec(root)
 
     for identifier in _specific_identifiers(question_ids):
-        files = _grep_identifier_files(root, identifier, exclude_spec)
+        files = [
+            p for p in _grep_identifier_files(root, identifier, exclude_spec) if in_scope(p, scope)
+        ]
         if not files:
             continue
         # Scan documenting files first, then cap: the file that documents the
@@ -424,7 +518,7 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
             if not mentions:
                 continue
             file_lines[rel] = lines
-            doc = _doc_shape_in_file(lines, identifier, mentions)
+            doc = _doc_shape_in_file(lines, identifier, mentions, rel.endswith(".py"))
             if doc is not None:
                 fields, line = doc
                 doc_hits.append((frozenset(fields), fields, rel, line))
@@ -459,12 +553,8 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
                 if any(src["file"] == s["file"] for s in sources):
                     continue
                 sources.append(src)
-            # Divergence: keys consumers read right beside a documented field but
-            # the doc never lists (a legacy alias like ``count`` for
-            # ``co_change_count``, an optional key). The documented shape is
-            # authoritative for what it declares, but if we said "cite it, no Read
-            # needed" while hiding a key four consumers defensively handle, an
-            # agent could ship a change that ignores it. Surface it instead.
+            # Keys consumers read beside a documented field that the doc omits
+            # (an alias): "no Read needed" must not hide a key the code handles.
             doc_field_set = set(fields)
             also_accessed: list[dict] = []
             also_seen: set[str] = set()
@@ -495,3 +585,92 @@ def mine_data_shape(repo_root: Path | None, question_ids: set[str]) -> dict | No
             }
 
     return None
+
+
+def _data_shape_prose(grounded: dict, citations: list[str]) -> tuple[str, str]:
+    """The ``answer`` and ``note`` for a mined data shape, by how it was grounded.
+
+    A documented shape is authoritative and says so (cite it, no verification
+    Read). A usage-mined shape is the keys consumers actually pull off the value,
+    which may be a subset of what is stored, so it asks to be verified.
+    """
+    ident = grounded["identifier"]
+    fields = grounded["fields"]
+    sources = grounded["sources"]
+    also_accessed = grounded.get("also_accessed") or []
+    field_list = ", ".join(f"`{f}`" for f in fields)
+
+    if grounded["grounding"] != "docstring":
+        first = sources[0]
+        return (
+            f"Each entry in `{ident}` is accessed with {len(fields)} key(s): "
+            f"{field_list}. These are the keys consumers actually pull off the "
+            f"parsed value (e.g. {first['file']}:{first['line']}); this is mined "
+            "from usage, not a declared schema, so verify if you need the full set.",
+            "Grounded in the key accesses mined from consumer source (no "
+            "documented shape was found). Medium confidence: these are the keys "
+            "the code reads, which may be a subset of the stored fields.",
+        )
+
+    doc_src = next((s for s in sources if s["kind"] == "docstring"), None)
+    where = f"{doc_src['file']}:{doc_src['line']}" if doc_src else citations[0]
+    if not also_accessed:
+        return (
+            f"Each entry in `{ident}` has {len(fields)} field(s): {field_list}. "
+            f"This is the documented shape at {where}; cite it directly, no "
+            "verification Read needed.",
+            "Grounded in the documented field shape mined from source (the "
+            "quoted keys in the docstring/comment at the cited line). "
+            "data_shape.sources lists every field's origin line.",
+        )
+
+    alias_list = ", ".join(f"`{a['field']}`" for a in also_accessed)
+    first_alias = also_accessed[0]
+    return (
+        f"Each entry in `{ident}` has {len(fields)} documented field(s): "
+        f"{field_list} (documented shape at {where}). Consumers also read "
+        f"{alias_list} as a fallback (e.g. {first_alias['file']}:"
+        f"{first_alias['line']}) - an alias the docstring omits, so handle "
+        f"{alias_list} too if you touch this.",
+        "Grounded in the documented field shape, plus alias key(s) "
+        "consumers read beside a documented field that the docstring "
+        "omits (see data_shape.also_accessed). The documented fields are "
+        "authoritative; the aliases are real keys the code defends against.",
+    )
+
+
+def build_data_shape_payload(grounded: dict, t0: float, repository) -> dict:
+    """Shape a grounded data-shape result into a get_answer response.
+
+    ``grounded`` is :func:`mine_data_shape`'s return. Cite the exact source
+    lines the fields were lifted from; a docstring shape is authoritative
+    (confidence high, no verification Read), a usage-mined shape is medium.
+    """
+    ident = grounded["identifier"]
+    fields = grounded["fields"]
+    sources = grounded["sources"]
+    also_accessed = grounded.get("also_accessed") or []
+    citations = sorted({s["file"] for s in sources})
+    answer, note = _data_shape_prose(grounded, citations)
+    payload: dict = {
+        "answer": answer,
+        "citations": citations,
+        "confidence": grounded["confidence"],
+        "grounding": "data_shape",
+        "data_shape": {
+            "identifier": ident,
+            "fields": fields,
+            "sources": sources,
+            **({"also_accessed": also_accessed} if also_accessed else {}),
+        },
+        "fallback_targets": citations,
+        "retrieval": [],
+        "note": note,
+        "_meta": _build_meta(
+            timing_ms=(time.perf_counter() - t0) * 1000,
+            hint=_answer_hint(grounded["confidence"]),
+            repository=repository,
+            targets=citations,
+        ),
+    }
+    return payload

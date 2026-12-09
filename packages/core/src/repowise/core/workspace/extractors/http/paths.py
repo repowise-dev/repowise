@@ -8,6 +8,19 @@ footing regardless of the framework's parameter syntax.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
+
+from ..strings import match_paren
+
+# `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
+_OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
+
+# `{id:int}`, `{year:\d{4}}`, ASP.NET `{id:regex(^\d{{3}}$)}`: a constraint
+# may hold braces of its own, two levels deep, so the closing brace is matched.
+_PARAM_CONSTRAINT_RE = re.compile(r"(\{[A-Za-z_]\w*):(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})+(\})")
+
+# Express 4 `:id(\d+)`, `:slug([a-z-]+)`: a parameter's inline regex.
+_EXPRESS_PARAM_REGEX_RE = re.compile(r"(:\w+)\((?:[^()]|\([^()]*\))*\)")
 
 
 def normalize_http_path(path: str) -> str:
@@ -19,17 +32,27 @@ def normalize_http_path(path: str) -> str:
       3. Lowercase
       4. Strip trailing slash (but keep root ``/``)
       5. Unify param styles: ``:param``, ``{param}``, ``[param]`` → ``{param}``
+
+    An optional route parameter (ASP.NET and Laravel ``{id?}``,
+    ``{id:int?}``) loses its ``?`` first, so the query-string cut does not
+    end the path inside the brace.
     """
-    s = path.strip().split("?")[0].lower()
+    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip())
+    # A parameter's pattern may hold `?` (`:id(\d?)`), so it is removed before
+    # the query-string cut. ASP.NET route constraints: `{id:int}` /
+    # `{slug:regex(\d+)}` — strip the ``:type`` portion so the next
+    # normalisation step doesn't double-wrap it.
+    s = _PARAM_CONSTRAINT_RE.sub(r"\1\2", s)
+    # Express inline regex: `:id(\d+)` is the parameter `:id`.
+    s = _EXPRESS_PARAM_REGEX_RE.sub(r"\1", s)
+    s = s.split("?")[0].lower()
     if s != "/":
         s = s.rstrip("/")
     # ASP.NET routes commonly omit the leading slash; add one so all
-    # frameworks compare on equal footing.
-    if s and not s.startswith("/") and not s.startswith("http"):
+    # frameworks compare on equal footing. An absolute URL keeps its form; a
+    # route segment that merely starts with "http" (``httpchecks``) does not.
+    if s and not s.startswith(("/", "http://", "https://")):
         s = "/" + s
-    # ASP.NET route constraints: `{id:int}` / `{slug:regex(\d+)}` — strip the
-    # ``:type`` portion so the next normalisation step doesn't double-wrap it.
-    s = re.sub(r"(\{[a-z_][\w]*):[^}]+(\})", r"\1\2", s)
     # Unify Express :param (must run before {…} so it doesn't eat braces).
     s = re.sub(r":(\w+)", "{param}", s)
     # Unify Spring/FastAPI {name} → {param}
@@ -38,6 +61,13 @@ def normalize_http_path(path: str) -> str:
     s = re.sub(r"\[[^\]]+\]", "{param}", s)
     # Unify JS template literal ${expr} → {param}
     s = re.sub(r"\$\{[^}]+\}", "{param}", s)
+    # A whole-segment ``*`` (Spring ``/owners/*/pets``, Express ``/files/*``)
+    # matches one segment, as a parameter does.
+    s = re.sub(r"(?<=/)\*(?=/|$)", "{param}", s)
+    # A whole-segment ``*name`` (gin and echo ``/swagger/*any``,
+    # ``/static/*filepath``) is a named catch-all; ``/**`` and a ``*`` inside
+    # a longer segment (``/a*b``) are left alone.
+    s = re.sub(r"(?<=/)\*\w+(?=/|$)", "{param}", s)
     return s or "/"
 
 
@@ -48,9 +78,45 @@ def _after_authority(url: str) -> str | None:
     """
     if url.startswith("//"):
         return url[2:]
-    if "://" in url:
-        return url.split("://", 1)[1]
-    return None
+    start = 0
+    if url.startswith("${"):
+        # A scheme inside a leading interpolation (`${prod ? 'https://x' : ''}/api`)
+        # is not this URL's; one after it (`${proto}://host/api`) is.
+        start = match_paren(url, 1, closer="}") + 1
+        if start == 0:
+            return None
+    scheme = url.find("://", start)
+    return url[scheme + 3 :] if scheme >= 0 else None
+
+
+# A string literal opening with `?` inside an interpolation: a query suffix.
+# The quote must open a literal, so `a=="x"?b:c` (a closing quote) is not one.
+_QUERY_LITERAL_RE = re.compile(r"""(?:^|[\s?:(,=+|&])[`'"]\?""")
+
+
+def flatten_interpolations(path: str) -> str:
+    """*path* with each ``${...}`` holding braces of its own reduced to ``${expr}``.
+
+    ``/rate/${format(d, F, { in: utc })}`` is one parameter segment; the
+    brace-free patterns of :func:`normalize_http_path` would stop inside it.
+    An unbalanced interpolation is left for :func:`is_unusable_consumer_path`.
+    A last hole holding a literal that starts with ``?``
+    (`` ${q ? `?${q}` : ""} ``) is the query string, so the path ends before it.
+    """
+    out: list[str] = []
+    pos = 0
+    while (start := path.find("${", pos)) >= 0:
+        end = match_paren(path, start + 1, closer="}")
+        if end < 0:
+            break
+        inner = path[start + 2 : end]
+        out.append(path[pos:start])
+        if end == len(path) - 1 and _QUERY_LITERAL_RE.search(inner):
+            return "".join(out)
+        out.append("${expr}" if "{" in inner else path[start : end + 1])
+        pos = end + 1
+    out.append(path[pos:])
+    return "".join(out)
 
 
 def extract_path_from_url(url: str) -> str:
@@ -76,6 +142,9 @@ def absolute_host(url: str) -> str | None:
     authority = after.split("/", 1)[0]
     if "$" in authority or "{" in authority:
         return None  # the host is itself an unresolved expression, not a literal
+    if authority.startswith("["):
+        host, closing, _ = authority[1:].partition("]")
+        return host.lower() if closing and host else None
     return authority.split(":", 1)[0].lower() or None
 
 
@@ -83,8 +152,13 @@ def absolute_host(url: str) -> str | None:
 # or ``${apiUrl}/v1/users``. The captured group is the inner expression, used to
 # resolve the call's target service (see :func:`base_token_identifier`). Anchored
 # at the start so interior expressions (real path params like ``/users/${id}``)
-# are untouched.
-_LEADING_BASE_EXPR_RE = re.compile(r"^\s*\$\{([^}]+)\}")
+# are untouched. A scheme placeholder may lead an authority that is one too,
+# ``${location.protocol}//${location.host}/users``: the whole base goes, and the
+# host's expression is the token, since it names the service. Only a whole
+# host: ``${tenant}.example.com`` is not one.
+_LEADING_BASE_EXPR_RE = re.compile(
+    r"^\s*\$\{([^}]+)\}(?://\$\{([^}]+)\}(?::(?:\$\{[^}]+\}|\d+))?(?=/|$))?"
+)
 
 
 def strip_leading_base_expr(path: str) -> tuple[str, str]:
@@ -103,7 +177,56 @@ def strip_leading_base_expr(path: str) -> tuple[str, str]:
     new_path = path[m.end() :]
     if not new_path.startswith("/"):
         new_path = "/" + new_path
-    return new_path, m.group(1).strip()
+    if m.group(2) is None:
+        return new_path, m.group(1).strip()
+    # ``${env.API_HOST || location.host}``: the configured name comes first.
+    return new_path, re.split(r"\|\||\?\?", m.group(2))[0].strip()
+
+
+# A trailing interpolated suffix, e.g. ``/repos${qs}``. Anchored, and required
+# to follow an alphanumeric, or the ``}`` of another hole (``/files/${p}${qs}``),
+# so a real parameter segment (``/users/${id}``) and a separator-composed value
+# (``/users/user-${id}``) are both left alone.
+_TRAILING_QUERY_EXPR_RE = re.compile(r"(?<=[A-Za-z0-9}])(?:\$\{[^}]*\})+$")
+
+
+def strip_trailing_query_expr(path: str) -> str:
+    """Drop a trailing interpolated query string from a consumer URL path.
+
+    ``/snapshots/${id}/graph${q}`` becomes ``/snapshots/${id}/graph``. The
+    expression holds ``?limit=...`` at run time, but the ``?`` is inside it, so
+    :func:`normalize_http_path` cannot see it and the call normalizes to
+    ``/snapshots/{param}/graph{param}`` — a path no provider declares. The same
+    goes for a hole that follows a path parameter: ``/files/${p}${qs}`` becomes
+    ``/files/${p}``, so the parameter is kept and only the trailing hole goes.
+
+    Ceiling: the only signal available is that the expression is glued onto a
+    complete segment, so an optional *path* suffix built the same way
+    (``/docs${path}`` where ``path`` is ``/${slug}`` or ``""``) also reduces to
+    its empty-suffix form. That is the route the call makes when the suffix is
+    empty, so it is still a path the caller reaches; what is lost is the
+    populated variant. Widen only with evidence of the value's shape.
+    """
+    return _TRAILING_QUERY_EXPR_RE.sub("", path)
+
+
+_HOLE_NAME_RE = re.compile(r"\$\{\s*([A-Za-z_$][\w$]*)\s*\}")
+
+
+def trailing_glued_name(path: str) -> str | None:
+    """The name of the one bare-name hole glued onto *path*'s last segment.
+
+    ``/api/v1${endpoint}`` gives ``endpoint``, and so does ``/repos/${id}${endpoint}``,
+    where the hole follows a parameter; a parameter segment (``/users/${id}``), an
+    expression hole, or two holes glued onto a segment give None.
+
+    Ceiling: a hole after a parameter is read the same way as one after a literal
+    segment, so a query string held in a function's first parameter (``list(qs)``
+    requesting `` `/users/${id}${qs}` ``) reads as a wrapper and the call is left out.
+    """
+    m = _TRAILING_QUERY_EXPR_RE.search(path)
+    hole = _HOLE_NAME_RE.fullmatch(m.group()) if m else None
+    return hole.group(1) if hole else None
 
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -134,6 +257,27 @@ def is_unusable_consumer_path(path: str) -> bool:
         return True
     segments = [s for s in path.split("/") if s]
     return not any(s != "{param}" for s in segments)
+
+
+# Hosts that name the local machine, not a specific service. A consumer URL
+# pointing here carries no service identity (the matcher resolves it by path).
+LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+
+
+def names_a_target(host: str | None, base_token: str, bound_bases: Collection[str] = ()) -> bool:
+    """True when a consumer URL carries something that can place it on a service.
+
+    A literal host other than the local machine is that evidence. A base
+    placeholder is only when the dialect read its name from a binding
+    (*bound_bases*, e.g. the env keys a Go ``mustMapEnv`` fills): in
+    ``${endpoint}`` the name is a local variable and says nothing about where
+    the call goes. A path alone is never enough: ``/`` is served by nearly
+    every service, so a root call with neither would link anywhere.
+    """
+    if host is not None and host not in LOCALHOST_HOSTS:
+        return True
+    ident = base_token_identifier(base_token)
+    return bool(ident) and ident in bound_bases
 
 
 def consumer_meta(

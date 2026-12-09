@@ -34,7 +34,7 @@ function makeAdapter(overrides?: Partial<AddRepoWizardAdapter>): AddRepoWizardAd
 
 async function fillAndSubmitDetails() {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "demo" } });
-  fireEvent.change(screen.getByLabelText("Local Path"), {
+  fireEvent.change(screen.getByLabelText("Local path"), {
     target: { value: "C:\\repos\\demo" },
   });
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
@@ -106,6 +106,78 @@ describe("AddRepoWizard", () => {
     expect(adapter.onDone).toHaveBeenCalledWith("r1", null);
   });
 
+  it("indexes without a model when none is configured, instead of stopping on an error", async () => {
+    const adapter = makeAdapter({
+      preflight: vi.fn().mockResolvedValue(
+        makePreflight({
+          provider: {
+            ok: false,
+            configured: false,
+            name: null,
+            model: null,
+            error: "No active provider configured.",
+          },
+          estimate: null,
+        }),
+      ),
+    });
+    render(<AddRepoWizard adapter={adapter} open onOpenChange={vi.fn()} />);
+
+    await fillAndSubmitDetails();
+
+    await waitFor(() => expect(adapter.onDone).toHaveBeenCalledWith("r1", "job-1"));
+    expect(adapter.startIndex).toHaveBeenCalledWith("r1");
+    expect(screen.queryByText(/check failed/)).toBeNull();
+  });
+
+  it("stops on a chosen provider that fails to load, even without its name", async () => {
+    const adapter = makeAdapter({
+      preflight: vi.fn().mockResolvedValue(
+        makePreflight({
+          provider: { ok: false, configured: true, name: null, model: null, error: "bad base URL" },
+          estimate: null,
+        }),
+      ),
+    });
+    render(<AddRepoWizard adapter={adapter} open onOpenChange={vi.fn()} />);
+
+    await fillAndSubmitDetails();
+
+    expect(await screen.findByText("The configured model provider could not be loaded")).toBeTruthy();
+    expect(screen.getByText("bad base URL")).toBeTruthy();
+    expect(adapter.startIndex).not.toHaveBeenCalled();
+  });
+
+  it("stops on a failed check when the server does not say whether a provider is chosen", async () => {
+    const adapter = makeAdapter({
+      preflight: vi.fn().mockResolvedValue(
+        makePreflight({
+          provider: { ok: false, name: null, model: null, error: "bad base URL" },
+          estimate: null,
+        }),
+      ),
+    });
+    render(<AddRepoWizard adapter={adapter} open onOpenChange={vi.fn()} />);
+
+    await fillAndSubmitDetails();
+
+    expect(await screen.findByText("bad base URL")).toBeTruthy();
+    expect(adapter.startIndex).not.toHaveBeenCalled();
+  });
+
+  it("says what a run without a model gives, and offers a signed-in agent CLI", async () => {
+    const adapter = makeAdapter({
+      getProviderStatus: vi
+        .fn()
+        .mockResolvedValue({ provider: null, model: null, signedIn: ["Claude Code"] }),
+    });
+    render(<AddRepoWizard adapter={adapter} open onOpenChange={vi.fn()} />);
+
+    expect(await screen.findByText(/No model set up, so Repowise indexes the code/)).toBeTruthy();
+    expect(screen.getByText(/Claude Code is signed in here: choose it under Models/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Models" })).toHaveAttribute("href", "/settings");
+  });
+
   it("anchors path-shaped registration failures to the path field", async () => {
     const adapter = makeAdapter({
       createRepo: vi
@@ -119,6 +191,28 @@ describe("AddRepoWizard", () => {
     expect(await screen.findByText(/not a git repository/)).toBeTruthy();
     expect(adapter.preflight).not.toHaveBeenCalled();
     // Still on the details step, ready to correct the path.
-    expect(screen.getByLabelText("Local Path")).toBeTruthy();
+    expect(screen.getByLabelText("Local path")).toBeTruthy();
+  });
+
+  it("says what happens next and names documentation, not a wiki", () => {
+    render(<AddRepoWizard adapter={makeAdapter()} open onOpenChange={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription(/needs no API key\. Then connect your agent/);
+    expect(screen.getByLabelText("Documentation style")).toBeTruthy();
+    expect(screen.queryByText(/wiki/i)).toBeNull();
+  });
+
+  it("takes the host's translations for the details step", () => {
+    render(
+      <AddRepoWizard
+        adapter={makeAdapter()}
+        open
+        onOpenChange={vi.fn()}
+        labels={{ title: "添加代码仓库", docStyle: "文档风格", submit: "继续" }}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "添加代码仓库" })).toBeTruthy();
+    expect(screen.getByLabelText("文档风格")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
   });
 });

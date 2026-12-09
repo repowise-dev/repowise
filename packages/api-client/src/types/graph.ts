@@ -28,6 +28,11 @@ export interface GraphEdgeResponse {
   source: string;
   target: string;
   imported_names: string[];
+  // The server populates this on every edge row and it was simply never
+  // mirrored here, so a consumer wanting to tell an `imports` edge from a
+  // `co_changes` one had to cast. Optional and nullable, matching the
+  // server's own `GraphEdgeResponse`, so an older backend keeps parsing.
+  edge_type?: string | null;
 }
 
 /**
@@ -44,7 +49,12 @@ export interface GraphExportResponse extends GraphLike<GraphNodeResponse> {
   /** Server set this true when the response was capped (PageRank fill +
    *  reserved dead/hot/flow slots). */
   truncated?: boolean;
+  /** Every node the cap ranks, third-party packages and import targets included. */
   total_node_count?: number;
+  /** Files the index read, repo-wide and in this response: the figures a
+   *  "files" label reads. Older servers omit them. */
+  total_file_count?: number | null;
+  files_in_view?: number | null;
   /** Repo-wide signal totals vs how many nodes are in this response. */
   dead_total?: number | null;
   dead_in_view?: number | null;
@@ -63,6 +73,7 @@ export interface CommunitySliceResponse
   community_id: number;
   member_count: number;
   truncated?: boolean;
+  hidden_member_count?: number;
 }
 
 // Architecture super-node graph (Phase A)
@@ -70,7 +81,9 @@ export interface ArchitectureNodeResponse {
   community_id: number;
   label: string;
   cohesion: number;
+  conductance?: number | null;
   member_count: number;
+  hidden_member_count?: number;
   top_file: string;
   avg_pagerank: number;
   hotspot_count: number;
@@ -86,10 +99,35 @@ export interface ArchitectureEdgeResponse {
   edge_count: number;
 }
 
+export interface PopulationBreakdownResponse {
+  total: number;
+  visible: number;
+  tests?: number;
+  examples?: number;
+  docs?: number;
+  include_tests?: boolean;
+  include_examples?: boolean;
+  include_docs?: boolean;
+}
+
+export interface UnclusteredFilesResponse {
+  file_count: number;
+  files?: string[];
+}
+
 export interface ArchitectureGraphResponse {
   nodes: ArchitectureNodeResponse[];
   edges: ArchitectureEdgeResponse[];
+  population?: PopulationBreakdownResponse | null;
+  unclustered?: UnclusteredFilesResponse | null;
 }
+
+/** Query flags shared by every community endpoint. Omitted = production only. */
+export type PopulationParams = {
+  include_tests?: boolean;
+  include_examples?: boolean;
+  include_docs?: boolean;
+};
 
 export interface GraphPathResponse {
   path: string[];

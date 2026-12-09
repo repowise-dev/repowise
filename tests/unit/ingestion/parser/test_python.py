@@ -86,6 +86,26 @@ class TestPythonParser:
         )
         assert calc_add.parent_name == "Calculator"
 
+    def test_function_single_decorator_recorded_once(self, parser: ASTParser) -> None:
+        fi = _make_file_info("pkg/routes.py", "python")
+        result = parser.parse_file(
+            fi,
+            b"@app.get('/users')\ndef list_users():\n    return []\n",
+        )
+        list_users = next(s for s in result.symbols if s.name == "list_users")
+        assert list_users.decorators == ["@app.get('/users')"]
+
+    def test_function_multiple_decorators_recorded_once_in_source_order(
+        self, parser: ASTParser
+    ) -> None:
+        fi = _make_file_info("pkg/routes.py", "python")
+        result = parser.parse_file(
+            fi,
+            b"@cache\n@app.post('/items')\ndef create_item():\n    pass\n",
+        )
+        create_item = next(s for s in result.symbols if s.name == "create_item")
+        assert create_item.decorators == ["@cache", "@app.post('/items')"]
+
     def test_private_visibility(self, parser: ASTParser) -> None:
         fi = _make_file_info("pkg/calc.py", "python")
         result = parser.parse_file(fi, PYTHON_SOURCE)
@@ -161,6 +181,51 @@ class TestPythonParser:
         result = parser.parse_file(fi, b"from python_pkg.models import Operation, Result\n")
         imp = next(i for i in result.imports if i.module_path == "python_pkg.models")
         assert imp.imported_names == ["Operation", "Result"]
+
+    def test_multi_name_import_yields_one_import_per_module(self, parser: ASTParser) -> None:
+        # Regression (#6262): ``import a, b`` produced one Import for ``a``
+        # carrying both names, so ``b`` never got an edge.
+        fi = _make_file_info("pkg/use.py", "python")
+        result = parser.parse_file(fi, b"import a, b\n")
+        assert [(i.module_path, i.imported_names) for i in result.imports] == [
+            ("a", ["a"]),
+            ("b", ["b"]),
+        ]
+        assert [[b.local_name for b in i.bindings] for i in result.imports] == [["a"], ["b"]]
+        assert all(i.raw_statement == "import a, b" for i in result.imports)
+
+    def test_multi_name_import_keeps_aliases(self, parser: ASTParser) -> None:
+        fi = _make_file_info("pkg/use.py", "python")
+        result = parser.parse_file(fi, b"import a as x, b.c\n")
+        assert [(i.module_path, i.imported_names) for i in result.imports] == [
+            ("a", ["x"]),
+            ("b.c", ["c"]),
+        ]
+        assert [[b.local_name for b in i.bindings] for i in result.imports] == [["x"], ["b.c"]]
+
+    def test_multi_name_import_mixed_line(self, parser: ASTParser) -> None:
+        # Plain, dotted and aliased names on one line, next to a from-import
+        # that must stay a single Import.
+        fi = _make_file_info("pkg/use.py", "python")
+        result = parser.parse_file(fi, b"import os, pkg.mod as m, sys; from x import y, z\n")
+        assert [(i.module_path, i.imported_names) for i in result.imports] == [
+            ("os", ["os"]),
+            ("pkg.mod", ["m"]),
+            ("sys", ["sys"]),
+            ("x", ["y", "z"]),
+        ]
+
+    def test_multi_name_import_load_kind_per_name(self, parser: ASTParser) -> None:
+        # Each name of ``import a, b`` is module-form on its own: only ``b``
+        # is used at load, so only ``a`` can be imported lazily in a cycle.
+        # A repeat of the statement in a function folds into the same pair.
+        fi = _make_file_info("pkg/use.py", "python")
+        result = parser.parse_file(fi, b"import a, b\nVALUE = b.f()\n\ndef g():\n    import a, b\n")
+        assert [(i.module_path, i.module_form) for i in result.imports] == [
+            ("a", True),
+            ("b", False),
+        ]
+        assert all(not i.deferred and i.scopes is None for i in result.imports)
 
     def test_nested_function_not_extracted_as_top_level(self, parser: ASTParser) -> None:
         # Regression (D8): orchestrator-style helpers defined inside an

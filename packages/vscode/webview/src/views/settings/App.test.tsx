@@ -13,6 +13,8 @@ const DEFAULTS: SettingsValues = {
   "diagnostics.enabled": true,
   "diagnostics.minSeverity": "high",
   "diagnostics.dimensions": ["defect", "maintainability", "performance"],
+  "docDrift.diagnostics.enabled": true,
+  "docDrift.diagnostics.minConfidence": 0.7,
   "gutterHeat.enabled": true,
   "fileDecorations.enabled": true,
   "fileDecorations.maxScore": 4,
@@ -22,11 +24,9 @@ const DEFAULTS: SettingsValues = {
   "server.autoStart": "ask",
   "server.port": null,
   "cliPath": "",
-  "risk.baseBranch": "",
   "changeIntel.cochangeNudge": true,
   "changeIntel.cochangeMinScore": 4,
   "agentHandoff.enabled": true,
-  "agentTools.enabled": true,
 };
 
 /** Host whose updateSetting echoes the merged map back, like the real one. */
@@ -69,7 +69,7 @@ describe("settings App", () => {
 
     expect(await screen.findByText("Editor signals")).toBeTruthy();
     expect(screen.getByText("Server")).toBeTruthy();
-    expect(screen.getByText("Branch risk")).toBeTruthy();
+    expect(screen.queryByText("Branch risk")).toBeNull();
 
     const toggle = screen.getByLabelText("Problems panel findings");
     expect(toggle.getAttribute("aria-checked")).toBe("true");

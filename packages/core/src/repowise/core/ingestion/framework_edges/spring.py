@@ -16,26 +16,37 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 - **Spring Data repositories** — any interface extending
   ``CrudRepository`` / ``JpaRepository`` / ``MongoRepository`` /
   friends becomes an entry point (the impl is generated at runtime).
+- **Route handlers**: every ``@GetMapping`` / ``@RequestMapping`` method is
+  bound from its file's module symbol, the shape Express routes take, read
+  through the recogniser the HTTP contract dialect shares.
 - **Autoconfig consumer edges** — emit edges from each
   ``META-INF/spring/...AutoConfiguration.imports`` file (and
   ``spring.factories``) to the listed FQNs so the resource file
   shows as the importer (the FQN files were already stamped
-  ``is_entry_point`` during the JVM warmup).
+  ``is_reachability_root`` during the JVM warmup).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...symbol_spans import symbol_at
+from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
+from ..symbol_identity import module_symbol_id
+from ..type_names import strip_type_arguments
 from .base import (
     DetectionContext,
     FrameworkHandler,
     _add_edge_if_new,
     _build_class_to_file,
+    add_symbol_edge,
+    build_type_to_symbol,
     read_text,
+    source_text,
 )
 
 if TYPE_CHECKING:
@@ -65,8 +76,12 @@ _SPRING_BEAN_METHOD_KOTLIN_RE = re.compile(
 
 # Lombok constructor-synthesis annotations. RAC = constructor over every
 # ``final`` (and ``@NonNull``) field; AAC = constructor over every field.
-_LOMBOK_RAC_ANNOT = ("@RequiredArgsConstructor", "@AllArgsConstructor")
-_LOMBOK_DATA_VALUE = ("@Data", "@Value")
+_LOMBOK_RAC_ANNOT = ("@RequiredArgsConstructor", "@AllArgsConstructor", "@Data")
+# Lombok's `@Value` makes a class immutable and takes no argument; Spring's
+# takes a property expression and sits on a field. Matching the bare spelling
+# is what separates them — reading `@Value("${app.name}")` as Lombok turns
+# every field in the class into a constructor parameter.
+_LOMBOK_VALUE_RE = re.compile(r"@Value\s*(?![(\w])")
 
 # Spring Data repository base interfaces — any interface extending one of
 # these has Spring-generated impls at runtime and must be treated as an
@@ -96,6 +111,15 @@ _SPRING_DATA_BASES: frozenset[str] = frozenset({
     "JpaSpecificationExecutor",
 })
 
+# Spring base classes the servlet container instantiates without any source
+# naming the subclass: Spring Boot's WAR bootstrap, and the classic Spring MVC
+# ``WebApplicationInitializer`` implementations it finds on the classpath.
+_SERVLET_INITIALIZER_BASES: frozenset[str] = frozenset({
+    "SpringBootServletInitializer",
+    "AbstractAnnotationConfigDispatcherServletInitializer",
+    "AbstractDispatcherServletInitializer",
+})
+
 # Java field declaration with optional ``final`` modifier — used for
 # Lombok RAC ctor-param inference. Captures the type's head identifier.
 _JAVA_FINAL_FIELD_RE = re.compile(
@@ -115,33 +139,59 @@ def _has_spring_imports(parsed_files: dict[str, Any]) -> bool:
     return False
 
 
-def _is_spring_data_repo(parsed: Any) -> bool:
-    """True if *parsed* is a Java/Kotlin interface extending a Spring Data base."""
+def _extends_any(parsed: Any, bases: frozenset[str]) -> bool:
+    """True if a Java/Kotlin type in *parsed* extends or implements one of *bases*.
+
+    The parent is matched by its simple name, without generic arguments or a
+    package.
+    """
     if parsed.file_info.language not in ("java", "kotlin"):
         return False
     for rel in parsed.heritage:
         if rel.kind in ("extends", "implements"):
             base = rel.parent_name.split("<")[0].rsplit(".", 1)[-1].strip()
-            if base in _SPRING_DATA_BASES:
+            if base in bases:
                 return True
     return False
 
 
-def _scan_lombok_ctor_params(text: str) -> list[str]:
+def _is_spring_data_repo(parsed: Any) -> bool:
+    """True if *parsed* is a Java/Kotlin interface extending a Spring Data base."""
+    return _extends_any(parsed, _SPRING_DATA_BASES)
+
+
+def _is_servlet_initializer(parsed: Any) -> bool:
+    """True if *parsed* declares a class the servlet container bootstraps."""
+    return _extends_any(parsed, _SERVLET_INITIALIZER_BASES)
+
+
+def _owner_at_offset(parsed: Any, text: str, offset: int) -> str | None:
+    """The innermost declared type whose body contains *offset*.
+
+    The injection regexes scan whole-file text with no scope awareness, so the
+    owner has to come from the match position. Taking the type the file is
+    named for instead attributes a nested ``@Configuration``'s injections to the
+    outer class -- and finds nothing at all in a file whose stem names no type.
+    """
+    line = text.count("\n", 0, offset) + 1
+    types = (s for s in parsed.symbols if s.kind in ("class", "interface", "record", "enum"))
+    best = symbol_at(types, line)
+    return best.id if best is not None else None
+
+
+def _scan_lombok_ctor_params(text: str) -> list[tuple[str, int]]:
     """Return Lombok-synthesized constructor param types (head identifiers).
 
     For a class annotated ``@RequiredArgsConstructor`` (or ``@Data``), this
     is every ``final`` field's head type; for ``@AllArgsConstructor`` (or
     ``@Value``), every field's head type. Builtin types are filtered.
     """
-    is_rac = any(a in text for a in _LOMBOK_RAC_ANNOT) or any(
-        a in text for a in _LOMBOK_DATA_VALUE if a == "@Data"
-    )
-    is_aac = "@AllArgsConstructor" in text or "@Value" in text
+    is_rac = any(a in text for a in _LOMBOK_RAC_ANNOT)
+    is_aac = "@AllArgsConstructor" in text or bool(_LOMBOK_VALUE_RE.search(text))
     if not (is_rac or is_aac):
         return []
 
-    params: list[str] = []
+    params: list[tuple[str, int]] = []
     for m in _JAVA_FINAL_FIELD_RE.finditer(text):
         is_final = bool(m.group(1))
         type_head = m.group(2)
@@ -150,8 +200,274 @@ def _scan_lombok_ctor_params(text: str) -> list[str]:
                          "List", "Map", "Set", "Collection"):
             continue
         if is_aac or (is_rac and is_final):
-            params.append(type_head)
+            params.append((type_head, m.start()))
     return params
+
+
+def _add_route_handler_edges(
+    graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
+) -> int:
+    """Bind each mapped method from its file's module symbol.
+
+    The route is declared on the handler itself, so no call site names it;
+    the edge is what says the framework dispatches to it. Not gated on a
+    stereotype: an OpenAPI-generated ``*Api`` interface carries the mappings
+    its ``@RestController`` implementation serves.
+    """
+    count = 0
+    for path, parsed in parsed_files.items():
+        if parsed.file_info.language not in ("java", "kotlin"):
+            continue
+        text = source_text(path, parsed, ctx.source_map or {})
+        methods = [s for s in parsed.symbols if s.kind in ("method", "function")]
+        for route in spring_routes(text):
+            line = text.count("\n", 0, route.offset) + 1
+            # A JVM method's span starts at its annotations, so the innermost
+            # method holding the annotation's line is the one it sits on.
+            handler = symbol_at(methods, line)
+            if handler is not None:
+                count += add_symbol_edge(graph, module_symbol_id(path), handler.id)
+    return count
+
+
+def _bind_injected_symbol(
+    graph: nx.DiGraph, type_to_symbol: dict[str, str], owner: str | None, type_name: str
+) -> int:
+    if owner is None:
+        return 0
+    target = type_to_symbol.get(strip_type_arguments(type_name).strip())
+    if target is None:
+        return 0
+    return 1 if add_symbol_edge(graph, owner, target) else 0
+
+
+def _mark_spring_data_repos(graph: nx.DiGraph, parsed_files: dict[str, Any]) -> None:
+    # ---- 1. Spring Data repository entries ----
+    # Mark the interface file node ``is_entry_point=True`` so the dead-code
+    # analyzer doesn't flag it. The generated impl never appears in source,
+    # so the interface itself is the only thing we can anchor against.
+    for path, parsed in parsed_files.items():
+        if _is_spring_data_repo(parsed):
+            node = graph.nodes.get(path)
+            if node is not None:
+                node["is_entry_point"] = True
+                node["framework_role"] = "spring_data_repository"
+
+
+def _mark_servlet_initializers(graph: nx.DiGraph, parsed_files: dict[str, Any]) -> None:
+    # ---- 1b. Servlet initializers ----
+    # ``SpringBootServletInitializer`` (WAR deployment) and the Spring MVC
+    # dispatcher initializers are instantiated by the servlet container, so
+    # no source names them.
+    for path, parsed in parsed_files.items():
+        if _is_servlet_initializer(parsed):
+            node = graph.nodes.get(path)
+            if node is not None:
+                node["is_entry_point"] = True
+                node["framework_role"] = "spring_servlet_initializer"
+
+
+def _stamp_bean_role(graph: nx.DiGraph, path: str) -> None:
+    # Stamp the framework role + entry-point flag. Spring instantiates
+    # every stereotype-annotated class at startup via classpath scanning,
+    # so no source caller exists; the file must read as live regardless
+    # of in_degree.
+    node = graph.nodes.get(path)
+    if node is not None:
+        node["framework_role"] = node.get("framework_role") or "spring_stereotype"
+        node["is_entry_point"] = True
+
+
+def _link_type_targets(
+    graph: nx.DiGraph,
+    source_path: str,
+    type_name: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+) -> int:
+    added = 0
+    for target in resolve_type(type_name):
+        if target in path_set and _add_edge_if_new(graph, source_path, target):
+            added += 1
+    return added
+
+
+def _inject_field_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2a. Field injection (@Autowired / @Inject / @Resource)
+    count = 0
+    for m in _SPRING_INJECT_FIELD_RE.finditer(text):
+        type_name = m.group(1).split("<")[0].strip()
+        count += _bind_injected_symbol(
+            graph, type_to_symbol, _owner_at_offset(parsed, text, m.start()), type_name
+        )
+        count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_explicit_ctor_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2b. Constructor parameter injection — explicit ctors
+    count = 0
+    ctor_pattern = (
+        r"(?:@Autowired\s*\n\s*)?(?:public|protected|private|\s)*"
+        + re.escape(Path(path).stem)
+        + r"\s*\(([^)]*)\)"
+    )
+    for ctor_match in re.finditer(ctor_pattern, text):
+        params = ctor_match.group(1)
+        if not params.strip():
+            continue
+        owner = _owner_at_offset(parsed, text, ctor_match.start())
+        for pm in _SPRING_CTOR_PARAM_RE.finditer(params + ","):
+            type_name = pm.group(1)
+            if type_name in ("String", "Integer", "Long", "Boolean", "Double", "Float"):
+                continue
+            count += _bind_injected_symbol(graph, type_to_symbol, owner, type_name)
+            count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_lombok_ctor_edges(
+    graph: nx.DiGraph,
+    parsed: Any,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    # 2c. Lombok @RequiredArgsConstructor / @AllArgsConstructor / @Data
+    count = 0
+    for type_name, offset in _scan_lombok_ctor_params(text):
+        count += _bind_injected_symbol(
+            graph, type_to_symbol, _owner_at_offset(parsed, text, offset), type_name
+        )
+        count += _link_type_targets(graph, path, type_name, path_set, resolve_type)
+    return count
+
+
+def _inject_bean_factory_edges(
+    graph: nx.DiGraph,
+    text: str,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+) -> int:
+    # 2d. @Bean factory methods → return-type file
+    if "@Configuration" not in text:
+        return 0
+    count = 0
+    for pattern in (_SPRING_BEAN_METHOD_RE, _SPRING_BEAN_METHOD_KOTLIN_RE):
+        for m in pattern.finditer(text):
+            count += _link_type_targets(graph, path, m.group(1), path_set, resolve_type)
+    return count
+
+
+def _process_bean_file(
+    graph: nx.DiGraph,
+    parsed: Any,
+    path: str,
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    if parsed.file_info.language not in ("java", "kotlin"):
+        return 0
+    text = read_text(parsed)
+    if not text or not any(annot in text for annot in _SPRING_BEAN_ANNOT):
+        return 0
+
+    _stamp_bean_role(graph, path)
+
+    count = _inject_field_edges(graph, parsed, text, path, path_set, resolve_type, type_to_symbol)
+    count += _inject_explicit_ctor_edges(
+        graph, parsed, text, path, path_set, resolve_type, type_to_symbol
+    )
+    count += _inject_lombok_ctor_edges(
+        graph, parsed, text, path, path_set, resolve_type, type_to_symbol
+    )
+    count += _inject_bean_factory_edges(graph, text, path, path_set, resolve_type)
+    return count
+
+
+def _add_spring_di_edges(
+    graph: nx.DiGraph,
+    parsed_files: dict[str, Any],
+    path_set: set[str],
+    resolve_type: Callable[[str], list[str]],
+    type_to_symbol: dict[str, str],
+) -> int:
+    count = 0
+    # ---- 2. Per-class DI + @Bean factory edges ----
+    for path, parsed in parsed_files.items():
+        count += _process_bean_file(
+            graph, parsed, path, path_set, resolve_type, type_to_symbol
+        )
+    return count
+
+
+def _add_resource_edges(
+    graph: nx.DiGraph,
+    source: str,
+    fqns: Iterable[str],
+    path_set: set[str],
+    jvm_index: Any,
+) -> int:
+    if source not in graph:
+        graph.add_node(
+            source,
+            node_type="file",
+            language="properties",
+            path=source,
+            is_reachability_root=True,
+        )
+    count = 0
+    for fqn in fqns:
+        for target in jvm_index.files_for_fqn(fqn):
+            if target in path_set and _add_edge_if_new(graph, source, target):
+                count += 1
+    return count
+
+
+def _add_spring_autoconfig_edges(
+    graph: nx.DiGraph,
+    path_set: set[str],
+    ctx: ResolverContext,
+) -> int:
+    # ---- 3. Autoconfig consumer edges ----
+    try:
+        from ..resolvers.jvm_workspace import get_or_build_jvm_index
+
+        jvm_index = get_or_build_jvm_index(ctx)
+    except Exception:
+        return 0
+
+    if jvm_index is None:
+        return 0
+
+    count = 0
+    for resource_path, fqns in jvm_index.autoconfig_imports.items():
+        count += _add_resource_edges(graph, resource_path, fqns, path_set, jvm_index)
+    # META-INF/services impls — same pattern
+    for iface_fqn, impls in jvm_index.services.items():
+        source = f"META-INF/services/{iface_fqn}"
+        count += _add_resource_edges(graph, source, impls, path_set, jvm_index)
+    return count
 
 
 def _add_spring_edges(
@@ -160,8 +476,8 @@ def _add_spring_edges(
     path_set: set[str],
     ctx: ResolverContext,
 ) -> int:
-    count = 0
     class_to_file = _build_class_to_file(parsed_files, ("java", "kotlin"))
+    type_to_symbol = build_type_to_symbol(parsed_files, ("java", "kotlin"))
 
     # Build interface → list of impl files map from heritage
     impl_map: dict[str, list[str]] = {}
@@ -184,139 +500,16 @@ def _add_spring_edges(
                 results.append(impl)
         return results
 
-    # ---- 1. Spring Data repository entries ----
-    # Mark the interface file node ``is_entry_point=True`` so the dead-code
-    # analyzer doesn't flag it. The generated impl never appears in source,
-    # so the interface itself is the only thing we can anchor against.
-    for path, parsed in parsed_files.items():
-        if _is_spring_data_repo(parsed):
-            node = graph.nodes.get(path)
-            if node is not None:
-                node["is_entry_point"] = True
-                node["framework_role"] = "spring_data_repository"
-
-    # ---- 2. Per-class DI + @Bean factory edges ----
-    for path, parsed in parsed_files.items():
-        if parsed.file_info.language not in ("java", "kotlin"):
-            continue
-        text = read_text(parsed)
-        if not text:
-            continue
-        is_bean = any(annot in text for annot in _SPRING_BEAN_ANNOT)
-        if not is_bean:
-            continue
-
-        # Stamp the framework role + entry-point flag. Spring instantiates
-        # every stereotype-annotated class at startup via classpath scanning,
-        # so no source caller exists; the file must read as live regardless
-        # of in_degree.
-        node = graph.nodes.get(path)
-        if node is not None:
-            node["framework_role"] = node.get("framework_role") or "spring_stereotype"
-            node["is_entry_point"] = True
-
-        # 2a. Field injection (@Autowired / @Inject / @Resource)
-        for m in _SPRING_INJECT_FIELD_RE.finditer(text):
-            type_name = m.group(1).split("<")[0].strip()
-            for target in _resolve_type(type_name):
-                if target in path_set and _add_edge_if_new(graph, path, target):
-                    count += 1
-
-        # 2b. Constructor parameter injection — explicit ctors
-        for ctor_match in re.finditer(
-            r"(?:@Autowired\s*\n\s*)?(?:public|protected|private|\s)*"
-            + re.escape(Path(path).stem)
-            + r"\s*\(([^)]*)\)",
-            text,
-        ):
-            params = ctor_match.group(1)
-            if not params.strip():
-                continue
-            for pm in _SPRING_CTOR_PARAM_RE.finditer(params + ","):
-                type_name = pm.group(1)
-                if type_name in ("String", "Integer", "Long", "Boolean", "Double", "Float"):
-                    continue
-                for target in _resolve_type(type_name):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-
-        # 2c. Lombok @RequiredArgsConstructor / @AllArgsConstructor / @Data
-        for type_name in _scan_lombok_ctor_params(text):
-            for target in _resolve_type(type_name):
-                if target in path_set and _add_edge_if_new(graph, path, target):
-                    count += 1
-
-        # 2d. @Bean factory methods → return-type file
-        if "@Configuration" in text:
-            for m in _SPRING_BEAN_METHOD_RE.finditer(text):
-                for target in _resolve_type(m.group(1)):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-            for m in _SPRING_BEAN_METHOD_KOTLIN_RE.finditer(text):
-                for target in _resolve_type(m.group(1)):
-                    if target in path_set and _add_edge_if_new(graph, path, target):
-                        count += 1
-
-    # ---- 3. Autoconfig consumer edges ----
-    # Pull the JVM workspace index (already memoised on ctx) and emit edges
-    # from each autoconfig resource file (key) to the FQN target files.
-    # The autoconfig FQN files were stamped ``is_entry_point`` in the
-    # warmup; here we add the resource file as a visible importer so the
-    # autoconfig file itself does not read as orphan.
-    try:
-        from ..resolvers.jvm_workspace import get_or_build_jvm_index
-
-        jvm_index = get_or_build_jvm_index(ctx)
-    except Exception:
-        jvm_index = None
-
-    if jvm_index is not None:
-        for resource_path, fqns in jvm_index.autoconfig_imports.items():
-            # Resource files may not have a node yet (we don't always index
-            # .properties / .imports). Add a minimal file-shape node if missing
-            # so the importer edge has a sink.
-            if resource_path not in graph:
-                graph.add_node(
-                    resource_path,
-                    node_type="file",
-                    language="properties",
-                    path=resource_path,
-                    is_entry_point=True,
-                )
-            for fqn in fqns:
-                for target in jvm_index.files_for_fqn(fqn):
-                    if target in path_set and _add_edge_if_new(graph, resource_path, target):
-                        count += 1
-        # META-INF/services impls — same pattern
-        for iface_fqn, impls in jvm_index.services.items():
-            # The resource path isn't tracked per-iface; we use a synthetic
-            # source so the impl files gain a visible importer. The warmup
-            # already stamped them ``is_entry_point``, so this is belt-and-
-            # suspenders for the unused_export visibility heuristic.
-            source = f"META-INF/services/{iface_fqn}"
-            if source not in graph:
-                graph.add_node(
-                    source,
-                    node_type="file",
-                    language="properties",
-                    path=source,
-                    is_entry_point=True,
-                )
-            for impl_fqn in impls:
-                for target in jvm_index.files_for_fqn(impl_fqn):
-                    if target in path_set and _add_edge_if_new(graph, source, target):
-                        count += 1
-
+    _mark_spring_data_repos(graph, parsed_files)
+    _mark_servlet_initializers(graph, parsed_files)
+    count = _add_spring_di_edges(graph, parsed_files, path_set, _resolve_type, type_to_symbol)
+    count += _add_spring_autoconfig_edges(graph, path_set, ctx)
     return count
 
 
 class _SpringHandler:
     def detect(self, dctx: DetectionContext) -> bool:
-        spring_in_stack = any(
-            token in dctx.stack_lower
-            for token in ("spring", "springboot", "spring-boot", "spring boot")
-        )
-        return spring_in_stack or _has_spring_imports(dctx.parsed_files)
+        return _has_spring_imports(dctx.parsed_files)
 
     def add_edges(
         self,
@@ -325,7 +518,9 @@ class _SpringHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        return _add_spring_edges(graph, parsed_files, path_set, ctx)
+        return _add_spring_edges(graph, parsed_files, path_set, ctx) + _add_route_handler_edges(
+            graph, parsed_files, ctx
+        )
 
 
 class _JvmAutoconfigHandler:

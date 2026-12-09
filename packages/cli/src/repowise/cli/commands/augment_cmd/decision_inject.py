@@ -3,20 +3,25 @@
 Two delivery moments, both pure indexed-SQLite lookups (no LLM, no network,
 target well under 100ms):
 
-  * SessionStart — score the repo's active decisions against the session's
-    likely working set (dirty/staged files, branch-vs-main changed files, the
-    previous session's edited files, branch-name tokens) expanded one hop via
-    import edges and co-change partners, and inject the top few under a hard
-    token cap. Relevance or silence: nothing clears the floor, nothing is
-    injected. Never top-confidence-globally.
-  * Edit-time (PostToolUse Edit/Write) — when the edited file has a governing
-    decision (via decision_node_links), say so once per session per decision,
-    under a strict per-session cap.
+  * SessionStart (off unless ``decisions.session_start`` is on) — score the
+    repo's decisions against the session's likely
+    working set (dirty/staged files, branch-vs-main changed files, the previous
+    session's edited files, branch-name tokens) expanded one hop via import
+    edges and co-change partners, and inject the top few under a hard token
+    cap. Relevance or silence: nothing clears the floor, nothing is injected.
+    Never top-confidence-globally. Two labelled sections under two separate
+    caps: decisions in force, then background records nobody put in force. The
+    second cannot shrink the first. A dismissed record is in neither.
+  * Edit-time (PostToolUse Edit/Write) — when the edited file has decisions
+    in force over it (via decision_node_links), name up to three of them, one
+    line each, once per session per decision, under a per-session cap.
+    Background records never reach this moment.
 
-Repo-wide session rules (user corrections with no named files, so no node
-links) can only reach the agent here: they carry a flat base relevance at
-SessionStart so a rule like "never use em dashes" is deliverable at all, but
-they still compete under the same floor and cap as everything else.
+Working agreements (records whose ``kind`` says they govern how the work is
+conducted rather than the code) are not delivered by either moment: rules for
+how the work is done belong in the agent's own instruction files. They stay
+stored. A store written before ``kind`` existed cannot name them, so there an
+unlinked session record still gets the flat base relevance it always had.
 
 Every injected decision id is recorded in the sessions.db sidecar so the
 update-time miner can check whether the guidance was followed or contradicted
@@ -30,15 +35,18 @@ import contextlib
 import json
 import re
 import sqlite3
-import time
 from pathlib import Path
+
+from repowise.core.co_change import parse_partners
 
 # --- SessionStart tunables -------------------------------------------------
 
 #: Hard budget for the whole injected block, in estimated tokens (chars/4).
 _TOKEN_CAP = 400
-#: Minimum final score a decision needs to be injected at all.
-_RELEVANCE_FLOOR = 0.25
+#: Minimum final score a decision needs to be injected at all. Rescaled when
+#: confidence stopped being near-constant per source: keeping 0.25 would have
+#: turned this into a gate on how much a record states.
+_RELEVANCE_FLOOR = 0.20
 #: Never inject more than this many decisions regardless of the token cap.
 _MAX_ITEMS = 6
 #: Working-set caps keep the SQL IN-lists and the hop expansion bounded.
@@ -53,7 +61,7 @@ _W_HOP_FILE = 0.3
 _MODULE_FACTOR = 0.5
 #: Score contribution when a branch-name token appears in the decision text.
 _W_BRANCH_TOKEN = 0.4
-#: Base relevance for repo-wide session rules (active, session-sourced, no
+#: Base relevance for working agreements (accepted, ``kind = 'agreement'``, no
 #: node links). They apply everywhere, so SessionStart is their only path.
 _W_GLOBAL_RULE = 0.5
 #: At most this many unlinked global rules per block. Working-set-relevant
@@ -61,6 +69,21 @@ _W_GLOBAL_RULE = 0.5
 #: mis-promoted one-off (dogfood: "merge the backend PRs" made it to active)
 #: costs at most one slot until it is dismissed.
 _MAX_GLOBAL_RULES = 2
+
+#: Budget for the background section, held separately from ``_TOKEN_CAP``
+#: rather than carved out of it. A shared cap would mean every background
+#: record admitted displaces a decision in force, which this section must never
+#: do; a separate cap makes the trade explicit and bounded instead. Tighter
+#: than the first section by design: none of these is in force. The header is
+#: charged to this cap; 80 tokens are left for the lines.
+_CANDIDATE_TOKEN_CAP = 103
+#: Never more than this many candidates, whatever the token budget allows.
+_MAX_CANDIDATE_ITEMS = 2
+#: And at most one of those slots may go to an unlinked repo-wide rule. A
+#: repo-wide candidate clears the relevance floor on every session by
+#: construction, so without this the lane would never carry a candidate that
+#: is actually about the files in hand.
+_MAX_CANDIDATE_GLOBALS = 1
 
 #: Branch-name tokens that identify workflow, not topic.
 _GENERIC_BRANCH_TOKENS = frozenset(
@@ -87,8 +110,13 @@ _GENERIC_BRANCH_TOKENS = frozenset(
 
 # --- Edit-time tunables ------------------------------------------------------
 
-#: Strict per-session cap on edit-time decision notices.
-_MAX_EDIT_NOTICES = 3
+#: At most this many decisions named for one edited file, one line each.
+_MAX_EDIT_DECISIONS_PER_FILE = 3
+#: Per-session cap on edit-time decisions named, across files: two fully
+#: governed files' worth, then silence.
+_MAX_EDIT_NOTICES = 6
+#: Per-session cap on bug-history notices, one per file.
+_MAX_FIX_NOTICES = 3
 
 _CLIP_DECISION = 220
 _CLIP_RATIONALE = 160
@@ -96,7 +124,7 @@ _CLIP_RATIONALE = 160
 
 # ---------------------------------------------------------------------------
 # Shared SQLite plumbing (read-only wiki.db, stdlib sqlite3 — the hook path
-# must not pay the sqlalchemy import; same pattern as the skeleton nudge)
+# must not pay the sqlalchemy import; same pattern as fast_lookup)
 # ---------------------------------------------------------------------------
 
 
@@ -152,11 +180,13 @@ def _estimate_tokens(text: str) -> int:
 def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     import subprocess
 
+    from repowise.core.git_timeout import run_git_bounded
+
     try:
-        out = subprocess.run(
-            ["git", *args],
+        # A status past the timeout is stopped, never killed holding the index lock.
+        out = run_git_bounded(
+            ["git", "--no-optional-locks", *args],
             cwd=str(repo_path),
-            capture_output=True,
             text=True,
             timeout=5,
             stdin=subprocess.DEVNULL,
@@ -231,12 +261,19 @@ def _branch_tokens(branch: str) -> list[str]:
     ]
 
 
-def _collect_seeds(repo_path: Path) -> tuple[list[str], str]:
-    """The session's likely working set (repo-relative POSIX) + branch name."""
-    dirty, branch = _dirty_files_and_branch(repo_path)
+def _collect_seeds(repo_path: Path, checkout: Path | None = None) -> tuple[list[str], str]:
+    """The session's likely working set (repo-relative POSIX) + branch name.
+
+    Git runs in *checkout* (a worktree reading *repo_path*'s index), else in
+    *repo_path*. The previous session's edits are the main checkout's, so a
+    worktree does not take them.
+    """
+    tree = checkout or repo_path
+    dirty, branch = _dirty_files_and_branch(tree)
+    previous = _previous_session_edits(repo_path) if tree == repo_path else []
     seen: dict[str, None] = {}
-    for f in dirty + _branch_changed_files(repo_path, branch) + _previous_session_edits(repo_path):
-        norm = f.replace("\\", "/").lstrip("./")
+    for f in dirty + _branch_changed_files(tree, branch) + previous:
+        norm = f.replace("\\", "/").removeprefix("./")
         if norm:
             seen.setdefault(norm, None)
     return list(seen)[:_MAX_SEEDS], branch
@@ -276,16 +313,9 @@ def _expand_one_hop(conn: sqlite3.Connection, seeds: list[str]) -> set[str]:
             tuple(seeds),
         ).fetchall()
         for (raw,) in rows:
-            try:
-                partners = json.loads(raw or "[]")
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(partners, list):
-                continue
-            for p in partners:
-                path = p.get("file_path") if isinstance(p, dict) else None
-                if isinstance(path, str) and path and path not in seeds:
-                    hop.add(path)
+            for partner in parse_partners(raw):
+                if partner.file_path not in seeds:
+                    hop.add(partner.file_path)
                     if len(hop) >= _MAX_HOP:
                         return hop
     return hop
@@ -296,12 +326,121 @@ def _expand_one_hop(conn: sqlite3.Connection, seeds: list[str]) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
+#: Governance is acceptance, not a status string. Spelled out here rather than
+#: imported because this path opens the store with stdlib sqlite3 and never
+#: imports ``repowise.core``; it mirrors ``crud.authority.ACCEPTED_SQL_PREDICATE``.
+_ACCEPTED = "EXISTS (SELECT 1 FROM decision_acceptances a WHERE a.decision_id = {ref}.id)"
+
+#: What to add to a governance query on a store that predates the entity split.
+#: Nothing, deliberately. This path opens the store read-only and never runs the
+#: schema reconciler, so it cannot create the table and cannot wait for one: an
+#: acceptance filter there would silently strip every standing decision from the
+#: agent, with no error and no way for this process to fix it. The status column
+#: is what such a store has, and it is what the split's own migration reads.
+_UNMIGRATED = "1 = 1"
+
+#: ``lifecycle.AGREEMENT_KIND``, spelled out for the same reason as _ACCEPTED.
+_AGREEMENT_KIND = "agreement"
+
+#: Measured trust per capture tier, for ordering the background section only.
+#: It orders, it does not admit: the relevance floor still decides what enters.
+_TIER_TRUST: dict[tuple[str, str], int] = {
+    ("comment", ""): 2,
+    ("pr", "commit_selected"): 1,
+    ("git_archaeology", "commit_selected"): 1,
+}
+
+
+def _accepted_clause(conn: sqlite3.Connection, ref: str) -> str:
+    """The acceptance filter for *ref*, or a no-op on a pre-split store."""
+    try:
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            ("decision_acceptances",),
+        ).fetchone()
+    except sqlite3.Error:
+        return _UNMIGRATED
+    return _ACCEPTED.format(ref=ref) if found else _UNMIGRATED
+
+
+def _kind_column(conn: sqlite3.Connection) -> str:
+    """``kind`` where the store has the column, ``NULL`` where it does not.
+
+    Probed the way :func:`_accepted_clause` probes for the acceptance table,
+    and for the same reason: this path opens the store read-only, never runs
+    the schema reconciler, and so has to read whatever it is given. Selecting
+    a literal NULL keeps one shape of row for both stores, and NULL is what
+    :func:`_is_repo_wide` reads as "this store cannot answer".
+    """
+    try:
+        cols = conn.execute("PRAGMA table_info(decision_records)").fetchall()
+    except sqlite3.Error:
+        return "NULL"
+    return "kind" if any(c[1] == "kind" for c in cols) else "NULL"
+
+
+def _has_column(conn: sqlite3.Connection, column: str) -> bool:
+    """Whether ``decision_records`` has *column* on this store.
+
+    Probed for the reason :func:`_kind_column` gives. A store without
+    ``scope_basis`` cannot say how a record was scoped, so it delivers nothing
+    on evidence and keeps the acceptance path it has.
+    """
+    try:
+        return any(c[1] == column for c in conn.execute("PRAGMA table_info(decision_records)"))
+    except sqlite3.Error:
+        return False
+
+
 def _load_active_decisions(conn: sqlite3.Connection) -> list[dict]:
-    """Active decisions with their node links, as plain dicts."""
+    """Accepted, current decisions with their node links, as plain dicts."""
+    return _load_decisions(
+        conn,
+        "status = 'active' AND " + _accepted_clause(conn, "decision_records"),
+    )
+
+
+def _load_candidate_decisions(conn: sqlite3.Connection) -> list[dict]:
+    """Records nobody has accepted, and that nobody has tombstoned either.
+
+    The mirror image of :func:`_load_active_decisions`, and the same statuses
+    ``_answer_context.fetch_relevant_decisions`` reads: ``active`` and
+    ``proposed`` are live claims, while ``deprecated``, ``superseded`` and
+    ``dismissed`` are history and must not be put to an agent as something to
+    consider. Dismissed is the load-bearing one — a candidate tombstoned
+    without ever having been accepted carries no acceptance row, so the
+    acceptance test alone reads it as an ordinary candidate.
+
+    On a store that predates the entity split :func:`_accepted_clause` is
+    ``1 = 1``, so this returns nothing at all. That is the right answer rather
+    than a degradation: such a store cannot tell a candidate from a decision,
+    and the fallback it does have already delivers its records through the
+    accepted path. Guessing here would inject its whole review queue.
+    """
+    return _load_decisions(
+        conn,
+        "status IN ('active', 'proposed') AND NOT ("
+        + _accepted_clause(conn, "decision_records")
+        + ")",
+    )
+
+
+def _load_decisions(conn: sqlite3.Connection, where: str) -> list[dict]:
+    """Decision rows matching *where*, with their node links, as plain dicts.
+
+    Working agreements are never among them (see the module docstring).
+    """
+    kind = _kind_column(conn)
+    if kind == "kind":
+        where = f"({where}) AND COALESCE(kind, '') <> '{_AGREEMENT_KIND}'"
     try:
         rows = conn.execute(
-            "SELECT id, title, decision, rationale, confidence, staleness_score, source "
-            "FROM decision_records WHERE status = 'active'"
+            "SELECT id, title, decision, rationale, confidence, staleness_score, source, "
+            + kind
+            + ", "
+            + ("COALESCE(scope_basis, '')" if _has_column(conn, "scope_basis") else "''")
+            + " FROM decision_records WHERE "
+            + where
         ).fetchall()
     except sqlite3.Error:
         return []
@@ -314,6 +453,8 @@ def _load_active_decisions(conn: sqlite3.Connection) -> list[dict]:
             "confidence": r[4] if isinstance(r[4], (int, float)) else 0.5,
             "staleness": r[5] if isinstance(r[5], (int, float)) else 0.0,
             "source": r[6] or "",
+            "kind": r[7],
+            "basis": r[8] or "",
             "links": [],
         }
         for r in rows
@@ -330,6 +471,23 @@ def _load_active_decisions(conn: sqlite3.Connection) -> list[dict]:
         ):
             by_id[decision_id]["links"].append((_norm_path(node_id), link_type))
     return decisions
+
+
+def _is_repo_wide(decision: dict) -> bool:
+    """Whether *decision* governs the repository rather than particular files.
+
+    Mirrors ``decisions.lifecycle.is_repo_wide``:
+    an agreement that names files has been given a real scope by something and
+    the ordinary overlap rules apply to it, so the noun is necessary and not
+    sufficient.
+
+    A store written before the entity split has no noun to read, and refusing
+    to call anything repo-wide there would stop delivering the rules it does
+    hold. That store gets the guess this function replaces.
+    """
+    if decision["kind"] is None:
+        return not decision["links"] and decision["source"] == "session"
+    return decision["kind"] == _AGREEMENT_KIND and not decision["links"]
 
 
 def _freshness(staleness: float) -> float:
@@ -363,9 +521,9 @@ def _score_decision(
         text = f"{decision['title']} {decision['decision']}".lower()
         if any(t in text for t in branch_tokens):
             relevance = min(1.0, relevance + _W_BRANCH_TOKEN)
-    if not decision["links"] and decision["source"] == "session":
-        # A repo-wide rule mined from user corrections: applies everywhere,
-        # so it gets a base relevance instead of file overlap.
+    if _is_repo_wide(decision):
+        # A working agreement: it applies everywhere, so it gets a base
+        # relevance instead of file overlap.
         relevance = max(relevance, _W_GLOBAL_RULE)
     return relevance * decision["confidence"] * _freshness(decision["staleness"])
 
@@ -391,54 +549,173 @@ def _format_decision_line(decision: dict) -> str:
     return line
 
 
-def _session_decision_block(repo_path: Path, session_id: str) -> str | None:
-    """The relevance-ranked SessionStart decision block, or None (silence)."""
-    conn = _open_wiki_ro(repo_path)
-    if conn is None:
-        return None
-    try:
-        decisions = _load_active_decisions(conn)
-        if not decisions:
-            return None
-        seeds, branch = _collect_seeds(repo_path)
-        hop = _expand_one_hop(conn, seeds)
-        tokens = _branch_tokens(branch)
+_ACCEPTED_HEADER = (
+    "[repowise] Standing decisions relevant to this session's working set "
+    "(accumulated from prior sessions; follow them unless the user says otherwise):"
+)
 
-        scored = [(d, _score_decision(d, set(seeds), hop, tokens)) for d in decisions]
-        scored = [(d, s) for d, s in scored if s >= _RELEVANCE_FLOOR]
-        if not scored:
-            return None
+#: Background records are not in force. The header carries the whole of that
+#: distinction in the transcript, so it says it in words rather than leaving an
+#: agent to infer it from a blank line. Source-neutral: these come from PRs,
+#: commits, comments and unmerged agent records as well as sessions.
+_CANDIDATE_HEADER = (
+    "[repowise] Background from this repository's history, not in force; "
+    "context only, not rules:"
+)
+
+
+def _tier_trust(decision: dict) -> int:
+    """How far the capture tier of *decision* was measured to be trusted."""
+    return _TIER_TRUST.get((decision.get("source") or "", decision.get("basis") or ""), 0)
+
+
+def _rank(
+    decisions: list[dict],
+    seeds: set[str],
+    hop: set[str],
+    tokens: list[str],
+    *,
+    by_tier: bool = False,
+) -> list[dict]:
+    """Decisions above the relevance floor, most relevant first.
+
+    *by_tier* orders by measured capture tier before relevance, for the
+    candidate lane only: nobody has agreed to anything there, so how a record
+    was scoped is all that separates two of them. The accepted lane does not
+    use it, because a signature outranks a capture tier.
+    """
+    scored = [(d, _score_decision(d, seeds, hop, tokens)) for d in decisions]
+    scored = [(d, score) for d, score in scored if score >= _RELEVANCE_FLOOR]
+    if by_tier:
+        scored.sort(key=lambda pair: (_tier_trust(pair[0]), pair[1]), reverse=True)
+    else:
         scored.sort(key=lambda pair: pair[1], reverse=True)
-    finally:
-        conn.close()
+    return [d for d, _ in scored]
 
-    header = (
-        "[repowise] Standing decisions relevant to this session's working set "
-        "(accumulated from prior sessions; follow them unless the user says otherwise):"
-    )
+
+def _select_lines(
+    ranked: list[dict], header: str, token_cap: int, max_items: int, max_globals: int
+) -> tuple[list[str], list[dict]]:
+    """Render *ranked* under its own caps.
+
+    Returns the header plus the rendered lines, and the decisions behind them.
+    The caps are arguments rather than module reads because the two sections
+    are budgeted separately, which is the point of having two.
+
+    A line that does not fit is skipped, not read as the end of the list. One
+    line can cost more than a whole section's budget, so stopping there makes
+    the section's contents a function of the top record's verbosity rather
+    than of its rank, and a single wordy record silences the section.
+    """
     lines = [header]
-    budget = _TOKEN_CAP - _estimate_tokens(header)
+    budget = token_cap - _estimate_tokens(header)
     shown: list[dict] = []
     globals_shown = 0
-    for decision, _score in scored:
-        if len(shown) >= _MAX_ITEMS:
+    for decision in ranked:
+        if len(shown) >= max_items:
             break
-        is_global = not decision["links"] and decision["source"] == "session"
-        if is_global and globals_shown >= _MAX_GLOBAL_RULES:
+        is_global = _is_repo_wide(decision)
+        if is_global and globals_shown >= max_globals:
             continue
         line = _format_decision_line(decision)
         cost = _estimate_tokens(line)
         if cost > budget:
-            break
+            continue
         lines.append(line)
         budget -= cost
         shown.append(decision)
         if is_global:
             globals_shown += 1
-    if not shown:
+    return lines, shown
+
+
+def _session_start_enabled(repo_path: Path) -> bool:
+    """Whether this repository asked for decisions at session start. Off by default."""
+    from repowise.core.analysis.decisions.policy_store import load_policy
+
+    try:
+        return load_policy(repo_path).policy.session_start_on
+    except Exception:  # an unreadable config never fails a session start
+        return False
+
+
+def _delivers(repo_path: Path) -> bool:
+    """Whether this repository shows decisions at all (``decisions.mode`` not off)."""
+    from repowise.core.analysis.decisions.policy_store import layer_mode
+
+    return layer_mode(repo_path) != "off"
+
+
+def _session_decision_block(
+    repo_path: Path, session_id: str, checkout: Path | None = None
+) -> str | None:
+    """The SessionStart decision block, or None while ``decisions.session_start`` is off.
+
+    Checked before any git call or store read, so the default costs one config
+    read and nothing else.
+    """
+    if not _session_start_enabled(repo_path):
         return None
-    _record_injections(repo_path, session_id, [d["id"] for d in shown], node_id="")
-    return "\n".join(lines)
+    return _ranked_session_block(repo_path, session_id, checkout)
+
+
+def _ranked_session_block(
+    repo_path: Path, session_id: str, checkout: Path | None = None
+) -> str | None:
+    """The relevance-ranked SessionStart decision block, or None (silence).
+
+    Two sections under two budgets: accepted decisions under ``_TOKEN_CAP``,
+    exactly as before, then candidates under ``_CANDIDATE_TOKEN_CAP``. The
+    accepted section is selected first and nothing in the second can reduce
+    what it holds, so restoring candidates cannot cost an agent a rule it is
+    given today. Either section may come back empty; the block is emitted when
+    either one is not.
+    """
+    conn = _open_wiki_ro(repo_path)
+    if conn is None:
+        return None
+    try:
+        decisions = _load_active_decisions(conn)
+        candidates = _load_candidate_decisions(conn)
+        if not decisions and not candidates:
+            return None
+        seeds, branch = _collect_seeds(repo_path, checkout)
+        seed_set = set(seeds)
+        hop = _expand_one_hop(conn, seeds)
+        tokens = _branch_tokens(branch)
+        ranked = _rank(decisions, seed_set, hop, tokens)
+        ranked_candidates = _rank(candidates, seed_set, hop, tokens, by_tier=True)
+    finally:
+        conn.close()
+
+    accepted_lines, shown = _select_lines(
+        ranked, _ACCEPTED_HEADER, _TOKEN_CAP, _MAX_ITEMS, _MAX_GLOBAL_RULES
+    )
+    candidate_lines, candidates_shown = _select_lines(
+        ranked_candidates,
+        _CANDIDATE_HEADER,
+        _CANDIDATE_TOKEN_CAP,
+        _MAX_CANDIDATE_ITEMS,
+        _MAX_CANDIDATE_GLOBALS,
+    )
+    lines: list[str] = []
+    if shown:
+        lines += accepted_lines
+    if candidates_shown:
+        lines += candidate_lines
+    if not lines:
+        return None
+    from repowise.cli.hook_ledger import _record_injections
+
+    block = "\n".join(lines)
+    _record_injections(
+        repo_path,
+        session_id,
+        [d["id"] for d in shown + candidates_shown],
+        node_id="",
+        chars=len(block),
+    )
+    return block
 
 
 # ---------------------------------------------------------------------------
@@ -447,39 +724,48 @@ def _session_decision_block(repo_path: Path, session_id: str) -> str | None:
 
 
 def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
-    """Active decisions governing *rel* via file links or module-prefix links.
+    """Decisions in force over *rel*, the most specific first.
+
+    In force means accepted: by a person, by an agent, or by the merge of the
+    commit an agent's record cites. A record nobody put in force is background
+    and is never delivered here, however it was mined. A record held until its
+    commit lands has no acceptance yet, so it never reaches this moment either.
+
+    A decision governs the paths its scope names: the file itself, or a
+    directory the file sits under when the scope names a directory, which is
+    what makes a file created there governed too. Module links are not read. A
+    record's module list is the folders its files sit in, so reading it would
+    let a decision about two files govern their whole directory tree; ``get_why``
+    path mode and the core governing-by-file query follow the same rule.
 
     Link node ids are matched in POSIX regardless of how they were stored
-    (Windows extraction persists backslashes). Top-level module links are
-    ignored (see :func:`_module_deep_enough`).
+    (Windows extraction persists backslashes).
     """
     out: list[dict] = []
     seen: set[str] = set()
-    native = rel.replace("/", "\\")
+    in_force = f"d.status = 'active' AND {_accepted_clause(conn, 'd')}"
+    # char(92) is a backslash; a directory scope may be stored with a trailing slash.
+    node = "RTRIM(REPLACE(l.node_id, char(92), '/'), '/')"
     with contextlib.suppress(sqlite3.Error):
         for row in conn.execute(
             "SELECT d.id, d.title, d.decision, d.rationale "
             "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
-            "WHERE l.node_id IN (?, ?) AND l.link_type = 'file' AND d.status = 'active'",
-            (rel, native),
+            f"WHERE l.link_type = 'file' AND ({node} = ?1 "
+            f"OR substr(?1, 1, length({node}) + 1) = {node} || '/') "
+            f"AND ({in_force}) "
+            f"ORDER BY {node} = ?1 DESC, length({node}) DESC, "
+            "COALESCE(d.staleness_score, 0) ASC, COALESCE(d.confidence, 0) DESC, d.id",
+            (rel,),
         ):
             if row[0] not in seen:
                 seen.add(row[0])
-                out.append({"id": row[0], "title": row[1], "decision": row[2], "rationale": row[3]})
-        # Module links are few; prefix-match them in Python.
-        for row in conn.execute(
-            "SELECT d.id, d.title, d.decision, d.rationale, l.node_id "
-            "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
-            "WHERE l.link_type = 'module' AND d.status = 'active'"
-        ):
-            if (
-                row[0] not in seen
-                and _module_deep_enough(row[4])
-                and rel.startswith(_norm_path(row[4]).rstrip("/") + "/")
-            ):
-                seen.add(row[0])
-                out.append({"id": row[0], "title": row[1], "decision": row[2], "rationale": row[3]})
+                out.append(_governing_row(row))
     return out
+
+
+def _governing_row(row: tuple) -> dict:
+    """One ``_governing_decisions`` row."""
+    return {"id": row[0], "title": row[1], "decision": row[2], "rationale": row[3]}
 
 
 def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
@@ -495,47 +781,88 @@ def _session_evidence_count(conn: sqlite3.Connection, decision_id: str) -> int:
     return row[0] if row and isinstance(row[0], int) else 0
 
 
-def _edit_decision_notice(repo_path: Path, rel: str, session_id: str, state: dict) -> str | None:
-    """One-line governing-decision notice for an edited file, deduplicated.
+def _governing_reason(decision: dict, sessions_n: int) -> str:
+    """``<title> because <why>`` for one governing decision, with its closing mark."""
+    why = _clip(decision["rationale"] or decision["decision"], _CLIP_RATIONALE)
+    if _echoes_title(decision["title"], why):
+        why = ""  # legacy rows echo the title into decision/rationale
+    text = _clip(decision["title"], 100)
+    # The line supplies its own closing period, so a rationale that already
+    # ends a sentence must not add a second terminal mark.
+    why = why.rstrip(".!? ")
+    if why:
+        text += f" because {why}"
+    if sessions_n >= 2:
+        text += f" (seen in {sessions_n} sessions)"
+    # A clipped rationale already ends in an ellipsis; do not follow it with ".".
+    return text if text.endswith("…") else text + "."
 
-    Once per session per decision, and at most :data:`_MAX_EDIT_NOTICES`
-    notices per session total — an agent editing many governed files gets the
-    first few, not a drumbeat. The authoritative dedup is the atomic
-    ``INSERT OR IGNORE`` into the injections sidecar: the JSON session state
-    is written read-modify-write by concurrently racing hook processes and
-    loses updates (dogfood: the same decision re-fired minutes apart), so it
-    is kept only as a cheap fast-path. The caller owns loading/saving *state*.
+
+def _edit_decision_notice(repo_path: Path, rel: str, session_id: str, state: dict) -> str | None:
+    """The decisions governing an edited file, one line each, deduplicated.
+
+    At most :data:`_MAX_EDIT_DECISIONS_PER_FILE` per file, each once per
+    session, and at most :data:`_MAX_EDIT_NOTICES` per session in all: an
+    agent editing many governed files gets the first few, not a drumbeat. One
+    governing decision is one line; several are a header and a line each. The
+    authoritative dedup is the atomic ``INSERT OR IGNORE`` into the injections
+    sidecar: the JSON session state is written read-modify-write by
+    concurrently racing hook processes and loses updates (dogfood: the same
+    decision re-fired minutes apart), so it is kept only as a cheap fast-path.
+    The caller owns loading/saving *state*.
     """
     shown: list = state.setdefault("decisions_shown", [])
-    if len(shown) >= _MAX_EDIT_NOTICES:
+    if len(shown) >= _MAX_EDIT_NOTICES or not _delivers(repo_path):
         return None
     conn = _open_wiki_ro(repo_path)
     if conn is None:
         return None
     try:
         governing = [d for d in _governing_decisions(conn, rel) if d["id"] not in shown]
-        if not governing:
-            return None
-        decision = governing[0]
-        sessions_n = _session_evidence_count(conn, decision["id"])
+        picked = _claim_lines(conn, repo_path, rel, session_id, governing, shown)
     finally:
         conn.close()
+    if not picked:
+        return None
+    if len(picked) == 1:
+        return f"[repowise] {rel} is governed by a standing decision: {picked[0]}"
+    header = f"[repowise] {rel} is governed by standing decisions:"
+    return "\n".join([header, *(f"- {r}" for r in picked)])
 
-    shown.append(decision["id"])
-    if session_id:
-        claimed, session_total = _claim_injection(repo_path, session_id, decision["id"], rel)
-        if not claimed or session_total > _MAX_EDIT_NOTICES:
-            return None
 
-    why = _clip(decision["rationale"] or decision["decision"], _CLIP_RATIONALE)
-    if _echoes_title(decision["title"], why):
-        why = ""  # legacy rows echo the title into decision/rationale
-    line = f"[repowise] {rel} is governed by a standing decision: {_clip(decision['title'], 100)}"
-    if why:
-        line += f" because {why}"
-    if sessions_n >= 2:
-        line += f" (confirmed across {sessions_n} sessions)"
-    return line + "."
+def _claim_lines(
+    conn: sqlite3.Connection,
+    repo_path: Path,
+    rel: str,
+    session_id: str,
+    governing: list[dict],
+    shown: list,
+) -> list[str]:
+    """Render and claim up to :data:`_MAX_EDIT_DECISIONS_PER_FILE` of *governing*.
+
+    A decision another hook process already showed this session is skipped,
+    so the next one in rank takes its slot; the per-session cap stops it all.
+    """
+    picked: list[str] = []
+    for decision in governing:
+        if len(picked) >= _MAX_EDIT_DECISIONS_PER_FILE:
+            break
+        reason = _governing_reason(decision, _session_evidence_count(conn, decision["id"]))
+        shown.append(decision["id"])
+        if session_id:
+            from repowise.cli.hook_ledger import _claim_injection
+
+            # Claimed with what this line costs: the cost model sums that
+            # column, and a row claimed at zero chars reads as free.
+            claimed, session_total = _claim_injection(
+                repo_path, session_id, decision["id"], rel, chars=len(reason)
+            )
+            if session_total > _MAX_EDIT_NOTICES:
+                break
+            if not claimed:
+                continue
+        picked.append(reason)
+    return picked
 
 
 # ---------------------------------------------------------------------------
@@ -552,15 +879,7 @@ _FIX_NOTICE_MIN_COUNT = 3
 
 
 def _humanize_age(days: int) -> str:
-    """Render an age as "2 weeks ago" / "3 months ago", never as a bare count.
-
-    Deliberately duplicated by ``editor_files/fetcher.py``, which renders the
-    same recency phrasing into CLAUDE.md. Sharing it would mean this hook
-    importing ``repowise.core``, and the cheapest module that could host it
-    costs ~660ms to import (``analysis.health.__init__`` builds the whole
-    HealthAnalyzer) against this module's sub-100ms budget. Ten lines of copy
-    is the cheaper trade; keep the two phrasings in step by hand.
-    """
+    """Render an age as "2 weeks ago" / "3 months ago", never as a bare count."""
     if days <= 1:
         return "today" if days <= 0 else "yesterday"
     if days < 14:
@@ -623,16 +942,20 @@ def _edit_fix_history_notice(repo_path: Path, rel: str, session_id: str) -> str 
     line += "."
 
     if session_id:
+        from repowise.cli.hook_ledger import _claim_ledger
+
+        from ._shared import _ledger_key
+
         claimed, shown = _claim_ledger(
             repo_path,
             session_id,
-            f"fix_history:{rel}",
+            _ledger_key("fix_history", "edit_notice", line),
             node_id=rel,
             surface="fix_history",
             category="edit_notice",
             chars=len(line),
         )
-        if not claimed or shown > _MAX_EDIT_NOTICES:
+        if not claimed or shown > _MAX_FIX_NOTICES:
             return None
     return line
 
@@ -675,152 +998,3 @@ def _top_fix_symbol(raw: object) -> str | None:
     if not isinstance(counts, dict) or not counts:
         return None
     return str(next(iter(counts))).rsplit("::", 1)[-1] or None
-
-
-# ---------------------------------------------------------------------------
-# Injection recording (usage feedback v1)
-# ---------------------------------------------------------------------------
-
-_INJECTIONS_TABLE_SQL = (
-    "CREATE TABLE IF NOT EXISTS injections ("
-    "session_id TEXT NOT NULL, decision_id TEXT NOT NULL, "
-    "node_id TEXT NOT NULL DEFAULT '', shown_at REAL NOT NULL, "
-    "evaluated INTEGER NOT NULL DEFAULT 0, "
-    "surface TEXT NOT NULL DEFAULT '', "
-    "category TEXT NOT NULL DEFAULT '', "
-    "chars INTEGER NOT NULL DEFAULT 0, "
-    "PRIMARY KEY (session_id, decision_id))"
-)
-
-#: Mirror of core.sessions.staging.INJECTIONS_LEDGER_COLUMNS — the hook path
-#: must not import repowise.core, so the migration is duplicated verbatim.
-_LEDGER_COLUMNS = (
-    ("surface", "TEXT NOT NULL DEFAULT ''"),
-    ("category", "TEXT NOT NULL DEFAULT ''"),
-    ("chars", "INTEGER NOT NULL DEFAULT 0"),
-)
-
-
-def _open_injections(repo_path: Path) -> sqlite3.Connection | None:
-    db_path = repo_path / ".repowise" / "sessions" / "sessions.db"
-    try:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(db_path, timeout=1)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=1000")
-        conn.execute(_INJECTIONS_TABLE_SQL)
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(injections)")}
-        for name, decl in _LEDGER_COLUMNS:
-            if name not in existing:
-                conn.execute(f"ALTER TABLE injections ADD COLUMN {name} {decl}")
-        return conn
-    except (sqlite3.Error, OSError):
-        return None
-
-
-def _record_injections(
-    repo_path: Path, session_id: str, decision_ids: list[str], *, node_id: str
-) -> None:
-    """Log shown decisions in the sessions.db sidecar; best-effort, never raises.
-
-    The update-time miner reads these rows to judge whether injected guidance
-    was followed or contradicted (usage feedback v1). Written with raw stdlib
-    sqlite3 so the hook path never imports repowise.core.
-    """
-    if not session_id or not decision_ids:
-        return
-    conn = _open_injections(repo_path)
-    if conn is None:
-        return
-    try:
-        now = time.time()
-        conn.executemany(
-            "INSERT OR IGNORE INTO injections "
-            "(session_id, decision_id, node_id, shown_at, surface, category) "
-            "VALUES (?, ?, ?, ?, 'decision', 'session_start')",
-            [(session_id, did, node_id, now) for did in decision_ids],
-        )
-        conn.commit()
-    except sqlite3.Error:
-        pass
-    finally:
-        conn.close()
-
-
-def _claim_ledger(
-    repo_path: Path,
-    session_id: str,
-    key: str,
-    *,
-    node_id: str,
-    surface: str,
-    category: str,
-    chars: int,
-) -> tuple[bool, int]:
-    """Atomically claim one non-decision ledger emission.
-
-    Generic twin of :func:`_claim_injection` for the read/search enrichment
-    surfaces: *key* replaces the decision id in the primary key, so INSERT OR
-    IGNORE is the once-per-session-per-key gate. Returns ``(claimed,
-    surface_injection_count)`` where the count covers only rows that actually
-    carried text (``chars > 0``) on *surface* — pure measurement rows must not
-    eat into an injection cap. Fail-closed: any error reports unclaimed.
-    """
-    conn = _open_injections(repo_path)
-    if conn is None:
-        return False, 0
-    try:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO injections "
-            "(session_id, decision_id, node_id, shown_at, surface, category, chars) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, key, node_id, time.time(), surface, category, chars),
-        )
-        claimed = cur.rowcount > 0
-        count = conn.execute(
-            "SELECT COUNT(*) FROM injections WHERE session_id = ? AND surface = ? AND chars > 0",
-            (session_id, surface),
-        ).fetchone()[0]
-        conn.commit()
-        return claimed, int(count)
-    except sqlite3.Error:
-        return False, 0
-    finally:
-        conn.close()
-
-
-def _claim_injection(
-    repo_path: Path, session_id: str, decision_id: str, node_id: str
-) -> tuple[bool, int]:
-    """Atomically claim the right to show one decision this session.
-
-    Returns ``(claimed, edit_notice_count)``. The primary key makes the
-    INSERT OR IGNORE the once-per-session-per-decision gate, immune to the
-    state-file races two concurrent hook processes produce; the count backs
-    the strict per-session notice cap. Fail-closed: any error reports
-    unclaimed, so a sidecar glitch degrades to silence, never to spam.
-    """
-    conn = _open_injections(repo_path)
-    if conn is None:
-        return False, 0
-    try:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO injections "
-            "(session_id, decision_id, node_id, shown_at, surface, category) "
-            "VALUES (?, ?, ?, ?, 'decision', 'edit_notice')",
-            (session_id, decision_id, node_id, time.time()),
-        )
-        claimed = cur.rowcount > 0
-        # Surface-scoped: read/search enrichment rows also carry a node_id and
-        # must not eat into the edit-notice cap.
-        count = conn.execute(
-            "SELECT COUNT(*) FROM injections WHERE session_id = ? AND node_id != '' "
-            "AND surface IN ('', 'decision')",
-            (session_id,),
-        ).fetchone()[0]
-        conn.commit()
-        return claimed, int(count)
-    except sqlite3.Error:
-        return False, 0
-    finally:
-        conn.close()

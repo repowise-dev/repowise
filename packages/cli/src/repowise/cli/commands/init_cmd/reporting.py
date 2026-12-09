@@ -8,70 +8,50 @@ happens here.
 from __future__ import annotations
 
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
-from repowise.cli.helpers import console
+import structlog
+
+from repowise.cli.helpers import console, load_config, load_state
+from repowise.cli.hints import pr_bot_link_once
 from repowise.cli.ui import (
-    build_analysis_summary_panel,
-    build_completion_panel,
     build_contextual_next_steps,
-    build_mcp_status_lines,
     format_elapsed,
+    mascot,
+)
+from repowise.cli.ui.finish_panel import (
+    FinishFacts,
+    FirstLook,
+    StoodOut,
+    print_finish_panel,
+)
+from repowise.cli.ui.mode_names import pages, provider_model
+from repowise.cli.ui.workspace_finish import (
+    RepoOutcome,
+    WorkspaceFacts,
+    print_workspace_finish_panel,
+    workspace_first_prompt,
+    workspace_steps,
 )
 
+logger = structlog.get_logger(__name__)
 
-def show_analysis_summary(result: Any) -> None:
-    """Render the analysis-complete interstitial shown before generation."""
-    _graph = result.graph_builder.graph()
-    _dc_unreachable_pre = sum(
-        1
-        for f in (result.dead_code_report.findings if result.dead_code_report else [])
-        if f.kind.value == "unreachable_file"
-    )
-    _dc_unused_pre = sum(
-        1
-        for f in (result.dead_code_report.findings if result.dead_code_report else [])
-        if f.kind.value == "unused_export"
-    )
-    _dc_lines_pre = result.dead_code_report.deletable_lines if result.dead_code_report else 0
-    _n_decisions_pre = (
-        sum(result.decision_report.by_source.values()) if result.decision_report else 0
-    )
-    _lang_dist = result.repo_structure.root_language_distribution
-    _lang_summary = ""
-    if _lang_dist:
-        _top = sorted(_lang_dist.items(), key=lambda x: -x[1])[:4]
-        _lang_summary = ", ".join(f"{lang} {pct:.0%}" for lang, pct in _top)
-        if len(_lang_dist) > 4:
-            _lang_summary += f" +{len(_lang_dist) - 4} more"
 
-    # Community count (best-effort)
-    _community_count = 0
-    try:
-        if hasattr(result.graph_builder, "communities"):
-            _community_count = len(result.graph_builder.communities())
-    except Exception:
-        pass
+def _lang_summary(result: Any) -> str:
+    dist = result.repo_structure.root_language_distribution
+    if not dist:
+        return ""
+    top = sorted(dist.items(), key=lambda x: -x[1])[:4]
+    summary = ", ".join(f"{lang} {pct:.0%}" for lang, pct in top)
+    if len(dist) > 4:
+        summary += f" +{len(dist) - 4} more"
+    return summary
 
-    console.print()
-    console.print(
-        build_analysis_summary_panel(
-            file_count=result.file_count,
-            symbol_count=result.symbol_count,
-            graph_nodes=_graph.number_of_nodes(),
-            graph_edges=_graph.number_of_edges(),
-            dead_unreachable=_dc_unreachable_pre,
-            dead_unused=_dc_unused_pre,
-            dead_lines=_dc_lines_pre,
-            decision_count=_n_decisions_pre,
-            git_files=result.git_summary.files_indexed if result.git_summary else 0,
-            hotspot_count=result.git_summary.hotspots
-            if result.git_summary and hasattr(result.git_summary, "hotspots")
-            else 0,
-            community_count=_community_count,
-            lang_summary=_lang_summary,
-        )
-    )
+
+def _hotspots(result: Any) -> int:
+    summary = result.git_summary
+    return summary.hotspots if summary and hasattr(summary, "hotspots") else 0
 
 
 def _render_defect_accuracy(result: Any) -> None:
@@ -86,8 +66,13 @@ def _render_defect_accuracy(result: Any) -> None:
         return
     try:
         from repowise.core.analysis.health.defect_accuracy import compute_defect_accuracy
+        from repowise.core.analysis.health.ranking import deduction_by_path
 
-        stat = compute_defect_accuracy(report.metrics, report.findings)
+        stat = compute_defect_accuracy(
+            report.metrics,
+            report.findings,
+            deductions=deduction_by_path(report.findings),
+        )
     except Exception:
         return
     if not stat:
@@ -109,6 +94,33 @@ def _render_defect_accuracy(result: Any) -> None:
     console.print()
 
 
+#: From this many files, the hosted pitch is staying fresh without a long local
+#: run. Lower than the fast-mode offer on purpose: a hint costs nothing to skip.
+_LARGE_REPO_FILES = 1000
+
+
+def completion_hint(run_mode: str, file_count: int, first_index: bool = False) -> str | None:
+    """Which hint a finished init earns: big repos hear about freshness.
+
+    A first index ends on its own findings and tour, so it earns no
+    ``init_success`` hint.
+    """
+    if run_mode == "fast" or file_count >= _LARGE_REPO_FILES:
+        return "large_repo"
+    return None if first_index else "init_success"
+
+
+class Completion(NamedTuple):
+    """What the finish panel showed, for the ``--progress json`` summary."""
+
+    steps: list[tuple[str, str]]
+    #: None for a workspace, whose panel has no findings block.
+    stood_out: StoodOut | None
+    first_prompt: str
+    #: The step the panel led with (``actions.setup.step_fields``); None for a workspace.
+    onboarding: dict[str, Any] | None = None
+
+
 def show_completion(
     *,
     repo_path: Any,
@@ -118,179 +130,256 @@ def show_completion(
     run_mode: str,
     provider: Any,
     setup: Any = None,
-) -> None:
-    """Render the final completion panel (index-only or full mode).
+    files_written: list[Path] | None = None,
+    verbose: bool = False,
+    owl: str = mascot.DONE,
+    first_look: FirstLook | None = None,
+) -> Completion:
+    """Render the one finish panel and return what it showed; generation checks only under ``-v``.
+
+    *owl* is the mini owl state on the panel title: how the run finished.
 
     *setup* is the :class:`~repowise.cli.editor_setup.EditorSetupOutcome`
-    snapshot, so the next-step panel and the MCP status note reflect what setup
-    actually did. Passed as ``None`` only by callers with nothing to report.
+    snapshot and *files_written* what editor setup put in the working tree,
+    so the panel reports what setup actually did. Its ``first_index`` also
+    keeps the ``init_success`` hint off a first index. *first_look* is the
+    first-look report this run wrote.
     """
-    elapsed = time.monotonic() - start
+    from repowise.core.agent_prompts import first_prompt
+    from repowise.core.index_scope import resolve_index_scope
 
-    _graph_final = result.graph_builder.graph()
-    _dc_unreachable = sum(
-        1
-        for f in (result.dead_code_report.findings if result.dead_code_report else [])
-        if f.kind.value == "unreachable_file"
+    repo_path = Path(repo_path)
+    scope = resolve_index_scope(load_state(repo_path), load_config(repo_path))
+    # A most-committed file is only worth naming when git analysis calls it a hotspot.
+    hotspot = _top_hotspot(result) if _hotspots(result) else None
+    stood_out = _stood_out(result, repo_path, hotspot)
+    documentation, spend = _template_pages(result) if effective_index_only else _model_pages(result)
+    facts = FinishFacts(
+        scope=scope,
+        files=result.file_count,
+        symbols=result.symbol_count,
+        languages=_lang_summary(result) or str(len(getattr(result, "languages", []))),
+        elapsed=format_elapsed(time.monotonic() - start),
+        first_prompt=first_prompt(repo_path.name, hotspot=hotspot[0] if hotspot else None),
+        pages=documentation,
+        spend=spend,
+        embed_failed=getattr(result, "embed_failed_pages", 0),
+        stood_out=stood_out,
+        pr_bot_url=pr_bot_link_once(),
+        first_look=first_look,
+        next_step=_next_step(repo_path),
     )
-    _dc_unused = sum(
-        1
-        for f in (result.dead_code_report.findings if result.dead_code_report else [])
-        if f.kind.value == "unused_export"
+    # The commands --progress json lists for an agent; the panel shows only facts.next_step.
+    steps = build_contextual_next_steps(
+        fast_mode=(run_mode == "fast"), setup=setup, unsynced_sources=_unsynced(Path(repo_path))
     )
-    _n_decisions = sum(result.decision_report.by_source.values()) if result.decision_report else 0
-    _hotspot_count_final = (
-        result.git_summary.hotspots
-        if result.git_summary and hasattr(result.git_summary, "hotspots")
-        else 0
+    console.print()
+    print_finish_panel(
+        console,
+        facts,
+        setup=setup,
+        repo_path=repo_path,
+        files_written=files_written,
+        owl=owl,
     )
+    console.print()
+    _render_defect_accuracy(result)
 
-    # Find top hotspot file for contextual next steps
-    _top_hotspot = ""
-    if result.git_meta_map:
-        _by_churn = sorted(
-            result.git_meta_map.items(),
-            key=lambda x: x[1].get("commit_count", 0),
-            reverse=True,
-        )
-        if _by_churn:
-            _top_hotspot = _by_churn[0][0]
-            # Shorten to basename for display
-            if "/" in _top_hotspot:
-                _top_hotspot = _top_hotspot.rsplit("/", 1)[-1]
+    # One quiet stderr line about repowise.dev (see hints.py for when it is
+    # shown); a big repo hears about staying fresh instead.
+    from repowise.cli.hints import maybe_hint
 
-    # Build a compact language summary for the completion panel
-    _lang_dist_final = result.repo_structure.root_language_distribution
-    if _lang_dist_final:
-        _top_final = sorted(_lang_dist_final.items(), key=lambda x: -x[1])[:4]
-        _lang_summary_final = ", ".join(f"{lang} {pct:.0%}" for lang, pct in _top_final)
-        if len(_lang_dist_final) > 4:
-            _lang_summary_final += f" +{len(_lang_dist_final) - 4} more"
-    else:
-        _lang_summary_final = str(len(result.languages))
+    hint = completion_hint(run_mode, result.file_count, bool(getattr(setup, "first_index", False)))
+    if hint:
+        maybe_hint(hint)
 
-    # What the run found, in both modes. A full run — the recommended path —
-    # used to report none of this in its closing panel: file count, symbols,
-    # languages and graph size appeared once in the "Analysis Complete"
-    # interstitial, minutes and one cost prompt earlier.
-    _index_rows: list[tuple[str, str]] = [
-        ("Files indexed", f"{result.file_count:,}"),
-        ("Symbols", f"{result.symbol_count:,}"),
-        ("Languages", _lang_summary_final),
+    if verbose:
+        _show_generation_checks(result)
+    from repowise.cli.ui.finish_panel import connected_names
+    from repowise.core.analysis.actions.setup import onboarding_step, step_fields
+
+    # The step the panel led with, its own fallback included. At the connect
+    # step an agent this run wired is "ask it", as the panel says, not "connect one".
+    step = facts.next_step or onboarding_step(scope, 0)
+    if step.stage == "connect_agent" and connected_names(setup):
+        step = onboarding_step(scope, 0, connected=connected_names(setup))
+    onboarding = step_fields(step)
+    return Completion(steps, stood_out, facts.first_prompt, onboarding)
+
+
+def _next_step(repo_path: Path) -> Any:
+    """The one step the panel leads with; a closing panel never fails on reading it."""
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    try:
+        return onboarding_step_at(repo_path)
+    except Exception:
+        return None
+
+
+def _unsynced(repo_path: Path) -> tuple[str, ...]:
+    """Configured sources that never synced; best effort, a closing panel never fails."""
+    from repowise.cli.ui import repo_environ
+    from repowise.core.source_sync import unsynced_sources
+
+    try:
+        return unsynced_sources(repo_path, repo_environ(repo_path))
+    except Exception:
+        return ()
+
+
+def _top_hotspot(result: Any) -> tuple[str, int] | None:
+    """The most-committed production file git analysis calls a hotspot, and its commit
+    count, for the findings and the first question; None when there is none."""
+    from repowise.core.code_origin import path_origin
+
+    metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
+    origins = {m.file_path: m.code_origin for m in metrics}
+    hotspots = [
+        (path, int(meta.get("commit_count_total") or 0))
+        for path, meta in (result.git_meta_map or {}).items()
+        if meta.get("is_hotspot") and (origins.get(path) or path_origin(path)) == "production"
     ]
-    _structure_rows: list[tuple[str, str]] = [
-        (
-            "Graph",
-            f"{_graph_final.number_of_nodes():,} nodes · {_graph_final.number_of_edges():,} edges",
-        ),
-        ("Dead code", f"{_dc_unreachable} unreachable · {_dc_unused} unused exports"),
-        ("Decisions", str(_n_decisions)),
-    ]
-    if result.git_summary:
-        _structure_rows.append(
-            (
-                "Git history",
-                f"{result.git_summary.files_indexed:,} files · {_hotspot_count_final} hotspots",
-            )
-        )
+    return max(hotspots, key=lambda hit: hit[1]) if hotspots else None
 
-    if effective_index_only:
-        _template_pages = len(result.generated_pages or [])
-        metrics: list[tuple[str, str]] = [
-            *_index_rows,
-            ("Wiki pages", f"{_template_pages:,} rendered from structure"),
-            ("Elapsed", format_elapsed(elapsed)),
-            ("", ""),
-            *_structure_rows,
-        ]
 
-        next_steps = build_contextual_next_steps(
-            index_only=True,
-            fast_mode=(run_mode == "fast"),
-            dead_unreachable=_dc_unreachable,
-            dead_unused=_dc_unused,
-            hotspot_count=_hotspot_count_final,
-            decision_count=_n_decisions,
-            top_hotspot=_top_hotspot,
-            setup=setup,
-        )
-        console.print()
-        console.print(
-            build_completion_panel("repowise index complete", metrics, next_steps=next_steps)
-        )
-        console.print()
-        # Fast mode reaches this branch too, and it generates nothing, so the
-        # note has to check rather than assume.
-        if result.generated_pages:
-            console.print(
-                "  [dim]Every page is derived from structure and says so in its footer. "
-                "Full-text\n  search works now; semantic search needs an embedder "
-                "(Ollama is the keyless one).[/dim]"
-            )
-        else:
-            console.print(
-                "  [dim]No wiki pages: fast mode indexes the graph and git history only.\n"
-                "  Re-run without [bold]--mode fast[/bold] to render the wiki from "
-                "structure.[/dim]"
-            )
-        for _line in build_mcp_status_lines(setup):
-            console.print(_line)
-        console.print()
-        _render_defect_accuracy(result)
-    else:
-        _pages = result.generated_pages or []
-        _failed_ids = getattr(result, "failed_page_ids", []) or []
-        total_tokens = sum(p.total_tokens for p in _pages)
-        # Split model-written from the zero-LLM deterministic coverage tail so
-        # broad coverage reads as thoroughness, not padding.
-        _det = sum(1 for p in _pages if getattr(p, "provider_name", "") == "template")
-        _ai = len(_pages) - _det
-        _pages_label = str(len(_pages))
-        if _failed_ids:
-            _pages_label = f"{len(_pages)} ({len(_failed_ids)} failed)"
-        elif _det:
-            _pages_label = f"{len(_pages)} ({_ai} model-written · {_det} from structure)"
-        # The ledger has the real figure; before this the panel reported
-        # millions of tokens and no dollars, on a run the user had just
-        # approved a dollar estimate for.
-        _cost_usd = getattr(result, "llm_cost_usd", None)
-        _spend_row = (
-            ("Cost", f"${_cost_usd:.2f}  [dim]({total_tokens:,} tokens)[/dim]")
-            if _cost_usd is not None
-            else ("Total tokens", f"{total_tokens:,}")
-        )
-        metrics = [
-            *_index_rows,
-            ("Pages generated", _pages_label),
-            _spend_row,
-            ("Provider", f"{provider.provider_name} / {provider.model_name}"),
-            ("Elapsed", format_elapsed(elapsed)),
-            ("", ""),
-            *_structure_rows,
-        ]
+def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:
+    """The finish panel's findings, each from data this run already has."""
+    path, commits = hotspot or (None, None)
+    return StoodOut(
+        **_health_finding(result),
+        **_dead_finding(result),
+        hotspot_file=path,
+        hotspot_commits=commits,
+        **_decision_counts(repo_path),
+    )
 
-        next_steps = build_contextual_next_steps(
-            index_only=False,
-            dead_unreachable=_dc_unreachable,
-            dead_unused=_dc_unused,
-            hotspot_count=_hotspot_count_final,
-            decision_count=_n_decisions,
-            top_hotspot=_top_hotspot,
-            setup=setup,
-        )
 
-        console.print()
-        console.print(
-            build_completion_panel("repowise init complete", metrics, next_steps=next_steps)
-        )
-        console.print()
-        _render_defect_accuracy(result)
-        # A concise, dynamic MCP note (who is connected, how others connect)
-        # replaces the old wall of manual per-client config: init already wrote
-        # the Claude Code / VS Code registrations and repo `.mcp.json`.
-        for _line in build_mcp_status_lines(setup):
-            console.print(_line)
-        console.print()
+def _health_finding(result: Any) -> dict[str, Any]:
+    """Repo score, its band (withheld when too little was analysed), and the lowest file."""
+    report = getattr(result, "health_report", None)
+    kpis = getattr(report, "kpis", None) or {}
+    score = kpis.get("average_health")
+    if not isinstance(score, (int, float)):
+        return {}
+    from repowise.core.analysis.health.grading import headline_band
+
+    band = headline_band(float(score), kpis.get("analysed_share"))
+    return {
+        "health_score": float(score),
+        "health_band": band,
+        "lowest_file": kpis.get("worst_performer_path"),
+        "lowest_score": kpis.get("worst_performer_score"),
+    }
+
+
+def _dead_finding(result: Any) -> dict[str, Any]:
+    """Unreachable files outside docs and examples, and the findings that pass
+    the deletion gate.
+
+    A whole unreachable file is review-only and never passes the gate, so the
+    safe count is over every finding, not over those files.
+    """
+    report = getattr(result, "dead_code_report", None)
+    if report is None:
+        return {}
+    from repowise.core.analysis.dead_code.serving import headline_unreachable, is_safe
+
+    metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
+    origins = {m.file_path: m.code_origin for m in metrics}
+    findings = report.findings
+    return {
+        "dead_unreachable": headline_unreachable(findings, origins),
+        "dead_safe": sum(1 for f in findings if is_safe(f)),
+    }
+
+
+def _decision_counts(repo_path: Path) -> dict[str, int]:
+    """The background record count.
+
+    Empty when the store cannot be read: the finding is left out, never shown
+    as 0. Empty too with ``decisions.mode: off``.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.cli.helpers import run_async
+    from repowise.core.analysis.decisions.policy_store import layer_mode
+
+    mode = layer_mode(repo_path)
+    if mode == "off":
+        return {}
+    try:
+        return run_async(_count_decisions(repo_path))
+    except (SQLAlchemyError, OSError):
+        return {}
+    except Exception:
+        # Anything else is a bug in the count. Logged, and the row is still
+        # left out so the finish panel never fails on it.
+        logger.exception("decision_candidate_count_failed", repo=str(repo_path))
+        return {}
+
+
+async def _count_decisions(repo_path: Path) -> dict[str, int]:
+    from sqlalchemy import select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud.authority import count_decisions_by_lane
+    from repowise.core.persistence.models import Repository
+
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_id = (
+                await session.execute(
+                    select(Repository.id).where(Repository.local_path == str(repo_path))
+                )
+            ).scalar_one_or_none()
+            if repo_id is None:
+                return {}
+            return {
+                "decision_candidates": (await count_decisions_by_lane(session, repo_id))[
+                    "candidates"
+                ],
+            }
+    finally:
+        await engine.dispose()
+
+
+def _template_pages(result: Any) -> tuple[str | None, None]:
+    count = len(result.generated_pages or [])
+    return (pages(count) if count else None), None
+
+
+def _model_pages(result: Any) -> tuple[str, str]:
+    """Pages and spend for a model run; a stub left by a failed call counts as failed."""
+    from repowise.core.generation.models import count_stub_fallbacks
+
+    generated = result.generated_pages or []
+    failed = getattr(result, "failed_page_ids", []) or []
+    written = len(generated) - count_stub_fallbacks(generated)
+    from_code = sum(1 for p in generated if getattr(p, "provider_name", "") == "template")
+    label = pages(written)
+    if failed:
+        label += f" ({len(failed)} failed)"
+    elif from_code:
+        label += f" ({len(generated) - from_code:,} written by the model · "
+        label += f"{from_code:,} built from code)"
+    tokens = sum(p.total_tokens for p in generated)
+    cost = getattr(result, "llm_cost_usd", None)
+    spend = f"${cost:.2f} ({tokens:,} tokens)" if cost is not None else f"{tokens:,} tokens"
+    return label, spend
+
+
+def _show_generation_checks(result: Any) -> None:
+    """The quality checks on the pages this run wrote (``-v`` only)."""
+    try:
+        from repowise.core.generation.report import GenerationReport, render_generation_checks
+
+        render_generation_checks(GenerationReport.from_pages(result.generated_pages or []), console)
+    except Exception as exc:
+        # The run still exits 0 and the documentation is written.
+        console.print(f"  [dim]Generation checks were skipped ({type(exc).__name__}: {exc}).[/dim]")
 
 
 def show_workspace_completion(
@@ -299,64 +388,45 @@ def show_workspace_completion(
     errors: list,
     total_files: int,
     total_symbols: int,
-    total_pages: int,
     primary_alias: str,
     elapsed: float,
     index_only: bool,
     provider: Any,
     docs_outcomes: dict[str, tuple[int, str | None]],
-) -> None:
-    """Render the workspace completion panel + per-repo docs status."""
-    metrics: list[tuple[str, str]] = [
-        ("Repositories", f"{len(selected) - len(errors)} indexed"),
-        ("Total files", f"{total_files:,}"),
-        ("Total symbols", f"{total_symbols:,}"),
-        ("Primary repo", primary_alias),
-        ("Elapsed", format_elapsed(elapsed)),
-    ]
-    if not index_only and provider is not None:
-        metrics.insert(3, ("Pages generated", f"{total_pages:,}"))
-        metrics.insert(4, ("Provider", f"{provider.provider_name} / {provider.model_name}"))
-    if errors:
-        metrics.append(("Errors", f"{len(errors)} repos failed"))
+    dry_run: bool = False,
+    setup: Any = None,
+    cross_repo: str | None = None,
+) -> Completion:
+    """Render the workspace finish panel, the per-repo documentation inside it.
 
-    if index_only or provider is None:
-        next_steps = [
-            ("repowise serve", "open the workspace dashboard at http://localhost:3000"),
-            ("repowise status --workspace", "show workspace status"),
-            ("repowise generate <repo>", "upgrade a repo's wiki to model-written prose"),
-        ]
-    else:
-        next_steps = [
-            ("repowise serve", "open the workspace dashboard at http://localhost:3000"),
-            ("repowise status --workspace", "show workspace status"),
-            ("repowise search <query>", "search across all indexed repos"),
-        ]
+    *cross_repo* is the one cross-repo finding, already worded.
+    """
+    from repowise.core.index_scope import resolve_index_scope
 
-    console.print()
-    console.print(
-        build_completion_panel("repowise workspace init complete", metrics, next_steps=next_steps)
+    failed = dict(errors)
+    repos = []
+    for repo in selected:
+        if repo.alias in failed:
+            repos.append(RepoOutcome(repo.alias, error=failed[repo.alias]))
+            continue
+        count, skipped = docs_outcomes.get(repo.alias, (0, None))
+        scope = resolve_index_scope(load_state(repo.path), load_config(repo.path))
+        repos.append(RepoOutcome(repo.alias, scope, pages=count, skipped=skipped))
+    facts = WorkspaceFacts(
+        repos=repos,
+        files=total_files,
+        symbols=total_symbols,
+        primary=primary_alias,
+        dry_run=dry_run,
+        elapsed=format_elapsed(elapsed),
+        provider=None
+        if index_only or provider is None
+        else provider_model(provider.provider_name, provider.model_name),
+        cross_repo=cross_repo,
     )
     console.print()
-
-    # Honest docs status — print a per-repo summary listing exactly which
-    # repos generated pages and which were skipped, so the user never has
-    # to discover empty Docs/Overview in the web UI on their own.
-    docs_skipped = [(alias, reason) for alias, (count, reason) in docs_outcomes.items() if reason]
-    if docs_outcomes:
-        console.print("[bold]Docs status[/bold]")
-        for alias, (count, reason) in docs_outcomes.items():
-            if reason:
-                console.print(
-                    f"  [yellow]✗[/yellow] {alias:<20} [yellow]skipped[/yellow]  [dim]({reason})[/dim]"
-                )
-            else:
-                console.print(f"  [green]✓[/green] {alias:<20} [green]{count} pages[/green]")
-        if docs_skipped:
-            first = docs_skipped[0][0]
-            console.print()
-            console.print(
-                f"  Run [bold]repowise update --repo {first} --docs[/bold] "
-                "to generate docs for a skipped repo."
-            )
-        console.print()
+    print_workspace_finish_panel(
+        console, facts, setup=setup, owl=mascot.WARNED if errors else mascot.DONE
+    )
+    console.print()
+    return Completion(workspace_steps(facts, setup), None, workspace_first_prompt(facts))

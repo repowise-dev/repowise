@@ -10,6 +10,7 @@ import click
 import pytest
 
 from repowise.cli import mcp_config
+from repowise.cli.agent_adapters import codex as codex_adapter
 from repowise.cli.editor_integrations import claude_config
 
 
@@ -89,16 +90,26 @@ def test_generate_codex_hooks_config_uses_supported_events_only() -> None:
     config = mcp_config.generate_codex_hooks_config()
     hooks = config["hooks"]
 
-    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "PostToolUse"}
+    # UserPromptSubmit is retired: it registered an unmatched hook that fired on
+    # every prompt and returned the byte-identical static block SessionStart had
+    # already delivered.
+    assert set(hooks) == {"SessionStart", "PostToolUse"}
     assert hooks["SessionStart"][0]["matcher"] == "startup|resume|clear"
-    assert hooks["PostToolUse"][0]["matcher"] == "Bash"
+    # Derived from the adapter, never spelled here: Codex calls its shell tool
+    # `shell_command` on current releases and `Bash` on older ones, and a
+    # matcher naming only `Bash` selects nothing on a current Codex while
+    # looking exactly like a working one.
+    assert hooks["PostToolUse"][0]["matcher"] == codex_adapter.SHELL_TOOL_MATCHER
+    assert "shell_command" in hooks["PostToolUse"][0]["matcher"]
     assert hooks["PostToolUse"][1]["matcher"] == "apply_patch|Edit|Write"
+    # 10, matching the Claude Code entries. 30 was an unreconciled ceiling
+    # rather than a considered budget.
     assert [
         hook["timeout"]
         for entries in hooks.values()
         for entry in entries
         for hook in entry["hooks"]
-    ] == [30] * 4
+    ] == [10] * 3
 
 
 def test_save_codex_hooks_config_creates_hooks_json_and_feature_flag(
@@ -109,7 +120,8 @@ def test_save_codex_hooks_config_creates_hooks_json_and_feature_flag(
     assert hooks_path == tmp_path / ".codex" / "hooks.json"
     saved_hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert "PreToolUse" not in saved_hooks["hooks"]
-    assert saved_hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] == (
+    assert "UserPromptSubmit" not in saved_hooks["hooks"]
+    assert saved_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"] == (
         "repowise-augment --client codex"
     )
 
@@ -153,11 +165,123 @@ def test_save_codex_hooks_config_merges_without_duplicates(tmp_path: Path) -> No
         for hook in entry["hooks"]
         if hook["command"] == "repowise-augment --client codex"
     ]
-    assert len(repowise_commands) == 4
+    assert len(repowise_commands) == 3
 
     saved_config = tomllib.loads(config_path.read_text(encoding="utf-8"))
     assert saved_config["features"]["foo"] is True
     assert saved_config["features"]["hooks"] is True
+
+
+def _legacy_hooks_document() -> dict:
+    """A ``.codex/hooks.json`` exactly as installs before the retirement wrote it."""
+    return {
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "startup|resume|clear",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "repowise-augment --client codex",
+                            "timeout": 30,
+                            "statusMessage": "Loading repowise context...",
+                        }
+                    ],
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "repowise-augment --client codex",
+                            "timeout": 30,
+                            "statusMessage": "Loading repowise context...",
+                        }
+                    ]
+                }
+            ],
+        }
+    }
+
+
+def _write_hooks(tmp_path: Path, document: dict) -> Path:
+    hooks_path = tmp_path / ".codex" / "hooks.json"
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    hooks_path.write_text(json.dumps(document), encoding="utf-8")
+    return hooks_path
+
+
+def test_save_codex_hooks_config_retires_user_prompt_submit_in_place(
+    tmp_path: Path,
+) -> None:
+    """The merge is additive, so retiring an event needs a migration to reach disk.
+
+    Without one, every install that predates the retirement keeps firing a hook
+    on every prompt forever: reinstalling appends nothing (the matcher is already
+    ours) and reports success, so there is no repair a user could even attempt.
+    """
+    hooks_path = _write_hooks(tmp_path, _legacy_hooks_document())
+
+    mcp_config.save_codex_hooks_config(tmp_path)
+
+    saved = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]
+    assert "UserPromptSubmit" not in saved
+    assert set(saved) == {"SessionStart", "PostToolUse"}
+
+
+def test_save_codex_hooks_config_moves_shipped_timeout_but_not_a_user_raised_one(
+    tmp_path: Path,
+) -> None:
+    """30 was ours and moves; anything else was a choice and stays."""
+    document = _legacy_hooks_document()
+    document["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 120
+    hooks_path = _write_hooks(tmp_path, document)
+
+    mcp_config.save_codex_hooks_config(tmp_path)
+
+    saved = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]
+    assert saved["SessionStart"][0]["hooks"][0]["timeout"] == 120
+    assert [hook["timeout"] for entry in saved["PostToolUse"] for hook in entry["hooks"]] == [
+        10,
+        10,
+    ]
+
+
+def test_save_codex_hooks_config_migration_spares_a_user_hook_on_a_retired_event(
+    tmp_path: Path,
+) -> None:
+    """We remove our command from ``UserPromptSubmit``, never the user's event."""
+    document = _legacy_hooks_document()
+    document["hooks"]["UserPromptSubmit"].append(
+        {"hooks": [{"type": "command", "command": "echo mine"}]}
+    )
+    document["hooks"]["UserPromptSubmit"][0]["hooks"].append(
+        {"type": "command", "command": "echo alongside"}
+    )
+    hooks_path = _write_hooks(tmp_path, document)
+
+    mcp_config.save_codex_hooks_config(tmp_path)
+
+    saved = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]
+    remaining = [hook["command"] for entry in saved["UserPromptSubmit"] for hook in entry["hooks"]]
+    assert remaining == ["echo alongside", "echo mine"]
+
+
+def test_save_codex_hooks_config_survives_shapes_we_did_not_write(tmp_path: Path) -> None:
+    """A file the user owns can hold anything; the migration answers, never raises."""
+    document = _legacy_hooks_document()
+    document["hooks"]["SessionStart"][0]["hooks"].append({"type": "command", "command": 7})
+    document["hooks"]["UserPromptSubmit"].append("not-an-entry")
+    document["hooks"]["Whatever"] = "not-a-list"
+    hooks_path = _write_hooks(tmp_path, document)
+
+    mcp_config.save_codex_hooks_config(tmp_path)
+
+    saved = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]
+    assert saved["Whatever"] == "not-a-list"
+    assert saved["UserPromptSubmit"] == ["not-an-entry"]
+    assert {"type": "command", "command": 7} in saved["SessionStart"][0]["hooks"]
 
 
 def test_save_codex_hooks_config_rejects_invalid_existing_file(tmp_path: Path) -> None:
@@ -377,27 +501,58 @@ def test_save_root_mcp_config_preserves_user_env_block(tmp_path: Path) -> None:
     assert repowise["command"] == "repowise"
 
 
+def test_rewrite_replaces_an_older_description(tmp_path: Path) -> None:
+    """Only the description differs: the next write still lands it, beside the user's keys."""
+    config_path = tmp_path / ".mcp.json"
+    current = _repowise_entry(tmp_path)["repowise"]
+    stored = {**current, "description": "older text", "env": {"K": "v"}}
+    config_path.write_text(json.dumps({"mcpServers": {"repowise": stored}}), encoding="utf-8")
+
+    mcp_config.save_root_mcp_config(tmp_path)
+
+    repowise = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]["repowise"]
+    assert repowise == {**current, "env": {"K": "v"}}
+
+
+def test_vscode_extension_writes_the_cli_description() -> None:
+    """The extension and ``repowise init`` write one entry, so neither rewrites the other's."""
+    source = Path(__file__).parents[3] / "packages" / "vscode" / "src" / "features" / "mcp.ts"
+    description = mcp_config.generate_mcp_config(None)["mcpServers"]["repowise"]["description"]
+    text = source.read_text(encoding="utf-8")
+    pattern = r"const MCP_DESCRIPTION =\s*" + re.escape(json.dumps(description)) + ";"
+    assert re.search(pattern, text)
+    assert "description: MCP_DESCRIPTION" in text
+
+
 # ---------------------------------------------------------------------------
 # install_claude_code_hooks — fresh installs
 # ---------------------------------------------------------------------------
 
 
-def _post_repowise_entries(saved: dict) -> list:
+def _repowise_entries(saved: dict, event: str) -> list:
+    """``(matcher, command)`` for the repowise hooks registered on *event*."""
     return [
         (entry.get("matcher"), h["command"])
-        for entry in saved["hooks"].get("PostToolUse", [])
+        for entry in saved["hooks"].get(event, [])
         for h in entry["hooks"]
         if "repowise" in h.get("command", "")
     ]
+
+
+#: What a fresh install puts under PostToolUse: the augment entry, and the
+#: capture prompt's shell entry, which ships on.
+_INSTALLED_POST = [
+    (claude_config._AUGMENT_MATCHER, claude_config._augment_hook_command()),
+    (claude_config._CAPTURE_MATCHER, claude_config._capture_hook_command()),
+]
+
+
+def _post_repowise_entries(saved: dict) -> list:
+    return _repowise_entries(saved, "PostToolUse")
 
 
 def _session_start_repowise_entries(saved: dict) -> list:
-    return [
-        (entry.get("matcher"), h["command"])
-        for entry in saved["hooks"].get("SessionStart", [])
-        for h in entry["hooks"]
-        if "repowise" in h.get("command", "")
-    ]
+    return _repowise_entries(saved, "SessionStart")
 
 
 def test_install_claude_code_hooks_creates_missing_file(
@@ -413,12 +568,37 @@ def test_install_claude_code_hooks_creates_missing_file(
     assert settings_path == tmp_path / ".claude" / "settings.json"
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert "PreToolUse" not in saved["hooks"]
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
     assert _session_start_repowise_entries(saved) == [
-        ("startup|resume|clear", claude_config._AUGMENT_HOOK_COMMAND)
+        ("startup|resume|clear", claude_config._augment_hook_command())
     ]
+    assert _repowise_entries(saved, "SubagentStart") == [
+        (claude_config._SUBAGENT_START_MATCHER, claude_config._augment_hook_command())
+    ]
+    assert _repowise_entries(saved, "PostToolUseFailure") == [
+        (claude_config._FAILURE_MATCHER, claude_config._augment_hook_command())
+    ]
+
+
+def test_install_then_uninstall_removes_subagent_start_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings_path = claude_config.install_claude_code_hooks()
+    installed = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert _repowise_entries(installed, "SubagentStart")
+
+    assert claude_config.uninstall_claude_code_augment_hooks() is True
+    uninstalled = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert "SubagentStart" not in uninstalled.get("hooks", {})
+
+
+def test_the_failure_matcher_covers_only_tools_that_take_a_path() -> None:
+    """A Bash failure is a command line, not a path, and would wake the hook
+    for a question this surface cannot answer."""
+    matched = set(claude_config._FAILURE_MATCHER.split("|"))
+    assert matched == {"Read", "Edit", "Write", "Grep", "Glob", "NotebookEdit"}
+    assert "Bash" not in matched and "PowerShell" not in matched
 
 
 def test_install_claude_code_hooks_preserves_user_pretool_hooks(
@@ -453,9 +633,7 @@ def test_install_claude_code_hooks_preserves_user_pretool_hooks(
     assert saved["hooks"]["PreToolUse"][0]["matcher"] == "Read"
     assert saved["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "echo read"
     # PostToolUse now has the repowise hook.
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
 
 
 # ---------------------------------------------------------------------------
@@ -499,9 +677,7 @@ def test_install_claude_code_hooks_migrates_pre_0_6_1_command(
 
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert "PreToolUse" not in saved["hooks"]
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
 
 
 def test_install_claude_code_hooks_migrates_pre_0_6_2_matcher(
@@ -539,9 +715,7 @@ def test_install_claude_code_hooks_migrates_pre_0_6_2_matcher(
 
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert "PreToolUse" not in saved["hooks"]
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
 
 
 def test_install_claude_code_hooks_idempotent_on_current_shape(
@@ -595,9 +769,7 @@ def test_migrate_claude_code_hooks_handles_full_legacy_payload(
 
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert "PreToolUse" not in saved["hooks"]
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
 
     # Idempotent: a second run finds nothing to do.
     assert claude_config.migrate_claude_code_hooks() is False
@@ -633,9 +805,7 @@ def test_migrate_claude_code_hooks_widens_legacy_matchers(
 
     assert claude_config.migrate_claude_code_hooks() is True
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
-    assert _post_repowise_entries(saved) == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
-    ]
+    assert _post_repowise_entries(saved) == _INSTALLED_POST
 
 
 def test_migrate_claude_code_hooks_never_widens_user_matcher(
@@ -658,25 +828,30 @@ def test_migrate_claude_code_hooks_never_widens_user_matcher(
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": claude_config._AUGMENT_HOOK_COMMAND,
+                                    "command": claude_config._augment_hook_command(),
                                 },
                                 {"type": "command", "command": "my-linter"},
                             ],
-                        }
+                        },
+                        claude_config._capture_entry(),
                     ],
-                    # SessionStart already present so its backfill (a separate
-                    # migration) can't mask the matcher no-op under test.
+                    # SessionStart, SubagentStart and PostToolUseFailure already present so
+                    # their backfills (separate migrations) can't mask the
+                    # matcher no-op under test.
                     "SessionStart": [
                         {
                             "matcher": "startup|resume|clear",
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": claude_config._AUGMENT_HOOK_COMMAND,
+                                    "command": claude_config._augment_hook_command(),
                                 }
                             ],
                         }
                     ],
+                    "SubagentStart": [claude_config._subagent_start_entry()],
+                    "PostToolUseFailure": [claude_config._failure_entry()],
+                    "Stop": [claude_config._stop_entry()],
                 }
             }
         ),
@@ -737,15 +912,23 @@ def test_migrate_claude_code_hooks_noop_when_already_current(
             "PostToolUse": [
                 {
                     "matcher": claude_config._AUGMENT_MATCHER,
-                    "hooks": [{"type": "command", "command": claude_config._AUGMENT_HOOK_COMMAND}],
-                }
+                    "hooks": [
+                        {"type": "command", "command": claude_config._augment_hook_command()}
+                    ],
+                },
+                claude_config._capture_entry(),
             ],
             "SessionStart": [
                 {
                     "matcher": "startup|resume|clear",
-                    "hooks": [{"type": "command", "command": claude_config._AUGMENT_HOOK_COMMAND}],
+                    "hooks": [
+                        {"type": "command", "command": claude_config._augment_hook_command()}
+                    ],
                 }
             ],
+            "SubagentStart": [claude_config._subagent_start_entry()],
+            "PostToolUseFailure": [claude_config._failure_entry()],
+            "Stop": [claude_config._stop_entry()],
         }
     }
     original = json.dumps(payload, indent=2) + "\n"
@@ -785,10 +968,194 @@ def test_migrate_claude_code_hooks_backfills_session_start(
     assert claude_config.migrate_claude_code_hooks() is True
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert _session_start_repowise_entries(saved) == [
-        ("startup|resume|clear", claude_config._AUGMENT_HOOK_COMMAND)
+        ("startup|resume|clear", claude_config._augment_hook_command())
     ]
     # Idempotent on the second pass.
     assert claude_config.migrate_claude_code_hooks() is False
+
+
+def test_migrate_narrows_the_shell_tools_out_of_an_existing_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bash and PowerShell are dropped from an install that already has them.
+
+    Every previous matcher change widened, so migration had only ever been
+    exercised in that direction. This one narrows: shell tools were 51% of hook
+    invocations and 0.7% of emissions, and the cost is interpreter start, which
+    no gate inside the hook can avoid. An existing machine has to get the fix
+    without a re-init, so the old wide matcher is in the legacy tuple.
+    """
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings_path = tmp_path / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": (
+                                "Bash|PowerShell|Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*"
+                            ),
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": claude_config._augment_hook_command(),
+                                }
+                            ],
+                        },
+                        # Somebody else's hook on the same event, carrying the
+                        # same matcher. Rewriting it would silently change a
+                        # tool the user pointed it at on purpose.
+                        {
+                            "matcher": (
+                                "Bash|PowerShell|Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*"
+                            ),
+                            "hooks": [{"type": "command", "command": "node theirs.js"}],
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert claude_config.migrate_claude_code_hooks() is True
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    entries = saved["hooks"]["PostToolUse"]
+    assert entries[0]["matcher"] == claude_config._AUGMENT_MATCHER
+    assert "Bash" not in entries[0]["matcher"]
+    assert "PowerShell" not in entries[0]["matcher"]
+    assert entries[1]["matcher"] == (
+        "Bash|PowerShell|Grep|Glob|Read|Edit|Write|mcp__.*[Rr]epowise.*__.*"
+    )
+
+
+def test_migrate_backfills_the_failure_hook_for_older_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An install predating PostToolUseFailure gains it on self-heal.
+
+    Without this the surface only ever reaches people who install fresh, which
+    is the smaller half of the population and the harder one to notice.
+    """
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings_path = tmp_path / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": claude_config._AUGMENT_MATCHER,
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": claude_config._augment_hook_command(),
+                                }
+                            ],
+                        }
+                    ],
+                    "SessionStart": [claude_config._session_start_entry()],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert claude_config.migrate_claude_code_hooks() is True
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert _repowise_entries(saved, "PostToolUseFailure") == [
+        (claude_config._FAILURE_MATCHER, claude_config._augment_hook_command())
+    ]
+    assert _repowise_entries(saved, "SubagentStart") == [
+        (claude_config._SUBAGENT_START_MATCHER, claude_config._augment_hook_command())
+    ]
+    assert claude_config.migrate_claude_code_hooks() is False
+
+
+def test_migrate_backfills_the_stop_hook_beside_a_user_stop_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older install gains the decision Stop entry once, and a user's Stop hook stays."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings_path = tmp_path / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    mine = {"hooks": [{"type": "command", "command": "notify-send done"}]}
+    augment = {"type": "command", "command": claude_config._augment_hook_command()}
+    settings_path.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [
+                        {"matcher": claude_config._AUGMENT_MATCHER, "hooks": [augment]}
+                    ],
+                    "Stop": [mine],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert claude_config.migrate_claude_code_hooks() is True
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert saved["hooks"]["Stop"][0] == mine
+    assert _repowise_entries(saved, "Stop") == [(None, claude_config._stop_hook_command())]
+    # Listed like every other user-settings hook, so doctor and `agents refresh` see it.
+    assert (
+        claude_config.CLAUDE_SETTINGS_LABEL,
+        claude_config._stop_hook_command(),
+    ) in claude_config.claude_code_hook_commands()
+    assert claude_config.migrate_claude_code_hooks() is False
+
+
+def test_the_stop_command_is_recognised_pinned_or_bare() -> None:
+    """Both forms map to the pinned one, so refresh repins it and doctor resolves it."""
+    want = claude_config._stop_hook_command()
+    assert claude_config._current_command(claude_config._STOP_HOOK_COMMAND) == want
+    assert claude_config._current_command(want) == want
+
+
+def test_migrate_preserves_a_user_failure_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's own PostToolUseFailure hook is kept; the repowise entry appends."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings_path = tmp_path / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": claude_config._AUGMENT_MATCHER,
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": claude_config._augment_hook_command(),
+                                }
+                            ],
+                        }
+                    ],
+                    "SessionStart": [claude_config._session_start_entry()],
+                    "PostToolUseFailure": [
+                        {"hooks": [{"type": "command", "command": "echo mine"}]}
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert claude_config.migrate_claude_code_hooks() is True
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    failure = saved["hooks"]["PostToolUseFailure"]
+    assert failure[0]["hooks"][0]["command"] == "echo mine"
+    assert _repowise_entries(saved, "PostToolUseFailure") == [
+        (claude_config._FAILURE_MATCHER, claude_config._augment_hook_command())
+    ]
 
 
 def test_migrate_claude_code_hooks_no_session_start_without_augment(
@@ -817,6 +1184,8 @@ def test_migrate_claude_code_hooks_no_session_start_without_augment(
     assert claude_config.migrate_claude_code_hooks() is False
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
     assert "SessionStart" not in saved["hooks"]
+    assert "SubagentStart" not in saved["hooks"]
+    assert "PostToolUseFailure" not in saved["hooks"]
 
 
 def test_migrate_claude_code_hooks_preserves_user_session_start(
@@ -848,7 +1217,7 @@ def test_migrate_claude_code_hooks_preserves_user_session_start(
     session = saved["hooks"]["SessionStart"]
     assert session[0]["hooks"][0]["command"] == "echo mine"
     assert _session_start_repowise_entries(saved) == [
-        ("startup|resume|clear", claude_config._AUGMENT_HOOK_COMMAND)
+        ("startup|resume|clear", claude_config._augment_hook_command())
     ]
 
 
@@ -872,8 +1241,8 @@ def test_migrate_claude_code_hooks_silent_on_malformed_json(
 
 def test_plugin_hooks_json_mirrors_settings_entries(repo_root: Path) -> None:
     """The bundled plugin's hooks.json must match what init writes to
-    settings.json; the emission dedup in augment assumes both surfaces
-    fire the same command on the same events."""
+    settings.json, in the unpinned form (a plugin ships without the CLI); the
+    emission dedup in augment assumes both surfaces fire on the same events."""
     plugin = json.loads(
         (repo_root / "plugins" / "claude-code" / "hooks" / "hooks.json").read_text(encoding="utf-8")
     )
@@ -887,7 +1256,8 @@ def test_plugin_hooks_json_mirrors_settings_entries(repo_root: Path) -> None:
         ]
 
     assert rows("PostToolUse") == [
-        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
+        (claude_config._AUGMENT_MATCHER, claude_config._AUGMENT_HOOK_COMMAND),
+        (claude_config._CAPTURE_MATCHER, claude_config._CAPTURE_HOOK_COMMAND),
     ]
     assert rows("SessionStart") == [
         (claude_config._SESSION_START_MATCHER, claude_config._AUGMENT_HOOK_COMMAND)
@@ -963,10 +1333,21 @@ def test_resolve_mcp_target_finds_workspace_through_multiple_ancestors(
     assert claude_config._resolve_mcp_target(deep) == workspace
 
 
-def test_register_with_claude_code_uses_workspace_root(
+def test_resolve_mcp_target_keeps_a_nested_non_member_repo(tmp_path: Path) -> None:
+    """A git repo cloned under a workspace it is not a member of registers itself."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _write_workspace_yaml(workspace)
+    clone = workspace / "test-repos" / "clone"
+    (clone / ".git").mkdir(parents=True)
+
+    assert claude_config._resolve_mcp_target(clone) == clone
+
+
+def test_register_with_claude_code_new_entry_follows_the_launch_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``register_with_claude_code`` against a workspace member targets the root."""
+    """A new Claude Code entry names no repo: Claude Code starts it in the project."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
 
     workspace = tmp_path / "ws"
@@ -977,19 +1358,13 @@ def test_register_with_claude_code_uses_workspace_root(
 
     settings_path = claude_config.register_with_claude_code(repo)
     assert settings_path is not None
-
-    args = _registered_repowise_args(settings_path)
-    # ``mcp <path> --transport stdio`` — second element is the target path
-    registered_path = Path(args[1])
-    assert registered_path == workspace.resolve()
+    assert _registered_repowise_args(settings_path) == ["mcp", "--transport", "stdio"]
 
 
 def test_register_with_claude_code_sibling_inits_dont_clobber(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bug this fix targets: indexing two sibling repos in a workspace
-    must converge on a single registration pointing at the workspace root,
-    not flip-flop between per-repo paths."""
+    """An entry pinned to the workspace root stays there when a sibling inits."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
 
     workspace = tmp_path / "ws"
@@ -1000,20 +1375,24 @@ def test_register_with_claude_code_sibling_inits_dont_clobber(
     ops = workspace / "ops"
     ops.mkdir()
 
+    settings = tmp_path / "home" / ".claude.json"
     claude_config.register_with_claude_code(engine)
-    first_args = _registered_repowise_args(tmp_path / "home" / ".claude" / "settings.json")
+    claude_config.merge_mcp_entry(
+        settings, claude_config.generate_mcp_config(workspace)["mcpServers"]
+    )
+    first_args = _registered_repowise_args(settings)
 
     claude_config.register_with_claude_code(ops)
-    second_args = _registered_repowise_args(tmp_path / "home" / ".claude" / "settings.json")
+    second_args = _registered_repowise_args(settings)
 
     assert first_args == second_args
     assert Path(first_args[1]) == workspace.resolve()
 
 
-def test_register_with_claude_code_no_workspace_uses_repo_path(
+def test_register_with_claude_code_solo_repo_follows_the_launch_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without a workspace yaml in any ancestor, behavior is unchanged."""
+    """Outside a workspace a new entry names no repo either."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
 
     solo = tmp_path / "solo"
@@ -1021,9 +1400,7 @@ def test_register_with_claude_code_no_workspace_uses_repo_path(
 
     settings_path = claude_config.register_with_claude_code(solo)
     assert settings_path is not None
-
-    args = _registered_repowise_args(settings_path)
-    assert Path(args[1]) == solo.resolve()
+    assert _registered_repowise_args(settings_path) == ["mcp", "--transport", "stdio"]
 
 
 def test_register_with_claude_desktop_uses_workspace_root(

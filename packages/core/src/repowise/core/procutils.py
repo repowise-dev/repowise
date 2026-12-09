@@ -1,4 +1,4 @@
-"""Cross-platform process liveness and identity helpers (stdlib only).
+"""Cross-platform process liveness and identity helpers, and a file lock (stdlib only).
 
 Used by two consumers:
 
@@ -25,11 +25,13 @@ Design constraints, in order:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -228,6 +230,7 @@ def _ps_field(pid: int, field: str) -> str | None:
         out = subprocess.run(
             ["ps", "-p", str(pid), "-o", f"{field}="],
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=5,
         )
@@ -371,3 +374,76 @@ def ancestor_chain(pid: int | None = None, max_depth: int = 12) -> list[ProcInfo
         chain.append(ProcInfo(pid=parent, name=name, create_token=process_create_token(parent)))
         current = parent
     return chain
+
+
+def available_memory_bytes() -> int | None:
+    """Best-effort available physical memory without an optional dependency."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemoryStatus(ctypes.Structure):
+                _fields_ = [
+                    ("length", ctypes.c_ulong),
+                    ("memory_load", ctypes.c_ulong),
+                    ("total_physical", ctypes.c_ulonglong),
+                    ("available_physical", ctypes.c_ulonglong),
+                    ("total_page_file", ctypes.c_ulonglong),
+                    ("available_page_file", ctypes.c_ulonglong),
+                    ("total_virtual", ctypes.c_ulonglong),
+                    ("available_virtual", ctypes.c_ulonglong),
+                    ("available_extended_virtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.available_physical)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return int(pages) * int(page_size)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def try_lock_file(fh: Any) -> bool:
+    """Take an exclusive lock on the open file *fh* without waiting.
+
+    The operating system's lock (``msvcrt.locking`` / ``flock``), so the kernel
+    drops it when its owner exits: a crashed holder never leaves a lock behind.
+    Two handles on one file conflict also inside one process.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def unlock_file(fh: Any) -> None:
+    """Release a lock :func:`try_lock_file` took on *fh*."""
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

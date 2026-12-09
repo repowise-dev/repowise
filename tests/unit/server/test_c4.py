@@ -241,3 +241,107 @@ def test_the_batched_and_per_container_paths_agree_on_a_nested_container() -> No
             siblings = tuple(r + "/" for r in roots if r != root)
             per_container = _owned_by(node_id, root, siblings)
             assert per_container is (batched == [root]), (node_id, root)
+
+
+async def test_l3_relations_with_root_container(client: AsyncClient, app) -> None:
+    """A root manifest adds a catch-all ``""`` container. Its file mapping must
+    not overwrite the focused container's component mapping, or every L3 edge
+    inside a nested container is lost."""
+    repo = await create_test_repo(client)
+    repo_id = repo["id"]
+    async with app.state.session_factory() as session:
+        files = [
+            "pyproject.toml",
+            "scripts/run.py",
+            "packages/core/pyproject.toml",
+            "packages/core/parser/lex.py",
+            "packages/core/graph/build.py",
+        ]
+        await batch_upsert_graph_nodes(
+            session,
+            repo_id,
+            [
+                {"node_id": f, "node_type": "file", "language": "python", "symbol_count": 1}
+                for f in files
+            ],
+        )
+        await batch_upsert_graph_edges(session, repo_id, [
+            {"source_node_id": "packages/core/graph/build.py", "target_node_id": "packages/core/parser/lex.py", "edge_type": "imports"},
+            {"source_node_id": "scripts/run.py", "target_node_id": "packages/core/graph/build.py", "edge_type": "imports"},
+        ])
+        await session.commit()
+
+    l2 = (await client.get(f"/api/graph/{repo_id}/c4/l2")).json()
+    assert {c["path"] for c in l2["containers"]} == {"", "packages/core"}
+
+    body = (
+        await client.get(
+            f"/api/graph/{repo_id}/c4/l3", params={"container_id": "pkg:packages/core"}
+        )
+    ).json()
+    comp_ids = {c["id"] for c in body["components"]}
+    edges = {(r["source_id"], r["target_id"]) for r in body["relations"]}
+    # The in-container edge survives as component → component.
+    assert any(s in comp_ids and t in comp_ids and s != t for s, t in edges)
+    # The root container's file still shows as an inbound container edge.
+    assert any(s == "pkg:." and t in comp_ids for s, t in edges)
+
+    # And the root container's own L3 sees the outbound edge to packages/core.
+    root = (
+        await client.get(f"/api/graph/{repo_id}/c4/l3", params={"container_id": "pkg:."})
+    ).json()
+    assert ("pkg:packages/core" in {r["target_id"] for r in root["relations"]})
+
+
+async def test_zoom_map_endpoint_returns_json_and_restores_the_collector(
+    client: AsyncClient, app
+) -> None:
+    import gc
+
+    repo_id = await _seed_two_containers(client, app)
+    assert gc.isenabled()
+    resp = await client.get(f"/api/graph/{repo_id}/zoom-map")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/json"
+    body = resp.json()
+    assert body["root_id"] and isinstance(body["nodes"], list)
+    assert gc.isenabled()
+
+
+def test_cyclic_gc_pause_nests_and_keeps_a_disabled_collector_disabled() -> None:
+    import gc
+
+    from repowise.server.routers.c4 import _cyclic_gc_paused
+
+    assert gc.isenabled()
+    with _cyclic_gc_paused():
+        assert not gc.isenabled()
+        with _cyclic_gc_paused():
+            assert not gc.isenabled()
+        assert not gc.isenabled()
+    assert gc.isenabled()
+
+    gc.disable()
+    try:
+        with _cyclic_gc_paused():
+            pass
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def test_cyclic_gc_pause_ends_with_the_request_that_started_it() -> None:
+    import gc
+
+    from repowise.server.routers.c4 import _cyclic_gc_paused
+
+    first, second = _cyclic_gc_paused(), _cyclic_gc_paused()
+    first.__enter__()
+    second.__enter__()
+    assert not gc.isenabled()
+    # The first request ends while the second is still building: the
+    # collector comes back now, not when the overlap finally drains.
+    first.__exit__(None, None, None)
+    assert gc.isenabled()
+    second.__exit__(None, None, None)
+    assert gc.isenabled()

@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from repowise.cli.commands.doctor_cmd import _distill_checks
 from repowise.cli.commands.hook_cmd import rewrite_install, rewrite_uninstall
 from repowise.cli.editor_integrations import claude_config
+from repowise.cli.mcp_config import hook_direct_command
 from repowise.core.distill.config import (
     omission_store_settings,
     validate_distill_config,
@@ -79,7 +80,7 @@ def test_validate_store_values() -> None:
 
 
 def test_validate_enabled_must_be_bool() -> None:
-    problems = validate_distill_config({"enabled": "yes"})
+    problems = validate_distill_config({"enabled": "maybe"})
     assert problems == ["distill.enabled: must be true or false"]
 
 
@@ -143,10 +144,18 @@ def _isolate_codex(monkeypatch):
 
 @pytest.fixture
 def no_real_hook(monkeypatch):
-    """Keep doctor away from the developer's real ~/.claude/settings.json."""
+    """Keep doctor away from the developer's real ~/.claude/settings.json.
+
+    Both entry points are stubbed on purpose. Patching the presence check
+    alone worked only while nothing else read the file, and the matcher
+    lookup does — leaving the isolation to depend on which of the two a
+    caller happens to reach first is how a suite starts passing or failing
+    on the machine that runs it.
+    """
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 
     monkeypatch.setattr(ClaudeCodeAdapter, "rewrite_hook_installed", lambda self: False)
+    monkeypatch.setattr(ClaudeCodeAdapter, "rewrite_hook_matcher", lambda self: None)
 
 
 def _rows(repo: Path) -> dict[str, tuple[bool, str]]:
@@ -195,10 +204,22 @@ def test_doctor_store_over_cap_fails(repo: Path, no_real_hook) -> None:
     assert "over cap" in rows["Omission store"][1]
 
 
+def _live_hook(monkeypatch, adapter_cls, unmatched: tuple[str, ...] = ()) -> None:
+    """Report *adapter_cls*'s rewrite hook as installed, without reading $HOME.
+
+    Patching only the presence check would leave the matcher lookup reading the
+    developer's real settings, which makes the assertion depend on the machine.
+    """
+    from repowise.cli.agent_adapters.base import RewriteHookStatus
+
+    status = RewriteHookStatus(True, "Bash|PowerShell", unmatched, True)
+    monkeypatch.setattr(adapter_cls, "rewrite_hook_status", lambda self: status)
+
+
 def test_doctor_hook_installed_with_repo_opt_out(repo: Path, monkeypatch) -> None:
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 
-    monkeypatch.setattr(ClaudeCodeAdapter, "rewrite_hook_installed", lambda self: True)
+    _live_hook(monkeypatch, ClaudeCodeAdapter)
     (repo / ".repowise" / "config.yaml").write_text(
         "distill:\n  commands:\n    enabled: false\n", encoding="utf-8"
     )
@@ -210,11 +231,73 @@ def test_doctor_reports_codex_surface_when_installed(repo: Path, monkeypatch) ->
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
     from repowise.cli.agent_adapters.codex import CodexAdapter
 
-    monkeypatch.setattr(ClaudeCodeAdapter, "rewrite_hook_installed", lambda self: True)
+    _live_hook(monkeypatch, ClaudeCodeAdapter)
     monkeypatch.setattr(CodexAdapter, "detect", lambda self: True)
-    monkeypatch.setattr(CodexAdapter, "rewrite_hook_installed", lambda self: True)
+    _live_hook(monkeypatch, CodexAdapter)
     rows = _rows(repo)
-    assert rows["Distill rewrite hook"][1] == "installed: claude-code, codex"
+    assert rows["Distill rewrite hook"][1].startswith("installed: claude-code, codex; ")
+
+
+def test_doctor_warns_when_repowise_is_not_on_path(repo: Path, monkeypatch) -> None:
+    # The hook still fires from its pinned path, but it skips every rewrite.
+    from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
+
+    _live_hook(monkeypatch, ClaudeCodeAdapter)
+    monkeypatch.setenv("PATH", str(repo / "empty-bin"))
+    rows = _rows(repo)
+    assert rows["Distill rewrite hook"][1].startswith(
+        "installed: claude-code; repowise is not on PATH, so no command is rewritten"
+    )
+
+
+def test_doctor_keeps_the_matcher_fix_when_repowise_is_not_on_path(
+    repo: Path, monkeypatch
+) -> None:
+    from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
+    from repowise.cli.commands.doctor_cmd._checks.integrations import _rewrite_hook_row
+
+    _live_hook(monkeypatch, ClaudeCodeAdapter, unmatched=("PowerShell",))
+    monkeypatch.setenv("PATH", str(repo / "empty-bin"))
+    row = _rewrite_hook_row({})
+    assert "not on PATH" in row.detail
+    assert row.fix == "repowise hook rewrite install"
+
+
+def test_doctor_names_what_a_narrowed_matcher_misses(repo: Path, monkeypatch) -> None:
+    # An entry left behind by a tool rename is registered and rewrites only
+    # some of what the agent runs. Reporting it as plain "installed" is the
+    # answer that hides why nothing is being distilled.
+    from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
+
+    _live_hook(monkeypatch, ClaudeCodeAdapter, unmatched=("PowerShell",))
+    rows = _rows(repo)
+    assert rows["Distill rewrite hook"][1].startswith(
+        "installed: claude-code (matcher misses PowerShell); "
+    )
+
+
+def test_doctor_says_who_approves_a_rewrite(repo: Path, monkeypatch) -> None:
+    # 0.64 changed who approves: the user's Claude Code rules, then a prompt.
+    from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
+
+    _live_hook(monkeypatch, ClaudeCodeAdapter)
+    detail = _rows(repo)["Distill rewrite hook"][1]
+    assert "rewrites follow your Claude Code rules" in detail
+    assert "Bash(pytest:*)" in detail
+
+
+def test_doctor_warns_that_a_repo_allow_is_ignored(repo: Path, no_real_hook) -> None:
+    (repo / ".repowise" / "config.yaml").write_text(
+        "distill:\n  commands:\n    permission: allow\n    families:\n"
+        "      test_output: allow\n      git_diff: ask\n",
+        encoding="utf-8",
+    )
+    checks = {c.name: c for c in _distill_checks(repo)}
+    row = checks["Distill config"]
+    assert row.ok is True and row.level == "warn"
+    assert "distill.commands.permission, distill.commands.families.test_output" in row.detail
+    assert "git_diff" not in row.detail
+    assert "Bash(pytest:*)" in row.detail
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +363,7 @@ def test_install_workspace_mode_re_enables_every_repo(
         assert cfg["distill"]["commands"]["enabled"] is True
 
 
-def test_uninstall_removes_hook_but_leaves_repo_config(
+def test_uninstall_removes_hook_and_disables_repo_config(
     tmp_path: Path, settings_path: Path, monkeypatch
 ) -> None:
     from repowise.core.repo_config import load_repo_config
@@ -295,10 +378,36 @@ def test_uninstall_removes_hook_but_leaves_repo_config(
     assert "removed" in result.output
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     assert not data.get("hooks", {}).get("PreToolUse")
-    # Uninstall is global (settings.json); per-repo config stays as-is so a
-    # later reinstall does not need to re-discover repo preferences.
     cfg = load_repo_config(repo)
-    assert cfg["distill"]["commands"]["enabled"] is True
+    assert cfg["distill"]["commands"]["enabled"] is False
+
+
+def test_uninstall_workspace_disables_all_repo_configs(
+    tmp_path: Path, settings_path: Path, monkeypatch
+) -> None:
+    from repowise.core.repo_config import load_repo_config
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    root = tmp_path / "workspace"
+    root.mkdir(parents=True)
+    aliases = ("alpha", "beta")
+    for alias in aliases:
+        repo = root / alias
+        (repo / ".repowise").mkdir(parents=True)
+    WorkspaceConfig(repos=[RepoEntry(path=a, alias=a) for a in aliases], default_repo="alpha").save(
+        root
+    )
+    monkeypatch.chdir(root)
+
+    CliRunner().invoke(rewrite_install, ["--workspace"])
+    for alias in aliases:
+        assert load_repo_config(root / alias)["distill"]["commands"]["enabled"] is True
+
+    result = CliRunner().invoke(rewrite_uninstall, ["--workspace"])
+    assert result.exit_code == 0
+    assert "disabled" in result.output
+    for alias in aliases:
+        assert load_repo_config(root / alias)["distill"]["commands"]["enabled"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +448,7 @@ def test_install_with_supported_codex_writes_hook_and_agents_md(
     assert "ask-with-rewrite" in result.output  # the honesty note
     data = json.loads(codex_env.read_text(encoding="utf-8"))
     commands = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert commands == ["repowise-rewrite --agent codex"]
+    assert commands == [hook_direct_command("repowise-rewrite", "--agent codex")]
     assert "REPOWISE_DISTILL" in (repo / "AGENTS.md").read_text(encoding="utf-8")
 
 
@@ -377,6 +486,30 @@ def test_uninstall_removes_codex_hook_and_agents_md_section(
     assert not (repo / "AGENTS.md").exists()  # awareness section round-tripped away
 
 
+def test_uninstall_removes_agents_md_section_when_codex_not_detected(
+    tmp_path: Path, settings_path: Path, monkeypatch
+) -> None:
+    from repowise.cli.agent_adapters.codex import CodexAdapter
+    from repowise.cli.editor_integrations import codex_config
+
+    monkeypatch.setattr(CodexAdapter, "detect", lambda self: True)
+    monkeypatch.setattr(codex_config, "codex_cli_version", lambda: (0, 137, 0))
+    repo = _make_repo(tmp_path, monkeypatch)
+
+    # Install writes AGENTS.md while Codex is detected
+    CliRunner().invoke(rewrite_install, [])
+    assert (repo / "AGENTS.md").exists()
+    assert "REPOWISE_DISTILL" in (repo / "AGENTS.md").read_text(encoding="utf-8")
+
+    # Simulate Codex no longer detected
+    monkeypatch.setattr(CodexAdapter, "detect", lambda self: False)
+
+    result = CliRunner().invoke(rewrite_uninstall, [])
+    assert result.exit_code == 0
+    assert "AGENTS.md distill section removed" in result.output
+    assert not (repo / "AGENTS.md").exists()
+
+
 def test_status_is_honest_about_codex_capability(
     tmp_path: Path, settings_path: Path, codex_env: Path, monkeypatch
 ) -> None:
@@ -408,3 +541,25 @@ def test_status_notes_allow_only_posture_on_supported_codex(
     assert "codex rewrite hook: installed" in result.output
     assert "ask-with-rewrite" in result.output
     assert "AGENTS.md distill section: installed" in result.output
+
+
+def test_doctor_store_measures_live_pages_not_the_pruned_file(repo: Path, no_real_hook) -> None:
+    """Pruned rows leave free pages in the file; only the live ones count."""
+    import secrets
+
+    (repo / ".repowise" / "config.yaml").write_text(
+        "distill:\n  omission_store:\n    max_mb: 0.5\n", encoding="utf-8"
+    )
+    db = repo / ".repowise" / "omissions" / "omissions.db"
+    store = OmissionStore(db, max_mb=100)
+    for _ in range(40):
+        # Random text, so the store's compression cannot shrink it away.
+        store.put(secrets.token_hex(50_000), source="cli:logs", original_tokens=10, kept_tokens=2)
+    store.close()
+    store = OmissionStore(db, max_mb=0.5)
+    store.prune()
+    store.close()
+    assert db.stat().st_size > 1.5 * 1024 * 1024  # the file keeps its high-water mark
+    rows = _rows(repo)
+    assert rows["Omission store"][0] is True
+    assert "in use" in rows["Omission store"][1]

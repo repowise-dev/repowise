@@ -8,7 +8,7 @@ from pathlib import Path
 
 from repowise.core.docs_mode import resolve_docs_mode
 
-from ._shared import _find_repo_root
+from ._shared import _borrowed_index, _find_repo_root
 
 _GIT_COMMIT_PATTERNS = (
     "git commit",
@@ -39,7 +39,7 @@ def _handle_bash_post(tool_input: dict, tool_output: object, cwd: str) -> str | 
          out of sync.
     """
     output = tool_output if isinstance(tool_output, dict) else {"stdout": str(tool_output)}
-    exit_code = _extract_exit_code(output)
+    exit_code = extract_exit_code(output)
     if exit_code is None:
         stdout = output.get("stdout", "")
         stderr = output.get("stderr", "")
@@ -54,7 +54,8 @@ def _handle_bash_post(tool_input: dict, tool_output: object, cwd: str) -> str | 
         return None
 
     repo_path = _find_repo_root(Path(cwd))
-    if repo_path is None:
+    # A worktree's commit does not age its main checkout's index.
+    if repo_path is None or _borrowed_index(Path(cwd), repo_path):
         return None
 
     state_path = repo_path / ".repowise" / "state.json"
@@ -191,7 +192,7 @@ def _record_warning(repo_path: object, head: str) -> None:
         marker.write_text(head, encoding="utf-8")
 
 
-def _extract_exit_code(tool_output: dict) -> int | None:
+def extract_exit_code(tool_output: dict) -> int | None:
     """Extract a process exit code from known hook output shapes."""
     for key in ("exit_code", "exitCode", "status"):
         value = tool_output.get(key)

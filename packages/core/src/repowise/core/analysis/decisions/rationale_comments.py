@@ -36,6 +36,7 @@ __all__ = [
     "has_causal_marker",
     "has_rationale_marker",
     "is_license_or_boilerplate",
+    "is_license_text",
     "looks_like_commented_out_code",
     "marker_strength",
 ]
@@ -171,6 +172,15 @@ LINE_PREFIXES: dict[str, tuple[str, ...]] = {
     "cc": ("//",),
     "cpp": ("//",),
     "hpp": ("//",),
+    # The other C and C++ spellings, include fragments and Objective-C++. Not
+    # ``.m``, which MATLAB shares, nor ``.inc``, which PHP and Pascal share.
+    "cxx": ("//",),
+    "hh": ("//",),
+    "hxx": ("//",),
+    "inl": ("//",),
+    "ipp": ("//",),
+    "tpp": ("//",),
+    "mm": ("//",),
     "java": ("//",),
     "kt": ("//",),
     "kts": ("//",),
@@ -183,6 +193,8 @@ LINE_PREFIXES: dict[str, tuple[str, ...]] = {
     "lua": ("--",),
     "hs": ("--",),
     "elm": ("--",),
+    # Tree-sitter query files (and Scheme). Longest prefix first: ";; x" is common.
+    "scm": (";;", ";"),
 }
 
 # Extensions that use C-style /* ... */ block comments.
@@ -201,6 +213,13 @@ C_BLOCK_EXTS: frozenset[str] = frozenset(
         "cc",
         "cpp",
         "hpp",
+        "cxx",
+        "hh",
+        "hxx",
+        "inl",
+        "ipp",
+        "tpp",
+        "mm",
         "java",
         "kt",
         "kts",
@@ -215,7 +234,7 @@ C_BLOCK_EXTS: frozenset[str] = frozenset(
 # The set of extensions this module can mine — anything we know a comment
 # syntax for. Markdown / RST / plain text are deliberately excluded: their
 # prose is full of causal words ("because") that are not code rationale, and
-# README / docs already feed the readme_mining source.
+# README / docs are not mined for decisions any more (readme_mining retired).
 CODE_EXTENSIONS: frozenset[str] = frozenset(LINE_PREFIXES) | C_BLOCK_EXTS
 
 # ---------------------------------------------------------------------------
@@ -237,6 +256,11 @@ _LICENSE_RE = re.compile(
         | apache\ license
         | bsd\ license
         | this\ (file|software|program)\ is\ (free\ software|distributed)
+        # zlib and MIT warranty text, which a header can split from its
+        # copyright line by a blank line.
+        | provided\ ['"]as[-\ ]is['"]
+        | express\ or\ implied\ warranty
+        | must\ not\ be\ misrepresented
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -272,7 +296,6 @@ _WORD_RE = re.compile(r"[A-Za-z']{2,}")
 _MIN_COMMENT_CHARS = 25
 _MIN_COMMENT_WORDS = 5
 _MAX_COMMENT_CHARS = 600
-_MAX_BLOCK_LINES = 12
 
 
 @dataclass(frozen=True)
@@ -283,7 +306,7 @@ class CommentBlock:
     end_line: int
     text: str  # cleaned, single-spaced join of the comment body
     body_lines: tuple[str, ...] = field(default_factory=tuple)  # per-line bodies
-    kind: str = "line"  # "line" | "block" (/* */) | "doc" (triple-quoted)
+    kind: str = "line"  # "line" | "block" (/* */) | "doc" (docstring; C/C++ ///, /** */)
 
 
 @dataclass(frozen=True)
@@ -294,6 +317,7 @@ class HarvestedComment:
     end_line: int
     text: str
     strength: int  # number of distinct rationale markers present
+    causal: bool = False  # carries a strong CAUSAL_MARKERS reason
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +336,33 @@ def _strip_comment_open(stripped: str, prefixes: tuple[str, ...]) -> str | None:
 
 # A line that is only a divider rule (``# -------`` / ``// =====`` / ``***``).
 # These delimit comment runs and must never be glued into the rationale text.
-_SEPARATOR_CHARS = frozenset("-=*~_#/+.<> ")
+_SEPARATOR_CHARS = frozenset("-=*~_#/+.<>; ")
+
+
+# Doc-comment openers: ``/// x``, ``//! x``, ``/** x */``, ``/*! x */``.
+# ``////`` and ``/***`` are banners, not docs.
+_DOC_LINE_OPENERS = ("///", "//!")
+# Only in C, C++ and Objective-C are they read as docs (kind ``"doc"``, opener
+# stripped whole, skipped by the index-time harvest like a Python docstring):
+# there they are Doxygen API reference in headers. Measured on blind-labelled samples, 4 of 30 such blocks
+# in Jolt, recast and SFML stated a reason; in TypeScript, Kotlin and Rust
+# repositories 20 of 57 did, since there the doc comment is where code is
+# explained.
+_DOC_COMMENT_EXTS: frozenset[str] = frozenset(
+    {"c", "h", "cc", "cpp", "hpp", "cxx", "hh", "hxx", "inl", "ipp", "tpp", "mm"}
+)
+
+
+def _doc_line_body(stripped: str) -> str | None:
+    """The text of a ``///`` or ``//!`` doc line, else None."""
+    if stripped.startswith(_DOC_LINE_OPENERS) and not stripped.startswith("////"):
+        return stripped[3:].lstrip()
+    return None
+
+
+def _opens_doc_block(after_open: str) -> bool:
+    """Whether the text after ``/*`` opens a doc block (``/** x``, ``/*! x``)."""
+    return after_open[:1] in ("*", "!") and after_open[1:2] not in ("*", "/")
 
 
 def _is_separator(body: str) -> bool:
@@ -364,6 +414,7 @@ def extract_comment_blocks(
 
     cur_start = 0
     cur_parts: list[str] = []
+    cur_kind = "line"
 
     def _flush() -> None:
         nonlocal cur_start, cur_parts
@@ -376,18 +427,20 @@ def extract_comment_blocks(
                         end_line=cur_start + len(cur_parts) - 1,
                         text=joined,
                         body_lines=tuple(cur_parts),
-                        kind="line",
+                        kind=cur_kind,
                     )
                 )
         cur_start = 0
         cur_parts = []
 
     in_c_block = False
+    c_block_kind = "block"
     in_pydoc = False
     pydoc_delim = ""
     block_start = 0
     block_parts: list[str] = []
     has_c_block = ext in C_BLOCK_EXTS
+    reads_docs = ext in _DOC_COMMENT_EXTS
     has_pydoc = ext in ("py", "pyi")
 
     for i, raw in enumerate(lines, start=1):
@@ -402,7 +455,9 @@ def extract_comment_blocks(
                 in_c_block = False
                 joined = " ".join(p for p in block_parts if p).strip()
                 if joined:
-                    blocks.append(CommentBlock(block_start, i, joined, tuple(block_parts), "block"))
+                    blocks.append(
+                        CommentBlock(block_start, i, joined, tuple(block_parts), c_block_kind)
+                    )
                 block_parts = []
             continue
 
@@ -427,9 +482,14 @@ def extract_comment_blocks(
             if _is_separator(body):
                 _flush()
                 continue
+            doc = _doc_line_body(stripped) if reads_docs else None
+            kind = "line" if doc is None else "doc"
+            if cur_parts and kind != cur_kind:
+                _flush()
             if not cur_parts:
                 cur_start = i
-            cur_parts.append(body)
+                cur_kind = kind
+            cur_parts.append(body if doc is None else doc)
             continue
 
         # not a full-line comment → flush any pending run
@@ -439,14 +499,21 @@ def extract_comment_blocks(
         if has_c_block and "/*" in stripped:
             open_idx = stripped.find("/*")
             close_idx = stripped.find("*/", open_idx + 2)
+            opens_doc = reads_docs and _opens_doc_block(stripped[open_idx + 2 :])
+            kind = "doc" if opens_doc else "block"
             if close_idx != -1:
-                seg = stripped[open_idx + 2 : close_idx].strip()
+                seg = stripped[open_idx + 2 : close_idx]
+                # ``/**< x */`` documents the member to its left.
+                seg = (seg[1:].removeprefix("<") if opens_doc else seg).strip()
                 if seg:
-                    blocks.append(CommentBlock(i, i, seg, (seg,), "block"))
+                    blocks.append(CommentBlock(i, i, seg, (seg,), kind))
             else:
                 in_c_block = True
+                c_block_kind = kind
                 block_start = i
-                block_parts = [stripped[open_idx + 2 :].lstrip("*").strip()]
+                first = stripped[open_idx + 2 :]
+                first = first[1:].removeprefix("<") if opens_doc else first.lstrip("*")
+                block_parts = [first.strip()]
             continue
 
         # --- start of a python docstring (module / class / function doc) ---
@@ -499,6 +566,11 @@ def marker_strength(text: str) -> int:
     comments so the strongest survive the per-file cap."""
     low = text.lower()
     return sum(1 for m in RATIONALE_MARKERS if m in low)
+
+
+def is_license_text(text: str) -> bool:
+    """True for license, copyright and SPDX text, without the preamble check."""
+    return bool(_LICENSE_RE.search(text))
 
 
 def is_license_or_boilerplate(text: str) -> bool:
@@ -567,6 +639,7 @@ def harvest_file_rationale(
     max_per_file: int = 3,
     include_docstrings: bool = False,
     require_causal: bool = True,
+    require_marker: bool = True,
 ) -> list[HarvestedComment]:
     """Mine the rationale-bearing comments from one file's text.
 
@@ -576,15 +649,16 @@ def harvest_file_rationale(
 
     ``ext`` must name a known code extension; non-code files return ``[]``.
 
-    ``include_docstrings=False`` skips triple-quoted docstrings: they are the
-    documented API surface (already mined by the page generator / readme
+    ``include_docstrings=False`` skips docstrings and C, C++ and Objective-C doc
+    comments (``///``, ``//!``, ``/** */``, ``/*! */``): they are the documented API surface (already mined by the page generator / readme
     sources); the hidden rationale this targets lives in ``#`` / ``//`` /
     ``/* */`` comments. The MCP live-grep miner sets it ``True`` for maximum
     recall.
 
     ``require_causal=True`` demands a strong :data:`CAUSAL_MARKERS` reason
     rather than any intent label. The MCP recall miner sets it ``False`` to
-    surface any marker-bearing comment.
+    surface any marker-bearing comment. ``require_marker=False`` keeps a
+    comment with no marker at all, for a caller that ranks by the question.
     """
     ext = ext.lower()
     if ext not in CODE_EXTENSIONS:
@@ -603,7 +677,7 @@ def harvest_file_rationale(
         body = _clean(b.text)
         if _too_thin(body):
             continue
-        if not marker_test(body):
+        if require_marker and not marker_test(body):
             continue
         # License / SPDX / shebang preamble is the dominant false positive.
         if is_license_or_boilerplate(body):
@@ -611,15 +685,15 @@ def harvest_file_rationale(
         if looks_like_commented_out_code(b.body_lines):
             continue
 
-        end = b.end_line
-        if end - b.start_line + 1 > _MAX_BLOCK_LINES:
-            end = b.start_line + _MAX_BLOCK_LINES - 1
+        # The range spans the whole block, so it holds every line the
+        # (char-capped) text quotes.
         kept.append(
             HarvestedComment(
                 start_line=b.start_line,
-                end_line=end,
+                end_line=b.end_line,
                 text=_truncate(body),
                 strength=marker_strength(body),
+                causal=has_causal_marker(body),
             )
         )
 

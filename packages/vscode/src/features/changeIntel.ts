@@ -131,13 +131,13 @@ export function registerChangeIntel(ctx: RepowiseContext): vscode.Disposable {
     const fileItems: Item[] = current.map((p) => ({
       label: `$(file) ${baseName(p.partner)}`,
       description: `co-changed ${p.score}×`,
-      detail: `${p.partner} — usually changes with ${p.withChanged}`,
+      detail: `${p.partner} · usually changes with ${p.withChanged}`,
       action: "open",
       partner: p.partner,
     }));
     const actions: Item[] = [
       {
-        label: "$(pulse) Open Change Risk",
+        label: "$(pulse) Open Review",
         detail: "See the full impact of this change set",
         action: "panel",
       },

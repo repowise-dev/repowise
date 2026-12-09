@@ -27,6 +27,7 @@ class TestListProviders:
         assert "ollama" in providers
         assert "litellm" in providers
         assert "codex_cli" in providers
+        assert "copilot_cli" in providers
         assert "mock" in providers
         assert "kimi" in providers
         assert "minimax" in providers
@@ -118,5 +119,5 @@ class TestCustomProviderRegistration:
         assert received.get("api_key") == "key-123"
 
     def test_builtin_count(self) -> None:
-        """Sanity check: we have exactly 12 built-in providers."""
-        assert len(_BUILTIN_PROVIDERS) == 12
+        """Sanity check: we have exactly 14 built-in providers."""
+        assert len(_BUILTIN_PROVIDERS) == 15

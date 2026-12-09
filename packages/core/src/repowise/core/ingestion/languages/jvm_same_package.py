@@ -9,10 +9,10 @@ import resolvers therefore produce **no edge at all** between the files
 of a tightly-coupled package, which makes exactly the most cohesive
 parts of a Java/Kotlin codebase look disconnected.
 
-This pass mirrors the C# member-reads prior art
-(:mod:`.csharp_member_reads`): a self-contained, regex-driven scan over
-raw source text that emits conservative graph edges after the regular
-import resolution phases ran.
+This is the JVM binding of the shared implicit-scope scan
+(:mod:`.scope_scan`): that module owns the identifier scan, the
+one-declaring-file rule and the edge emission; this one supplies the package
+index, the default-import skip list and the JVM shadowing rule.
 
 For each JVM file A in a multi-file package, every capitalized
 identifier in A's source is checked against the package's declared
@@ -41,16 +41,19 @@ separately and any false positive is diagnosable at the source.
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+
+from ..cohesion import SAME_PACKAGE_HINT
+from .scope_scan import FileScope, ScopeTier, collect_source_texts, emit_scope_edges
 
 if TYPE_CHECKING:
     import networkx as nx
 
+    from ...build_units import BuildUnitIndex
     from ..resolvers.jvm_workspace import JvmWorkspaceIndex
 
-# Capitalized identifier — candidate type reference.
-_TYPE_IDENT_RE = re.compile(r"\b[A-Z][A-Za-z0-9_]*\b")
+_JVM_LANGUAGES = ("java", "kotlin", "scala")
 
 # ``import a.b.C`` / ``import static a.b.C.d`` — collect the simple type
 # name so explicitly-imported names never produce a same-package edge.
@@ -99,85 +102,136 @@ _SCALA_DEFAULT_TYPES = frozenset({
     "Tuple3", "Range", "App", "Serializable", "Product", "Equals", "Unit",
 })
 
-_SAME_PACKAGE_HINT = "same_package"
+
+def _shadowed_names(text: str) -> frozenset[str]:
+    """Simple names *text* imports explicitly — those shadow a package sibling.
+
+    Wildcard and static-member imports shadow nothing here: neither yields a
+    capitalized simple name.
+    """
+    names = {
+        m.group(1).rstrip(".").rsplit(".", 1)[-1]
+        for m in _IMPORT_LINE_RE.finditer(text)
+    }
+    for m in _IMPORT_BRACES_RE.finditer(text):
+        names.update(re.findall(r"\w+", m.group(1)))
+    return frozenset(names)
 
 
 def resolve_jvm_same_package_refs(
     graph: nx.DiGraph,
     jvm_index: JvmWorkspaceIndex,
     texts: dict[str, str],
+    build_units: BuildUnitIndex | None = None,
 ) -> int:
     """Emit same-package ``imports`` edges for JVM files.
 
     *texts* maps repo-relative path → source text for every Java/Kotlin
     (and Scala, once routed through the index) file to scan.
 
+    *build_units*, when given, enforces the build tool's dependency
+    directions: a candidate edge whose **declaring** file's unit depends,
+    directly or transitively, on the **referencing** file's unit is dropped —
+    Gradle forbids that dependency, so the reference cannot be real (a
+    package split across modules is one scope to the package index, so a
+    KDoc mention alone would otherwise link a library to the app built on
+    it). A file with no unit, or a missing index, keeps every edge.
+
     Returns the number of edges added.
     """
     from ..resolvers.jvm_workspace import _JAVA_LANG_TYPES
 
-    skip_names = _JAVA_LANG_TYPES | _KOTLIN_DEFAULT_TYPES | _SCALA_DEFAULT_TYPES
+    transitive_deps = _transitive_deps_fn(build_units)
 
-    count = 0
-    for path, text in texts.items():
+    def may_link(referencing: str, declaring: str) -> bool:
+        if build_units is None:
+            return True
+        ref_units = {u.id for u in build_units.units_owning(referencing)}
+        if not ref_units:
+            return True
+        dec_units = {u.id for u in build_units.units_owning(declaring)}
+        # Files sharing a build unit always link.
+        if ref_units & dec_units:
+            return True
+        # A referencing unit that reaches one of the declaring file's
+        # units can see the declaring file (e.g. the file is also owned
+        # by a downstream unit), so the edge stays.
+        if any(transitive_deps(ref) & dec_units for ref in ref_units):
+            return True
+        for unit in dec_units:
+            for ref in transitive_deps(unit) & ref_units:
+                if unit not in transitive_deps(ref):
+                    # the declaring module is built on the referrer and the
+                    # referrer doesn't depend back on it
+                    return False
+        return True
+
+    def plan(path: str, text: str) -> FileScope | None:
         pkg_fqn = jvm_index.package_for_file(path)
         if not pkg_fqn:
-            continue
+            return None
         pkg = jvm_index.packages.get(pkg_fqn)
         if pkg is None or len(pkg.files) < 2:
-            continue
+            return None
+        # Not deduped: a file declaring a name twice reads as ambiguous.
+        # Changing that moves edges, so it needs its own measurement.
+        return FileScope(
+            tiers=(
+                ScopeTier(
+                    hint=SAME_PACKAGE_HINT,
+                    lookup=lambda ident: pkg.exported_top_level.get(ident, ()),
+                ),
+            ),
+            shadowed=_shadowed_names(text),
+        )
 
-        # Simple names this file already imports explicitly — an explicit
-        # import of com.other.Foo shadows a same-package Foo.
-        explicit_imports = {
-            m.group(1).rstrip(".").rsplit(".", 1)[-1]
-            for m in _IMPORT_LINE_RE.finditer(text)
-        }
-        for m in _IMPORT_BRACES_RE.finditer(text):
-            explicit_imports.update(re.findall(r"\w+", m.group(1)))
+    return emit_scope_edges(
+        graph,
+        texts.items(),
+        plan,
+        skip_names=_JAVA_LANG_TYPES | _KOTLIN_DEFAULT_TYPES | _SCALA_DEFAULT_TYPES,
+        may_link=may_link,
+    )
 
-        # target file → referenced type names
-        found: dict[str, list[str]] = {}
-        for ident in sorted(set(_TYPE_IDENT_RE.findall(text))):
-            if ident in skip_names or ident in explicit_imports:
+
+def _transitive_deps_fn(
+    build_units: BuildUnitIndex | None,
+) -> Callable[[str], frozenset[str]]:
+    """Memoized transitive-dependency closure over the build-unit graph."""
+    closures: dict[str, frozenset[str]] = {}
+    if build_units is None:
+        return lambda unit_id: frozenset()
+
+    def closure(unit_id: str) -> frozenset[str]:
+        cached = closures.get(unit_id)
+        if cached is not None:
+            return cached
+        # Explicit stack; only *finished* closures are cached, so cycles
+        # never leave an incomplete closure behind.
+        reached: set[str] = set()
+        unit = build_units.unit(unit_id)
+        stack = list(unit.deps) if unit else []
+        while stack:
+            dep = stack.pop()
+            if dep in reached:
                 continue
-            declaring = pkg.exported_top_level.get(ident)
-            if not declaring or len(declaring) != 1:
-                # Unknown in this package, or ambiguous (≥2 declaring
-                # files) — no edge to anyone.
+            reached.add(dep)
+            finished = closures.get(dep)
+            if finished is not None:
+                reached |= finished
                 continue
-            target = declaring[0]
-            if target == path:
-                continue
-            found.setdefault(target, []).append(ident)
+            dep_unit = build_units.unit(dep)
+            if dep_unit:
+                stack.extend(dep_unit.deps)
+        closures[unit_id] = frozenset(reached)
+        return closures[unit_id]
 
-        for target, names in sorted(found.items()):
-            if not graph.has_node(path) or not graph.has_node(target):
-                continue
-            if graph.has_edge(path, target):
-                continue  # a real import (or stronger evidence) wins
-            graph.add_edge(
-                path,
-                target,
-                edge_type="imports",
-                imported_names=names,
-                hint_source=_SAME_PACKAGE_HINT,
-            )
-            count += 1
-
-    return count
+    return closure
 
 
-def collect_jvm_source_texts(parsed_files: dict[str, Any]) -> dict[str, str]:
-    """Read each parsed JVM file's source from disk, keyed by repo path."""
-    out: dict[str, str] = {}
-    for path, parsed in parsed_files.items():
-        if parsed.file_info.language not in ("java", "kotlin", "scala"):
-            continue
-        try:
-            out[path] = Path(parsed.file_info.abs_path).read_text(
-                encoding="utf-8", errors="ignore"
-            )
-        except OSError:
-            continue
-    return out
+
+def collect_jvm_source_texts(
+    parsed_files: dict[str, Any], source_map: dict[str, bytes] | None = None
+) -> dict[str, str]:
+    """Text of each parsed JVM file, keyed by repo path."""
+    return collect_source_texts(parsed_files, _JVM_LANGUAGES, source_map)

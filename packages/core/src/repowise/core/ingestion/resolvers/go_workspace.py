@@ -17,12 +17,15 @@ mirroring the ``DotNetProjectIndex`` / ``CargoWorkspaceIndex`` pattern.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..source_text import source_text
 from .go import read_go_modules
 
 if TYPE_CHECKING:
@@ -42,6 +45,9 @@ class GoPackage:
     build_constrained: bool = False  # any file carries //go:build or // +build
     has_init: bool = False  # any file declares a top-level ``func init``
     main_files: tuple[str, ...] = ()  # ``package main`` files declaring ``func main``
+    # file -> (its ``package`` clause, its build-constraint lines); read by
+    # ``languages.go_build_constraints`` to tell build variants apart.
+    file_heads: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
     # name → defining file(s) within this package. Deferred to Phase 3
     # (call/type-ref resolution) — left empty here to keep the warmup pure
     # and dependency-light. See GO_PARITY_PLAN.md Phase 3.
@@ -58,8 +64,22 @@ class GoPackageIndex:
     import_path_to_dir: dict[str, str] = field(default_factory=dict)
     """Maps a fully-qualified import path → its package directory."""
 
+    modules: tuple[tuple[str, str], ...] = ()
+    """``((module_dir, module_path), ...)`` the index was built from; empty
+    when no ``go.mod`` was readable."""
+
     def files_for_import(self, import_path: str) -> tuple[str, ...]:
-        """Return every ``.go`` file in the package the import resolves to.
+        """Return the *importable* ``.go`` files of the package the import names.
+
+        ``_test.go`` files are excluded: they are compiled only into their own
+        package's test binary and are never part of the surface an importer
+        sees, so fanning an import out onto them asserts a dependency that
+        cannot exist. Left in, they let unrelated packages' test files reach
+        each other and close large false import cycles (issue #1294).
+
+        ``GoPackage.files`` keeps the full list — sibling cohesion, dead-code
+        rescue, and type-reference resolution all need test files to be part of
+        their own package. Only the *import* surface is narrowed here.
 
         Empty tuple when the import path is not a local package (e.g. an
         external ``github.com/...`` dependency) — callers fall back to the
@@ -69,7 +89,9 @@ class GoPackageIndex:
         if pkg_dir is None:
             return ()
         pkg = self.packages.get(pkg_dir)
-        return pkg.files if pkg else ()
+        if not pkg:
+            return ()
+        return tuple(f for f in pkg.files if not f.endswith("_test.go"))
 
     def package_for_file(self, file_path: str) -> GoPackage | None:
         """Return the package owning *file_path*, or None."""
@@ -79,11 +101,17 @@ class GoPackageIndex:
         return self.packages.get(parent)
 
 
-_BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
+# A constraint directive: its keyword then a space or the line's end, so
+# ``//go:builder`` is no directive. go/build trims the space after ``//``.
+_BUILD_DIRECTIVE = re.compile(r"//(?:go:build|\s*\+build)(?:\s|$)")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 
 
-def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
-    """Return ``(pkg_name, is_main, build_constrained, has_init, has_main_func)``.
+def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
+    """Return ``(pkg_name, is_main, build_lines, has_init, has_main_func)``.
+
+    *build_lines* are the file's ``//go:build`` / ``// +build`` lines; any
+    makes the file build constrained.
 
     Reads only what's needed to characterise the file: the ``package``
     clause, whether a build constraint is present (must appear before the
@@ -91,50 +119,67 @@ def _scan_go_file(text: str) -> tuple[str, bool, bool, bool, bool]:
     ``func init()`` / ``func main()`` is declared. Cheap line scan — no
     tree-sitter.
     """
-    pkg_name = ""
-    build_constrained = False
+    lines = iter(text.removeprefix("﻿").splitlines())
+    pkg_name, build_lines = _scan_go_header(lines)
     has_init = False
     has_main_func = False
-    seen_package = False
-    for raw in text.splitlines():
+    for raw in lines:
         line = raw.strip()
-        if not line:
-            continue
-        if not seen_package and line.startswith(_BUILD_TAG_PREFIXES):
-            build_constrained = True
-            continue
-        if not seen_package and line.startswith("package "):
-            pkg_name = line.split(None, 1)[1].split()[0].strip()
-            seen_package = True
-            continue
         # Top-level ``func init()`` — no receiver, exact name.
-        if seen_package and line.startswith("func init(") and "init()" in line.replace(" ", ""):
+        if line.startswith("func init(") and "init()" in line.replace(" ", ""):
             has_init = True
         # Top-level ``func main()`` — the program entry when the file is
         # ``package main``. Filename is irrelevant to Go (cmd/task/task.go
         # is as much an entry as cmd/release/main.go).
-        if seen_package and line.startswith("func main(") and "main()" in line.replace(" ", ""):
+        if line.startswith("func main(") and "main()" in line.replace(" ", ""):
             has_main_func = True
-    return pkg_name, pkg_name == "main", build_constrained, has_init, has_main_func
+    return pkg_name, pkg_name == "main", tuple(build_lines), has_init, has_main_func
+
+
+def _scan_go_header(lines: Iterator[str]) -> tuple[str, tuple[str, ...]]:
+    """Read *lines* up to the ``package`` clause: its name and the build-constraint lines.
+
+    Text inside a block comment is no directive, and go/build trims the
+    space after ``//``, so ``//  +build`` counts.
+    """
+    build_lines: list[str] = []
+    in_block = False
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if in_block or line.startswith("/*"):
+            in_block = "*/" not in line[0 if in_block else 2 :]
+            continue
+        if _BUILD_DIRECTIVE.match(line):
+            build_lines.append(line if line.startswith("//go:build") else "// " + line[2:].lstrip())
+            continue
+        words = _BLOCK_COMMENT.sub(" ", line).split()
+        if not words:
+            continue
+        if words[0] == "package" and len(words) > 1:
+            return words[1], tuple(build_lines)
+    return "", tuple(build_lines)
 
 
 def _read_text(ctx: ResolverContext, rel_path: str) -> str:
     if ctx.repo_path is None:
         return ""
-    try:
-        return (ctx.repo_path / rel_path).read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return ""
+    # ``getattr``: the call resolver builds this index from a stand-in
+    # context with no source map (``call_language_strategies._Ctx``).
+    source_map = getattr(ctx, "source_map", None)
+    return source_text(rel_path, ctx.repo_path / rel_path, source_map) or ""
 
 
-def _import_path_for_dir(
+def _enclosing_module(
     pkg_dir: str, go_modules: tuple[tuple[str, str], ...]
-) -> str | None:
-    """Compute a package's import path from the enclosing module.
+) -> tuple[str, str, str] | None:
+    """The module a package directory belongs to, as ``(module_dir, module_path, suffix)``.
 
     *go_modules* is ``((module_dir, module_path), ...)`` sorted longest
     module-path first; we re-rank by the longest matching *module_dir* so
-    nested modules in a monorepo win over the root module.
+    nested modules in a monorepo win over the root module. *suffix* is the
+    package's path below the module root ("" for the root package).
     """
     best: tuple[str, str] | None = None
     best_len = -1
@@ -148,6 +193,17 @@ def _import_path_for_dir(
         return None
     module_dir, mod_path = best
     suffix = pkg_dir[len(module_dir):].lstrip("/") if module_dir else pkg_dir
+    return module_dir, mod_path, suffix
+
+
+def _import_path_for_dir(
+    pkg_dir: str, go_modules: tuple[tuple[str, str], ...]
+) -> str | None:
+    """Compute a package's import path from the enclosing module."""
+    found = _enclosing_module(pkg_dir, go_modules)
+    if found is None:
+        return None
+    _module_dir, mod_path, suffix = found
     return f"{mod_path}/{suffix}" if suffix else mod_path
 
 
@@ -162,6 +218,9 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
     # back to a fresh read, then to the legacy single-module field so
     # manually-built test contexts still map import paths.
     go_modules = ctx.go_modules or read_go_modules(ctx.repo_path)
+    # Only modules read from a real go.mod; ``exported_go_files`` keys off
+    # ``index.modules`` and must export nothing without one.
+    real_modules = tuple(go_modules)
     if not go_modules and ctx.go_module_path:
         go_modules = (("", ctx.go_module_path),)
 
@@ -174,7 +233,7 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
             parent = ""
         files_by_dir.setdefault(parent, []).append(path)
 
-    index = GoPackageIndex()
+    index = GoPackageIndex(modules=real_modules)
     for pkg_dir, files in files_by_dir.items():
         files.sort()
         pkg_name = ""
@@ -182,14 +241,19 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
         build_constrained = False
         has_init = False
         main_files: list[str] = []
+        heads: dict[str, tuple[str, tuple[str, ...]]] = {}
         for f in files:
-            name, file_main, file_bc, file_init, file_main_func = _scan_go_file(_read_text(ctx, f))
+            text = _read_text(ctx, f)
+            name, file_main, file_bc, file_init, file_main_func = _scan_go_file(text)
+            if text:
+                # An unreadable file's constraint is unknown, not absent.
+                heads[f] = (name, file_bc)
             # First non-empty package name wins (sibling files agree by
             # Go rule, except for the ``_test`` external-test package).
             if name and not pkg_name:
                 pkg_name = name
             is_main = is_main or file_main
-            build_constrained = build_constrained or file_bc
+            build_constrained = build_constrained or bool(file_bc)
             has_init = has_init or file_init
             if file_main and file_main_func:
                 main_files.append(f)
@@ -201,6 +265,7 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
             build_constrained=build_constrained,
             has_init=has_init,
             main_files=tuple(main_files),
+            file_heads=heads,
         )
         import_path = _import_path_for_dir(pkg_dir, go_modules)
         if import_path is not None:
@@ -215,7 +280,44 @@ def build_go_package_index(ctx: ResolverContext) -> GoPackageIndex:
     return index
 
 
+def exported_go_files(index: GoPackageIndex) -> list[str]:
+    """Every non-test ``.go`` file a consumer outside the repo can import from.
+
+    A package is importable from outside its module when it sits in a module
+    the index knows, no segment of its path below the module root is
+    ``internal``, and it is not ``package main``. Nothing is exported when no
+    ``go.mod`` was readable. Whether a *symbol* in these files is exported is
+    Go's capitalisation rule, already on ``Symbol.visibility``.
+    """
+    out: list[str] = []
+    for pkg in index.packages.values():
+        if pkg.is_main:
+            continue
+        found = _enclosing_module(pkg.dir, index.modules)
+        if found is None:
+            continue
+        if "internal" in found[2].split("/"):
+            continue
+        out.extend(f for f in pkg.files if not f.endswith("_test.go"))
+    return sorted(out)
+
+
+def go_package_files(index: GoPackageIndex) -> dict[str, tuple[str, ...]]:
+    """``{file: the non-test files of its package}``, for symbols declared across a package's files."""
+    out: dict[str, tuple[str, ...]] = {}
+    for pkg in index.packages.values():
+        files = tuple(f for f in pkg.files if not f.endswith("_test.go"))
+        for f in files:
+            out[f] = files
+    return out
+
+
 _INDEX_KEY = "_go_package_index"
+
+
+def cached_go_index(ctx: ResolverContext) -> GoPackageIndex | None:
+    """The index :func:`get_or_build_go_index` cached on *ctx*, or None if none was built."""
+    return getattr(ctx, _INDEX_KEY, None)
 
 
 def get_or_build_go_index(ctx: ResolverContext) -> GoPackageIndex:

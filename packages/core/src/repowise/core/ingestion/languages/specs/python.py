@@ -11,6 +11,9 @@ SPEC = LanguageSpec(
     test_stem_prefixes=("test_",),
     test_fixture_stems=("conftest",),
     suite_anchor_stems=("conftest",),
+    # Perl-style t/: a Python file under t/ is test material whatever its
+    # name (fixtures, helpers, task modules) — no filename corroboration.
+    test_dir_tokens=("t",),
     extensions=frozenset({".py", ".pyi"}),
     grammar_package="tree_sitter_python",
     scm_file="python.scm",
@@ -24,7 +27,10 @@ SPEC = LanguageSpec(
         "asgi.py",
     ),
     manifest_files=("pyproject.toml", "setup.py", "setup.cfg"),
-    lock_files=("poetry.lock", "uv.lock"),
+    # A pip application declares its dependencies in requirements files and no
+    # distribution: ``backend/requirements.txt`` beside ``backend/app.py``.
+    manifest_globs=("requirements*.txt",),
+    lock_files=("poetry.lock", "uv.lock", "pdm.lock"),
     generated_suffixes=("_pb2.py", "_pb2_grpc.py"),
     shebang_tokens=("python",),
     blocked_dirs=(
@@ -110,6 +116,38 @@ SPEC = LanguageSpec(
             "vars",
             "zip",
             "__import__",
+        }
+    ),
+    # Methods of str, bytes, bytearray, int, float, list, tuple, dict, set,
+    # frozenset and re's Match and Pattern. A call the receiver tiers could not
+    # type (``json.dumps(x).encode()``, ``m.groups()``) is a call on one of
+    # these far more often than on the one repo method that shares the name.
+    builtin_methods=frozenset(
+        {
+            # str, bytes and bytearray
+            "capitalize", "casefold", "center", "count", "decode", "encode",
+            "endswith", "expandtabs", "find", "format", "format_map", "fromhex",
+            "hex", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+            "isdigit", "isidentifier", "islower", "isnumeric", "isprintable",
+            "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
+            "maketrans", "partition", "removeprefix", "removesuffix", "replace",
+            "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
+            "splitlines", "startswith", "strip", "swapcase", "title", "translate",
+            "upper", "zfill",
+            # int and float
+            "as_integer_ratio", "bit_count", "bit_length", "conjugate",
+            "from_bytes", "is_integer", "to_bytes",
+            # list, tuple, dict, set and frozenset
+            "add", "append", "clear", "copy", "difference", "difference_update",
+            "discard", "extend", "fromkeys", "get", "insert", "intersection",
+            "intersection_update", "isdisjoint", "issubset", "issuperset", "items",
+            "keys", "pop", "popitem", "remove", "reverse", "setdefault", "sort",
+            "symmetric_difference", "symmetric_difference_update", "union",
+            "update", "values",
+            # re.Match and re.Pattern. ``start`` and ``end`` stay off: repository
+            # classes declare them in their own right (a job, a timer, a span).
+            "expand", "findall", "finditer", "fullmatch", "group", "groupdict",
+            "groups", "match", "search", "span", "sub", "subn",
         }
     ),
     builtin_parents=frozenset(

@@ -27,6 +27,7 @@ from pathlib import PurePosixPath
 
 from repowise.core.ids import is_external
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
+from repowise.core.support_paths import DOC_DIR_TOKENS, EXAMPLE_DIR_TOKENS
 from repowise.core.test_paths import is_test_related_path
 
 # ---------------------------------------------------------------------------
@@ -46,6 +47,13 @@ _LAYER_HINTS: tuple[tuple[str, frozenset[str]], ...] = (
     ("Utility", frozenset({"utils", "helpers", "common", "shared", "tools", "util"})),
     ("Config", frozenset({"config", "constants", "env", "settings", "conf"})),
     ("Types", frozenset({"types", "interfaces", "schemas", "contracts", "dtos", "typings"})),
+)
+
+# The UI hint names a UI layer only for files that render one: a CLI's `ui/`
+# helpers or a Django `views/` package are not a frontend.
+_UI_LAYER = "UI"
+_UI_EXTENSIONS = frozenset(
+    {".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html", ".htm", ".css", ".scss", ".sass", ".less"}
 )
 
 # Layers that observe or support the runtime stack rather than participate in
@@ -98,37 +106,11 @@ for _tag, _hints in _LANG_REGISTRY.layer_dir_hints_by_language().items():
         _LANG_ROOT_HINTS[_tag] = _roots
 
 
-# Example/demo/benchmark directories: documentation-by-code and support
-# harnesses, not the system itself. Their files carry entry-style names
-# (main.go, index.js, decode.exs) by convention, so without demotion they
-# flood entry points and the tour on any repo that ships samples (express,
-# chi, …) or benchmarks (cargo's benches/, jason's bench/).
-_EXAMPLE_DIR_TOKENS = frozenset(
-    {
-        "examples", "_examples", "example", "samples", "sample", "demo", "demos",
-        "bench", "benches", "benchmarks",
-    }
-)
-
-
-# Documentation directories: sphinx/docusaurus/vitepress sites and runnable
-# doc snippets (libuv's docs/code/*/main.c, docfx template assets). Like the
-# example dirs above, their files carry entry-style names by convention but
-# document the system rather than being it.
-_DOC_DIR_TOKENS = frozenset({"docs", "doc", "website"})
-
-
-def is_support_path(path: str) -> bool:
-    """Whether *path* is support material (examples/benchmarks/docs sites).
-
-    Support files never seed or anchor a tour and never surface as entry
-    points — a reader orienting in the repo must land in the system itself,
-    not in its documentation or sample harnesses.
-    """
-    return any(
-        s.lower() in _EXAMPLE_DIR_TOKENS or s.lower() in _DOC_DIR_TOKENS
-        for s in PurePosixPath(path).parts[:-1]
-    )
+# The directory vocabularies and `is_support_path` live in `core.support_paths`
+# so `analysis` can ask the same question without importing `generation`. Only
+# the layer-inference use of the token sets stays here.
+_EXAMPLE_DIR_TOKENS = EXAMPLE_DIR_TOKENS
+_DOC_DIR_TOKENS = DOC_DIR_TOKENS
 
 
 # Build / CI / extension tooling directories: scripts, container definitions,
@@ -201,6 +183,30 @@ _CANONICAL_RANK_BY_KEY: dict[str, int] = {
 }
 
 
+_ADJACENT_KEYS: frozenset[str] = frozenset(layer_key(la) for la in ADJACENT_LAYERS)
+
+
+def is_adjacent_layer(layer: str) -> bool:
+    """True for a layer outside the architecture (tests), by name or ``layer:`` id.
+
+    The layer still partitions its files; surfaces that describe the
+    architecture leave it out.
+    """
+    return layer_key(layer) in _ADJACENT_KEYS
+
+
+def is_fallback_layer(layer_id: str, layer_ids: Iterable[str]) -> bool:
+    """True for :data:`DEFAULT_LAYER` in a curated set, the files no path rule placed.
+
+    A community layer (the uncurated path) takes its slug from a directory
+    name and can read ``application`` too, so the set counts as curated only
+    when every id in *layer_ids* is a spine layer.
+    """
+    if layer_key(layer_id) != layer_key(DEFAULT_LAYER):
+        return False
+    return all(layer_key(other) in _CANONICAL_RANK_BY_KEY for other in layer_ids)
+
+
 def _is_pinned(layer: str) -> bool:
     return layer_key(layer) in _PINNED_KEYS
 
@@ -259,12 +265,13 @@ def infer_layer(path: str, language: str | None = None) -> str:
     suffix_hints = _LANG_SUFFIX_HINTS.get(lang)
     root_hints = _LANG_ROOT_HINTS.get(lang)
     original_segments = original_parts[:-1]
+    renders_ui = PurePosixPath(path).suffix.lower() in _UI_EXTENSIONS
 
     # Deepest directory first — the closest folder describes the file best.
     for i in range(len(segments) - 1, -1, -1):
         seg = segments[i]
         for layer_name, tokens in _LAYER_HINTS:
-            if seg in tokens:
+            if seg in tokens and (renders_ui or layer_name != _UI_LAYER):
                 return layer_name
         if token_hints and seg in token_hints:
             return token_hints[seg]
@@ -344,26 +351,69 @@ def compute_layer_order(
     runtime = [layer for layer in layers if not _is_pinned(layer)]
     adjacent = [layer for layer in layers if _is_pinned(layer)]
 
-    out_deg: dict[str, int] = defaultdict(int)  # edges leaving the layer
-    in_deg: dict[str, int] = defaultdict(int)  # edges entering the layer
-    for src, dst in import_edges:
-        if is_external(src) or is_external(dst):
-            continue
-        ls = file_layers.get(src)
-        ld = file_layers.get(dst)
-        if not ls or not ld or ls == ld:
-            continue
-        if _is_pinned(ls) or _is_pinned(ld):
-            continue
-        out_deg[ls] += 1
-        in_deg[ld] += 1
+    balance = import_balance(file_layers, import_edges)
 
     def sort_key(layer: str) -> tuple[int, int]:
         # Net "imported-ness": more incoming than outgoing → foundational →
-        # sorts later (bottom). Negate out so consumers float to the top.
-        net = in_deg[layer] - out_deg[layer]
-        return (net, _canonical_rank(layer))
+        # sorts later (bottom), so consumers float to the top.
+        return (balance[layer], _canonical_rank(layer))
 
     ordered = sorted(runtime, key=sort_key)
     ordered += sorted(adjacent, key=_canonical_rank)
     return ordered
+
+
+def import_balance(
+    file_groups: Mapping[str, str],
+    import_edges: Iterable[tuple[str, str]],
+) -> defaultdict[str, int]:
+    """Per group, import edges entering it minus edges leaving it.
+
+    Positive means foundational (imported more than it imports), negative a
+    consumer. Only edges between two different groups count, and none that
+    touch a support layer (see :data:`_PINNED_AFTER_RUNTIME`) or an external
+    node. *file_groups* maps a file to any grouping — a layer, or a chapter.
+    """
+    balance: defaultdict[str, int] = defaultdict(int)
+    for src, dst in import_edges:
+        if is_external(src) or is_external(dst):
+            continue
+        gs = file_groups.get(src)
+        gd = file_groups.get(dst)
+        if not gs or not gd or gs == gd:
+            continue
+        if _is_pinned(gs) or _is_pinned(gd):
+            continue
+        balance[gd] += 1
+        balance[gs] -= 1
+    return balance
+
+
+# Reading order of the runtime layers for a table of contents: the engine a
+# newcomer has to understand first, then what it stores, then the surfaces
+# people use it through, then the shared code everything leans on. A curated or
+# community layer (a name this table does not know) reads with the engine.
+_READING_BUCKET: dict[str, int] = {
+    layer_key(name): bucket
+    for bucket, names in enumerate(
+        (
+            ("Service", "Middleware", DEFAULT_LAYER),
+            ("Data",),
+            ("CLI", "API", "UI"),
+            ("Types", "Config", "Utility"),
+        )
+    )
+    for name in names
+}
+
+
+def reading_bucket(layer: str) -> int:
+    """Where a section on *layer* sits in reading order; lower reads first."""
+    if _is_pinned(layer):
+        return len(set(_READING_BUCKET.values()))
+    return _READING_BUCKET.get(layer_key(layer), 0) if layer else 0
+
+
+def is_support_layer(layer: str) -> bool:
+    """True for a layer outside the runtime stack: tests, docs and tooling."""
+    return _is_pinned(layer)

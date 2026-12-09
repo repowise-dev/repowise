@@ -1,7 +1,14 @@
-# Pluggable storage and capability seams
+# Plugins, seams and pluggable storage
+
+Writing a plugin? Start with the plugin author guide,
+[docs/reference/PLUGINS.md](../reference/PLUGINS.md), and the example in
+[examples/plugins/hello](../../examples/plugins/hello/). How plugins load,
+how a seam's implementation is chosen, and every registry and seam contract
+are in the [plugin reference](../reference/PLUGINS_REFERENCE.md). This page
+covers the storage contracts and how core contributors add a seam.
 
 repowise ships with sensible defaults — a local SQLite database, an
-in-process NetworkX graph, an in-memory or LanceDB vector store, a
+in-process NetworkX graph, an in-memory or numpy vector store, a
 hard-coded Click CLI, a fixed set of MCP tools. For a single developer
 on a single machine those defaults are the right answer.
 
@@ -32,7 +39,7 @@ Three storage contracts and three capability registries.
 | `IndexStore` | `SqlIndexStore` | Repositories, pages, decisions, git metadata, dead code, health, coverage — every relational table |
 | `GraphStore` | `InProcessGraphStore` | The code dependency graph: nodes, edges, file-level metrics (pagerank, betweenness, communities) |
 | `JobStore` | `SqlJobStore` | Pipeline checkpoint/resume state, keyed on phase × repository |
-| `VectorStore` | `InMemoryVectorStore`, `LanceDBVectorStore`, `PgVectorStore` | Embedding storage for page text and decision-record snippets |
+| `VectorStore` | `InMemoryVectorStore`, `NumpyVectorStore`, `PgVectorStore` | Embedding storage for page text and decision-record snippets |
 
 `VectorStore` already existed before this release; the other three are
 new. All four follow the same pattern — an async ABC plus one or more
@@ -43,7 +50,7 @@ concrete implementations bundled with repowise.
 | Registry | What it collects | When the host applies it |
 |---|---|---|
 | `cli_registry` | Click commands and groups | At CLI import time, via `cli_registry.apply(cli)` |
-| `mcp_tool_registry` | MCP tool functions | At MCP server boot, via `mcp_tool_registry.apply(mcp)` |
+| `mcp_tool_registry` | MCP tool functions | At MCP server boot, via `mcp_tool_registry.apply(mcp)`. The `.tool()` alias on the registry lets call sites read as they did against the FastMCP instance |
 | `pipeline_hooks` | Pre/post phase callbacks | On every phase transition, via `HookProgressCallback` wrapping the orchestrator's progress callback |
 
 ---
@@ -60,15 +67,10 @@ Reach for these seams when you want one of:
   `JobStore` contract is the foundation for checkpoint/resume; pair it
   with a `GitIndexTier`-aware indexer and a custom pipeline hook that
   flushes state on a fast cadence.
-- **An additional CLI subcommand.** Register it through `cli_registry`
-  and the root group picks it up at startup.
-- **An additional MCP tool.** Decorate the function with
-  `@mcp_tool_registry.register` (or the `@mcp_tool_registry.tool()`
-  alias) and the FastMCP server attaches it at boot.
-- **Cross-cutting observability.** Register a hook on
-  `pipeline_hooks` to fire around any phase the orchestrator announces
-  — traverse, parse, graph, git, co_change, dead_code, decisions,
-  generation.
+
+For a CLI command, an MCP tool or a pipeline hook, see the
+[plugin guide](../reference/PLUGINS.md) and the
+[registries](../reference/PLUGINS_REFERENCE.md#registries) in the reference.
 
 ---
 
@@ -149,65 +151,22 @@ is published now so plugin authors can target it.
 
 ---
 
-## Adding a CLI subcommand
+## Adding a new seam
 
-```python
-import click
-from repowise.core.registry import register_command
+A seam is for a point that plugins should extend. Open an issue first that
+describes the contract, when it runs, whether one or every implementation is
+used, and what a failure does.
 
-
-@click.command()
-def my_thing() -> None:
-    """Description shown in `repowise --help`."""
-    click.echo("hello")
-
-
-register_command(my_thing)
-```
-
-Import the module that calls `register_command` before
-`cli_registry.apply()` runs. In a plugin distributed as a separate
-wheel, the simplest pattern is a top-level import in your plugin's
-`__init__.py`.
-
----
-
-## Adding an MCP tool
-
-```python
-from repowise.core.registry import mcp_tool_registry as mcp
-
-
-@mcp.tool()
-async def my_tool(arg: str) -> dict:
-    """Tool description visible to MCP clients."""
-    return {"arg": arg}
-```
-
-The host server calls `mcp_tool_registry.apply(mcp_instance)` once at
-boot, attaching every registered tool to the FastMCP server. The
-`.tool()` alias on the registry exists so call sites read the same as
-they did against the FastMCP instance directly.
-
----
-
-## Observing pipeline phases
-
-```python
-from repowise.core.registry import register_hook
-
-
-def warm_caches(phase: str) -> None:
-    ...
-
-
-register_hook("graph", warm_caches, when="post")
-register_hook("parse", lambda phase: ..., when="pre")
-```
-
-Hook callbacks receive the phase name as their only positional
-argument. Exceptions raised inside a hook are caught and logged so a
-broken plugin cannot derail the pipeline.
+1. Define the registry in the module that consumes it, with a typed protocol:
+   `event_sinks: SeamRegistry[EventSink] = SeamRegistry("event-sink")`.
+2. Register the local default right after it, with `default=True` for a
+   one-implementation seam.
+3. Resolve with `get()` (one) or `all()` (every). Both load plugins first, so
+   do not read `names` alone.
+4. Add a row to the catalog in
+   [PLUGINS_REFERENCE.md](../reference/PLUGINS_REFERENCE.md#extension-points-catalog):
+   name, one or every, when it runs, failure behaviour, file, and a one-line
+   row to the seams table in [PLUGINS.md](../reference/PLUGINS.md#seams).
 
 ---
 

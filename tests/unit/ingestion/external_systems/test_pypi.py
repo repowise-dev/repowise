@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.ingestion.external_systems import pypi
+from repowise.core.ingestion.external_systems import extract_external_systems, pypi
 
 
 def _write(tmp_path: Path, rel: str, content: str) -> Path:
@@ -12,6 +12,12 @@ def _write(tmp_path: Path, rel: str, content: str) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     return p
+
+
+def test_non_utf8_pyproject_yields_nothing(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_bytes(b'[project]\nname = "caf\xe9"\ndependencies = ["httpx"]\n')
+    assert pypi._parse_pyproject(pyproject, tmp_path) == []
 
 
 def test_parses_pep621_dependencies(tmp_path):
@@ -68,6 +74,66 @@ black = "^24"
     assert "python" not in by_name  # explicit skip
 
 
+def test_poetry_legacy_dev_dependencies_are_dev(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[tool.poetry]
+name = "demo"
+
+[tool.poetry.dev-dependencies]
+pytest = "^7"
+local = { path = "../local" }
+""",
+    )
+    records = pypi.parse(pyproject, tmp_path)
+    assert [(r.name, r.is_dev_dep) for r in records] == [("pytest", True)]
+
+
+def test_dependency_groups_are_dev_dependencies(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = ["httpx"]
+
+[dependency-groups]
+test = ["pytest>=8", "pytest-benchmark", "httpx"]
+dev = [{include-group = "test"}, "ruff"]
+""",
+    )
+    # The registry, build units and workspace matching leave groups out.
+    assert [r.name for r in pypi.parse(pyproject, tmp_path)] == ["httpx"]
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
+    # A package the project declares to run keeps that record; an include-group entry names none.
+    assert [(r.name, r.is_dev_dep) for r in records] == [
+        ("httpx", False),
+        ("pytest", True),
+        ("pytest-benchmark", True),
+        ("ruff", True),
+    ]
+
+
+def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["my-package>=1"]\n'
+        '[dependency-groups]\ntest = ["My_Package>=2", "pytest_benchmark", "pytest-benchmark"]\n',
+    )
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
+    assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
+
+
+def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
+    p = tmp_path / "requirements-dev.txt"
+    p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
+    assert pypi.parse(p, tmp_path) == []
+
+
 def test_requirements_txt(tmp_path):
     p = _write(
         tmp_path,
@@ -82,3 +148,17 @@ def test_requirements_txt(tmp_path):
 def test_malformed_pyproject_returns_empty(tmp_path):
     p = _write(tmp_path, "pyproject.toml", "not [ valid toml")
     assert pypi.parse(p, tmp_path) == []
+
+
+def test_uv_workspace_members_not_external(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "app"\ndependencies = ["app-core", "httpx"]\n'
+        '[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+        encoding="utf-8",
+    )
+    core = tmp_path / "packages" / "core"
+    core.mkdir(parents=True)
+    (core / "pyproject.toml").write_text(
+        '[project]\nname = "app_core"\ndependencies = ["app"]\n', encoding="utf-8"
+    )
+    assert {r.name for r in extract_external_systems(tmp_path)} == {"httpx"}

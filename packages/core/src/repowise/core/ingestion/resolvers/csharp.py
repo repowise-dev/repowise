@@ -15,6 +15,12 @@ Resolution algorithm (in priority order):
        b. Then files inside any directly-referenced project (ProjectReference).
        c. Otherwise pick the first match anywhere in the repo (rare —
           a .cs file outside any project).
+   For a plain *namespace* ``using`` (not ``using static``, not an alias)
+   step 3 resolves to nothing locally: which file a namespace ``using``
+   implies depends on the types the importer actually names, so those edges
+   are emitted per type by the same-namespace scan's explicit-using tier
+   (see :mod:`..languages.csharp_same_namespace`) instead of one arbitrary
+   file here.
 
 4. If no match is found and the namespace prefix matches a declared
    ``<PackageReference>``, register an external NuGet node.
@@ -30,24 +36,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.fsutils import repo_relative
+
 from .context import ResolverContext
 from .dotnet import get_or_build_index
-
-
-def _to_repo_relative(abs_path: Path, repo_root_resolved: Path) -> str | None:
-    """Return *abs_path* relative to a pre-resolved repo root in posix form.
-
-    ``abs_path`` is expected to already be resolved — every value we pass
-    in here comes out of ``DotNetProjectIndex.file_to_project`` /
-    ``namespace_map``, both of which are keyed by resolved absolute paths.
-    Re-resolving on every call (as the original implementation did) costs
-    a stat-per-path-component on Windows and dominates ``graph.imports``
-    wall-clock on large C# monorepos.
-    """
-    try:
-        return abs_path.relative_to(repo_root_resolved).as_posix()
-    except ValueError:
-        return None
 
 
 def _legacy_stem_resolve(
@@ -111,9 +103,24 @@ def _matches_package_prefix(module_path: str, packages: set[str]) -> bool:
 
 
 def resolve_csharp_import(
-    module_path: str, importer_path: str, ctx: ResolverContext
+    module_path: str,
+    importer_path: str,
+    ctx: ResolverContext,
+    *,
+    is_type_target: bool = True,
 ) -> str | None:
-    """Resolve a C# using directive to a repo-relative file path or external key."""
+    """Resolve a C# using directive to a repo-relative file path or external key.
+
+    *is_type_target* marks a ``using`` that names a **type** (``using static
+    Foo.Bar.Baz`` or an alias ``using X = Foo.Bar.Baz``) rather than a plain
+    namespace ``using Foo.Bar``. A type using resolves to the file that
+    declares its namespace, exactly as before. A namespace using no longer
+    picks an arbitrary file: it resolves to nothing locally (or to an
+    external node), because the per-type edges a namespace using implies are
+    emitted by the explicit-using tier of the same-namespace scan
+    (:mod:`..languages.csharp_same_namespace`), which links each *named* type
+    to the single file that declares it.
+    """
     index = get_or_build_index(ctx)
     if index is None or not ctx.repo_path:
         # No repo path — fall back to stem-match only.
@@ -130,31 +137,22 @@ def resolve_csharp_import(
     importer_csproj = index.file_to_project.get(importer_abs)
     importer_proj = index.projects.get(importer_csproj) if importer_csproj else None
 
-    candidates = index.files_for_namespace(module_path)
+    # Rank: same project, then referenced projects, then anywhere.
+    ordered = index.rank_namespace_candidates(
+        module_path, importer_proj.path if importer_proj is not None else None
+    )
     repo_root_resolved = _repo_root_resolved(index, ctx.repo_path)
 
-    if candidates:
-        # Rank: same project, then referenced projects, then anywhere.
-        same_project: list[Path] = []
-        referenced: list[Path] = []
-        other: list[Path] = []
-
-        if importer_proj is not None:
-            ref_csprojs = index.referenced_projects(importer_proj.path)
-            for cand in candidates:
-                cand_proj_path = index.file_to_project.get(cand)
-                if cand_proj_path == importer_proj.path:
-                    same_project.append(cand)
-                elif cand_proj_path in ref_csprojs:
-                    referenced.append(cand)
-                else:
-                    other.append(cand)
-            ordered = same_project or referenced or other
-        else:
-            ordered = candidates
-
-        chosen = ordered[0]
-        rel = _to_repo_relative(chosen, repo_root_resolved)
+    if ordered:
+        if not is_type_target:
+            # A plain namespace ``using``: every file in the namespace is a
+            # potential target, and picking ``ordered[0]`` grants that file a
+            # false importer. The named types get their own edges from the
+            # same-namespace scan's explicit-using tier instead.
+            return None
+        # Index paths are already resolved, so the lexical form is enough;
+        # resolving again costs a stat per path component on Windows.
+        rel = repo_relative(ordered[0], repo_root_resolved)
         if rel and rel in ctx.path_set:
             return rel
 

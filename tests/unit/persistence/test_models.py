@@ -221,6 +221,7 @@ def test_graph_edge_has_expected_tablename():
 def test_graph_edge_defaults():
     col_defaults = {c.name: c.default for c in GraphEdge.__table__.columns if c.default is not None}
     assert col_defaults["imported_names_json"].arg == "[]"
+    assert col_defaults["call_lines_json"].arg == "[]"
 
 
 # ---------------------------------------------------------------------------
@@ -295,18 +296,33 @@ def test_base_includes_all_models():
         "generation_jobs",
         "wiki_pages",
         "wiki_page_versions",
+        "page_archive",
+        "page_version_archive",
         "graph_nodes",
         "graph_edges",
         "webhook_events",
         "wiki_symbols",
         "git_metadata",
+        "git_commit_files",
+        "git_commit_health_deltas",
+        "git_commit_health_findings",
+        "git_commit_health_scans",
+        "symbol_lineage_events",
         "git_commits",
         "git_function_blame",
         "fix_events",
         "dead_code_findings",
+        "doc_drift_findings",
+        "doc_drift_references",
+        "change_commits",
+        "change_files",
+        "changes",
         "decision_records",
         "decision_evidence",
         "decision_edges",
+        "decision_acceptances",
+        "decision_candidate_meta",
+        "decision_aliases",
         "decision_node_links",
         "conversations",
         "chat_messages",
@@ -317,9 +333,45 @@ def test_base_includes_all_models():
         "health_findings",
         "health_file_metrics",
         "health_snapshots",
+        "snapshot_runs",
+        "component_snapshots",
+        "events",
         "refactoring_suggestions",
+        "refactoring_opportunities",
+        "refactoring_summaries",
+        "performance_opportunities",
+        "performance_summaries",
+        "function_facts",
+        "refactoring_payoffs",
         "coverage_files",
-        "test_coverage",
+        "coverage_ingests",
+        "action_states",
+        "read_snapshots",
+        "reports",
+        "test_coverage_tests",
+        "test_coverage_sources",
+        "evidence_runs",
+        "evidence_symbol_costs",
+        "evidence_benchmark_results",
+        "evidence_test_timings",
+        "evidence_test_stats",
+        "evidence_query_counts",
+        "evidence_route_latency",
+        "evidence_statement_stats",
+        "evidence_error_groups",
+        "symbol_hotness",
+        "workload_hotness",
+        "build_units",
+        "build_unit_deps",
+        "build_unit_files",
+        "http_routes",
+        "http_routes_stamp",
+        "statement_sites",
+        "statement_sites_stamp",
+        "package_advisories",
+        "issue_links",
+        "external_call_sites",
+        "external_call_sites_stamp",
         "pipeline_jobs",
         "graph_metrics",
         "graph_node_membership",
@@ -329,3 +381,34 @@ def test_base_includes_all_models():
         "kg_node_meta",
     }
     assert expected == table_names
+
+
+# ---------------------------------------------------------------------------
+# Column widths — the values that have no natural bound
+# ---------------------------------------------------------------------------
+
+# Columns that store a symbol name, or a label built from one. SQLite ignores
+# VARCHAR length, so a narrow type here is invisible on the default backend and
+# aborts the run on PostgreSQL (issue #1565: a 365-character generated symbol
+# name kills `INSERT INTO graph_nodes` in the persistence phase, after the whole
+# index has been computed). Bounded vocabularies — severity, confidence, kind,
+# status — are deliberately absent: String(n) is the right type for those.
+_UNBOUNDED_TEXT_COLUMNS = [
+    ("graph_nodes", "name"),
+    ("wiki_symbols", "name"),
+    ("wiki_symbols", "parent_name"),
+    ("dead_code_findings", "symbol_name"),
+    ("health_findings", "function_name"),
+    ("refactoring_suggestions", "target_symbol"),
+]
+
+
+@pytest.mark.parametrize(("table_name", "column_name"), _UNBOUNDED_TEXT_COLUMNS)
+def test_symbol_columns_are_unbounded_text(table_name: str, column_name: str) -> None:
+    column = Base.metadata.tables[table_name].columns[column_name]
+    length = getattr(column.type, "length", None)
+    assert length is None, (
+        f"{table_name}.{column_name} is {column.type!r}; it holds a symbol name, "
+        "which has no length bound — a long one aborts the PostgreSQL insert. "
+        "Use Text."
+    )

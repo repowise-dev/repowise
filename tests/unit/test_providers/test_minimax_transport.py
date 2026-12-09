@@ -57,7 +57,7 @@ def captured_requests(monkeypatch):
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
         )
 
-    monkeypatch.setattr("repowise.core.providers.llm.minimax.AsyncOpenAI", client)
+    monkeypatch.setattr("repowise.core.providers.llm.openai_compat.AsyncOpenAI", client)
     monkeypatch.setenv("MINIMAX_API_KEY", "test-only")
     monkeypatch.delenv("MINIMAX_BASE_URL", raising=False)
     return requests
@@ -67,7 +67,8 @@ def captured_requests(monkeypatch):
     "endpoint", [None, "https://api.minimaxi.com/v1", "https://custom.invalid/v1"]
 )
 @pytest.mark.parametrize(
-    "model", [None, "minimax-m3.1-flash", "MiniMax-M3", "MiniMax-M2.7", "saved-custom"]
+    "model",
+    [None, "minimax-m3.1-flash", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "saved-custom"],
 )
 async def test_registered_provider_serializes_default_and_saved_models(
     captured_requests, monkeypatch, endpoint, model
@@ -92,8 +93,9 @@ async def test_registered_provider_serializes_default_and_saved_models(
 
 
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
-async def test_flash_effort_reaches_http_payload(captured_requests, effort):
-    provider = get_provider("minimax")
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
+async def test_model_effort_reaches_http_payload(captured_requests, effort, model):
+    provider = get_provider("minimax", model=model)
     try:
         await provider.generate("system", "user", reasoning=effort)
     finally:
@@ -104,8 +106,9 @@ async def test_flash_effort_reaches_http_payload(captured_requests, effort):
 
 
 @pytest.mark.parametrize("reasoning", ["off", "none", "minimal"])
-async def test_flash_rejects_unsupported_modes_before_http(captured_requests, reasoning):
-    provider = get_provider("minimax")
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
+async def test_model_rejects_unsupported_modes_before_http(captured_requests, reasoning, model):
+    provider = get_provider("minimax", model=model)
     try:
         with pytest.raises(ProviderError):
             await provider.generate("system", "user", reasoning=reasoning)
@@ -124,7 +127,8 @@ async def test_saved_m3_can_disable_thinking(captured_requests, reasoning):
     assert captured_requests[0][1]["thinking"] == {"type": "disabled"}
 
 
-async def test_stream_preserves_tools_reasoning_history_and_media(captured_requests):
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
+async def test_stream_preserves_tools_reasoning_history_and_media(captured_requests, model):
     messages = [
         {
             "role": "assistant",
@@ -154,13 +158,13 @@ async def test_stream_preserves_tools_reasoning_history_and_media(captured_reque
             "function": {"name": "lookup", "parameters": {"type": "object", "properties": {}}},
         }
     ]
-    provider = get_provider("minimax")
+    provider = get_provider("minimax", model=model)
     try:
         events = [event async for event in provider.stream_chat(messages, tools, "system")]
     finally:
         await provider._client.close()
     payload = captured_requests[0][1]
-    assert payload["model"] == "MiniMax-M3.1-Flash"
+    assert payload["model"] == model
     assert payload["messages"][1:] == messages
     assert payload["tools"] == tools
     assert payload["stream"] is True
@@ -188,7 +192,7 @@ def test_catalog_filters_legacy_without_resetting_saved_model(monkeypatch, saved
     monkeypatch.setattr("httpx.get", get)
     provider = MiniMaxProvider(api_key="test-only", model=saved)
     options = provider.available_model_options()
-    expected = ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+    expected = ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
     if saved not in expected:
         expected.append(saved)
     assert [option.model for option in options] == expected
@@ -204,6 +208,7 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
         "minimax/minimax-m3",
         "minimax/minimax-m3.1-flash:free",
         "other/model",
+        "minimax/minimax-m4",
     ]
     monkeypatch.setattr(
         "httpx.get",
@@ -218,8 +223,9 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
     options = openrouter._openrouter_model_options(
         "test", "https://openrouter.ai/api/v1", "other/model"
     )
-    assert [o.model for o in options] == [models[2], models[1], models[3]]
+    assert [o.model for o in options] == [models[2], models[1], models[4], models[3]]
     assert "none" not in options[0].reasoning_modes
+    assert "none" not in options[2].reasoning_modes
     saved = openrouter._openrouter_model_options("test", "https://openrouter.ai/api/v1", models[0])
     assert models[0] in [o.model for o in saved]
 
@@ -229,6 +235,7 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
     assert [o.model for o in options][1:] == [
         "opencode/minimax/minimax-m3.1-flash:free",
         "opencode/minimax/minimax-m3",
+        "opencode/minimax/minimax-m4",
         zen_flash,
         "opencode/other/model",
     ]
@@ -240,9 +247,9 @@ def test_gateway_catalogs_filter_legacy_and_keep_saved_choices(monkeypatch):
 async def test_openrouter_flash_route_serializes_without_remapping(
     captured_requests, monkeypatch, reasoning
 ):
-    from repowise.core.providers.llm import minimax, openrouter
+    from repowise.core.providers.llm import openai_compat, openrouter
 
-    monkeypatch.setattr(openrouter, "AsyncOpenAI", minimax.AsyncOpenAI)
+    monkeypatch.setattr(openrouter, "AsyncOpenAI", openai_compat.AsyncOpenAI)
     provider = get_provider("openrouter", api_key="test", model="minimax/minimax-m3.1-flash:free")
     try:
         await provider.generate("system", "user", reasoning=reasoning)
@@ -257,9 +264,9 @@ async def test_openrouter_flash_route_serializes_without_remapping(
 
 
 async def test_openrouter_flash_rejects_disabling_thinking(captured_requests, monkeypatch):
-    from repowise.core.providers.llm import minimax, openrouter
+    from repowise.core.providers.llm import openai_compat, openrouter
 
-    monkeypatch.setattr(openrouter, "AsyncOpenAI", minimax.AsyncOpenAI)
+    monkeypatch.setattr(openrouter, "AsyncOpenAI", openai_compat.AsyncOpenAI)
     provider = get_provider("openrouter", api_key="test", model="minimax/minimax-m3.1-flash:free")
     try:
         with pytest.raises(ProviderError):

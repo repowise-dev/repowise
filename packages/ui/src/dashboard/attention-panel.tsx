@@ -3,15 +3,18 @@
 import { useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   Trash2,
   Users,
   FileWarning,
   Lightbulb,
+  Activity,
+  ShieldAlert,
+  FileText,
+  Wrench,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Badge } from "../ui/badge";
-import { stripMarkdown } from "../lib/format";
+import { formatNumber, stripMarkdown } from "../lib/format";
 import { EmptyState } from "../shared/empty-state";
 import { fileEntityPath } from "../shared/entity/routes";
 import { AiPromptButton } from "../health/ai-prompt-button";
@@ -23,16 +26,20 @@ import { buildWorkQueueAiPrompt } from "../health/ai-prompt-builder";
 // and a `"use client"` file cannot hand a callable function to the server.
 export { getDefaultHref } from "./attention-href";
 export type { AttentionItem, AttentionItemType } from "./attention-href";
-import { getDefaultHref } from "./attention-href";
-import type { AttentionItem, AttentionItemType } from "./attention-href";
+import { ATTENTION_TYPE_LABEL, getDefaultHref } from "./attention-href";
+import type { AttentionItem, AttentionItemType, AttentionSeverity } from "./attention-href";
 
-const ICON_MAP = {
+const ICON_MAP: Record<AttentionItemType, typeof AlertTriangle> = {
   stale_decision: AlertTriangle,
   knowledge_silo: Users,
   ungoverned_hotspot: FileWarning,
   dead_code: Trash2,
   proposed_decision: Lightbulb,
-} as const;
+  health_finding: Activity,
+  security_finding: ShieldAlert,
+  doc_drift: FileText,
+  refactoring: Wrench,
+};
 
 /**
  * Severity ramp for the row icons. Only `high` earns a hue — a column of
@@ -41,19 +48,14 @@ const ICON_MAP = {
  * rather than colour, so all three stay distinguishable while red keeps its
  * meaning by being rare.
  */
-const SEVERITY_COLORS = {
+const SEVERITY_COLORS: Record<AttentionSeverity, string> = {
+  // Critical shares the error colour with high rather than adding a fourth
+  // step. The point of the ramp is that red is rare; a second red defeats it.
+  critical: "text-[var(--color-error)]",
   high: "text-[var(--color-error)]",
   medium: "text-[var(--color-text-secondary)]",
   low: "text-[var(--color-text-tertiary)]",
-} as const;
-
-const TYPE_LABELS = {
-  stale_decision: "Stale Decision",
-  knowledge_silo: "Knowledge Silo",
-  ungoverned_hotspot: "Ungoverned Hotspot",
-  dead_code: "Dead Code",
-  proposed_decision: "Needs Review",
-} as const;
+};
 
 interface AttentionPanelProps {
   items: AttentionItem[];
@@ -127,7 +129,7 @@ export function AttentionPanel({
       <Card>
         <CardContent className="p-2">
           <EmptyState
-            icon={<CheckCircle2 className="h-8 w-8 text-[var(--color-success)]" />}
+            tone="positive"
             title="Nothing needs attention"
             description="No hotspots, risky files, or stale docs right now."
           />
@@ -179,7 +181,7 @@ export function AttentionPanel({
                       {stripMarkdown(item.title)}
                     </span>
                     <span className="text-[10px] text-[var(--color-text-tertiary)] shrink-0">
-                      {TYPE_LABELS[item.type]}
+                      {ATTENTION_TYPE_LABEL[item.type]}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--color-text-tertiary)] truncate">
@@ -211,12 +213,12 @@ export function AttentionPanel({
               <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
               <span className="min-w-0 flex-1 text-xs text-[var(--color-text-secondary)]">
                 <span className="font-medium tabular-nums text-[var(--color-text-primary)]">
-                  {proposed.length.toLocaleString()}
+                  {formatNumber(proposed.length)}
                 </span>{" "}
-                auto-proposed decision{proposed.length === 1 ? "" : "s"} awaiting review
+                background decision record{proposed.length === 1 ? "" : "s"}
               </span>
               <span className="shrink-0 text-xs text-[var(--color-accent-primary)] group-hover:underline">
-                Review →
+                Open →
               </span>
             </a>
           )}

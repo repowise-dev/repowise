@@ -4,6 +4,8 @@ import { ActiveJobBannerWrapper as ActiveJobBanner } from "@/components/dashboar
 import { PageTransition } from "@/components/layout/page-transition";
 import { ReindexHintBanner } from "@/components/layout/reindex-hint-banner";
 import { RepoBreadcrumb } from "@/components/layout/repo-breadcrumb";
+import { RepositoryChatProvider } from "@/components/chat/repository-chat-provider";
+import { RepositoryChatDock } from "@/components/chat/repository-chat-dock";
 
 interface RepoLayoutProps {
   children: React.ReactNode;
@@ -22,11 +24,17 @@ export default async function RepoLayout({ children, params }: RepoLayoutProps) 
     redirect("/");
   }
   return (
-    <>
-      <ReindexHintBanner repoId={id} />
-      <ActiveJobBanner repoId={id} />
-      <RepoBreadcrumb repoName={repoName} docsMode={docsMode ?? "none"} />
+    <RepositoryChatProvider repoId={id} repoName={repoName}>
+      {/* App chrome stays on screen: a printed page (the repo report) is the page alone. */}
+      <div className="contents print:hidden">
+        <ReindexHintBanner repoId={id} />
+        <ActiveJobBanner repoId={id} />
+        <RepoBreadcrumb repoName={repoName} docsMode={docsMode ?? "none"} />
+      </div>
       <PageTransition>{children}</PageTransition>
-    </>
+      <div className="contents print:hidden">
+        <RepositoryChatDock />
+      </div>
+    </RepositoryChatProvider>
   );
 }

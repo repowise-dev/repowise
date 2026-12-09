@@ -5,8 +5,8 @@ import type { ReviewPriority } from "@repowise-dev/types/git";
 // "Typical" are calm (this commit is not unusual for the repo); only
 // "Elevated", the top third of the repo's own distribution, draws the eye.
 //
-// All three lost their fill. The queue defaults to risk-sorted, so the first
-// screen is by construction almost entirely "Elevated": a tinted amber pill on
+// All three lost their fill. Sorted by size, the first screen is by
+// construction almost entirely "Elevated": a tinted amber pill on
 // every row stopped marking anything and just turned the leftmost column into
 // a block of colour competing with the subjects beside it. A dot plus a word
 // carries the same three-way distinction at a fraction of the ink, and the
@@ -33,9 +33,14 @@ const LABELS: Record<ReviewPriority, string> = {
   low: "Below typical",
 };
 
+/** The tercile's word, for a caller that shows priority as quiet context. */
+export function priorityLabel(priority: ReviewPriority): string {
+  return LABELS[priority] ?? LABELS.moderate;
+}
+
 /**
- * Review-priority pill. The priority is **repo-relative** (where the commit
- * sits in its own repo's risk distribution), not the absolute calibration band
+ * Size-and-spread pill. The priority is **repo-relative** (where the commit
+ * sits in its own repo's diff-size distribution), not an absolute danger score
  * — so it stays meaningful on repos whose typical commit is large.
  */
 export function PriorityBadge({
@@ -52,7 +57,7 @@ export function PriorityBadge({
         STYLES[priority],
         className,
       )}
-      title="Review priority relative to this repo's own commit-risk distribution"
+      title="Size and spread relative to this repo's own commit distribution"
     >
       <span
         aria-hidden

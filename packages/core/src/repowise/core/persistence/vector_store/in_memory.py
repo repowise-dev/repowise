@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from copy import deepcopy
+
 from repowise.core.providers.embedding.base import Embedder
 
 from ..search import SearchResult
-from ._base import VectorStore, cosine_similarity, iter_embed_chunks
+from ._base import VectorStore, cap_embed_text, cosine_similarity, iter_embed_chunks
 
 __all__ = ["InMemoryVectorStore"]
 
@@ -23,7 +26,7 @@ class InMemoryVectorStore(VectorStore):
         self._store: dict[str, tuple[list[float], dict]] = {}
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([text])
+        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
         self._store[page_id] = (vectors[0], dict(metadata))
 
     async def embed_batch(self, items: list[tuple[str, str, dict]]) -> None:
@@ -66,10 +69,38 @@ class InMemoryVectorStore(VectorStore):
             self._store[page_id] = (list(vector), dict(metadata))
         return True
 
-    async def search(self, query: str, limit: int = 10) -> list[SearchResult]:
+    async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
+        snapshots = {
+            source: (list(self._store[source][0]), dict(self._store[source][1]))
+            for source in mapping
+            if source in self._store
+        }
+        for source, value in snapshots.items():
+            self._store[mapping[source]] = value
+        return set(snapshots)
+
+    async def vectors_match(self, page_ids: set[str]) -> bool:
+        if not page_ids or not page_ids <= self._store.keys():
+            return False
+        first, *others = page_ids
+        return all(self._store[first] == self._store[other] for other in others)
+
+    async def preserve_vectors(self, page_ids: set[str]) -> Callable[[], Awaitable[None]]:
+        before = {key: deepcopy(self._store[key]) for key in page_ids & self._store.keys()}
+
+        async def restore() -> None:
+            for key in page_ids - before.keys():
+                self._store.pop(key, None)
+            self._store.update(before)
+
+        return restore
+
+    async def search(
+        self, query: str, limit: int = 10, *, kind: str = "query"
+    ) -> list[SearchResult]:
         if not self._store:
             return []
-        q_vecs = await self._embedder.embed([query])
+        q_vecs = await self._embedder.embed([query], kind=kind)
         return self._search_by_vector(q_vecs[0], limit)
 
     async def search_by_vector(self, vector: list[float], limit: int = 10) -> list[SearchResult]:
@@ -77,13 +108,15 @@ class InMemoryVectorStore(VectorStore):
             return []
         return self._search_by_vector(vector, limit)
 
-    async def search_many(self, queries: list[str], limit: int = 10) -> list[list[SearchResult]]:
+    async def search_many(
+        self, queries: list[str], limit: int = 10, *, kind: str = "query"
+    ) -> list[list[SearchResult]]:
         """One embedder call for all queries, then local scoring per query."""
         if not queries:
             return []
         if not self._store:
             return [[] for _ in queries]
-        q_vecs = await self._embedder.embed(list(queries))
+        q_vecs = await self._embedder.embed(list(queries), kind=kind)
         return [self._search_by_vector(q_vec, limit) for q_vec in q_vecs]
 
     async def delete(self, page_id: str) -> None:
@@ -98,6 +131,9 @@ class InMemoryVectorStore(VectorStore):
 
     async def list_page_ids(self) -> set[str]:
         return set(self._store.keys())
+
+    async def existing_page_ids(self, page_ids: set[str]) -> set[str]:
+        return {page_id for page_id in page_ids if page_id in self._store}
 
     async def get_page_summary_by_path(self, path: str) -> dict | None:
         """Return {'summary': str, 'key_exports': list[str]} for a previously-indexed page, or None.

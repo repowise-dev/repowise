@@ -37,6 +37,19 @@ def test_search_codebase_floors_per_distinct_cited_path() -> None:
     assert cf.replaced_tokens_for("search_codebase", result) == 2 * cf.SEARCH_FLOOR_PER_HIT
 
 
+def test_search_codebase_counts_symbol_rows_by_path() -> None:
+    """A symbol row has no target_path, so it used to earn nothing."""
+    result = {
+        "results": [
+            {"type": "symbol", "path": "src/a.py", "file": "src/a.py"},
+            {"page_type": "file_page", "path": "src/b.py"},
+            {"page_type": "module_page", "target_path": "src"},  # pre-path payload shape
+        ],
+        "_meta": {},
+    }
+    assert cf.replaced_tokens_for("search_codebase", result) == 3 * cf.SEARCH_FLOOR_PER_HIT
+
+
 def test_search_codebase_no_results_returns_zero() -> None:
     assert cf.replaced_tokens_for("search_codebase", {"results": [], "_meta": {}}) == 0
 
@@ -64,24 +77,56 @@ def test_malformed_skeleton_does_not_raise() -> None:
 def test_get_answer_counts_search_plus_cited_reads() -> None:
     result = {
         "answer": "The default is 2 (pkg/a.py).",
+        "confidence": "high",
         "citations": ["pkg/a.py"],
         "fallback_targets": ["pkg/a.py", "pkg/b.py"],
     }
-    expected = cf.ANSWER_SEARCH_FLOOR + 2 * cf.ANSWER_READ_FLOOR_PER_FILE
+    # Only the cited file: a fallback the answer did not cite was not replaced.
+    expected = cf.ANSWER_SEARCH_FLOOR + cf.ANSWER_READ_FLOOR_PER_FILE
     assert cf.replaced_tokens_for("get_answer", result) == expected
 
 
-def test_get_answer_empty_answer_claims_nothing() -> None:
-    # Gated/low responses tell the agent to go read — those reads still
-    # happen, so claiming them as saved repeats the E11 miscalibration.
-    result = {"answer": "", "best_guesses": [{"file": "pkg/a.py"}]}
-    assert cf.replaced_tokens_for("get_answer", result) == 0
+def test_get_answer_credits_the_real_read_of_each_cited_file() -> None:
+    result = {"answer": "x", "confidence": "medium", "citations": ["a.py", "b.py"]}
+    sizes = {"a.py": 3000, "b.py": None}
+    # b.py cannot be read, so it falls back to the per-file floor.
+    assert cf.answer_replaced_tokens(result, sizes.get) == (
+        cf.ANSWER_SEARCH_FLOOR + 3000 + cf.ANSWER_READ_FLOOR_PER_FILE
+    )
+
+
+def test_a_low_or_keyless_answer_credits_only_what_it_served() -> None:
+    """A reply that tells the agent to go read does not replace those reads.
+    It replaces the search for each file it points at, and a Read of each file
+    whose whole body it inlined, as get_symbol credits."""
+    result = {
+        "answer": "No synthesis.",
+        "degraded": "no-llm-provider",
+        "confidence": "medium",
+        "citations": ["a.py", "b.py", "c.py"],
+        "best_guesses": [{"file": "d.py"}],
+        "symbol_bodies": [
+            {"path": "a.py", "verified": True},
+            {"path": "b.py", "verified": True, "continuation": "repowise#1"},
+        ],
+    }
+    sizes = {"a.py": 5000, "b.py": 7000}
+    assert cf.answer_replaced_tokens(result, sizes.get) == 5000 + 3 * cf.SEARCH_FLOOR_PER_HIT
+    low = {"answer": "maybe", "confidence": "low", "citations": ["a.py"]}
+    assert cf.answer_replaced_tokens(low, sizes.get) == cf.SEARCH_FLOOR_PER_HIT
+
+
+def test_get_answer_with_nothing_to_point_at_claims_nothing() -> None:
+    assert cf.replaced_tokens_for("get_answer", {"answer": "", "confidence": "low"}) == 0
+    assert cf.replaced_tokens_for("get_answer", {"answer": "x", "confidence": "high"}) == 0
+    errored = {"error": "boom", "citations": ["a.py"], "confidence": "high", "answer": "x"}
+    assert cf.replaced_tokens_for("get_answer", errored) == 0
 
 
 def test_fixed_floor_tools_credit_successful_calls_only() -> None:
     assert cf.replaced_tokens_for("get_risk", {"targets": ["a.py"]}) == cf.RISK_FLOOR
     assert cf.replaced_tokens_for("get_risk", {"error": "nope"}) == 0
-    assert cf.replaced_tokens_for("get_why", {"decisions": []}) == cf.WHY_FLOOR
+    assert cf.replaced_tokens_for("get_why", {"answer_basis": "decision"}) == cf.WHY_FLOOR
     assert cf.replaced_tokens_for("get_overview", {"architecture": {}}) == cf.OVERVIEW_FLOOR
     assert cf.replaced_tokens_for("get_health", {"summary": {}}) == cf.HEALTH_FLOOR
 
@@ -108,13 +153,13 @@ def test_get_context_module_credit_is_capped() -> None:
     assert cf.replaced_tokens_for("get_context", result) == cf.CONTEXT_MODULE_MAX
 
 
-def test_get_risk_unions_will_break_and_missing_cochanges() -> None:
+def test_get_risk_unions_may_break_and_missing_cochanges() -> None:
     # A file that both breaks and is a missed co-change partner is one file.
     # Two targets so the total clears RISK_FLOOR — otherwise the floor masks
     # whether the overlapping file was counted once or twice.
     result = {
         "targets": {"a.py": {}, "b.py": {}},
-        "directive": {"will_break": ["c.py"], "missing_cochanges": ["c.py"]},
+        "directive": {"may_break": ["c.py"], "missing_cochanges": ["c.py"]},
     }
     expected = 2 * cf.RISK_PER_TARGET + 1 * cf.RISK_PER_RELATED_FILE
     assert expected > cf.RISK_FLOOR
@@ -156,7 +201,7 @@ def test_get_context_skeleton_file_not_double_counted() -> None:
 def test_get_risk_scales_with_targets_and_blast() -> None:
     result = {
         "targets": {"a.py": {}, "b.py": {}},
-        "directive": {"will_break": ["c.py"], "missing_cochanges": ["d.py", "e.py"]},
+        "directive": {"may_break": ["c.py"], "missing_cochanges": ["d.py", "e.py"]},
     }
     expected = 2 * cf.RISK_PER_TARGET + 3 * cf.RISK_PER_RELATED_FILE
     assert cf.replaced_tokens_for("get_risk", result) == expected
@@ -199,6 +244,30 @@ def test_newly_covered_tools_credit_successful_calls() -> None:
     assert cf.replaced_tokens_for("get_change_risk", {"error": "bad revspec"}) == 0
 
 
+def test_generate_refactoring_code_is_grounded_in_the_spans_it_read() -> None:
+    """The spans fed to the model are exactly what a hand refactor would read."""
+    result = {"spans": [{"source": "x" * 8000}, {"source": "y" * 4000}]}
+    assert cf.replaced_tokens_for("generate_refactoring_code", result) == 3000
+    # …floored for a tiny span, capped for an enormous one, zero without them.
+    assert cf.replaced_tokens_for("generate_refactoring_code", {"spans": [{"source": "x"}]}) == (
+        cf.REFACTOR_FLOOR
+    )
+    assert cf.replaced_tokens_for(
+        "generate_refactoring_code", {"spans": [{"source": "x" * 900_000}]}
+    ) == cf.REFACTOR_MAX
+    assert cf.replaced_tokens_for("generate_refactoring_code", {"spans": []}) == 0
+    assert cf.replaced_tokens_for("generate_refactoring_code", {"spans": [{"file": "a.py"}]}) == 0
+    assert cf.replaced_tokens_for("generate_refactoring_code", {"error": "disabled"}) == 0
+
+
+def test_list_repos_scales_with_the_repos_it_named() -> None:
+    assert cf.replaced_tokens_for("list_repos", {"repos": [{}] * 10}) == 400
+    assert cf.replaced_tokens_for("list_repos", {"repos": [{}]}) == cf.REPOS_FLOOR
+    assert cf.replaced_tokens_for("list_repos", {"repos": [{}] * 500}) == cf.REPOS_MAX
+    assert cf.replaced_tokens_for("list_repos", {"repos": []}) == 0
+    assert cf.replaced_tokens_for("list_repos", {"error": "no index"}) == 0
+
+
 def test_dead_end_records_debit_row(tmp_path, monkeypatch) -> None:
     """An error response writes raw=0/distilled=N — a negative net at
     aggregation, so the ledger stops only ever crediting (E11)."""
@@ -225,3 +294,231 @@ def test_dead_end_records_debit_row(tmp_path, monkeypatch) -> None:
         assert per["saved_tokens"] == -350
     finally:
         store.close()
+
+
+def test_a_file_card_without_a_skeleton_earns_the_file_floor() -> None:
+    """Skeleton-by-default went away on 2026-08-11 and nothing replaced the
+    credit, so the commonest ``get_context`` call earned nothing at all."""
+    result = {"targets": {"a.py": {"target": "a.py", "type": "file"}}, "_meta": {}}
+    assert cf.replaced_tokens_for("get_context", result) == cf.CONTEXT_FILE_FLOOR
+
+
+def test_a_skeleton_still_wins_over_the_file_floor() -> None:
+    """The floor is the fallback, never an addition: an exact size beats it."""
+    result = {
+        "targets": {"a.py": {"target": "a.py", "type": "file", "skeleton": {"full_tokens": 4321}}},
+        "_meta": {},
+    }
+    assert cf.replaced_tokens_for("get_context", result) == 4321
+
+
+def test_a_file_card_credits_one_read_of_its_file_when_it_can_be_read() -> None:
+    result = {
+        "targets": {
+            "a.py": {"type": "file"},
+            "b.py": {"type": "file", "skeleton": {"full_tokens": 4321}},
+            "c.py::C": {"type": "symbol", "skeleton": {"full_tokens": 99, "of_file": "c.py"}},
+            "a.py::A": {"type": "symbol", "skeleton": {"full_tokens": 99, "of_file": "a.py"}},
+            "empty.py": {"type": "file"},
+            "gone.py": {"type": "file"},
+        }
+    }
+    sizes = {"a.py": 9000, "b.py": 4500, "c.py": 2000, "empty.py": 0}
+    # a.py is read once however many cards cover it; an empty file costs nothing.
+    assert cf.context_replaced_tokens(result, sizes.get) == (
+        9000 + 4500 + 2000 + cf.CONTEXT_FILE_FLOOR
+    )
+
+
+def test_get_why_credits_each_file_whose_history_it_serves() -> None:
+    path_mode = {"mode": "path", "path": "a.py", "answer_basis": "archaeology"}
+    assert cf.replaced_tokens_for("get_why", path_mode) == cf.WHY_FLOOR + cf.WHY_PER_FILE
+    anchored = {
+        "mode": "search",
+        "answer_basis": "rationale",
+        "target_context": {"a.py": {"origin": {}}, "b.py": {}},
+    }
+    # An empty card served no history.
+    assert cf.replaced_tokens_for("get_why", anchored) == cf.WHY_FLOOR + cf.WHY_PER_FILE
+    many = {
+        "mode": "path",
+        "answer_basis": "archaeology",
+        "target_context": {f"f{i}.py": {"origin": 1} for i in range(40)},
+    }
+    assert cf.replaced_tokens_for("get_why", many) == cf.WHY_MAX
+    assert cf.replaced_tokens_for("get_why", {"mode": "path", "error": "nope"}) == 0
+
+
+def test_change_risk_declares_from_the_scored_file_count() -> None:
+    assert cf.change_risk_replaced_tokens(0) == cf.CHANGE_RISK_FLOOR
+    assert cf.change_risk_replaced_tokens(2) == cf.CHANGE_RISK_FLOOR + 2 * cf.CHANGE_RISK_PER_FILE
+    assert cf.change_risk_replaced_tokens(10_000) == cf.CHANGE_RISK_MAX
+
+
+def test_a_failed_file_target_earns_nothing() -> None:
+    result = {"targets": {"a.py": {"target": "a.py", "type": "file", "error": "nope"}}, "_meta": {}}
+    assert cf.replaced_tokens_for("get_context", result) == 0
+
+
+def test_change_risk_scales_with_the_files_in_the_diff() -> None:
+    """The flat floor credited 500 against live delivered sizes of 4,439-4,671,
+    so the tool recorded itself as a net cost on every call it answered."""
+    three = {"summary": "x", "features": {"nf": 3}}
+    assert cf.replaced_tokens_for("get_change_risk", three) == (
+        cf.CHANGE_RISK_FLOOR + 3 * cf.CHANGE_RISK_PER_FILE
+    )
+
+
+def test_change_risk_is_capped_on_a_huge_diff() -> None:
+    huge = {"summary": "x", "features": {"nf": 500}}
+    assert cf.replaced_tokens_for("get_change_risk", huge) == cf.CHANGE_RISK_MAX
+
+
+def test_change_risk_falls_back_to_the_floor_without_a_file_count() -> None:
+    """A payload with no ``features.nf`` keeps the old behaviour rather than
+    guessing a diff size."""
+    assert cf.replaced_tokens_for("get_change_risk", {"summary": "x"}) == cf.CHANGE_RISK_FLOOR
+    assert cf.replaced_tokens_for("get_change_risk", {"features": {"nf": 0}}) == (
+        cf.CHANGE_RISK_FLOOR
+    )
+    assert cf.replaced_tokens_for("get_change_risk", {"features": {"nf": "three"}}) == (
+        cf.CHANGE_RISK_FLOOR
+    )
+
+
+def test_health_scales_with_the_files_it_judged() -> None:
+    """A flat 400 credited less than a third of one median source file, on a
+    tool whose whole job is telling you about several of them."""
+    result = {"targets": [{"path": "a.py"}, {"path": "b.py"}, {"path": "c.py"}]}
+    assert cf.replaced_tokens_for("get_health", result) == (
+        cf.HEALTH_FLOOR + 3 * cf.HEALTH_PER_FILE
+    )
+
+
+def test_health_reads_repository_mode_metrics_too() -> None:
+    """Targets mode names ``targets``; repository mode names ``metrics``."""
+    result = {"metrics": [{"path": "a.py"}, {"path": "b.py"}]}
+    assert cf.replaced_tokens_for("get_health", result) == (
+        cf.HEALTH_FLOOR + 2 * cf.HEALTH_PER_FILE
+    )
+
+
+def test_health_is_capped_and_falls_back_to_its_floor() -> None:
+    assert cf.replaced_tokens_for("get_health", {"targets": [{}] * 500}) == cf.HEALTH_MAX
+    assert cf.replaced_tokens_for("get_health", {"summary": "x"}) == cf.HEALTH_FLOOR
+    assert cf.replaced_tokens_for("get_health", {"error": "no index"}) == 0
+
+
+def test_the_raised_floors_stay_under_the_artifact_they_stand_for() -> None:
+    """The bar these floors are set against, asserted so a later bump has to
+    argue with a measurement rather than with a feeling.
+
+    Measured on this repository: the README is 15,941 estimated tokens; a
+    ``git log -p -5`` on one hot file is 4,834-7,108; the median source file
+    across 4,115 of them is 1,296 and a capped grep is 1,584.
+    """
+    assert cf.OVERVIEW_FLOOR < 15_941, "get_overview must undersell one README"
+    assert cf.WHY_FLOOR < 4_834, "get_why must undersell one git log -p"
+    assert cf.WHY_PER_FILE < 2_054, "a file's history must undersell its git log -p median"
+    assert cf.RISK_PER_TARGET < 1_296 + 1_584, "a target is a read plus a grep"
+    assert cf.HEALTH_PER_FILE < 1_296, "a judged file must undersell reading it"
+    assert cf.CONTEXT_FILE_FLOOR < 620, "the file floor must sit under the p25"
+
+
+def test_get_why_that_served_nothing_claims_nothing() -> None:
+    """A "no recorded rationale" reply replaced no search, so it earns no floor."""
+    miss = {"mode": "search", "decisions": [], "try_instead": ["get_answer"], "reason": "x"}
+    assert cf.replaced_tokens_for("get_why", miss) == 0
+    # Path mode with no decision and empty archaeology: no basis, no file credit.
+    empty_path = {"mode": "path", "path": "a.py", "git_archaeology": {"triggered": True}}
+    assert cf.replaced_tokens_for("get_why", empty_path) == 0
+    unknown_ref = {"mode": "reference", "resolved": False, "decisions": []}
+    assert cf.replaced_tokens_for("get_why", unknown_ref) == 0
+    evidence_only = {"mode": "reference", "resolved": True, "evidence_refs": [{"id": "ev_1"}]}
+    assert cf.replaced_tokens_for("get_why", evidence_only) == cf.WHY_FLOOR
+    # The dashboard never carries a basis: it is judged by what it lists.
+    empty_store = {"mode": "health", "counts": {"active": 0}, "stale_decisions": []}
+    assert cf.replaced_tokens_for("get_why", empty_store) == 0
+    counted = {"mode": "health", "counts": {"active": 4}, "stale_decisions": []}
+    assert cf.replaced_tokens_for("get_why", counted) == cf.WHY_FLOOR
+    listed = {"mode": "health", "counts": {}, "ungoverned_hotspots": [{"path": "a.py"}]}
+    assert cf.replaced_tokens_for("get_why", listed) == cf.WHY_FLOOR
+
+
+def test_get_risk_on_unresolved_targets_claims_nothing() -> None:
+    unresolved = {"resolved": False, "unresolved_reason": "no_such_path"}
+    assert cf.replaced_tokens_for("get_risk", {"targets": {"nope.py": unresolved}}) == 0
+    mixed = {"targets": {"nope.py": unresolved, "a.py": {"trend": "stable"}}}
+    assert cf.replaced_tokens_for("get_risk", mixed) == cf.RISK_PER_TARGET
+
+
+def test_get_health_on_unresolved_targets_claims_nothing() -> None:
+    missed = {
+        "targets": ["nope.py"],
+        "metrics": [],
+        "unresolved": [{"target": "nope.py", "reason": "no_such_path"}],
+    }
+    assert cf.replaced_tokens_for("get_health", missed) == 0
+    half = {**missed, "targets": ["nope.py", "a.py"], "metrics": [{"path": "a.py"}]}
+    assert cf.replaced_tokens_for("get_health", half) == cf.HEALTH_FLOOR + cf.HEALTH_PER_FILE
+
+
+def test_empty_diff_and_unmatched_lookups_claim_nothing() -> None:
+    nothing = {"ref": "HEAD", "status": "nothing_to_score", "warning": "x"}
+    assert cf.replaced_tokens_for("get_change_risk", nothing) == 0
+    unmatched = {"targets": [], "total_impacted": 0, "unresolved_targets": ["x"]}
+    assert cf.replaced_tokens_for("get_blast_radius", unmatched) == 0
+    no_finding = {"mode": "finding", "finding": None, "resolved": False}
+    assert cf.replaced_tokens_for("get_dead_code", no_finding) == 0
+    # A clean sweep is still an answer the agent would have had to work out.
+    assert cf.replaced_tokens_for("get_dead_code", {"summary": {"total_findings": 0}}) == (
+        cf.DEAD_CODE_FLOOR
+    )
+
+
+def test_search_lines_credit_the_capped_grep_they_replaced() -> None:
+    """Lines mode is the grep replacement; it used to read only ``results`` and earn 0."""
+    lines = [{"path": "a.py", "line": 3, "kind": "definition", "text": "def f():"}]
+    assert cf.replaced_tokens_for("search_codebase", {"lines": lines, "_meta": {}}) == (
+        cf.SEARCH_GREP_TOKENS
+    )
+    both = {"lines": lines, "results": [{"path": "a.py"}, {"path": "b.py"}], "_meta": {}}
+    assert cf.replaced_tokens_for("search_codebase", both) == (
+        cf.SEARCH_GREP_TOKENS + 2 * cf.SEARCH_FLOOR_PER_HIT
+    )
+    # No lines served, no grep replaced.
+    assert cf.replaced_tokens_for("search_codebase", {"lines": [], "results": []}) == 0
+
+
+def test_a_complete_references_block_credits_a_search_hit_per_file() -> None:
+    def card(complete: bool) -> dict:
+        return {
+            "targets": {
+                "a.py::f": {
+                    "type": "symbol",
+                    "references": {
+                        "complete": complete,
+                        "files": {"a.py": {"definition": [3]}, "b.py": {"call": [9, 12]}},
+                    },
+                }
+            }
+        }
+
+    assert cf.context_replaced_tokens(card(True)) == (
+        cf.CONTEXT_SYMBOL_FLOOR + 2 * cf.SEARCH_FLOOR_PER_HIT
+    )
+    # An incomplete list names only some of the files: no extra credit.
+    assert cf.context_replaced_tokens(card(False)) == cf.CONTEXT_SYMBOL_FLOOR
+
+
+def test_a_file_referencing_two_targets_is_one_search_hit() -> None:
+    def symbol(files: list[str]) -> dict:
+        return {
+            "type": "symbol",
+            "references": {"complete": True, "files": {f: {"call": [1]} for f in files}},
+        }
+
+    result = {"targets": {"a.py::f": symbol(["a.py", "b.py"]), "a.py::g": symbol(["b.py"])}}
+    assert cf.context_replaced_tokens(result) == (
+        2 * cf.CONTEXT_SYMBOL_FLOOR + 2 * cf.SEARCH_FLOOR_PER_HIT
+    )

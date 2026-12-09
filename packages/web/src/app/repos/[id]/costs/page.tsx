@@ -1,233 +1,250 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import { useParams } from "next/navigation";
-import { DollarSign } from "lucide-react";
-import { MetricCard } from "@repowise-dev/ui/shared/metric-card";
-import { PageShell } from "@repowise-dev/ui/shared/page-shell";
-import { Card, CardContent, CardHeader, CardTitle } from "@repowise-dev/ui/ui/card";
-import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
-import { Tabs, ScrollableTabsList, TabsTrigger, TabsContent } from "@repowise-dev/ui/ui/tabs";
-import {
-  CostHeatmap,
-  DailySpendChart,
-  DistillSavingsCard,
-  ProviderComparison,
-  OperationBreakdown,
-  RoiCard,
-  SavingsTrendChart,
-} from "@repowise-dev/ui/costs";
-import { listCosts, getCostSummary, getDistillSavings } from "@/lib/api/costs";
-import type { CostGroup, CostSummary, DistillSavings } from "@/lib/api/costs";
-import { formatCost, formatNumber, formatTokens } from "@repowise-dev/ui/lib/format";
+import Link from "next/link";
+import { useTranslations } from "next-intl";
 
+import { PageShell } from "@repowise-dev/ui/shared/page-shell";
+import { ApiError } from "@repowise-dev/ui/shared/api-error";
+import { Segmented } from "@repowise-dev/ui/shared/segmented";
+import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
+import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
+import { AGENT_PROMPT_LABEL, useAiPromptAction } from "@repowise-dev/ui/health/ai-prompt-action";
+import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
+import {
+  RepowiseUsage,
+  SavingsNudge,
+  SavingsPageBody,
+  type SpendGrouping,
+} from "@repowise-dev/ui/savings";
+import { getCostSummary, getSavings, listCosts } from "@/lib/api/costs";
+import { getMcpToolSurface } from "@/lib/api/mcp-tools";
+import type { SetupResponse } from "@/lib/api/setup";
+import { useRepo } from "@/lib/hooks/use-repo";
+import { useSetupData, useSetupView } from "@/components/setup/use-setup";
+import { allRows } from "@/components/setup/setup-rows";
+import { useSetupText } from "@/components/setup/setup-row";
+import { setupHref } from "@/components/settings/settings-groups";
+import type { SetupRow } from "@/components/setup/setup-rows";
+import { useSavingsCopy } from "./savings-copy";
+import { checkAgents, checkLinks, checksHrefs, connectedAgentIds } from "./savings-checks";
+import {
+  jobsNotSetUp,
+  nudgeHref,
+  pickSavingsNudge,
+  readDismissed,
+  rememberDismissed,
+  type SavingsNudgeId,
+} from "./savings-nudge";
+
+/** Where the accounting and the benchmark are written down. */
+const METHODOLOGY_HREF =
+  "https://github.com/repowise-dev/repowise/blob/main/docs/architecture/savings-accounting.md";
+const BENCHMARK_HREF = "https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md";
+
+type Range = "7" | "30" | "all";
+const RANGE_DAYS: Record<Range, number | undefined> = { "7": 7, "30": 30, all: undefined };
+// Previous data stays on screen while another range loads, so the body (and
+// the chart's lens) does not unmount on every range change.
+const QUIET = { revalidateOnFocus: false, keepPreviousData: true };
+
+/**
+ * Usage & savings: what agents avoided, what Repowise itself used, and how it
+ * is counted. The body is the shared props-only `SavingsPageBody`; this page
+ * owns fetching, the time range, the words and the one setup nudge.
+ *
+ * One fetch wave on load: savings, spend summary, spend rows, setup state and
+ * the repo name, in parallel. Switching the spend grouping fetches only that
+ * grouping. No accounting arithmetic here: the server aggregates and prices.
+ */
 export default function CostsPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
-  const [tab, setTab] = useState("daily");
+  const t = useTranslations("views.costs");
+  const copy = useSavingsCopy();
 
-  const { data: summary, isLoading: loadingSummary } = useSWR<CostSummary>(
-    `costs-summary:${id}`,
-    () => getCostSummary(id),
-    { revalidateOnFocus: false },
+  const [range, setRange] = useState<Range>("all");
+  const [grouping, setGrouping] = useState<SpendGrouping>("operation");
+  const days = RANGE_DAYS[range];
+  // Fixed per range so the SWR keys stay stable across renders.
+  const since = useMemo(
+    () => (days === undefined ? undefined : new Date(Date.now() - days * 86_400_000).toISOString()),
+    [days],
   );
 
-  const { data: dayGroups, isLoading: loadingDay } = useSWR<CostGroup[]>(
-    `costs-groups:${id}:day`,
-    () => listCosts(id, { by: "day" }),
+  const savings = useSWR(
+    [`savings:${id}`, range],
+    () => getSavings(id, days === undefined ? {} : { days }),
+    QUIET,
+  );
+  const summary = useSWR([`costs-summary:${id}`, range], () => getCostSummary(id, since), QUIET);
+  const rows = useSWR(
+    [`costs:${id}`, grouping, range],
+    () => listCosts(id, since ? { by: grouping, since } : { by: grouping }),
+    // Never the previous grouping's rows under the new grouping's header.
     { revalidateOnFocus: false },
   );
+  const { data: setup } = useSetupData(id);
+  // Per-agent tool lists, once Setup says which agents are connected.
+  const connected = connectedAgentIds(setup);
+  const tools = useSWR(
+    connected.length ? [`mcp-tools:${id}`, connected.join(",")] : null,
+    () => getMcpToolSurface(id, connected),
+    { revalidateOnFocus: false },
+  );
+  const { repo } = useRepo(id);
+  const view = useSetupView(id, repo?.name ?? id, setup);
+  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view ? allRows(view) : []);
 
-  const { data: modelGroups } = useSWR<CostGroup[]>(
-    `costs-groups:${id}:model`,
-    () => listCosts(id, { by: "model" }),
-    { revalidateOnFocus: false },
-  );
-
-  const { data: opGroups } = useSWR<CostGroup[]>(
-    `costs-groups:${id}:operation`,
-    () => listCosts(id, { by: "operation" }),
-    { revalidateOnFocus: false },
-  );
-
-  const { data: distillSavings } = useSWR<DistillSavings>(
-    `distill-savings:${id}`,
-    () => getDistillSavings(id),
-    { revalidateOnFocus: false },
-  );
+  const usage = {
+    summary: summary.data,
+    rows: rows.data,
+    grouping,
+    onGroupingChange: setGrouping,
+    fallback:
+      summary.data === undefined || summary.error ? (
+        <SpendFallback failed={Boolean(summary.error)} retry={summary.mutate} />
+      ) : undefined,
+  };
+  const agentRow = view ? allRows(view).find((row) => row.id === "agent") : undefined;
 
   return (
     <PageShell
-      maxWidth="wide"
-      icon={<DollarSign className="h-5 w-5 text-[var(--color-success)]" />}
-      title="Cost Tracking"
-      description="What repowise saved your coding agent — and what generating the docs cost."
-    >
-      {/* Hero: the honest results surface — all tokens & dollars saved for the
-          coding agent, across distill (CLI + hook) and MCP tool responses. */}
-      <DistillSavingsCard data={distillSavings} />
-
-      {/* ROI: ties the saved dollars above to the generation spend below, so the
-          reader doesn't have to do the division themselves. */}
-      {distillSavings?.available && summary ? (
-        <RoiCard
-          savedUsd={distillSavings.estimated_usd_saved}
-          spentUsd={summary.total_cost_usd}
-          savedTokens={distillSavings.saved_tokens + distillSavings.mcp_tokens}
+      title={t("title")}
+      description={t("description")}
+      actions={
+        <Segmented<Range>
+          label={t("rangeLabel")}
+          value={range}
+          onChange={setRange}
+          options={[
+            { value: "7", label: t("range7") },
+            { value: "30", label: t("range30") },
+            { value: "all", label: t("rangeAll") },
+          ]}
         />
-      ) : null}
-
-      {/* Savings over time — renders the per_day series the page already
-          fetches (total agent tokens saved per day, distill + MCP). */}
-      {distillSavings?.available && (distillSavings.per_day?.length ?? 0) > 0 ? (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Agent tokens saved by day</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-0">
-            <SavingsTrendChart groups={distillSavings.per_day} />
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <Tabs value={tab} onValueChange={setTab} className="w-full">
-        <ScrollableTabsList>
-          <TabsTrigger value="daily">Daily</TabsTrigger>
-          <TabsTrigger value="operations">Spend by operation</TabsTrigger>
-          <TabsTrigger value="providers">Providers</TabsTrigger>
-          <TabsTrigger value="hotspots">Hotspots</TabsTrigger>
-          <TabsTrigger value="efficiency">Efficiency</TabsTrigger>
-        </ScrollableTabsList>
-
-        <TabsContent value="daily" className="mt-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Daily Spend (USD)</CardTitle>
-            </CardHeader>
-            <CardContent className="pt-0">
-              {loadingDay ? (
-                <Skeleton className="h-48 w-full" />
-              ) : (
-                <DailySpendChart groups={dayGroups ?? []} />
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* Cache analytics aren't wired to real data yet; the tab shows the
-            real per-call efficiency numbers as a compact stat strip. */}
-        <TabsContent value="efficiency" className="mt-4">
-          {summary ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <MetricCard
-                label="Avg input / call"
-                value={
-                  summary.total_calls > 0
-                    ? Math.round(summary.total_input_tokens / summary.total_calls).toLocaleString()
-                    : "—"
-                }
-              />
-              <MetricCard
-                label="Avg output / call"
-                value={
-                  summary.total_calls > 0
-                    ? Math.round(summary.total_output_tokens / summary.total_calls).toLocaleString()
-                    : "—"
-                }
-              />
-              <MetricCard
-                label="Avg cost / call"
-                value={
-                  summary.total_calls > 0
-                    ? formatCost(summary.total_cost_usd / summary.total_calls)
-                    : "—"
-                }
-              />
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <Skeleton key={i} className="h-24 w-full rounded-lg" />
-              ))}
-            </div>
-          )}
-        </TabsContent>
-
-        <TabsContent value="hotspots" className="mt-4">
-          {opGroups ? (
-            <CostHeatmap
-              groups={opGroups.map((g) => ({ group: g.group, cost_usd: g.cost_usd, calls: g.calls }))}
-              title="Cost concentration by operation"
-              emptyHint="No operation-level data yet."
-            />
-          ) : (
-            <Skeleton className="h-40 w-full" />
-          )}
-        </TabsContent>
-
-        <TabsContent value="providers" className="mt-4">
-          {modelGroups ? (
-            <ProviderComparison modelGroups={modelGroups} />
-          ) : (
-            <Skeleton className="h-40 w-full" />
-          )}
-        </TabsContent>
-
-        <TabsContent value="operations" className="mt-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Spend by operation</CardTitle>
-            </CardHeader>
-            <CardContent className="pt-0">
-              {opGroups ? (
-                <OperationBreakdown groups={opGroups} />
-              ) : (
-                <Skeleton className="h-40 w-full" />
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-
-      {/* Indexing / generation cost — deliberately secondary to the savings
-          hero above. */}
-      <div className="space-y-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]">
-          Indexing &amp; generation cost
-        </p>
-        {loadingSummary ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-24 w-full rounded-lg" />
-            ))}
-          </div>
-        ) : summary ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <MetricCard
-              label="Indexing cost"
-              value={formatCost(summary.total_cost_usd)}
-              description="across all generation runs"
-              icon={<DollarSign className="h-4 w-4 text-[var(--color-success)]" />}
-            />
-            <MetricCard
-              label="Total Calls"
-              value={formatNumber(summary.total_calls)}
-              description="LLM API calls"
-            />
-            <MetricCard
-              label="Input Tokens"
-              value={formatTokens(summary.total_input_tokens)}
-              description="prompt tokens"
-            />
-            <MetricCard
-              label="Output Tokens"
-              value={formatTokens(summary.total_output_tokens)}
-              description="completion tokens"
-            />
-          </div>
-        ) : null}
-      </div>
+      }
+    >
+      {savings.error ? (
+        <div className="flex flex-col gap-14">
+          <ApiError
+            title={t("savingsErrorTitle")}
+            message={summary.error ? t("savingsErrorBody") : t("savingsErrorBodySpendUnaffected")}
+            onRetry={() => void savings.mutate()}
+          />
+          {!summary.error && <RepowiseUsage copy={copy} {...usage} />}
+        </div>
+      ) : savings.data === undefined ? (
+        <SavingsSkeleton />
+      ) : (
+        <SavingsPageBody
+          savings={savings.data}
+          copy={copy}
+          nudge={nudge.element}
+          notSetUp={jobsNotSetUp(setup)}
+          checks={{
+            agents: checkAgents(setup, tools.data),
+            profiles: tools.data?.profiles,
+            links: checkLinks(id),
+            ...checksHrefs(id),
+          }}
+          emptyActions={
+            <>
+              {agentRow && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => nudge.open(agentRow)} />}
+              <Link href={setupHref(id)} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+                {t("openSetup")}
+              </Link>
+            </>
+          }
+          methodologyHref={METHODOLOGY_HREF}
+          benchmarkHref={BENCHMARK_HREF}
+          LinkComponent={Link}
+          usage={usage}
+        />
+      )}
+      {nudge.modal}
     </PageShell>
+  );
+}
+
+/**
+ * The one setup suggestion and the prompt modal. Gating is `pickSavingsNudge`;
+ * this wires the words, the Setup row's own prompt and the dismissal.
+ */
+function useSavingsNudge(
+  repoId: string,
+  setup: SetupResponse | undefined,
+  calls: number,
+  rows: SetupRow[],
+) {
+  const t = useTranslations("views.costs");
+  const tSetup = useTranslations("setup");
+  const text = useSetupText();
+  const { openPrompt, promptModal } = useAiPromptAction();
+  const [dismissed, setDismissed] = useState<Set<SavingsNudgeId> | null>(null);
+
+  // Read after mount so a dismissed suggestion never flashes back.
+  useEffect(() => setDismissed(readDismissed(repoId)), [repoId]);
+
+  const open = useCallback(
+    (row: SetupRow) =>
+      openPrompt({
+        title: text(row.title),
+        description: tSetup("promptDescription"),
+        getPrompt: (flavor) => buildSetupAiPrompt(row.prompt, flavor),
+      }),
+    [openPrompt, text, tSetup],
+  );
+
+  const id = dismissed ? pickSavingsNudge(setup, calls, dismissed) : null;
+  const row = id ? rows.find((r) => r.id === id) : undefined;
+  const element = id ? (
+    <SavingsNudge
+      title={t(id === "rewrite" ? "nudgeRewriteTitle" : "nudgeModelTitle")}
+      body={t(id === "rewrite" ? "nudgeRewriteBody" : "nudgeModelBody")}
+      action={row ? <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => open(row)} /> : null}
+      href={nudgeHref(repoId, id)}
+      linkLabel={t("openSetup")}
+      dismissLabel={t("nudgeDismiss")}
+      onDismiss={() => {
+        rememberDismissed(repoId, id);
+        setDismissed((prev) => new Set([...(prev ?? []), id]));
+      }}
+      LinkComponent={Link}
+    />
+  ) : null;
+
+  return { element, open, modal: promptModal };
+}
+
+/** Spend while it loads, or after it failed. */
+function SpendFallback({ failed, retry }: { failed: boolean; retry: () => unknown }) {
+  const t = useTranslations("views.costs");
+  if (failed) return <ApiError title={t("spendErrorTitle")} onRetry={() => void retry()} />;
+  return (
+    <SkeletonRegion label={t("loadingSpend")} className="flex flex-col gap-3">
+      <Skeleton className="h-5 w-48" />
+      <Skeleton className="h-14 w-full" />
+    </SkeletonRegion>
+  );
+}
+
+/** Reserves the hero and proof row while the report is in flight. */
+function SavingsSkeleton() {
+  const t = useTranslations("views.costs");
+  return (
+    <SkeletonRegion label={t("loadingSavings")} className="flex flex-col gap-8">
+      <Skeleton className="h-[220px] w-full rounded-2xl" />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="flex flex-col gap-2">
+            <Skeleton className="h-2.5 w-24" />
+            <Skeleton className="h-6 w-20" />
+          </div>
+        ))}
+      </div>
+    </SkeletonRegion>
   );
 }

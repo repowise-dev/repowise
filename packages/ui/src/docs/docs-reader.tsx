@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileText,
   ArrowRight,
@@ -10,10 +10,13 @@ import {
 } from "lucide-react";
 import type { DocPage, DocPageSummary } from "@repowise-dev/types/docs";
 import { cn } from "../lib/cn";
-import { formatRelativeTime, formatTokens } from "../lib/format";
-import { getPageTypeLabel } from "../lib/page-types";
+import { formatTokens } from "../lib/format";
+import { RelativeTime } from "../shared/relative-time";
+import { getPageLabel, isStubFallbackPage } from "../lib/page-types";
+import { citationKey, citationLabel, readCitations } from "./citations";
 import { computeDocNav } from "./doc-nav";
 import { filterMarkdownByPersona, type ReaderPersona } from "./reader-persona";
+import { ModuleHistory } from "./module-history";
 import { WikiMarkdown } from "../wiki/wiki-markdown";
 import { TableOfContents } from "../wiki/table-of-contents";
 import { BacklinksPanel } from "../wiki/backlinks-panel";
@@ -24,6 +27,7 @@ import {
   type RelatedReason,
 } from "../wiki/wiki-links-types";
 import { Breadcrumb } from "../shared/breadcrumb";
+import { ViewTabs } from "../shared/view-tabs";
 import { Skeleton } from "../ui/skeleton";
 
 /** Related entries shown before the "+ N more" line. Five, not eight: the list
@@ -31,28 +35,97 @@ import { Skeleton } from "../ui/skeleton";
  *  of everything the graph knows. */
 const RELATED_LIMIT = 5;
 
-const RELATED_REASON_LABELS: Record<RelatedReason, string> = {
-  imports: "imports",
-  "imported-by": "imported by",
-  "co-changes-with": "changes together",
-  "same-module": "same module",
+export interface DocsReaderCopy {
+  selectPageTitle: string;
+  selectPageBody: string;
+  missingTitle: string;
+  /** Why the requested page is absent; `path` is the readable half of its id. */
+  missingBody: (path: React.ReactNode) => React.ReactNode;
+  builtFromIndex: string;
+  writtenBy: (model: string) => string;
+  writtenByModel: string;
+  updated: (relative: string) => string;
+  inModule: (name: string) => string;
+  openFilePage: string;
+  openFilePageTitle: (path: string) => string;
+  builtFromSources: (count: number) => string;
+  viewPage: string;
+  viewReference: string;
+  viewsLabel: string;
+  referenceIntro: string;
+  proseLost: string;
+  proseNotWritten: string;
+  previous: string;
+  next: string;
+  possibleInaccuracies: string;
+  related: string;
+  relatedReasons: Record<RelatedReason, string>;
+  moreRelated: (count: number) => string;
+}
+
+export const DEFAULT_DOCS_READER_COPY: DocsReaderCopy = {
+  selectPageTitle: "Select a page",
+  selectPageBody: "Choose a file or module from the tree to read what Repowise wrote about it.",
+  missingTitle: "No page for this one yet",
+  missingBody: (path) => (
+    <>
+      Repowise has not written a page for {path}. It documents the files that
+      carry the repository&apos;s shape first. Pick another from the tree, or
+      re-run the index with a wider page budget.
+    </>
+  ),
+  builtFromIndex: "Built from the index",
+  writtenBy: (model) => `Written by ${model}`,
+  writtenByModel: "Written by a model",
+  updated: (relative) => `updated ${relative}`,
+  inModule: (name) => `in ${name}`,
+  openFilePage: "Open file page",
+  openFilePageTitle: (path) => `Health, history and dependents for ${path}`,
+  builtFromSources: (n) => `Built from ${n} source${n === 1 ? "" : " files"}`,
+  viewPage: "Page",
+  viewReference: "Reference",
+  viewsLabel: "Page or reference",
+  referenceIntro:
+    "What this page carries for search and agents: the questions it answers, the identifiers behind it and its git history.",
+  proseLost:
+    "This page is built from the index. A model was meant to write over it on the last run and the call did not complete.",
+  proseNotWritten:
+    "This page is built from the index. A model can write the how and why on top of it.",
+  previous: "Previous",
+  next: "Next",
+  possibleInaccuracies: "Possible inaccuracies detected",
+  related: "Related",
+  relatedReasons: {
+    imports: "imports",
+    "imported-by": "imported by",
+    "co-changes-with": "changes together",
+    "same-module": "same module",
+  },
+  moreRelated: (n) => `+ ${n} more`,
 };
 
-// Remove a leading level-1 heading whose text is exactly the page title. The
-// title is already rendered above the body, so this heading is a duplicate.
-// Only the first heading is considered and only on an exact (case-insensitive)
-// match, so a section that legitimately reuses the title text is never cut.
-function stripLeadingTitleHeading(content: string, title: string): string {
-  const wanted = title.trim().toLowerCase();
-  if (!wanted) return content;
+// Remove the level-1 heading a body opens with. The reader renders the page
+// title as the H1 above the body, so a second H1 is the same page named twice,
+// and when the writer worded it differently ("repowise: overview" under
+// "Repository Overview: repowise") it reads as two pages. Only a heading on the
+// first non-blank line is removed; a later H1 is content.
+function stripLeadingTitleHeading(content: string): string {
   const lines = content.split("\n");
   let i = 0;
   while (i < lines.length && lines[i]!.trim() === "") i++;
-  const heading = lines[i]?.match(/^#\s+(.+?)\s*$/);
-  if (!heading || heading[1]!.trim().toLowerCase() !== wanted) return content;
+  if (!/^#\s+\S/.test(lines[i] ?? "")) return content;
   lines.splice(0, i + 1);
   while (lines.length > 0 && lines[0]!.trim() === "") lines.shift();
   return lines.join("\n");
+}
+
+/** The readable half of a page id, for telling someone what they asked for.
+ *  Ids are `"{page_type}:{target_path}"`, and the path is the part that names
+ *  anything; a bare `file_page:` prefix on screen is machinery, not an answer. */
+function describePageId(pageId: string): string {
+  const colon = pageId.indexOf(":");
+  const path = colon === -1 ? pageId : pageId.slice(colon + 1);
+  return path.trim() || pageId;
 }
 
 /** Router-aware anchor — host injects Next.js Link / in-app interception. */
@@ -77,6 +150,24 @@ interface DocsReaderProps {
   sidebarOpen: boolean;
   /** ``?page=`` href builder — host owns the route shape. */
   buildPageHref: (pageId: string) => string;
+  /**
+   * Href for the source file's own page, given a repo-relative path.
+   *
+   * The reader is the one surface that knows a page documents a specific file —
+   * `page.target_path` on a `file_page` is exactly the path the file route
+   * takes — and until this it was the only surface with no link to it at all.
+   * Optional so a host without a file route (the VS Code webview) simply
+   * renders no door rather than a broken one.
+   */
+  buildFileHref?: ((filePath: string) => string) | undefined;
+  /**
+   * The page id that was asked for and could not be fetched.
+   *
+   * Set it only once the fetch has settled — while it is in flight the host
+   * should be passing `isLoading` instead, or the reader flashes "no page for
+   * this one" over a request that is about to succeed.
+   */
+  missingPageId?: string | undefined;
   /** Router-aware link for in-content + breadcrumb anchors. */
   LinkComponent: ReaderLinkComponent;
   /**
@@ -92,6 +183,84 @@ interface DocsReaderProps {
    * on AI-written pages so only auto pages advertise the upgrade.
    */
   upgradeSlot?: React.ReactNode;
+  /**
+   * Above the page, in the reading column and aligned to it: the host's step
+   * band for this view (a setup step whose payoff lands here).
+   */
+  topSlot?: React.ReactNode;
+  /**
+   * The page's own model action ("Write this page with AI" / "Rewrite with
+   * AI"), rendered at the end of the metadata row under the title. Host owns
+   * the launch and decides which pages can be written; omit it elsewhere.
+   */
+  pageActionSlot?: React.ReactNode;
+  /**
+   * Where the "out of date" mark in the metadata row links (the host's doc
+   * drift view). Without it the mark is plain text. A fresh page shows no mark.
+   */
+  freshnessHref?: string | undefined;
+  /** Overrides for the out-of-date wording, for a host translating it. */
+  freshnessLabels?: FreshnessLabels | undefined;
+  /** Overrides for the reader's other wording, for a host translating it. */
+  copy?: Partial<DocsReaderCopy> | undefined;
+}
+
+export interface FreshnessLabels {
+  /** `freshness_status: "stale"`: the code moved since the page was written. */
+  stale?: string;
+  /** `freshness_status: "outdated"`. */
+  outdated?: string;
+}
+
+const DEFAULT_FRESHNESS_LABELS: Required<FreshnessLabels> = {
+  stale: "May be out of date",
+  outdated: "Out of date",
+};
+
+/**
+ * Freshness as metadata: nothing when the page is fresh (the quiet default),
+ * a warning dot and a word when it is not. Keyed on the stored status only;
+ * the confidence score is not a freshness signal for pages built from the
+ * index, so it is never used as a fallback here.
+ */
+function FreshnessMark({
+  status,
+  href,
+  labels,
+  LinkComponent,
+}: {
+  status: string | undefined;
+  href?: string | undefined;
+  labels?: FreshnessLabels | undefined;
+  LinkComponent: ReaderLinkComponent;
+}) {
+  if (status !== "stale" && status !== "outdated") return null;
+  const text = labels?.[status] ?? DEFAULT_FRESHNESS_LABELS[status];
+  const inner = (
+    <>
+      <span
+        aria-hidden
+        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-warning)]"
+      />
+      {text}
+    </>
+  );
+  const cls = "inline-flex items-center gap-1.5 text-[var(--color-text-secondary)]";
+  return (
+    <>
+      {href ? (
+        <LinkComponent
+          href={href}
+          className={cn(cls, "hover:text-[var(--color-text-primary)] hover:underline")}
+        >
+          {inner}
+        </LinkComponent>
+      ) : (
+        <span className={cls}>{inner}</span>
+      )}
+      <span aria-hidden className="opacity-40">&middot;</span>
+    </>
+  );
 }
 
 export function DocsReader({
@@ -104,12 +273,20 @@ export function DocsReader({
   persona,
   sidebarOpen,
   buildPageHref,
+  buildFileHref,
+  missingPageId,
   LinkComponent,
   intelligenceSlot,
   versionHistorySlot,
   upgradeSlot,
+  pageActionSlot,
+  topSlot,
+  freshnessHref,
+  freshnessLabels,
+  copy,
 }: DocsReaderProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const c = useMemo(() => ({ ...DEFAULT_DOCS_READER_COPY, ...copy }), [copy]);
 
   const goToPageId = useCallback(
     (pageId: string) => {
@@ -127,17 +304,33 @@ export function DocsReader({
   if (isLoading) return <ReaderSkeleton />;
 
   if (!page) {
+    // Two different states wearing one screen until now. A reader who opened
+    // the surface with nothing selected needs "pick something". A reader who
+    // asked for a specific page and did not get it needs to be told that, or
+    // the generic prompt reads as the link having done nothing — and links
+    // into a specific page arrive from all over the app (row actions, the
+    // command palette, bookmarks), each of which can name a page the index
+    // never wrote or has since dropped.
+    const requested = missingPageId ? describePageId(missingPageId) : null;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
+        {/* The host's step band stays in reach when no page is open. */}
+        <div className="w-full max-w-[720px] text-left">{topSlot}</div>
         <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
           <FileText className="h-8 w-8 text-[var(--color-text-tertiary)]" />
         </div>
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
-            Select a page
+            {requested ? c.missingTitle : c.selectPageTitle}
           </h3>
           <p className="text-xs text-[var(--color-text-secondary)] max-w-sm">
-            Choose a file or module from the tree to view its AI-generated documentation.
+            {requested
+              ? c.missingBody(
+                  <span className="font-mono text-[var(--color-text-primary)] break-all">
+                    {requested}
+                  </span>,
+                )
+              : c.selectPageBody}
           </p>
         </div>
       </div>
@@ -146,6 +339,8 @@ export function DocsReader({
 
   return (
     <DocsReaderBody
+      // Keyed so the Page / Reference choice resets with the page.
+      key={page.id}
       page={page}
       pages={pages}
       repoId={repoId}
@@ -154,10 +349,16 @@ export function DocsReader({
       goToPageId={goToPageId}
       persona={persona}
       buildPageHref={buildPageHref}
+      buildFileHref={buildFileHref}
       LinkComponent={LinkComponent}
       intelligenceSlot={intelligenceSlot}
       versionHistorySlot={versionHistorySlot}
       upgradeSlot={upgradeSlot}
+      pageActionSlot={pageActionSlot}
+      topSlot={topSlot}
+      freshnessHref={freshnessHref}
+      freshnessLabels={freshnessLabels}
+      c={c}
     />
   );
 }
@@ -209,10 +410,16 @@ function DocsReaderBody({
   goToPageId,
   persona,
   buildPageHref,
+  buildFileHref,
   LinkComponent,
   intelligenceSlot,
   versionHistorySlot,
   upgradeSlot,
+  pageActionSlot,
+  topSlot,
+  freshnessHref,
+  freshnessLabels,
+  c,
 }: {
   page: DocPage;
   pages: DocPageSummary[];
@@ -222,10 +429,16 @@ function DocsReaderBody({
   goToPageId: (pageId: string) => void;
   persona: ReaderPersona;
   buildPageHref: (pageId: string) => string;
+  buildFileHref?: ((filePath: string) => string) | undefined;
   LinkComponent: ReaderLinkComponent;
   intelligenceSlot?: React.ReactNode;
   versionHistorySlot?: React.ReactNode;
   upgradeSlot?: React.ReactNode;
+  pageActionSlot?: React.ReactNode;
+  topSlot?: React.ReactNode;
+  freshnessHref?: string | undefined;
+  freshnessLabels?: FreshnessLabels | undefined;
+  c: DocsReaderCopy;
 }) {
   const nav = useMemo(() => computeDocNav(page, pages), [page, pages]);
   const wikiLinks = useMemo(() => getWikiLinks(page.metadata), [page.metadata]);
@@ -235,19 +448,31 @@ function DocsReaderBody({
   // prose outstanding, which is what the upgrade affordance is for.
   const isTemplatePage = page.provider_name === "template";
 
+  // Of those, the ones where prose was attempted and lost rather than never
+  // asked for. This is the only per-page trust caveat the reader still draws,
+  // and it rides along with the affordance that fixes it instead of getting a
+  // callout of its own. See the end-of-content block below.
+  const proseLost = isStubFallbackPage(page);
+
   // The reader renders the page title as the H1 above the body, but generated
   // content often opens with its own "# <title>" line (the deterministic
-  // templates do), so the same heading shows twice. Drop a leading H1 that
-  // exactly matches the title before anything else reads the content.
+  // templates do), so the page is named twice. Drop the body's opening H1
+  // before anything else reads the content.
   const bodyContent = useMemo(
-    () => stripLeadingTitleHeading(page.content, page.title),
-    [page.content, page.title],
+    () => stripLeadingTitleHeading(page.content),
+    [page.content],
   );
 
   const visibleContent = useMemo(
     () => filterMarkdownByPersona(bodyContent, persona),
     [bodyContent, persona],
   );
+
+  // The agent digest: questions, identifiers, public API and git signals the
+  // page carries for search and MCP, kept off the body and shown on request.
+  const digest = page.digest?.trim() ?? "";
+  const [view, setView] = useState<"page" | "reference">("page");
+  const showingReference = view === "reference" && digest !== "";
 
   // The nearest ancestor that is actually a module. Breadcrumbs now come from
   // the stored tree, whose ancestors can be a layer or the file a symbol was
@@ -299,6 +524,14 @@ function DocsReaderBody({
   // layer_id, whose value is the stable "layer:<slug>" the layer page is keyed
   // by. Reconstructing an id from the name never matched once the enrichment
   // pass had renamed a layer.
+  // The source file this page documents, when there is one. `target_path` on a
+  // `file_page` is the repo-relative path the file route takes — the same pair
+  // the file endpoint matches on — so no id parsing is involved.
+  const sourceFileHref =
+    page.page_type === "file_page" && page.target_path && buildFileHref
+      ? buildFileHref(page.target_path)
+      : undefined;
+
   const layerName =
     typeof page.metadata?.layer_name === "string" ? page.metadata.layer_name : "";
   const layerId =
@@ -312,16 +545,12 @@ function DocsReaderBody({
   );
 
   const sources = useMemo(() => {
-    const raw = page.metadata?.sources;
-    if (!Array.isArray(raw)) return [];
-    const byPath = new Map(pages.map((p) => [p.target_path, p]));
-    return (raw as Array<{ path?: string; kind?: string }>)
-      .map((s) => {
-        const path = typeof s?.path === "string" ? s.path : "";
-        return { path, kind: s?.kind ?? "", pageId: byPath.get(path)?.id };
-      })
-      .filter((s) => s.path);
+    const byPath = new Map(pages.map((p) => [p.target_path, p.id]));
+    return readCitations(page.metadata?.sources, (path) => byPath.get(path));
   }, [page.metadata, pages]);
+  // The commit the cited lines were read at; spans link to the forge at it.
+  const sourcesCommit =
+    typeof page.metadata?.sources_commit === "string" ? page.metadata.sources_commit.slice(0, 7) : "";
 
   // Resolved wiki link: a real href (middle-click opens in a new tab) with
   // plain clicks intercepted for in-app nav.
@@ -363,6 +592,23 @@ function DocsReaderBody({
     return Comp;
   }, [goToPageId]);
 
+  /* No `prose` wrapper: every element the renderer emits is already styled
+     through our own tokens, so the plugin contributed exactly two things, a
+     hardcoded `prose-invert` that fed dark variables to light mode and
+     `code::before/::after { content: "`" }`, which printed literal backticks
+     around every unresolved inline ref. */
+  const article = (markdown: string) => (
+    <article data-chat-selection="" className="max-w-none leading-relaxed overflow-hidden">
+      <WikiMarkdown
+        content={markdown}
+        wikiLinks={wikiLinks}
+        buildHref={(pid) => buildPageHref(pid)}
+        LinkComponent={WikiInlineLink}
+        pages={pages}
+      />
+    </article>
+  );
+
   return (
     <div className="flex h-full">
       <div className="flex flex-col flex-1 min-w-0">
@@ -375,6 +621,7 @@ function DocsReaderBody({
               here makes the gap to the rail equal the gap to the tree, so both
               read as margins rather than as a gap. */}
           <div className="mx-auto w-full max-w-[720px] px-4 py-8 sm:px-6">
+            {topSlot}
             {/* Hierarchical breadcrumb */}
             <div className="mb-3 overflow-hidden">
               <Breadcrumb
@@ -394,11 +641,9 @@ function DocsReaderBody({
             </h1>
 
             {/* One quiet provenance line: what kind of page this is, who wrote
-                it, and when. Previously this row carried an accent-filled
-                "Regenerate" pill immediately beside the h1, which read as a
-                statement about the page rather than an action on it and
-                out-shouted the title. The upgrade affordance now sits at the
-                end of the content, where a reader has seen the page is thin.
+                it, when, and whether it fell behind its code. A host's page
+                action (`pageActionSlot`) ends the row as plain model-coloured
+                text, so it never competes with the title.
 
                 "Written by <model>" / "Built from the index" is the Overview
                 page's vocabulary, deliberately: a page can lack prose because
@@ -406,26 +651,32 @@ function DocsReaderBody({
                 be untrue. */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-[var(--color-text-tertiary)] mb-5">
               <span className="font-mono text-[10px] uppercase tracking-[0.12em]">
-                {getPageTypeLabel(page.page_type)}
+                {getPageLabel(page)}
               </span>
               <span aria-hidden className="opacity-40">&middot;</span>
               <span className="text-[var(--color-text-secondary)]">
                 {isTemplatePage
-                  ? "Built from the index"
+                  ? c.builtFromIndex
                   : page.model_name
-                    ? `Written by ${page.model_name}`
-                    : "Written by a model"}
+                    ? c.writtenBy(page.model_name)
+                    : c.writtenByModel}
               </span>
               <span aria-hidden className="opacity-40">&middot;</span>
+              <FreshnessMark
+                status={page.freshness_status}
+                href={freshnessHref}
+                labels={freshnessLabels}
+                LinkComponent={LinkComponent}
+              />
               <span title={page.updated_at}>
-                updated {formatRelativeTime(page.updated_at)}
+                <RelativeTime date={page.updated_at} template={c.updated("{time}")} />
               </span>
               {moduleSeg && (
                 <button
                   onClick={() => goToPageId(moduleSeg.pageId!)}
                   className="rounded-full border border-[var(--color-border-default)] px-2 py-0.5 text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-accent)] hover:text-[var(--color-accent-primary)]"
                 >
-                  in {moduleSeg.label}
+                  {c.inModule(moduleSeg.label)}
                 </button>
               )}
               {layerName &&
@@ -443,6 +694,38 @@ function DocsReaderBody({
                     {layerName}
                   </span>
                 ))}
+
+              {/* The door out to the code this page is about. The docs surface
+                  rendered no link to a file page anywhere, on any of its
+                  screens, so a reader who finished a file's documentation and
+                  wanted its health, history or dependents had to go back to
+                  the tree and start again from Files.
+
+                  It sits at the end of the provenance row rather than in the
+                  rail, because the rail is `2xl`-only and this is the one link
+                  on the page that has to survive a laptop.
+
+                  Two things it does not inherit from that row. It sets its own
+                  `text-xs`, because the row runs at 11px for metadata and this
+                  is the page's only action — an action smaller than every body
+                  size on the surface is not one. And it does not take
+                  `ml-auto`: this row wraps (a long model name beside a module
+                  pill and a layer pill does it at laptop width), and a flex
+                  item only right-aligns while it still shares a line, so
+                  `ml-auto` bought a tidy right edge on wide windows and a link
+                  stranded alone against the far margin on the widths that
+                  actually wrap. Inline, after the pills, it reads the same at
+                  every width. */}
+              {sourceFileHref && (
+                <LinkComponent
+                  href={sourceFileHref}
+                  className="shrink-0 text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+                  title={c.openFilePageTitle(page.target_path)}
+                >
+                  {c.openFilePage} <span aria-hidden>&rarr;</span>
+                </LinkComponent>
+              )}
+              {pageActionSlot}
             </div>
 
             {/* What this page was written from. The rail carried this as
@@ -452,52 +735,54 @@ function DocsReaderBody({
                 after. Collapsed by default — it answers a question, it does not
                 raise one. */}
             {sources.length > 0 && (
-              <details className="group mb-6 rounded-lg border border-[var(--color-border-default)]">
+              <details className="group/toc mb-6 rounded-lg border border-[var(--color-border-default)]">
                 <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2 text-xs text-[var(--color-text-secondary)]">
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open:rotate-90" />
+                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open/toc:rotate-90" />
                   <span>
-                    Built from {sources.length} source{sources.length === 1 ? "" : " files"}
+                    {c.builtFromSources(sources.length)}
                   </span>
                   <span className="ml-auto truncate font-mono text-[10px] text-[var(--color-text-tertiary)]">
                     {sources
                       .slice(0, 3)
-                      .map((s) => s.path.split("/").pop())
+                      .map((s) => citationLabel({ ...s, path: s.path.split("/").pop() ?? s.path }))
                       .join(", ")}
                     {sources.length > 3 && " …"}
                   </span>
                 </summary>
                 <ul className="flex flex-col gap-1 border-t border-[var(--color-border-default)] px-3.5 py-2.5">
-                  {sources.map((s) => (
-                    <li key={s.path} className="text-xs">
-                      {s.pageId ? (
-                        <button
-                          onClick={() => goToPageId(s.pageId!)}
-                          className="block w-full truncate text-left font-mono text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
-                          title={`${s.path} (${s.kind})`}
-                        >
-                          {s.path}
-                        </button>
-                      ) : (
-                        <span
-                          className="block truncate font-mono text-[var(--color-text-tertiary)]"
-                          title={`${s.path} (${s.kind})`}
-                        >
-                          {s.path}
-                        </span>
-                      )}
-                    </li>
-                  ))}
+                  {sources.map((s) => {
+                    const label = citationLabel(s);
+                    const title = `${label}${s.symbol ? ` ${s.symbol}` : ""} (${s.kind})${sourcesCommit ? ` @ ${sourcesCommit}` : ""}`;
+                    const linkClass =
+                      "block w-full truncate text-left font-mono text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]";
+                    const fileHref = buildFileHref?.(s.path);
+                    return (
+                      <li key={citationKey(s)} className="text-xs">
+                        {s.pageId && !s.lines ? (
+                          <button onClick={() => goToPageId(s.pageId!)} className={linkClass} title={title}>
+                            {label}
+                          </button>
+                        ) : s.url ? (
+                          <a href={s.url} target="_blank" rel="noopener noreferrer" className={linkClass} title={title}>
+                            {label}
+                          </a>
+                        ) : fileHref ? (
+                          <LinkComponent href={fileHref} className={linkClass} title={title}>
+                            {label}
+                          </LinkComponent>
+                        ) : (
+                          <span
+                            className="block truncate font-mono text-[var(--color-text-tertiary)]"
+                            title={title}
+                          >
+                            {label}
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </details>
-            )}
-
-            {/* Low-confidence flag */}
-            {page.confidence > 0 && page.confidence < 0.5 && (
-              <div className="mb-4 flex items-start gap-1.5 rounded-md border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/10 px-3 py-2">
-                <span className="text-xs text-[var(--color-text-primary)]">
-                  This page was generated with low confidence — verify against the source before relying on it.
-                </span>
-              </div>
             )}
 
             {/* Human notes (read-only callout; editing lives in the rail) */}
@@ -509,31 +794,55 @@ function DocsReaderBody({
               </div>
             )}
 
-            {/* Markdown content.
-                No `prose` wrapper: every element the renderer emits is already
-                styled through our own tokens, so the plugin contributed exactly
-                two things — a hardcoded `prose-invert` that fed dark variables
-                to light mode, and `code::before/::after { content: "`" }`, which
-                printed literal backticks around every unresolved inline ref. */}
-            <article className="max-w-none leading-relaxed overflow-hidden">
-              <WikiMarkdown
-                content={visibleContent}
-                wikiLinks={wikiLinks}
-                buildHref={(pid) => buildPageHref(pid)}
-                LinkComponent={WikiInlineLink}
-                pages={pages}
-              />
-            </article>
+            {/* Markdown content. A page with an agent digest gets a Page /
+                Reference switch: the body is what a reader came for, the
+                digest is what search and agents read, one click away. */}
+            {digest ? (
+              <ViewTabs
+                tabs={[
+                  { id: "page", label: c.viewPage },
+                  { id: "reference", label: c.viewReference },
+                ]}
+                value={view}
+                onValueChange={(id) => setView(id === "reference" ? "reference" : "page")}
+                aria-label={c.viewsLabel}
+              >
+                {showingReference && (
+                  <p className="mb-4 text-xs text-[var(--color-text-tertiary)]">
+                    {c.referenceIntro}
+                  </p>
+                )}
+                {article(showingReference ? digest : visibleContent)}
+              </ViewTabs>
+            ) : (
+              article(visibleContent)
+            )}
 
             {/* The upgrade affordance, at the end of the content rather than
                 beside the title. Someone who has read to here knows the page is
                 thin; someone at the title does not yet, and an accent pill up
-                there competed with the h1 for a decision they could not make. */}
-            {isTemplatePage && upgradeSlot && (
+                there competed with the h1 for a decision they could not make.
+
+                The prose-lost caveat rides in the same block rather than in a
+                banner of its own. It used to be a bordered warning callout
+                above the content keyed on `confidence < 0.5`, which generation
+                stamped on every deterministic page, so an index built without
+                a key opened every page it had under "verify against the source
+                before relying on it", about pages that are pure index output
+                and have nothing to verify. Same sentence, same place as the
+                action that resolves it, no alarm colour: the reader is told
+                once, at the point it is actionable.
+
+                `proseLost` is checked on its own rather than under
+                `isTemplatePage`. A failed page is always a template here,
+                because the fallback substitutes a template render, so the two
+                are equivalent today. Coupling them would mean any other writer
+                of the marker could stamp a real provider name and silently
+                lose the caveat. */}
+            {(proseLost || (isTemplatePage && upgradeSlot)) && (
               <div className="mt-8 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-[var(--color-border-default)] pt-4">
                 <p className="text-xs text-[var(--color-text-tertiary)]">
-                  This page is built from the index. A model can write the how and
-                  why on top of it.
+                  {proseLost ? c.proseLost : c.proseNotWritten}
                 </p>
                 {upgradeSlot}
               </div>
@@ -550,7 +859,7 @@ function DocsReaderBody({
                     <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)]" />
                     <span className="min-w-0">
                       <span className="block text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)]">
-                        Previous
+                        {c.previous}
                       </span>
                       <span className="block truncate text-xs text-[var(--color-text-secondary)]">
                         {nav.prev.title}
@@ -567,7 +876,7 @@ function DocsReaderBody({
                   >
                     <span className="min-w-0">
                       <span className="block text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)]">
-                        Next
+                        {c.next}
                       </span>
                       <span className="block truncate text-xs text-[var(--color-text-secondary)]">
                         {nav.next.title}
@@ -587,7 +896,7 @@ function DocsReaderBody({
               (page.metadata.hallucination_warnings as string[]).length > 0 && (
                 <div className="mt-4 rounded-lg border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/10 px-4 py-3">
                   <p className="text-xs font-medium text-[var(--color-warning)] mb-1.5">
-                    Possible inaccuracies detected
+                    {c.possibleInaccuracies}
                   </p>
                   <ul className="space-y-0.5">
                     {(page.metadata.hallucination_warnings as string[]).map((w, i) => (
@@ -605,33 +914,11 @@ function DocsReaderBody({
                 the intelligence sections and the contents. The breakpoint is
                 2xl, not lg — see the rail below for why. */}
             <div className="mt-10 grid gap-8 border-t border-[var(--color-border-default)] pt-6 sm:grid-cols-2 2xl:hidden">
+              <ModuleHistory metadata={page.metadata} />
               {intelligenceSlot && (
                 <div className="flex flex-col gap-4">{intelligenceSlot}</div>
               )}
-              {relatedLinks.length > 0 && (
-                <div>
-                  <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-                    Related
-                  </p>
-                  <ul className="flex flex-col gap-2">
-                    {relatedLinks.slice(0, RELATED_LIMIT).map((r) => (
-                      <li key={r.id}>
-                        <button
-                          onClick={() => goToPageId(r.id)}
-                          className="block w-full text-left text-xs leading-snug text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
-                        >
-                          {r.title}
-                        </button>
-                        {r.reason && (
-                          <span className="block font-mono text-[10px] text-[var(--color-text-tertiary)]">
-                            {RELATED_REASON_LABELS[r.reason]}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <RelatedList links={relatedLinks} goToPageId={goToPageId} c={c} />
             </div>
           </div>
         </div>
@@ -656,42 +943,13 @@ function DocsReaderBody({
       {sidebarOpen && (
         <div className="hidden 2xl:block shrink-0 w-[300px] overflow-auto">
           <div className="flex flex-col gap-7 py-8 pl-6 pr-7">
-            <TableOfContents content={bodyContent} />
+            <TableOfContents content={showingReference ? digest : bodyContent} />
+
+            <ModuleHistory metadata={page.metadata} />
 
             {intelligenceSlot}
 
-            {relatedLinks.length > 0 && (
-              <div>
-                <p className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-                  Related
-                </p>
-                <ul className="flex flex-col gap-2.5">
-                  {relatedLinks.slice(0, RELATED_LIMIT).map((r) => (
-                    <li key={r.id}>
-                      {/* Wraps rather than truncates. At 260px the old rail
-                          rendered "File: packages/server/src/repowise/s…",
-                          which names nothing. */}
-                      <button
-                        onClick={() => goToPageId(r.id)}
-                        className="block w-full text-left text-xs leading-snug text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
-                      >
-                        {r.title}
-                      </button>
-                      {r.reason && (
-                        <span className="block font-mono text-[10px] text-[var(--color-text-tertiary)]">
-                          {RELATED_REASON_LABELS[r.reason]}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {relatedLinks.length > RELATED_LIMIT && (
-                  <p className="mt-2 text-[10px] text-[var(--color-text-tertiary)]">
-                    + {relatedLinks.length - RELATED_LIMIT} more
-                  </p>
-                )}
-              </div>
-            )}
+            <RelatedList links={relatedLinks} goToPageId={goToPageId} c={c} />
 
             <BacklinksPanel
               backlinks={getBacklinks(page.metadata)}
@@ -719,6 +977,53 @@ function DocsReaderBody({
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Where to go next: the first few related pages, each with why it is related.
+ * One list for the rail and for its narrow-width place under the article.
+ */
+function RelatedList({
+  links,
+  goToPageId,
+  c,
+}: {
+  links: { id: string; title: string; reason?: RelatedReason }[];
+  goToPageId: (pageId: string) => void;
+  c: DocsReaderCopy;
+}) {
+  if (links.length === 0) return null;
+  return (
+    <div>
+      <p className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+        {c.related}
+      </p>
+      <ul className="flex flex-col gap-2.5">
+        {links.slice(0, RELATED_LIMIT).map((r) => (
+          <li key={r.id}>
+            {/* Wraps rather than truncates. At 260px the old rail rendered
+                "File: packages/server/src/repowise/s…", which names nothing. */}
+            <button
+              onClick={() => goToPageId(r.id)}
+              className="block w-full text-left text-xs leading-snug text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
+            >
+              {r.title}
+            </button>
+            {r.reason && (
+              <span className="block font-mono text-[10px] text-[var(--color-text-tertiary)]">
+                {c.relatedReasons[r.reason]}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {links.length > RELATED_LIMIT && (
+        <p className="mt-2 text-[10px] text-[var(--color-text-tertiary)]">
+          {c.moreRelated(links.length - RELATED_LIMIT)}
+        </p>
       )}
     </div>
   );

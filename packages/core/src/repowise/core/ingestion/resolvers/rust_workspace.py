@@ -44,6 +44,26 @@ class CargoCrate:
     dependencies: tuple[CargoDep, ...] = ()
     is_proc_macro: bool = False  # True if [lib] proc-macro = true
     bin_paths: tuple[str, ...] = ()  # repo-relative POSIX paths to [[bin]] entry points
+    # repo-relative POSIX paths to [[test]]/[[bench]]/[[example]] entries that
+    # name an explicit ``path`` — runner-loaded, not entry points (#2936).
+    reachability_root_paths: tuple[str, ...] = ()
+    # ``[lib] name``, when set. Cargo then imports the library by this name
+    # rather than by the package name (``lev-core`` with ``name = "leviathan"``
+    # is ``use leviathan::...``).
+    lib_name: str | None = None
+
+    @property
+    def import_names(self) -> tuple[str, ...]:
+        """Identifiers a ``use`` path can name this crate by, ``-`` already as ``_``."""
+        names = [self.package_import_name]
+        if self.lib_name:
+            names.insert(0, self.lib_name.replace("-", "_"))
+        return tuple(dict.fromkeys(names))
+
+    @property
+    def package_import_name(self) -> str:
+        # Cargo replaces "-" with "_" for the Rust import identifier.
+        return self.name.replace("-", "_")
 
 
 @dataclass(frozen=True)
@@ -55,10 +75,8 @@ class CargoWorkspaceIndex:
 
     def lookup(self, import_prefix: str) -> str | None:
         """Find the src/ dir for a crate referenced as ``import_prefix::...``."""
-        # Cargo replaces "-" with "_" for the Rust import identifier.
         for crate in self.crates:
-            normalised = crate.name.replace("-", "_")
-            if normalised == import_prefix:
+            if import_prefix in crate.import_names:
                 return crate.src_dir
         return None
 
@@ -139,13 +157,27 @@ def _parse_deps(
     return tuple(deps)
 
 
-def _parse_bin_targets(cargo_data: dict, member_rel: str, repo: Path) -> tuple[str, ...]:
-    """Extract ``[[bin]]`` entry-point paths from Cargo.toml data."""
-    bins = cargo_data.get("bin", [])
-    if not isinstance(bins, list):
+# Tables, other than [[bin]], whose explicit-``path`` entries are
+# runner-loaded rather than entry points (#2936).
+_ROOT_TARGET_TABLES: tuple[str, ...] = ("test", "bench", "example")
+
+
+def _parse_target_table(
+    cargo_data: dict, table: str, member_rel: str, repo: Path
+) -> tuple[str, ...]:
+    """Extract explicit-``path`` entries from one Cargo target table.
+
+    Only entries naming a ``path`` carry any signal here: Cargo already
+    discovers ``src/bin/*.rs``, ``tests/*.rs``, ``benches/*.rs`` and
+    ``examples/*.rs`` by convention, and those stay covered by the existing
+    never-flag globs — adding them again would just duplicate a root that
+    already exists.
+    """
+    entries = cargo_data.get(table, [])
+    if not isinstance(entries, list):
         return ()
     paths: list[str] = []
-    for entry in bins:
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         path_str = entry.get("path")
@@ -153,6 +185,28 @@ def _parse_bin_targets(cargo_data: dict, member_rel: str, repo: Path) -> tuple[s
             rel = f"{member_rel}/{path_str}" if member_rel else path_str
             paths.append(Path(rel).as_posix())
     return tuple(paths)
+
+
+def _lib_name(cargo_data: dict) -> str | None:
+    """The ``[lib] name`` a manifest sets, or ``None``."""
+    lib_section = cargo_data.get("lib")
+    if not isinstance(lib_section, dict):
+        return None
+    name = lib_section.get("name")
+    return name if isinstance(name, str) and name else None
+
+
+def _parse_entry_targets(
+    cargo_data: dict, member_rel: str, repo: Path
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(bin_paths, reachability_root_paths)`` for one manifest's target tables."""
+    bin_paths = _parse_target_table(cargo_data, "bin", member_rel, repo)
+    root_paths = tuple(
+        path
+        for table in _ROOT_TARGET_TABLES
+        for path in _parse_target_table(cargo_data, table, member_rel, repo)
+    )
+    return bin_paths, root_paths
 
 
 def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
@@ -192,10 +246,12 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
             repo,
             ws_deps=ws_deps_raw,
         )
-        root_bins = _parse_bin_targets(root_data, "", repo)
+        root_bins, root_roots = _parse_entry_targets(root_data, "", repo)
         crates.append(CargoCrate(
             name=str(root_pkg["name"]), src_dir="src",
             dependencies=root_deps, bin_paths=root_bins,
+            reachability_root_paths=root_roots,
+            lib_name=_lib_name(root_data),
         ))
 
     # Parse workspace-level shared dependencies
@@ -256,16 +312,94 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
                 repo,
                 ws_deps=ws_deps_raw,
             )
-            bin_paths = _parse_bin_targets(member_data, member_rel, repo)
+            bin_paths, root_paths = _parse_entry_targets(member_data, member_rel, repo)
             crates.append(CargoCrate(
                 name=str(name),
                 src_dir=src_dir,
                 dependencies=member_deps,
                 is_proc_macro=is_proc_macro,
                 bin_paths=bin_paths,
+                reachability_root_paths=root_paths,
+                lib_name=_lib_name(member_data),
             ))
+
+    crates.extend(_discover_isolated_crates(ctx, repo, tuple(crates)))
 
     if not crates:
         return None
     log.debug("Built Cargo workspace index", crate_count=len(crates))
     return CargoWorkspaceIndex(crates=tuple(crates), workspace_dependencies=ws_deps)
+
+
+def _discover_isolated_crates(
+    ctx, repo: Path, existing: tuple[CargoCrate, ...]
+) -> list[CargoCrate]:
+    """Manifests the workspace walk above never reads, for their targets only.
+
+    A crate with its own ``[workspace]`` or listed under the root's
+    ``exclude`` (ripgrep's ``fuzz/`` is both) is invisible to the member walk
+    entirely — fixing target parsing does nothing if the manifest is never
+    opened. For every parsed ``.rs`` file no existing crate already owns, walk
+    up to the nearest ``Cargo.toml`` and read its target tables.
+
+    Only a manifest with explicit-path targets is kept, since only those keep
+    a file alive (#2936). Its dependency tables are parsed like a member's,
+    against its own directory and its own ``[workspace.dependencies]``, so
+    the crate's path dependencies are known too.
+
+    A file outside every crate's ``src/`` (a root binary at
+    ``crates/core/main.rs``) can walk up to a manifest an existing crate was
+    already read from; that manifest adds nothing and is skipped.
+    """
+    path_set = getattr(ctx, "path_set", None) or ()
+    probe = CargoWorkspaceIndex(crates=existing)
+    read_dirs = {(repo / crate.src_dir).parent for crate in existing}
+    manifest_dirs: set[Path] = set()
+    for path in path_set:
+        if not path.endswith(".rs") or probe.lookup_crate_for_file(path) is not None:
+            continue
+        current = (repo / path).parent
+        while True:
+            if (current / "Cargo.toml").is_file():
+                if current not in read_dirs:
+                    manifest_dirs.add(current)
+                break
+            if current == repo or current.parent == current:
+                break
+            current = current.parent
+
+    crates: list[CargoCrate] = []
+    for manifest_dir in sorted(manifest_dirs):
+        try:
+            with open(manifest_dir / "Cargo.toml", "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        try:
+            member_rel = manifest_dir.relative_to(repo).as_posix()
+        except ValueError:
+            continue
+        if member_rel == ".":
+            member_rel = ""
+        bin_paths, root_paths = _parse_entry_targets(data, member_rel, repo)
+        if not bin_paths and not root_paths:
+            continue
+        pkg_name = (data.get("package") or {}).get("name") or member_rel or "isolated"
+        own_workspace = data.get("workspace") or {}
+        deps = _parse_deps(
+            {**data.get("dependencies", {}),
+             **data.get("dev-dependencies", {}),
+             **data.get("build-dependencies", {})},
+            manifest_dir,
+            repo,
+            ws_deps=own_workspace.get("dependencies", {}),
+        )
+        crates.append(CargoCrate(
+            name=str(pkg_name),
+            src_dir=f"{member_rel}/src" if member_rel else "src",
+            dependencies=deps,
+            bin_paths=bin_paths,
+            reachability_root_paths=root_paths,
+            lib_name=_lib_name(data),
+        ))
+    return crates

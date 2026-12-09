@@ -11,14 +11,21 @@ This is deliberately NOT ``derive_modules`` (which right-sizes wiki modules to
 8-120 files): the zoom tree wants the true directory nesting so a viewer can
 zoom folder by folder.
 
+A folder whose path is one a module page documents takes that page's title and
+summary instead of its directory name. The nesting is unchanged; only the label
+is. So a card below the layer rung reads "Repository Ingestion" or "Symbol
+Resolution", as the docs reader calls the directory, not a bare path segment
+(``core``, ``resolvers``, ``src``): one name for one thing across the product.
+
 Pure and framework-agnostic: inputs are plain specs, output is a dict of frozen
-``ZoomNode``. Importance, metrics, and layout are filled by later passes.
+``ZoomNode``. Importance and metrics are filled by later passes.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .dirs import Dir, compress, insert
 from .models import ZoomNode
 
 
@@ -40,6 +47,17 @@ class LayerSpec:
     display_order: int
     node_ids: list[str]  # repo-relative file paths (every file in the layer)
     sub_groups: list[GroupSpec] = field(default_factory=list)
+    # The curated layer description; becomes the layer card's summary.
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ModuleInfo:
+    """The documented identity of a directory, from its module page."""
+
+    title: str
+    summary: str = ""
+    page_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -89,59 +107,16 @@ def file_id(path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Directory trie (mutable during construction)
-# ---------------------------------------------------------------------------
-
-
-class _Dir:
-    __slots__ = ("files", "name", "path", "subdirs")
-
-    def __init__(self, name: str, path: str) -> None:
-        self.name = name
-        self.path = path
-        self.subdirs: dict[str, _Dir] = {}
-        self.files: list[str] = []
-
-
-def _insert(root: _Dir, path: str) -> None:
-    parts = path.split("/")
-    *dirs, _fname = parts
-    if not _fname:
-        # Malformed (empty or trailing-slash) path: skip rather than mint a
-        # blank-named leaf. The architecture view never emits these.
-        return
-    cur = root
-    acc: list[str] = []
-    for d in dirs:
-        acc.append(d)
-        key = "/".join(acc)
-        nxt = cur.subdirs.get(d)
-        if nxt is None:
-            nxt = _Dir(name=d, path=key)
-            cur.subdirs[d] = nxt
-        cur = nxt
-    cur.files.append(path)
-
-
-def _compress(node: _Dir) -> tuple[str, _Dir]:
-    """Collapse single-child folder chains. Returns the (joined-name, deepest
-    folder) so ``a/(only)b/(only)c`` becomes one node named ``a/b/c``."""
-    name = node.name
-    while len(node.subdirs) == 1 and not node.files:
-        (only,) = node.subdirs.values()
-        name = f"{name}/{only.name}"
-        node = only
-    return name, node
-
-
-# ---------------------------------------------------------------------------
 # Builder
 # ---------------------------------------------------------------------------
 
 
 class _Builder:
-    def __init__(self, leaf_info: dict[str, LeafInfo]) -> None:
+    def __init__(
+        self, leaf_info: dict[str, LeafInfo], modules: dict[str, ModuleInfo]
+    ) -> None:
         self.leaf_info = leaf_info
+        self.modules = modules
         self.nodes: dict[str, ZoomNode] = {}
 
     def add(self, node: ZoomNode) -> str:
@@ -171,23 +146,38 @@ class _Builder:
             )
         )
 
-    def emit_dir(self, dnode: _Dir, parent_id: str, level: int, scope: str) -> str:
-        name, node = _compress(dnode)
+    def module_for(self, covered: list[str]) -> ModuleInfo | None:
+        """The documented identity of a compressed chain, deepest rung first.
+
+        Deepest wins because it is the most specific: on `a -> a/b`, a page for
+        `a/b` describes this card more precisely than one for `a`.
+        """
+        for path in reversed(covered):
+            module = self.modules.get(path)
+            if module is not None:
+                return module
+        return None
+
+    def emit_dir(self, dnode: Dir, parent_id: str, level: int, scope: str) -> str:
+        name, node, covered = compress(dnode)
         fid = folder_id(scope, node.path)
         children: list[str] = []
         for sub in sorted(node.subdirs.values(), key=lambda d: d.name):
             children.append(self.emit_dir(sub, fid, level + 1, scope))
         for path in sorted(node.files):
             children.append(self.emit_file(path, fid, level + 1))
+        module = self.module_for(covered)
         self.add(
             ZoomNode(
                 id=fid,
                 parent_id=parent_id,
                 level=level,
                 kind="folder",
-                name=name,
+                name=module.title if module else name,
                 path=node.path,
                 children=tuple(children),
+                summary=module.summary if module else "",
+                page_id=module.page_id if module else "",
             )
         )
         return fid
@@ -202,9 +192,9 @@ class _Builder:
         the parent's own level attach as file leaves; everything else nests under
         compressed folder nodes.
         """
-        root = _Dir(name="", path="")
+        root = Dir(name="", path="")
         for path in file_paths:
-            _insert(root, path)
+            insert(root, path)
         children: list[str] = []
         for sub in sorted(root.subdirs.values(), key=lambda d: d.name):
             children.append(self.emit_dir(sub, parent_id, child_level, scope))
@@ -217,14 +207,19 @@ def build_tree(
     project_name: str,
     layers: list[LayerSpec],
     leaf_info: dict[str, LeafInfo],
+    modules: dict[str, ModuleInfo] | None = None,
 ) -> tuple[str, dict[str, ZoomNode]]:
     """Build the containment tree. Returns ``(root_id, nodes)``.
 
     ``layers`` should already be ordered (the caller passes them by
     ``display_order``); files not claimed by any sub-group attach directly under
     their layer so the file partition is preserved (every file appears once).
+
+    ``modules`` maps a repo-relative directory path to the module page that
+    documents it. Optional: without it every folder keeps its directory name,
+    which is what a repository with no generated wiki has.
     """
-    b = _Builder(leaf_info)
+    b = _Builder(leaf_info, modules or {})
     layer_ids: list[str] = []
 
     for layer in sorted(layers, key=lambda layer_: layer_.display_order):
@@ -267,6 +262,7 @@ def build_tree(
                 level=1,
                 kind="layer",
                 name=layer.name,
+                summary=layer.description,
                 children=tuple(layer_children),
             )
         )

@@ -1,30 +1,34 @@
-﻿"""MCP Tool 6: get_dependency_path — dependency graph path finding."""
+"""MCP Tool 6: get_dependency_path — dependency graph path finding."""
 
 from __future__ import annotations
 
-import json
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.communities import has_community
+from repowise.core.co_change import parse_partners
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import (
-    GitMetadata,
-    GraphEdge,
-    GraphNode,
-)
+from repowise.core.persistence.models import GitMetadata
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
     _unsupported_repo_all,
-    filter_graph_nodes,
     is_excluded,
 )
 
 
-@mcp.tool(default=False)
+@mcp.tool(
+    default=False,
+    surface_order=220,
+    trust_kind="structural",
+    artifact_type="dependency_path",
+    presentation="dependency_path",
+    evidence_basis="inferred",
+)
 async def get_dependency_path(source: str, target: str, repo: str | None = None) -> dict:
     """Find how two files/modules are connected in the dependency graph.
 
@@ -43,24 +47,9 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
     exclude_spec = _get_exclude_spec(ctx.path)
     for _p in (source, target):
         if is_excluded(_p, exclude_spec):
-            return {"error": f"'{_p}' is excluded by exclude_patterns."}
+            from repowise.server.mcp_server._savings.interaction import error_reply
 
-    async with get_session(ctx.session_factory) as session:
-        repository = await _get_repo(session)
-
-        edge_result = await session.execute(
-            select(GraphEdge).where(
-                GraphEdge.repository_id == repository.id,
-            )
-        )
-        edges = edge_result.scalars().all()
-
-        node_result = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-            )
-        )
-        nodes = filter_graph_nodes(list(node_result.scalars().all()), exclude_spec)
+            return error_reply("not_found", {"error": f"'{_p}' is excluded by exclude_patterns."})
 
     try:
         import networkx as nx
@@ -71,20 +60,14 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
             "explanation": "networkx not available for path queries",
         }
 
-    # Build the graph only from surviving nodes/edges so shortest paths, common
-    # ancestors, shared neighbors, and bridges never route through excluded files.
-    allowed = {n.node_id for n in nodes} if exclude_spec else None
-    graph = nx.DiGraph()
-    for e in edges:
-        if allowed is not None and (
-            e.source_node_id not in allowed or e.target_node_id not in allowed
-        ):
-            continue
-        graph.add_edge(
-            e.source_node_id,
-            e.target_node_id,
-            edge_type=getattr(e, "edge_type", None) or "imports",
-        )
+    from repowise.server.services.graph_views import load_code_graph
+
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        # Excluded files are not in the graph, so shortest paths, common
+        # ancestors, shared neighbours and bridges never route through them.
+        code_graph = await load_code_graph(session, repository.id, exclude_spec)
+    graph = code_graph.graph
 
     if source not in graph:
         return {
@@ -106,7 +89,9 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
             "path": [],
             "distance": -1,
             "explanation": "No direct dependency path found",
-            "visual_context": _build_visual_context(graph, source, target, nodes, nx),
+            "visual_context": _build_visual_context(
+                graph, source, target, code_graph.nodes.values(), nx
+            ),
         }
         # Phase 4: check co-change coupling even without import dependency
         async with get_session(ctx.session_factory) as session:
@@ -117,14 +102,12 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
                 )
             )
             src_meta = src_res.scalar_one_or_none()
-            if src_meta and src_meta.co_change_partners_json:
-                partners = json.loads(src_meta.co_change_partners_json)
-                for p in partners:
-                    partner_path = p.get("file_path", "")
-                    if partner_path == target:
+            if src_meta:
+                for p in parse_partners(src_meta.co_change_partners_json):
+                    if p.file_path == target:
                         result_data["co_change_signal"] = {
-                            "co_change_count": p.get("co_change_count", 0),
-                            "last_co_change": p.get("last_co_change"),
+                            "co_change_count": p.weight,
+                            "last_co_change": p.last_co_change,
                             "note": (
                                 "No import dependency, but these files co-change "
                                 "frequently — likely logical coupling."
@@ -153,7 +136,7 @@ def _build_visual_context(
     graph: Any,
     source: str,
     target: str,
-    nodes: list,
+    nodes: Collection[Any],
     nx: Any,
 ) -> dict:
     """Build diagnostic context when no directed path exists."""
@@ -209,8 +192,12 @@ def _build_visual_context(
     # --- Community analysis ---
     src_meta = node_meta.get(source)
     tgt_meta = node_meta.get(target)
-    src_community = src_meta.community_id if src_meta else None
-    tgt_community = tgt_meta.community_id if tgt_meta else None
+    src_community = (
+        src_meta.community_id if src_meta and has_community(src_meta.community_id) else None
+    )
+    tgt_community = (
+        tgt_meta.community_id if tgt_meta and has_community(tgt_meta.community_id) else None
+    )
 
     context["community"] = {
         "source_community": src_community,
@@ -223,8 +210,9 @@ def _build_visual_context(
         # Find nodes that have edges crossing these two communities
         bridge_nodes = []
         nodes_by_community: dict[int, set[str]] = {}
-        for n in nodes:
-            nodes_by_community.setdefault(n.community_id, set()).add(n.node_id)
+        for n in nodes: 
+            if has_community(n.community_id):
+                nodes_by_community.setdefault(n.community_id, set()).add(n.node_id)
 
         src_community_nodes = nodes_by_community.get(src_community, set())
         tgt_community_nodes = nodes_by_community.get(tgt_community, set())

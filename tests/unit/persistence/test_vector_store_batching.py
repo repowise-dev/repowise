@@ -1,15 +1,12 @@
 """Batched vector-store operations: pgvector executemany + IN-filtered
-summary lookups (pgvector, LanceDB)."""
+summary lookups (pgvector, the local numpy store)."""
 
 from __future__ import annotations
 
 import pytest
 
 from repowise.core.persistence.vector_store.in_memory import InMemoryVectorStore
-from repowise.core.persistence.vector_store.lancedb_store import (
-    _page_ids_in_filter,
-    _paths_in_filter,
-)
+from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore
 from repowise.core.persistence.vector_store.pgvector_store import (
     PgVectorStore,
     _summary_payload,
@@ -131,34 +128,30 @@ def test_summary_payload_matches_single_path_parsing() -> None:
 
 
 # ---------------------------------------------------------------------------
-# LanceDB IN-filter escaping + optional round-trip
+# Numpy store summaries by path
 # ---------------------------------------------------------------------------
 
 
-def test_lancedb_paths_filter_escapes_quotes() -> None:
-    flt = _paths_in_filter(["a.py", "weird'name.py"])
-    assert flt == "target_path IN ('a.py', 'weird''name.py')"
-
-
 @pytest.mark.asyncio
-async def test_lancedb_batch_summaries_roundtrip(tmp_path) -> None:
-    pytest.importorskip("lancedb")
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
-
-    store = LanceDBVectorStore(str(tmp_path / "lance"), MockEmbedder())
+async def test_numpy_batch_summaries_roundtrip(tmp_path) -> None:
+    store = NumpyVectorStore(tmp_path / "vectors", MockEmbedder())
     try:
         await store.embed_batch(
             [
                 ("p1", "Summary text for module a", {"target_path": "a.py"}),
                 ("p2", "Summary text for module b", {"target_path": "b.py"}),
                 ("p3", "Summary text for module c", {"target_path": "c.py"}),
+                ("p4", "", {"target_path": "empty.py", "content": ""}),
             ]
         )
-        batch = await store.get_page_summaries_by_paths(["a.py", "c.py", "missing.py"])
+        batch = await store.get_page_summaries_by_paths(
+            ["a.py", "c.py", "missing.py", "weird'name.py", "empty.py"]
+        )
         singles = {p: await store.get_page_summary_by_path(p) for p in ("a.py", "c.py")}
         assert set(batch) == {"a.py", "c.py"}
         for p in ("a.py", "c.py"):
             assert batch[p]["summary"] == singles[p]["summary"]
+        assert await store.get_page_summary_by_path("missing.py") is None
     finally:
         await store.close()
 
@@ -206,26 +199,18 @@ async def test_pg_delete_many_empty_is_noop() -> None:
     assert session.commits == 0
 
 
-def test_lancedb_page_ids_filter_escapes_quotes() -> None:
-    flt = _page_ids_in_filter(["module_page:c-1", "weird'id"])
-    assert flt == "page_id IN ('module_page:c-1', 'weird''id')"
-
-
 @pytest.mark.asyncio
-async def test_lancedb_delete_many_roundtrip(tmp_path) -> None:
-    pytest.importorskip("lancedb")
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
-
-    store = LanceDBVectorStore(str(tmp_path / "lance"), MockEmbedder())
+async def test_numpy_delete_many_roundtrip(tmp_path) -> None:
+    store = NumpyVectorStore(tmp_path / "vectors", MockEmbedder())
     try:
         await store.embed_batch(
             [
                 ("p1", "module a", {"target_path": "a.py"}),
                 ("p2", "module b", {"target_path": "b.py"}),
-                ("p3", "module c", {"target_path": "c.py"}),
+                ("weird'id", "module c", {"target_path": "c.py"}),
             ]
         )
-        await store.delete_many(["p1", "p3"])
+        await store.delete_many(["p1", "weird'id", "never-stored"])
         assert await store.list_page_ids() == {"p2"}
         # empty list is a no-op
         await store.delete_many([])

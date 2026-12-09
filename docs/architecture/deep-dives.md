@@ -1,6 +1,6 @@
-# Repowise Deep Dives — Complete Guide
+# Repowise Deep Dives
 
-This document covers systems that are referenced but not fully explained in `architecture-guide.md` and `graph-algorithms-guide.md`. Each section is self-contained with full intuition, implementation details, and the math behind the algorithms.
+This document covers systems that are referenced but not fully explained in [ARCHITECTURE.md](ARCHITECTURE.md) and [graph-algorithms.md](graph-algorithms.md). Each section is self-contained with full intuition, implementation details, and the math behind the algorithms.
 
 ---
 
@@ -32,16 +32,22 @@ Repowise's dead code analyzer finds these automatically using **pure graph trave
 
 ```
 For each node in the dependency graph:
-    Skip if: external package, non-code language, entry point, test file,
-             fixture directory, __init__.py, config file, migration, etc.
+    Skip if: external package, non-code language, test file, fixture directory
 
-    if in_degree(node) == 0:
-        This file has zero importers → candidate for dead code
+    if not is_file_reachable(node):
+        Nothing can get to this file → candidate for dead code
 ```
 
-`in_degree` is just the count of incoming edges — files that import this one. If nobody imports it and it's not an entry point or test, it's suspicious.
+`is_file_reachable` is the single predicate for "can anything get to this file",
+shared with the repo-overview assembler so the two cannot disagree. It rescues
+entry points, API contracts, never-flag paths (`__init__.py`, config files,
+migrations, shell scripts), bundler-alias shims and the package-granular
+languages, and otherwise asks whether any *dependency* edge points at the file.
+That last part is not a raw `in_degree`: a co-change edge ("these two files were
+committed together"), a `documents` edge (a doc links to the file), a file's own
+symbols and a self-import are all excluded.
 
-**Why in_degree alone isn't enough:**
+**Why an import edge alone isn't enough:**
 
 Consider `plugin_auth.py`. Nothing imports it directly because the plugin framework loads it dynamically at runtime via `importlib.import_module()`. The graph doesn't capture dynamic imports as edges because they don't appear in the AST as static import statements.
 
@@ -55,7 +61,7 @@ Repowise handles this with multiple layers of filtering, including **dynamic imp
 | Test files | Tests import production code, not the other way around |
 | `__init__.py` | Package initializers, loaded by Python automatically |
 | Config files (`setup.py`, `next.config.js`, `vite.config.ts`) | Loaded by frameworks |
-| Migrations (`*migrations*`) | Run by migration tools, not imported |
+| Migrations (`*migrations*`, `alembic/versions/`, `db/migrate/`, numbered entries of `migration/`) | Run by migration tools, not imported |
 | Schema/seed files | Data definitions, not code |
 | Fixture directories (`fixtures/`, `testdata/`, `sample_repo/`) | Test data, not production code |
 | Non-code languages (JSON, YAML, Markdown, SQL, Terraform) | No import semantics |
@@ -101,13 +107,20 @@ Files in the same package as `importlib.import_module()` or `__import__()` calls
 This is where it gets interesting. A file with zero importers might be dead, or it might be actively used via dynamic loading. Git history helps distinguish:
 
 ```
-if no_commits_in_90_days AND file_older_than_180_days:
-    confidence = 1.0     # Almost certainly dead
-    reasoning: Nobody imports it AND nobody has touched it in 6 months
+if no_commits_in_90_days AND last_commit_over_364_days_ago:
+    confidence = 1.0     # Almost certainly dead — untouched for a year+
+
+elif no_commits_in_90_days AND last_commit_over_179_days_ago:
+    confidence = 0.9
+
+elif no_commits_in_90_days AND last_commit_over_89_days_ago:
+    confidence = 0.8
+
+elif no_commits_in_90_days AND file_under_30_days_old:
+    confidence = 0.55    # Recently created — may be work in progress
 
 elif no_commits_in_90_days:
-    confidence = 0.7     # Probably dead
-    reasoning: Nobody imports it AND no recent activity, but file isn't ancient
+    confidence = 0.7     # No recent activity, and no commit date to age it by
 
 else:  # has recent commits
     confidence = 0.4     # Suspicious but uncertain
@@ -115,15 +128,21 @@ else:  # has recent commits
               (maybe dynamically loaded, maybe a script run manually)
 ```
 
+The rungs are an evidence scale, not tier boundaries. The high/medium tier cuts
+are `SAFE_CONFIDENCE_THRESHOLD` and `RISK_CAP_CONFIDENCE` in
+`core/analysis/dead_code/risk_factors.py`, which every comparison reads by name.
+
 **Intuition:** If a file is truly dead, it stops receiving commits. Active files — even dynamically loaded ones — still get bug fixes and updates. The combination of in_degree=0 (structural signal) and no-recent-commits (behavioral signal) gives high confidence.
 
 **safe_to_delete computation:**
 
 ```
-safe_to_delete = (confidence >= 0.7) AND (not matches_dynamic_patterns)
+safe_to_delete = (confidence >= SAFE_CONFIDENCE_THRESHOLD)   # 0.7
+                 AND (not matches_dynamic_patterns)
+                 AND (no runtime-load risk factors on the path)
 ```
 
-A file is only marked safe to delete if we're confident it's dead AND it doesn't look like a plugin/handler/adapter that might be dynamically loaded.
+A file is only marked safe to delete if we're confident it's dead, it doesn't look like a plugin/handler/adapter that might be dynamically loaded, and its path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
 
 #### Strategy 2: Unused Exports
 
@@ -273,17 +292,11 @@ DeadCodeAnalyzer.analyze()
 
 ### Incremental dead code analysis
 
-When files change (via `repowise update`), full re-analysis is wasteful. `analyze_partial()` only checks affected files:
+`repowise update` runs the same repo-wide `analyze()` a full index runs, and persists the whole result.
 
-```python
-def analyze_partial(affected_files, config):
-    for node in affected_files:
-        if node not in graph: continue
-        if in_degree(node) == 0 and not entry_point and not test:
-            → Check if this file became unreachable due to the change
-```
+Scoping the detectors to the changed files is not available here, because dead code is a cross-file property: removing the last import of a module makes *that module* dead, and the module is not in the change set. An earlier `analyze_partial()` filtered the repo-wide report down to the changed files before persisting it, and the effect was that any file a change had made dead — or brought back to life — kept its previous verdict until someone re-indexed from scratch.
 
-This is O(affected_files) instead of O(all_files). Only detects newly-unreachable files — it doesn't re-check unused exports or zombie packages (those need the full graph).
+What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 with `safe_to_delete=True` however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
 
 ---
 
@@ -626,38 +639,27 @@ def _cosine(a, b):
 
 **Time complexity:** O(N × D) per search, where N = number of pages, D = vector dimensions.
 
-For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search — trivial. For 100,000 pages, you'd want something smarter. That's where LanceDB comes in.
+For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search, which is trivial. Pure Python stops being enough well before 100,000 pages; the same exact scan in numpy does not.
 
-#### LanceDBVectorStore
+#### NumpyVectorStore
 
-Embedded vector database stored as local files in `.repowise/lancedb/`. Uses Apache Arrow columnar format with an IVF-PQ (Inverted File Index with Product Quantization) index for fast approximate nearest neighbor search.
+The local store, kept in `.repowise/vectors/`. Search is the same exact cosine scan as above, done as one matrix product: `scores = (matrix @ query) / (row_norms * query_norm)`, then `argpartition` for the top-k. That is about a millisecond at 7.6k pages and under 40 ms p95 at 100k.
 
-**Schema:**
+**Layout:**
 
 ```
-page_id:         string
-vector:          list<float32>[dim]
-title:           string
-page_type:       string
-target_path:     string
-content_snippet: string (first 200 chars)
+manifest.json      format, store_id, dim, dtype, embedder, generation, rows, segments[]
+seg-<gen>.npy      float32 matrix, one row per page
+seg-<gen>.json     page_id, title, page_type, target_path, snippet offsets, deleted ids
+seg-<gen>.snip     snippets as one UTF-8 blob (up to 2,000 chars per row)
+.write.lock        writer lock (pid + creation token)
 ```
 
-**Upsert strategy:**
+**Upsert strategy:** every write adds one segment holding just the changed rows (and, for a delete, the ids it removes from earlier segments), then replaces `manifest.json` atomically. A page's newest row wins. Readers see the old manifest or the new one, never a half-written store, so there is no window where a page is missing. Segments merge when there are more than eight, or a quarter of the stored rows are superseded or deleted.
 
-```python
-# LanceDB 0.12+: atomic merge_insert
-table.merge_insert("page_id")
-    .when_matched_update_all()      # existing page → update vector + metadata
-    .when_not_matched_insert_all()  # new page → insert
-    .execute([row])
+**Readers** load the segments into RAM with `np.load` and keep no file open, which lets a writer on Windows replace the manifest and sweep old segments while an MCP server is running. Each search stats the manifest and reloads when its generation changed.
 
-# Fallback for older LanceDB: two operations
-table.delete(f"page_id = '{safe_id}'")    # delete old
-table.add([row])                           # insert new
-```
-
-**Why merge_insert matters:** Without it, there's a window between delete and add where the page doesn't exist. If a search runs during that window, it misses the page. merge_insert is atomic — the old and new versions are swapped in one operation.
+**Converting a LanceDB store:** a repository indexed by an earlier version has its vectors in `.repowise/lancedb/`. The first open converts them into a segment, with no embedding calls, and checks the row count and a sample of top-10 results against LanceDB before writing the manifest. The old directory is not touched.
 
 #### PgVectorStore
 
@@ -739,6 +741,8 @@ The MCP `search_codebase` tool applies additional ranking on top of raw search s
 **Step 1: Try semantic search** (vector store, 8-second timeout)
 
 **Step 2: Fallback to FTS** if semantic fails or returns empty
+
+**Name what a concept question asks for.** A "where is X computed" or "how is X built" question lifts the files that define a symbol named only by the question's words (`_bus_factor` for "where is bus factor computed", not `BusFactorPanel`). A question about the entry point lifts the repository's curated entry points, the list `get_overview` serves, and words past "entry point" narrow them by path.
 
 **Step 3: Freshness boost** — recently modified files rank higher:
 
@@ -924,7 +928,9 @@ But propagating changes through the entire dependency graph could trigger hundre
 ```
 Input:
   file_diffs: list of changed files with their old/new parsed versions
-  graph: dependency graph (directed, import edges)
+  graph: dependency graph (directed, import edges; `documents` and `co_changes`
+         edges dropped from the walk, so a doc linking to a changed file is not
+         regenerated for it, and co-change partners only decay (step 4))
   cascade_budget: max pages to fully regenerate (adaptive, hard cap 50)
 
 Output:
@@ -1021,7 +1027,7 @@ decay_only = sorted_by_pagerank[cascade_budget:] ∪ two_hop ∪ co_change
 
 **Why sort by PageRank?** If the budget is 50 and there are 80 candidates, you want to regenerate the 50 most important files first. A high-PageRank file is imported by many others — if its documentation is wrong, the error propagates further. Low-PageRank leaf files can wait.
 
-**Adaptive budget:** The budget is no longer fixed. `compute_adaptive_budget()` scales it based on change magnitude:
+**Adaptive budget:** `compute_adaptive_budget()` scales the budget with change magnitude:
 
 | Files changed | Budget |
 |---------------|--------|

@@ -127,7 +127,12 @@ def test_available_model_options_uses_models_endpoint(monkeypatch):
     m3 = next(option for option in options if option.model == "MiniMax-M3")
     assert m3.reasoning_modes == ("auto", "off", "none")
     assert m3.recommended is False
-    assert [option.model for option in options] == ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+    assert [option.model for option in options] == [
+        "MiniMax-M3.1-Flash",
+        "MiniMax-M4",
+        "MiniMax-M3",
+    ]
+    assert options[1].reasoning_modes == ("auto", "low", "medium", "high", "xhigh", "max")
     assert options[0].recommended is True
     assert options[0].reasoning_modes == ("auto", "low", "medium", "high", "xhigh", "max")
 

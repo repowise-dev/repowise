@@ -1,8 +1,9 @@
 """Gemini embedding support for repowise semantic search.
 
-Uses the Google GenAI SDK (google-genai) with the gemini-embedding-001 model.
+Uses the Google GenAI SDK (google-genai) with gemini-embedding-001 (default)
+or gemini-embedding-2.
 This embedder satisfies the Embedder protocol and can be passed to any
-repowise vector store (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore).
+repowise vector store (InMemoryVectorStore, NumpyVectorStore, PgVectorStore).
 
 Installation:
     pip install google-genai
@@ -29,6 +30,8 @@ import logging
 import math
 import os
 
+from repowise.core.providers.embedding.base import resolve_embedding_timeout
+
 # Suppress "Both GOOGLE_API_KEY and GEMINI_API_KEY are set" from google-genai SDK.
 # We resolve and pass the key explicitly, so the env-var conflict warning is noise.
 logging.getLogger("google_genai._api_client").setLevel(logging.ERROR)
@@ -40,9 +43,8 @@ class GeminiEmbedder:
     Args:
         api_key:              Google Gemini API key. Falls back to GEMINI_API_KEY env var.
         model:                Embedding model name. Default: "gemini-embedding-001".
-        task_type:            Embedding task type. "SEMANTIC_SIMILARITY" is best for
-                              semantic search. Other options: "RETRIEVAL_DOCUMENT",
-                              "RETRIEVAL_QUERY", "CLUSTERING", "CLASSIFICATION".
+        task_type:            Task type for gemini-embedding-001. Embedding 2 uses
+                              retrieval instructions selected by embed(kind=...).
         output_dimensionality: Override output vector size (default: 768, max: 3072).
     """
 
@@ -56,9 +58,11 @@ class GeminiEmbedder:
         model: str = "gemini-embedding-001",
         task_type: str = "SEMANTIC_SIMILARITY",
         output_dimensionality: int = 768,
-        timeout: float = _DEFAULT_TIMEOUT,
+        timeout: float | None = None,
     ) -> None:
-        self._api_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        self._api_key = (
+            api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        )
         if not self._api_key:
             raise ValueError(
                 "Gemini API key required. Pass api_key= or set GEMINI_API_KEY env var."
@@ -66,14 +70,16 @@ class GeminiEmbedder:
         self._model = model
         self._task_type = task_type
         self._output_dimensionality = output_dimensionality
-        self._timeout = timeout
+        self._timeout = resolve_embedding_timeout(
+            timeout, self._DEFAULT_TIMEOUT, provider_env="GEMINI_EMBEDDING_TIMEOUT"
+        )
         self._client: object | None = None  # cached; created once on first embed()
 
     @property
     def dimensions(self) -> int:
         return self._output_dimensionality
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
         """Embed a batch of texts using Gemini.
 
         Runs the synchronous SDK call in a thread pool to avoid blocking the
@@ -81,6 +87,8 @@ class GeminiEmbedder:
 
         Args:
             texts: Non-empty list of strings to embed.
+            kind: "query" or "document". Selects code-retrieval instructions
+                for Embedding 2; older models use the configured task_type.
 
         Returns:
             List of unit-length (L2-normalized) float vectors.
@@ -90,6 +98,9 @@ class GeminiEmbedder:
 
         api_key = self._api_key
         model = self._model
+        embedding_two = model.removeprefix("models/").startswith("gemini-embedding-2")
+        if embedding_two:
+            texts = _embedding_2_texts(texts, kind)
         task_type = self._task_type
         output_dimensionality = self._output_dimensionality
         timeout = self._timeout
@@ -109,21 +120,59 @@ class GeminiEmbedder:
                     kwargs["http_options"] = http_options
                 self._client = genai.Client(**kwargs)
 
-            config = genai_types.EmbedContentConfig(
-                task_type=task_type,
-                output_dimensionality=output_dimensionality,
+            config_args: dict = {"output_dimensionality": output_dimensionality}
+            if not embedding_two:
+                config_args["task_type"] = task_type
+            config = genai_types.EmbedContentConfig(**config_args)
+
+            contents = (
+                [genai_types.Content(parts=[genai_types.Part.from_text(text=text)]) for text in texts]
+                if embedding_two else texts
             )
 
             result = self._client.models.embed_content(  # type: ignore[union-attr]
                 model=model,
-                contents=texts,
+                contents=contents,
                 config=config,
             )
 
-            raw_vectors = [list(e.values) for e in result.embeddings]
-            return [_l2_normalize(v) for v in raw_vectors]
+            raw_vectors = [list(e.values) for e in (result.embeddings or [])]
+            return _validated_vectors(
+                raw_vectors,
+                expected_count=len(texts),
+                dimensions=output_dimensionality,
+                model=model,
+            )
 
         return await asyncio.to_thread(_embed_sync)
+
+
+def _embedding_2_texts(texts: list[str], kind: str) -> list[str]:
+    if kind == "query":
+        return [f"task: code retrieval | query: {text}" for text in texts]
+    if kind == "document":
+        return [f"title: none | text: {text}" for text in texts]
+    raise ValueError(f"kind must be 'query' or 'document', got {kind!r}")
+
+
+def _validated_vectors(
+    vectors: list[list[float]], *, expected_count: int, dimensions: int, model: str
+) -> list[list[float]]:
+    if len(vectors) != expected_count:
+        raise ValueError(
+            f"GeminiEmbedder expected {expected_count} embeddings but the API returned"
+            f" {len(vectors)} (model={model!r}); one vector per input is required."
+        )
+    widths = {len(v) for v in vectors}
+    if widths and widths != {dimensions}:
+        actual = min(widths - {dimensions})
+        raise ValueError(
+            f"GeminiEmbedder declared {dimensions}-dimensional vectors but"
+            f" the API returned {actual} (model={model!r}). The API ignored"
+            f" 'output_dimensionality'. Verify the model supports {dimensions}"
+            f" dimensions, or construct GeminiEmbedder with output_dimensionality={actual}."
+        )
+    return [_l2_normalize(v) for v in vectors]
 
 
 def _l2_normalize(vec: list[float]) -> list[float]:

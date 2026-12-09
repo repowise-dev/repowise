@@ -8,9 +8,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...analysis.external_systems.links import (
+    EXTERNAL_NODE_PREFIX,
+    IMPORT_TARGET_LANGUAGES,
+    declaration_name_candidates,
+)
+from ...ingestion.symbol_identity import id_holders
 from ..models import (
     ExternalSystem,
     GraphNode,
@@ -18,7 +24,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _batch_upsert_keyed
+from ._shared import UpsertGate, _batch_upsert_keyed
 
 # ---------------------------------------------------------------------------
 # ExternalSystem CRUD
@@ -103,19 +109,19 @@ async def replace_external_systems(
 async def link_graph_nodes_to_external_systems(
     session: AsyncSession,
     repository_id: str,
-    name_to_id: dict[str, int],
+    name_to_id: dict[str, int | None],
 ) -> int:
     """Resolve ``external:{name}`` graph nodes to their ExternalSystem row.
 
-    ``name_to_id`` should be a flat map of dep name → ExternalSystem id
-    (collapse multi-manifest entries by picking any id — the C4 renderer
-    only needs ``name``/``category`` which are the same across rows).
+    Bare names shared by multiple ecosystems map to ``None`` so ambiguous
+    targets remain unlinked; ecosystem-qualified keys remain resolvable.
 
     Returns the number of graph_nodes updated.
     """
     if not name_to_id:
         return 0
-    prefix = "external:"
+
+    prefix = EXTERNAL_NODE_PREFIX
     result = await session.execute(
         select(GraphNode).where(
             GraphNode.repository_id == repository_id,
@@ -125,18 +131,53 @@ async def link_graph_nodes_to_external_systems(
     updated = 0
     for node in result.scalars():
         suffix = node.node_id[len(prefix) :]
-        # Try the full suffix first, then the first segment (handles e.g.
-        # ``external:fastapi.responses`` → ``fastapi``).
-        sys_id = name_to_id.get(suffix)
-        if sys_id is None and "." in suffix:
-            sys_id = name_to_id.get(suffix.split(".", 1)[0])
-        if sys_id is None and "/" in suffix:
-            sys_id = name_to_id.get(suffix.split("/", 1)[0])
-        if sys_id is not None and node.external_system_id != sys_id:
+        sys_id = next(
+            (
+                name_to_id[name]
+                for name in declaration_name_candidates(suffix)
+                if name in name_to_id
+            ),
+            None,
+        )
+        if node.external_system_id != sys_id:
             node.external_system_id = sys_id
             updated += 1
     await session.flush()
     return updated
+
+
+def build_external_system_link_map(
+    systems: list[dict],
+    id_map: dict[tuple[str, str], int],
+) -> dict[str, int | None]:
+    """Build exact/prefixed link keys while preserving name ambiguity.
+
+    The ambiguity rule itself lives in ``analysis.external_systems.links`` and
+    is shared with the plain-record path, so the stored ``external_system_id``
+    and a link built without a database cannot disagree about what resolves.
+    Declarations whose row was not persisted are dropped before indexing: they
+    have no id to resolve to, and letting one poison a bare name would refuse a
+    target the old map linked.
+    """
+    from repowise.core.analysis.external_systems.links import build_declaration_index
+
+    persisted = [
+        system
+        for system in systems
+        if system.get("name")
+        and id_map.get((system.get("name", ""), system.get("declared_in", ""))) is not None
+    ]
+    # First row wins per identity, matching the insertion order the map is built in.
+    first_id: dict[tuple[str, str], int] = {}
+    for system in persisted:
+        identity = (system.get("ecosystem", ""), system.get("name", ""))
+        first_id.setdefault(
+            identity, id_map[(system.get("name", ""), system.get("declared_in", ""))]
+        )
+    return {
+        key: (None if identity is None else first_id.get(identity))
+        for key, identity in build_declaration_index(persisted).items()
+    }
 
 
 async def list_external_systems(session: AsyncSession, repository_id: str) -> list[ExternalSystem]:
@@ -158,41 +199,54 @@ def _symbol_id(sym: Any) -> str:
     return getattr(sym, "id", None) or f"{sym.file_path}::{sym.name}"
 
 
-def _new_wiki_symbol(repository_id: str, sym: Any) -> WikiSymbol:
-    """Build a WikiSymbol row from an ingestion Symbol (shared insert recipe)."""
-    return WikiSymbol(
-        id=_new_uuid(),
-        repository_id=repository_id,
-        file_path=getattr(sym, "file_path", ""),
-        symbol_id=_symbol_id(sym),
-        name=sym.name,
-        qualified_name=getattr(sym, "qualified_name", sym.name),
-        kind=sym.kind,
-        signature=getattr(sym, "signature", ""),
-        start_line=getattr(sym, "start_line", 0),
-        end_line=getattr(sym, "end_line", 0),
-        docstring=getattr(sym, "docstring", None),
-        visibility=getattr(sym, "visibility", "public"),
-        is_async=getattr(sym, "is_async", False),
-        complexity_estimate=getattr(sym, "complexity_estimate", 0),
-        language=getattr(sym, "language", ""),
-        parent_name=getattr(sym, "parent_name", None),
-    )
+_SYMBOL_FIELDS = (
+    "name",
+    "qualified_name",
+    "kind",
+    "signature",
+    "start_line",
+    "end_line",
+    "docstring",
+    "visibility",
+    "is_async",
+    "complexity_estimate",
+    "language",
+    "parent_name",
+)
+
+
+def _wiki_symbol_fields(sym: Any) -> dict:
+    """The WikiSymbol columns an upsert rewrites on an existing row (``_SYMBOL_FIELDS``)."""
+    return {
+        "name": sym.name,
+        "qualified_name": getattr(sym, "qualified_name", sym.name),
+        "kind": sym.kind,
+        "signature": getattr(sym, "signature", ""),
+        "start_line": getattr(sym, "start_line", 0),
+        "end_line": getattr(sym, "end_line", 0),
+        "docstring": getattr(sym, "docstring", None),
+        "visibility": getattr(sym, "visibility", "public"),
+        "is_async": getattr(sym, "is_async", False),
+        "complexity_estimate": getattr(sym, "complexity_estimate", 0),
+        "language": getattr(sym, "language", ""),
+        "parent_name": getattr(sym, "parent_name", None),
+    }
+
+
+def _wiki_symbol_values(repository_id: str, sym: Any) -> dict:
+    """Column values for a WikiSymbol row from an ingestion Symbol (shared insert recipe)."""
+    return {
+        "id": _new_uuid(),
+        "repository_id": repository_id,
+        "file_path": getattr(sym, "file_path", ""),
+        "symbol_id": _symbol_id(sym),
+        **_wiki_symbol_fields(sym),
+    }
 
 
 def _update_wiki_symbol(existing: WikiSymbol, sym: Any) -> None:
-    existing.name = sym.name
-    existing.qualified_name = getattr(sym, "qualified_name", sym.name)
-    existing.kind = sym.kind
-    existing.signature = getattr(sym, "signature", "")
-    existing.start_line = getattr(sym, "start_line", 0)
-    existing.end_line = getattr(sym, "end_line", 0)
-    existing.docstring = getattr(sym, "docstring", None)
-    existing.visibility = getattr(sym, "visibility", "public")
-    existing.is_async = getattr(sym, "is_async", False)
-    existing.complexity_estimate = getattr(sym, "complexity_estimate", 0)
-    existing.language = getattr(sym, "language", "")
-    existing.parent_name = getattr(sym, "parent_name", None)
+    for name, value in _wiki_symbol_fields(sym).items():
+        setattr(existing, name, value)
     existing.updated_at = _now_utc()
 
 
@@ -204,17 +258,75 @@ async def batch_upsert_symbols(
     """Upsert ingestion Symbol objects into the wiki_symbols table.
 
     Accepts ingestion.models.Symbol dataclass instances (duck-typed).
+
+    The gate leaves a row whose columns already match alone and rewrites a
+    changed one without loading it as an ORM object. The analysis checkpoint
+    passes every symbol again after health has set ``complexity_estimate``;
+    loading and flushing each row was most of that write (7 s of a 22 s
+    checkpoint on a 6.8k-file repository).
     """
+    # One row per id, for the symbol that holds the id's graph node: an overload
+    # set's implementation, not a stub, and a method, not a field of its name.
     await _batch_upsert_keyed(
         session,
         WikiSymbol,
-        symbols,
+        id_holders(symbols),
         prefilter=(WikiSymbol.repository_id == repository_id,),
         item_key_fn=_symbol_id,
         row_key_fn=lambda row: row.symbol_id,
         update_fn=_update_wiki_symbol,
-        insert_fn=lambda sym: _new_wiki_symbol(repository_id, sym),
+        insert_fn=lambda sym: _wiki_symbol_values(repository_id, sym),
+        gate=UpsertGate(
+            key_column=WikiSymbol.symbol_id,
+            columns=_SYMBOL_FIELDS,
+            item_values_fn=_wiki_symbol_fields,
+            stamp={"updated_at": _now_utc()},
+        ),
     )
+
+
+async def count_symbols_by_repo(session: AsyncSession) -> dict[str, int]:
+    """Indexed symbols per repository: the figure every surface calls "symbols".
+
+    One ``wiki_symbols`` row per symbol id, so an overload set counts once, and
+    the graph's per-file ``__module__`` node is not a symbol.
+    """
+    rows = await session.execute(
+        select(WikiSymbol.repository_id, func.count(WikiSymbol.id)).group_by(
+            WikiSymbol.repository_id
+        )
+    )
+    return {repo_id: int(n) for repo_id, n in rows.all()}
+
+
+async def count_symbols(session: AsyncSession, repository_id: str) -> int:
+    """:func:`count_symbols_by_repo` for one repository."""
+    n = await session.scalar(
+        select(func.count(WikiSymbol.id)).where(WikiSymbol.repository_id == repository_id)
+    )
+    return int(n or 0)
+
+
+def indexed_file() -> ColumnElement[bool]:
+    """Graph rows for files the index read, the population every "files" count uses.
+
+    ``node_type == "file"`` alone also holds import targets: third-party
+    packages and paths an edge names that traversal never parsed.
+    """
+    return and_(
+        GraphNode.node_type == "file",
+        GraphNode.language.notin_(IMPORT_TARGET_LANGUAGES),
+    )
+
+
+async def count_files(session: AsyncSession, repository_id: str) -> int:
+    """Indexed files in one repository: the figure every surface calls "files"."""
+    n = await session.scalar(
+        select(func.count(GraphNode.id)).where(
+            GraphNode.repository_id == repository_id, indexed_file()
+        )
+    )
+    return int(n or 0)
 
 
 # Chunk size for the scoped existence SELECT — stays under SQLite's
@@ -266,15 +378,14 @@ async def reconcile_symbols_for_files(
     by_id: dict[str, WikiSymbol] = {row.symbol_id: row for row in existing_rows}
 
     fresh_ids: set[str] = set()
-    for sym in symbols:
+    for sym in id_holders(symbols):
         sid = _symbol_id(sym)
-        # Within-batch duplicate ids: first inserts, later ones update it.
         fresh_ids.add(sid)
         existing = by_id.get(sid)
         if existing is not None:
             _update_wiki_symbol(existing, sym)
         else:
-            obj = _new_wiki_symbol(repository_id, sym)
+            obj = WikiSymbol(**_wiki_symbol_values(repository_id, sym))
             session.add(obj)
             by_id[sid] = obj
 

@@ -6,11 +6,50 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
 
+from ...cancellation import check_cancelled
+from ..decorator_names import decorator_base
+from ..external_calls import ExternalCallSite
+from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ..models import REGISTRATION_HINT, CallSite, ParsedFile
+from ..resolution_containment import Failure, resolve_contained
+from ..resolved_call import ResolvedCall
+from ..symbol_identity import make_symbol_id
+
 log = structlog.get_logger(__name__)
+
+#: Lowest call-resolution confidence a ``references`` edge may be built from.
+#: Set above the resolver's global-unique tier (0.50), which binds a name to
+#: the only symbol that carries it anywhere in the repo. That tier is a guess
+#: even for a call; for a bare identifier it bound ordinary words to unrelated
+#: files. See ``_add_reference_edges``.
+_MIN_REFERENCE_CONFIDENCE = 0.85
+
+#: Symbol kinds a resolved reference may land on, by how the name was spelled.
+#: See ``_add_reference_edges`` for why a bare name never reaches a method. A
+#: class is admitted: handing one over (``[FooService]``, ``isinstance(x, Foo)``)
+#: is a use, and no grammar lets a bare class name stand for a local.
+_BARE_REFERENCE_KINDS = frozenset({"function", "class"})
+_QUALIFIED_REFERENCE_KINDS = frozenset({"function", "method", "class"})
+
+#: Languages where a bare name may also land on a module-level binding
+#: (``const OP = ...``, ``let cache = ...``). Their symbol tables hold only
+#: top-level bindings, the shadow scan drops a name a parameter or local
+#: binds, and their queries capture read positions (``OP.equals``, ``x === GT``,
+#: ``{ id }``, ``typeof x``). Ceiling: other languages keep functions and
+#: classes only until their read positions and shadow scan are checked the same way.
+_BINDING_REFERENCE_LANGUAGES = frozenset({"typescript", "javascript"})
+_BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
+
+#: Languages that share the MSBuild project graph, so the namespace and
+#: partial-class passes below serve both. Call resolution and receiver typing
+#: stay per-language and are deliberately not gated on this.
+_DOTNET_LANGUAGES = frozenset({"csharp", "vbnet"})
 
 
 class ResolveMixin:
@@ -22,7 +61,7 @@ class ResolveMixin:
         if maps is None:
             from ..import_index import build_import_name_maps
 
-            maps = build_import_name_maps(self._parsed_files)
+            maps = build_import_name_maps(self._parsed_files, self._implicit_imports)
             self._import_name_maps = maps
         return maps
 
@@ -30,6 +69,7 @@ class ResolveMixin:
         self,
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
+        scope: frozenset[str] | None = None,
     ) -> None:
         """Resolve heritage relations and add EXTENDS/IMPLEMENTS edges."""
         from ..heritage_resolver import HeritageResolver
@@ -39,14 +79,19 @@ class ResolveMixin:
         )
         total_resolved = 0
 
-        files_with_heritage = [
-            (p, pf) for p, pf in self._parsed_files.items() if pf.heritage
-        ]
+        files_with_heritage = [(p, pf) for p, pf in self._scoped_items(scope) if pf.heritage]
         if progress:
             progress.on_phase_start("graph.heritage", len(files_with_heritage))
         for path, parsed in files_with_heritage:
-            resolved = resolver.resolve_file(path, parsed.heritage)
-            for rh in resolved:
+            resolved = resolve_contained(
+                self.resolve_failures,
+                "heritage",
+                path,
+                resolver.resolve_file,
+                path,
+                parsed.heritage,
+            )
+            for rh in resolved or ():
                 if rh.child_id in self._graph and rh.parent_id in self._graph:
                     if not self._graph.has_edge(rh.child_id, rh.parent_id):
                         self._graph.add_edge(
@@ -60,6 +105,7 @@ class ResolveMixin:
                         existing = self._graph[rh.child_id][rh.parent_id]
                         if rh.confidence > existing.get("confidence", 0):
                             existing["confidence"] = rh.confidence
+            check_cancelled()
             if progress:
                 progress.on_item_done("graph.heritage")
 
@@ -69,7 +115,9 @@ class ResolveMixin:
                 _phase_done("graph.heritage")
         log.info("Heritage edges resolved", total=total_resolved)
 
-    def _resolve_member_reads(self, progress: Any | None = None) -> None:
+    def _resolve_member_reads(
+        self, progress: Any | None = None, scope: frozenset[str] | None = None
+    ) -> None:
         """Phase 1c: emit ``reads`` edges for C# property / member access.
 
         Runs after type-use resolution so the dead-code analyser sees
@@ -93,7 +141,9 @@ class ResolveMixin:
         if progress:
             progress.on_phase_start(phase, None)
         try:
-            cs_texts = collect_csharp_source_texts(self._parsed_files)
+            cs_texts = collect_csharp_source_texts(self._parsed_files, self._source_map)
+            if scope is not None:
+                cs_texts = {path: text for path, text in cs_texts.items() if path in scope}
             type_to_file = build_csharp_type_to_file(self._parsed_files)
             added = resolve_csharp_member_reads(self._graph, cs_texts, type_to_file)
             log.info("member_read_edges", language="csharp", added=added)
@@ -105,7 +155,9 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
-    def _resolve_jvm_same_package(self, ctx: Any, progress: Any | None = None) -> None:
+    def _resolve_jvm_same_package(
+        self, ctx: Any, progress: Any | None = None, scope: frozenset[str] | None = None
+    ) -> None:
         """Emit same-package ``imports`` edges for JVM files.
 
         JVM languages reference same-package types without an import
@@ -132,8 +184,12 @@ class ResolveMixin:
             progress.on_phase_start(phase, None)
         try:
             jvm_index = get_or_build_jvm_index(ctx)
-            texts = collect_jvm_source_texts(self._parsed_files)
-            added = resolve_jvm_same_package_refs(self._graph, jvm_index, texts)
+            texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
+            if scope is not None:
+                texts = {path: text for path, text in texts.items() if path in scope}
+            added = resolve_jvm_same_package_refs(
+                self._graph, jvm_index, texts, build_units=self.build_units
+            )
             log.info("same_package_edges", added=added)
         except Exception as exc:
             log.warning("jvm_same_package_failed", error=str(exc))
@@ -143,25 +199,35 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
-    def _resolve_csharp_same_namespace(self, ctx: Any, progress: Any | None = None) -> None:
-        """Emit same-namespace / global-using ``imports`` edges for C# files.
+    def _resolve_dotnet_same_namespace(
+        self, ctx: Any, progress: Any | None = None, scope: frozenset[str] | None = None
+    ) -> None:
+        """Emit same-namespace ``imports`` edges for C# and VB.NET files.
 
-        C# references same-namespace types with no using directive, and
-        ``global using`` / csproj ``<Using>`` items make namespaces visible
-        project-wide — both leave cohesive code (and whole test suites)
-        looking like zero-edge orphans. Conservative text-level scan, same
-        shape as the JVM same-package pass.
+        Both languages reference same-namespace types with no import
+        directive, and project-wide ``global using`` / ``<Using>`` /
+        ``<Import>`` items widen that further, so cohesive code (and whole
+        test suites) otherwise read as zero-edge orphans. VB.NET adds the
+        harder case: most .vb files declare no namespace at all and sit in
+        the project's ``<RootNamespace>``. Conservative text-level scan,
+        same shape as the JVM same-package pass.
         """
         from ..languages.csharp_member_reads import collect_csharp_source_texts
         from ..languages.csharp_same_namespace import (
             resolve_csharp_same_namespace_refs,
         )
+        from ..languages.scope_scan import collect_source_texts
+        from ..languages.vbnet_same_namespace import (
+            resolve_vbnet_same_namespace_refs,
+        )
         from ..resolvers.dotnet import get_or_build_index
 
-        has_csharp = any(
-            pf.file_info.language == "csharp" for pf in self._parsed_files.values()
-        )
-        if not has_csharp:
+        languages = {
+            pf.file_info.language
+            for pf in self._parsed_files.values()
+            if pf.file_info.language in _DOTNET_LANGUAGES
+        }
+        if not languages:
             return
 
         phase = "graph.same_namespace"
@@ -169,21 +235,38 @@ class ResolveMixin:
             progress.on_phase_start(phase, None)
         try:
             index = get_or_build_index(ctx)
-            cs_texts = collect_csharp_source_texts(self._parsed_files)
             repo = getattr(index, "repo_path", None) if index is not None else None
-            added = resolve_csharp_same_namespace_refs(
-                self._graph, index, cs_texts, repo
-            )
-            log.info("same_namespace_edges", language="csharp", added=added)
+            if "csharp" in languages:
+                cs_texts = collect_csharp_source_texts(
+                    self._parsed_files, self._source_map
+                )
+                added = resolve_csharp_same_namespace_refs(
+                    self._graph, index, cs_texts, repo, set(scope) if scope is not None else None
+                )
+                if index is not None:
+                    self._csharp_project_usings = _project_usings_by_file(index, cs_texts)
+                log.info("same_namespace_edges", language="csharp", added=added)
+            if "vbnet" in languages:
+                vb_texts = collect_source_texts(
+                    self._parsed_files, ("vbnet",), self._source_map
+                )
+                added = resolve_vbnet_same_namespace_refs(
+                    self._graph, index, vb_texts, repo, set(scope) if scope is not None else None
+                )
+                log.info("same_namespace_edges", language="vbnet", added=added)
         except Exception as exc:
-            log.warning("csharp_same_namespace_failed", error=str(exc))
+            log.warning("dotnet_same_namespace_failed", error=str(exc))
         finally:
             if progress:
                 done = getattr(progress, "on_phase_done", None)
                 if callable(done):
                     done(phase)
 
-    def _resolve_ruby_spec_mirrors(self, progress: Any | None = None) -> None:
+    def _resolve_ruby_spec_mirrors(
+        self,
+        progress: Any | None = None,
+        scope: frozenset[str] | None = None,
+    ) -> None:
         """Link rspec files to their subjects by the directory-mirror convention.
 
         RSpec loads ``spec_helper`` through ``.rspec`` and resolves the
@@ -196,7 +279,7 @@ class ResolveMixin:
         ruby_files = [
             p
             for p, pf in self._parsed_files.items()
-            if pf.file_info.language == "ruby"
+            if pf.file_info.language == "ruby" and (scope is None or p in scope)
         ]
         if not ruby_files:
             return
@@ -241,22 +324,46 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
-    def _resolve_cpp_header_pairs(self, progress: Any | None = None) -> None:
-        """Pair C/C++ headers with their same-stem same-dir implementations.
+    def _resolve_cpp_header_pairs(
+        self, progress: Any | None = None, cpp_index: Any | None = None
+    ) -> None:
+        """Pair C/C++/Objective-C headers with their same-stem implementations.
 
         ``foo.c`` → ``foo.h`` exists via the #include, but nothing ever
         points ``foo.h`` → ``foo.c`` — so a consumer that includes the
         header can never reach the implementation and every ``.c`` whose
         only relationship is "implements its header" reads as orphaned.
         The pairing edge makes BFS transit headers into implementations.
+
+        Same directory pairs always. Across directories (``include/x/foo.h``
+        with ``src/foo.cc``) a pair needs a build target from *cpp_index*
+        that owns both and no other file of that stem and kind.
         """
         header_exts = (".h", ".hpp", ".hxx", ".hh", ".h++")
-        source_exts = (".c", ".cc", ".cpp", ".cxx", ".c++")
+        # An include fragment pairs as the implementation side: ``vector.inl``
+        # holds what ``vector.h`` declares, which is the relationship this edge
+        # exists to carry. The reachability pass groups fragments with headers
+        # instead, because the question there is "who imports this", and a
+        # fragment has no importer of its own either. Different questions.
+        source_exts = (
+            ".c",
+            ".cc",
+            ".cpp",
+            ".cxx",
+            ".c++",
+            # Objective-C and Objective-C++. Both carry ``language ==
+            # "objectivec"`` (``specs/objectivec.py`` claims ``.m`` and
+            # ``.mm``; nothing maps ``.mm`` to cpp), so without them the
+            # language gate below has nothing to admit for an ObjC repo.
+            ".m",
+            ".mm",
+            *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+        )
 
         cpp_files = [
             p
             for p, pf in self._parsed_files.items()
-            if pf.file_info.language in ("c", "cpp")
+            if pf.file_info.language in ("c", "cpp", "objectivec")
         ]
         if not cpp_files:
             return
@@ -280,25 +387,28 @@ class ResolveMixin:
                 key = (pp.parent.as_posix(), pp.stem.lower())
                 by_dir_stem.setdefault(key, {}).setdefault(kind, []).append(p)
 
+            pairs: set[tuple[str, str]] = set()
+            for _key, kinds in by_dir_stem.items():
+                pairs.update(
+                    (h, s) for h in kinds.get("header", []) for s in kinds.get("source", [])
+                )
+            pairs |= _target_header_pairs(cpp_index, self._parsed_files, header_exts, source_exts)
+
             added = 0
-            for _key, kinds in sorted(by_dir_stem.items()):
-                headers = sorted(kinds.get("header", []))
-                sources = sorted(kinds.get("source", []))
-                for h in headers:
-                    for s in sources:
-                        for a, b in ((h, s), (s, h)):
-                            if not self._graph.has_node(a) or not self._graph.has_node(b):
-                                continue
-                            if self._graph.has_edge(a, b):
-                                continue
-                            self._graph.add_edge(
-                                a,
-                                b,
-                                edge_type="imports",
-                                imported_names=[],
-                                hint_source="header_source_pair",
-                            )
-                            added += 1
+            for h, s in sorted(pairs):
+                for a, b in ((h, s), (s, h)):
+                    if not self._graph.has_node(a) or not self._graph.has_node(b):
+                        continue
+                    if self._graph.has_edge(a, b):
+                        continue
+                    self._graph.add_edge(
+                        a,
+                        b,
+                        edge_type="imports",
+                        imported_names=[],
+                        hint_source="header_source_pair",
+                    )
+                    added += 1
             log.info("header_pair_edges", added=added)
         except Exception as exc:
             log.warning("cpp_header_pairs_failed", error=str(exc))
@@ -308,19 +418,22 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
-    def _resolve_csharp_partials(self, ctx: Any, progress: Any | None = None) -> None:
-        """Link C# ``partial`` co-fragments of one type bidirectionally.
+    def _resolve_dotnet_partials(self, ctx: Any, progress: Any | None = None) -> None:
+        """Link ``partial`` co-fragments of one type bidirectionally.
 
         Fragments of a partial class across files are literally one
         class — without these edges the secondary fragment files read as
-        disconnected from their own type.
+        disconnected from their own type. VB.NET leans on this far harder
+        than C#: every WinForms designer splits ``Form.vb`` from
+        ``Form.Designer.vb`` as a ``Partial Class``.
         """
         from ..resolvers.dotnet import get_or_build_index
 
-        has_csharp = any(
-            pf.file_info.language == "csharp" for pf in self._parsed_files.values()
+        has_dotnet = any(
+            pf.file_info.language in _DOTNET_LANGUAGES
+            for pf in self._parsed_files.values()
         )
-        if not has_csharp:
+        if not has_dotnet:
             return
 
         phase = "graph.partials"
@@ -340,9 +453,21 @@ class ResolveMixin:
                             continue
                         if self._graph.has_node(rel):
                             rels.append(rel)
+                    # ``Policy`1`` is the generic ``Policy<T>``; symbol ids and
+                    # imported names spell it ``Policy``.
+                    local_name = fqn.rsplit(".", 1)[-1].split("`", 1)[0]
+                    fragments = tuple(sorted(rels))
+                    for rel in rels:
+                        # Two partial types sharing a bare name in one file
+                        # (``Policy`` and ``Policy<T>``, or two namespaces) are
+                        # told apart by nothing the call resolver sees, so
+                        # neither lends that file its fragments.
+                        key = (rel, local_name)
+                        self._partial_fragments[key] = (
+                            () if key in self._partial_fragments else fragments
+                        )
                     if len(rels) < 2:
                         continue
-                    local_name = fqn.rsplit(".", 1)[-1]
                     for a in rels:
                         for b in rels:
                             if a == b or self._graph.has_edge(a, b):
@@ -355,16 +480,18 @@ class ResolveMixin:
                                 hint_source="partial_class",
                             )
                             added += 1
-            log.info("partial_class_edges", language="csharp", added=added)
+            log.info("partial_class_edges", added=added)
         except Exception as exc:
-            log.warning("csharp_partials_failed", error=str(exc))
+            log.warning("dotnet_partials_failed", error=str(exc))
         finally:
             if progress:
                 done = getattr(progress, "on_phase_done", None)
                 if callable(done):
                     done(phase)
 
-    def _resolve_swift_same_module(self, ctx: Any, progress: Any | None = None) -> None:
+    def _resolve_swift_same_module(
+        self, ctx: Any, progress: Any | None = None, scope: frozenset[str] | None = None
+    ) -> None:
         """Emit same-module ``imports`` edges for Swift files.
 
         Swift has no intra-module imports by design — every file in an
@@ -389,11 +516,45 @@ class ResolveMixin:
             progress.on_phase_start(phase, None)
         try:
             swift_targets = get_or_build_swift_targets(ctx)
-            texts = collect_swift_source_texts(self._parsed_files)
-            added = resolve_swift_same_module_refs(self._graph, swift_targets, texts)
+            texts = collect_swift_source_texts(self._parsed_files, self._source_map)
+            added = resolve_swift_same_module_refs(
+                self._graph, swift_targets, texts, set(scope) if scope is not None else None
+            )
             log.info("same_module_edges", language="swift", added=added)
         except Exception as exc:
             log.warning("swift_same_module_failed", error=str(exc))
+        finally:
+            if progress:
+                done = getattr(progress, "on_phase_done", None)
+                if callable(done):
+                    done(phase)
+
+    def _resolve_php_same_namespace(
+        self, progress: Any | None = None, scope: frozenset[str] | None = None
+    ) -> None:
+        """Emit same-namespace ``imports`` edges for PHP files.
+
+        An unqualified class name resolves against the file's own namespace
+        with no ``use``, so a subclass never imported its base class (the
+        Laravel ``Controller`` every controller extends read as unreachable).
+        """
+        from ..languages.php_same_namespace import resolve_php_same_namespace_refs
+        from ..languages.scope_scan import collect_source_texts
+
+        if not any(pf.file_info.language == "php" for pf in self._parsed_files.values()):
+            return
+
+        phase = "graph.same_namespace_php"
+        if progress:
+            progress.on_phase_start(phase, None)
+        try:
+            texts = collect_source_texts(self._parsed_files, ("php",), self._source_map)
+            added = resolve_php_same_namespace_refs(
+                self._graph, self._parsed_files, texts, set(scope) if scope is not None else None
+            )
+            log.info("same_namespace_edges", language="php", added=added)
+        except Exception as exc:
+            log.warning("php_same_namespace_failed", error=str(exc))
         finally:
             if progress:
                 done = getattr(progress, "on_phase_done", None)
@@ -467,12 +628,66 @@ class ResolveMixin:
                 if callable(done):
                     done(phase)
 
+    def _resolve_override_dispatch(self, progress: Any | None = None) -> None:
+        """Emit ``dispatches_to`` edges from base methods to implementations.
+
+        Runs last: it reads the heritage edges Phase 2 resolved and the
+        ``has_method`` edges ``add_file`` laid down, and nothing else.
+        """
+        from ..dispatch_edges import resolve_override_dispatch
+
+        phase = "graph.dispatch"
+        if progress:
+            progress.on_phase_start(phase, None)
+        try:
+            resolve_override_dispatch(self._graph)
+        except Exception as exc:
+            log.warning("override_dispatch_failed", error=str(exc))
+        finally:
+            if progress:
+                done = getattr(progress, "on_phase_done", None)
+                if callable(done):
+                    done(phase)
+
+    def _heritage_parents(self) -> dict[str, set[str]]:
+        """``{type symbol id: parent type symbol ids}`` from the built graph.
+
+        Symbol ids, not type names: a name-keyed map unions the parents of
+        every same-named class in the repo and reaches ancestors that are not
+        this class's.
+        """
+        parents: dict[str, set[str]] = defaultdict(set)
+        for child, parent, data in self._graph.edges(data=True):
+            if data.get("edge_type") not in ("extends", "implements"):
+                continue
+            if (
+                self._graph.nodes[child].get("node_type") == "symbol"
+                and self._graph.nodes[parent].get("node_type") == "symbol"
+            ):
+                parents[child].add(parent)
+        return parents
+
     def _resolve_calls(
         self,
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
+        scope: frozenset[str] | None = None,
+        registrations: bool = True,
+        cpp_index: Any | None = None,
+        rails_index: Any | None = None,
     ) -> None:
-        """Run three-tier call resolution and add CALLS edges to the graph."""
+        """Run three-tier call resolution and add CALLS edges to the graph.
+
+        *registrations* also links registering decorators to what they
+        decorate, over every file. *cpp_index* is the C/C++ workspace index
+        the build already made, so the call resolver does not make another;
+        *rails_index* is the Zeitwerk index, on the same terms.
+        """
+        sites = self._registration_sites() if registrations else None
+        if scope is not None and not scope and not sites and self._seeded_pairings is not None:
+            self._skip_call_resolution(scope, registrations)
+            return
+
         from ..call_resolver import CallResolver
 
         resolver = CallResolver(
@@ -480,35 +695,395 @@ class ResolveMixin:
             import_targets,
             repo_path=str(self._repo_path) if self._repo_path else None,
             import_maps=self._shared_import_maps(),
+            heritage_parents=self._heritage_parents(),
+            partial_fragments=self._partial_fragments,
+            csharp_project_usings=self._csharp_project_usings,
+            cpp_index=cpp_index,
+            rails_index=rails_index,
+            source_map=self._source_map,
         )
-        total_resolved = 0
 
-        files_with_calls = [
-            (p, pf) for p, pf in self._parsed_files.items() if pf.calls
-        ]
+        # Record which C/C++ declarations were paired with a definition. The
+        # dead-code pass suppresses a declaration only when one was found: a
+        # prototype whose body exists nowhere in the repo is real dead code,
+        # and the header that declares it is the only place left to report it.
+        for decl_id, def_id in resolver.declaration_definitions.items():
+            if decl_id in self._graph:
+                self._graph.nodes[decl_id]["defined_by"] = def_id
+
+        total_resolved = 0
+        total_referenced = 0
+
+        files_with_calls = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls]
+        # Package calls are kept beside the graph, never in it, so no metric moves.
+        external_sites: dict[str, list[ExternalCallSite]] = {}
+        self.external_call_sites, self.external_call_scope = external_sites, scope
+        # Each file's references are resolved right after its calls, while the
+        # resolver's per-file caches still hold that file; a second sweep found
+        # them evicted and rescanned every file. Their edges are still added
+        # after every call edge, in file order, so the graph is built the same.
+        early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
         for path, parsed in files_with_calls:
-            resolved = resolver.resolve_file(path, parsed.calls)
-            for rc in resolved:
-                if rc.caller_id in self._graph and rc.callee_id in self._graph:
-                    if not self._graph.has_edge(rc.caller_id, rc.callee_id):
-                        self._graph.add_edge(
-                            rc.caller_id,
-                            rc.callee_id,
-                            edge_type="calls",
-                            confidence=rc.confidence,
-                        )
+            external: list[ExternalCallSite] = []
+            resolved = resolve_contained(
+                self.resolve_failures,
+                "calls",
+                path,
+                resolver.resolve_file,
+                path,
+                parsed.calls,
+                external,
+            )
+            if resolved is None:
+                # The file's package calls are missing, so the stored set is incomplete.
+                resolver.external_call_failures += 1
+            elif external:
+                external_sites[path] = external
+            for rc in resolved or ():
+                if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
+                    continue
+                if not self._graph.has_edge(rc.caller_id, rc.callee_id):
+                    attrs = (
+                        {
+                            "edge_type": "calls",
+                            "call_lines": [rc.line],
+                            "supplied_props": rc.supplied_props,
+                            **({"spawn_lines": [rc.line]} if rc.spawned else {}),
+                        }
+                        if rc.edge_type == "calls"
+                        else {"edge_type": "references"}
+                    )
+                    self._graph.add_edge(
+                        rc.caller_id,
+                        rc.callee_id,
+                        confidence=rc.confidence,
+                        resolution_origin=rc.origin,
+                        **attrs,
+                    )
+                    if rc.edge_type == "calls":
                         total_resolved += 1
                     else:
-                        existing = self._graph[rc.caller_id][rc.callee_id]
-                        if rc.confidence > existing.get("confidence", 0):
-                            existing["confidence"] = rc.confidence
+                        total_referenced += 1
+                    continue
+                existing = self._graph[rc.caller_id][rc.callee_id]
+                if rc.edge_type != "calls":
+                    # A pair reached by both an invocation and a non-invoking
+                    # site keeps the call: it is the stronger claim, and the
+                    # same rule ``_add_reference_edges`` applies.
+                    continue
+                if existing.get("edge_type") == "references":
+                    existing["edge_type"] = "calls"
+                    total_referenced -= 1
+                    total_resolved += 1
+                # Several call sites collapse onto one edge; the strongest
+                # wins, and the origin has to follow the confidence it
+                # explains.
+                lines = existing.setdefault("call_lines", [])
+                if rc.line not in lines:
+                    lines.append(rc.line)
+                    lines.sort()
+                spawned = existing.setdefault("spawn_lines", []) if rc.spawned else None
+                if spawned is not None and rc.line not in spawned:
+                    spawned.append(rc.line)
+                    spawned.sort()
+                if rc.confidence > existing.get("confidence", 0):
+                    existing["confidence"] = rc.confidence
+                    existing["resolution_origin"] = rc.origin
+                ex_props = existing.get("supplied_props")
+                if ex_props is None or rc.supplied_props is None:
+                    existing["supplied_props"] = None
+                else:
+                    existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
+            if parsed.references:
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
+            check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
 
+        # A check that raised leaves the record set short; stored, it is unstamped.
+        self.external_calls_complete = resolver.external_call_failures == 0
+        if not self.external_calls_complete:
+            log.warning("external_call_sites_incomplete", failures=resolver.external_call_failures)
         if progress:
             _phase_done = getattr(progress, "on_phase_done", None)
             if _phase_done is not None:
                 _phase_done("graph.calls")
-        log.info("Call edges resolved", total=total_resolved)
+        log.info(
+            "Call edges resolved",
+            total=total_resolved,
+            non_invoking=total_referenced,
+        )
+
+        self._add_reference_edges(resolver, scope, early_references)
+        if registrations:
+            # A body-only patch cannot change registrar identities or
+            # decorators, so it keeps the snapshot's registration edges.
+            self._add_registration_edges(resolver, sites or [])
+
+    def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
+        """Finish the call pass of a patch that re-resolves no file, without a resolver.
+
+        The resolver's index over every symbol is the pass's cost, and here it
+        would answer no call site and no registration. Its one whole-repo
+        output, the declaration pairing, reads only the parses and the import
+        targets, which a patch that re-resolves and removes no file leaves as
+        the snapshot's (the seed keeps no stamps when it drops files): so the
+        snapshot's stamps are the ones it would make.
+        """
+        assert self._seeded_pairings is not None
+        for decl_id, def_id in self._seeded_pairings.items():
+            if decl_id in self._graph:
+                self._graph.nodes[decl_id]["defined_by"] = def_id
+        self.external_call_sites, self.external_call_scope = {}, scope
+        self.external_calls_complete = True
+        log.info("Call edges resolved", total=0, non_invoking=0, resolver="skipped")
+        if registrations:
+            log.info("Registration edges resolved", total=0)
+
+    def _add_reference_edges(
+        self,
+        resolver: Any,
+        scope: frozenset[str] | None = None,
+        resolved_early: dict[str, tuple[list[ResolvedCall], list[Failure]]] | None = None,
+    ) -> None:
+        """Emit ``references`` edges for functions named but never called.
+
+        Shares the ``CallResolver`` built for calls: resolving "which symbol
+        does this name mean" is the same problem and the same three tiers, and
+        building a second index over every parsed file would double that cost
+        for nothing.
+
+        **What may be named depends on how it was written, not on the
+        language.** A receiver-less name produces an edge only to a free
+        function or a class: a bare identifier cannot name a member in the languages that
+        spell a reference that way, so a plain name resolving to a method is a
+        collision rather than a reference, and C++ names its getters exactly
+        like the locals that feed them. Measured on leveldb, admitting methods
+        there turned ``value``, ``status``, ``level``, ``key`` and ``offset``
+        into fifteen edges, every one of them wrong. TS/JS also let a bare name
+        reach a module-level ``const``/``let`` (``_BINDING_REFERENCE_LANGUAGES``):
+        their symbol tables hold only top-level bindings and the shadow scan
+        drops a name a parameter or local binds, so a bare read of one is a use.
+
+        A name that arrived with a receiver went through an operator only a
+        callable accepts — ``Foo::bar``, ``pkg.Handler`` in argument position —
+        so a method is the expected target and refusing one would discard the
+        whole idiom.
+
+        A ``calls`` edge already covering the same pair wins and is left alone:
+        it is the stronger claim, and downgrading it here would lose the fact
+        that the function is genuinely invoked.
+
+        The confidence floor drops the resolver's last tier, which fires when a
+        name happens to be globally unique. That is already a guess for a call;
+        for a bare identifier it reached across the repo to bind common words
+        like ``output`` to an unrelated file's function. A real dispatch table
+        names something in its own file or in a header it includes, which the
+        earlier tiers cover.
+
+        *resolved_early* holds files the call pass already resolved
+        (:meth:`_reference_candidates`); their failures are recorded here, in
+        file order, as if resolved now.
+        """
+        total = 0
+        early = resolved_early or {}
+        for path, parsed in self._scoped_items(scope):
+            if not parsed.references:
+                continue
+            found = early.pop(path, None)
+            candidates, failures = found or self._reference_candidates(resolver, path, parsed)
+            self.resolve_failures.extend(failures)
+            for rc in candidates:
+                total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
+        log.info("Reference edges resolved", total=total)
+
+    def _reference_candidates(
+        self, resolver: Any, path: str, parsed: ParsedFile
+    ) -> tuple[list[ResolvedCall], list[Failure]]:
+        """One file's reference sites that may become edges, and the failures resolving them.
+
+        Every filter here reads only node attributes, which no edge pass
+        changes; whether the pair already has an edge is asked when adding.
+        """
+        bare = [r for r in parsed.references if not r.receiver_name]
+        qualified = [r for r in parsed.references if r.receiver_name]
+        bare_kinds = (
+            _BINDING_REFERENCE_KINDS
+            if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
+            else _BARE_REFERENCE_KINDS
+        )
+        batches = (
+            (bare, bare_kinds),
+            (qualified, _QUALIFIED_REFERENCE_KINDS),
+        )
+        failures: list[Failure] = []
+        candidates = []
+        for resolved, allowed_kinds in self._resolve_reference_batches(
+            resolver, path, batches, failures
+        ):
+            for rc in resolved:
+                if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
+                    continue
+                if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
+                    continue
+                if self._graph.nodes[rc.callee_id].get("kind") not in allowed_kinds:
+                    continue
+                candidates.append(rc)
+        return candidates, failures
+
+    def _resolve_reference_batches(
+        self,
+        resolver: Any,
+        path: str,
+        batches: Iterable[tuple[list[CallSite], frozenset[str]]],
+        failures: list[Failure],
+    ) -> list[tuple[list[Any], frozenset[str]]]:
+        """Every batch resolved, or none: a raise in one adds none of the file's edges."""
+        out = []
+        for sites, allowed_kinds in batches:
+            if not sites:
+                continue
+            resolved = resolve_contained(
+                failures, "references", path, resolver.resolve_file, path, sites
+            )
+            if resolved is None:
+                return []
+            out.append((resolved, allowed_kinds))
+        return out
+
+    def _add_reference_edge(
+        self, source: str, target: str, rc: Any, hint_source: str | None = None
+    ) -> int:
+        """Add a ``references`` edge between two graph nodes unless the pair has one."""
+        if source not in self._graph or target not in self._graph:
+            return 0
+        if self._graph.has_edge(source, target):
+            return 0
+        self._graph.add_edge(
+            source,
+            target,
+            edge_type="references",
+            confidence=rc.confidence,
+            resolution_origin=rc.origin,
+            **({"hint_source": hint_source} if hint_source else {}),
+        )
+        return 1
+
+    def _registrar_ids(self) -> set[str]:
+        return {
+            make_symbol_id(path, name)
+            for path, parsed in self._parsed_files.items()
+            for name in parsed.registrars
+        }
+
+    def _registration_sites(self) -> list[tuple[str, list[CallSite]]]:
+        """``(file, decorator sites)`` that may name a registrar, empty when none can."""
+        registrar_ids = self._registrar_ids()
+        if not registrar_ids:
+            return []
+        names = {node_id.rsplit("::", 1)[1] for node_id in registrar_ids}
+        found = []
+        for path, parsed in self._parsed_files.items():
+            sites = _decorator_sites(parsed, names)
+            if sites:
+                found.append((path, sites))
+        return found
+
+    def _add_registration_edges(
+        self, resolver: Any, sites: list[tuple[str, list[CallSite]]]
+    ) -> None:
+        """Link each registering decorator to the functions it decorates.
+
+        The decorated function is reached through the registry, never by name.
+        A mention, not a call: running the decorator does not run the function.
+        *sites* are :meth:`_registration_sites`.
+        """
+        registrar_ids = self._registrar_ids() if sites else set()
+        total = 0
+        for path, file_sites in sites:
+            resolved = resolve_contained(
+                self.resolve_failures, "registrations", path, resolver.resolve_file, path, file_sites
+            )
+            for rc in resolved or ():
+                if rc.confidence < _MIN_REFERENCE_CONFIDENCE or rc.callee_id not in registrar_ids:
+                    continue
+                total += self._add_reference_edge(
+                    rc.callee_id, rc.caller_id, rc, hint_source=REGISTRATION_HINT
+                )
+        log.info("Registration edges resolved", total=total)
+
+
+def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[CallSite]:
+    """One site per Python decorator that may name a registrar, called from the decorated symbol.
+
+    A name imported under an alias (``import rule as r``) is matched by its alias;
+    the resolver then binds it back through the same import.
+    """
+    if parsed.file_info.language != "python":
+        return []
+    names = registrar_names | {
+        b.local_name
+        for imp in parsed.imports
+        for b in imp.bindings
+        if b.exported_name in registrar_names
+    }
+    sites: list[CallSite] = []
+    for sym in parsed.symbols:
+        for text in sym.decorators:
+            receiver, _, name = decorator_base(text).rpartition(".")
+            if name in names:
+                sites.append(
+                    CallSite(
+                        target_name=name,
+                        receiver_name=receiver or None,
+                        caller_symbol_id=sym.id,
+                        line=sym.start_line,
+                        argument_count=None,
+                        edge_type="references",
+                    )
+                )
+    return sites
+
+
+def _project_usings_by_file(index: Any, paths: Iterable[str]) -> dict[str, frozenset[str]]:
+    """``{C# file: what its project's global usings bring in}``, one set per project."""
+    per_project: dict[Any, frozenset[str]] = {}
+    out: dict[str, frozenset[str]] = {}
+    for path in paths:
+        csproj = index.file_to_project.get((index.repo_path / path).resolve())
+        if csproj is None:
+            continue
+        if csproj not in per_project:
+            per_project[csproj] = frozenset(index.globals_for_project(csproj))
+        out[path] = per_project[csproj]
+    return out
+
+
+def _target_header_pairs(
+    cpp_index: Any | None,
+    parsed_files: dict[str, ParsedFile],
+    header_exts: tuple[str, ...],
+    source_exts: tuple[str, ...],
+) -> set[tuple[str, str]]:
+    """``(header, source)`` pairs one build target owns, unambiguous by stem."""
+    from pathlib import PurePosixPath
+
+    pairs: set[tuple[str, str]] = set()
+    for target in getattr(cpp_index, "targets", {}).values():
+        by_stem: dict[str, tuple[list[str], list[str]]] = {}
+        for path in (*target.public_headers, *target.private_headers, *target.sources):
+            if path not in parsed_files:
+                continue
+            pp = PurePosixPath(path)
+            suffix = pp.suffix.lower()
+            headers, sources = by_stem.setdefault(pp.stem.lower(), ([], []))
+            if suffix in header_exts:
+                headers.append(path)
+            elif suffix in source_exts:
+                sources.append(path)
+        for headers, sources in by_stem.values():
+            if len(set(headers)) == 1 and len(set(sources)) == 1:
+                pairs.add((headers[0], sources[0]))
+    return pairs

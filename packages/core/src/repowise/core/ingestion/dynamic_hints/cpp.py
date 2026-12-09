@@ -1,8 +1,8 @@
 """Dynamic-hint extractor for C++ function pointers, dlopen/dlsym, and Qt
 ``QObject::connect`` signal/slot wiring.
 
-Mirrors :mod:`.c` but on C++ extensions (``.cc``/``.cpp``/``.cxx``/``.hpp``/
-``.hxx``) and adds the Qt connect-string idiom — ``QObject::connect(s,
+Mirrors :mod:`.c` but on the C++ extensions in ``_CPP_EXTS`` below, and adds
+the Qt connect-string idiom — ``QObject::connect(s,
 SIGNAL(sig()), r, SLOT(slot()))`` — which wires a method into a runtime
 dispatch table that the static call graph never sees.
 """
@@ -12,14 +12,20 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ...code_origin import path_origin
+from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from .base import DynamicEdge, DynamicHintExtractor
 
-_SKIP_DIRS = {
-    "build", "out", "cmake-build-debug", "cmake-build-release",
-    "node_modules", ".git", "third_party", "vendor", "_deps",
-}
+# Ecosystem dirs on top of the shared prune set in _walk.PRUNED_DIRS.
+_SKIP_DIRS = {"build", "out", "cmake-build-debug", "cmake-build-release", "_deps"}
 
-_CPP_EXTS: tuple[str, ...] = (".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hxx", ".h")
+# Include fragments are scanned too: a generated binding table pasted into a
+# .inl is exactly where function-pointer and designated-initialiser wiring
+# tends to live, which is the wiring this extractor exists to find.
+_CPP_EXTS: tuple[str, ...] = (
+    ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h",
+    *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+)
 
 # fp = some_function;  (function-pointer wiring — RHS must be a known
 # function name to count as a function-pointer assignment).
@@ -98,6 +104,64 @@ def _iter_func_defs(text: str):
         pos = d + 1
 
 
+# Kinds that name a function by ordinary lookup, so a definition in the
+# referencing file wins. dlsym / GetProcAddress name an exported symbol of a
+# loaded library and Qt slots a member of the receiver's class: not these.
+_NAME_LOOKUP_KINDS = frozenset({"fn_ptr", "desig_init"})
+
+_HEADER_EXTS = frozenset({".h", ".hh", ".hpp", ".hxx", *INCLUDE_FRAGMENT_EXTENSIONS})
+_STATIC_RE = re.compile(r"\s*(?:inline\s+|constexpr\s+)*static\b")
+
+
+def _internal_linkage(definition: str, rel: str) -> bool:
+    """A ``static`` definition in a source file (not a header or include
+    fragment) no other file can reach: a free function with internal linkage,
+    or a static member of a class declared in that source file.
+
+    Ceiling: anonymous-namespace functions also have internal linkage and
+    still read as reachable; spotting them needs the enclosing scope.
+    """
+    return Path(rel).suffix.lower() not in _HEADER_EXTS and bool(_STATIC_RE.match(definition))
+
+
+def _scan_source(text: str, rel: str) -> list:
+    """What one file contributes, as ``[defs, calls, dlopens]``.
+
+    *defs* is ``[name, external]`` per definition in order, external when
+    another file could name it. *calls* is ``[kind, name]`` per runtime
+    reference in the order the join visits them, a repeat dropped: the join
+    remembers what it emitted per target and kind, so a repeat adds nothing.
+    *dlopens* is each loaded library in order.
+    """
+    defs = [
+        [m.group(1), not _internal_linkage(m.group(0), rel)] for m in _iter_func_defs(text)
+    ]
+    calls: list[list[str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _call(kind: str, name: str) -> None:
+        if (kind, name) not in seen:
+            seen.add((kind, name))
+            calls.append([kind, name])
+
+    for m in _FN_PTR_ASSIGN_RE.finditer(text):
+        _call("fn_ptr", m.group(2))
+    for m in _DESIG_INIT_RE.finditer(text):
+        _call("desig_init", m.group(1))
+    for m in _DLSYM_RE.finditer(text):
+        _call("dlsym", m.group(1))
+    for m in _GETPROCADDR_RE.finditer(text):
+        _call("getprocaddress", m.group(1))
+    for m in _QT_CONNECT_STR_RE.finditer(text):
+        _call("qt_signal", m.group(1))
+        _call("qt_slot", m.group(2))
+    for m in _QT_CONNECT_PTR_RE.finditer(text):
+        _call("qt_signal", m.group(1))
+        _call("qt_slot", m.group(2))
+    dlopens = [m.group(1) for m in _DLOPEN_RE.finditer(text)]
+    return [defs, calls, dlopens]
+
+
 class CppDynamicHints(DynamicHintExtractor):
     """Discover C++ function-pointer assignments, dlopen/dlsym, Qt connect."""
 
@@ -107,7 +171,8 @@ class CppDynamicHints(DynamicHintExtractor):
         edges: list[DynamicEdge] = []
 
         func_to_files: dict[str, list[str]] = {}
-        sources: list[tuple[Path, str, str]] = []
+        local_to: dict[str, set[str]] = {}
+        sources: list[tuple[str, list]] = []
         repo_root_resolved = repo_root.resolve()
         for ext in _CPP_EXTS:
             for src in self._rglob(repo_root, f"*{ext}"):
@@ -115,21 +180,30 @@ class CppDynamicHints(DynamicHintExtractor):
                     rel_path = src.resolve().relative_to(repo_root_resolved)
                 except ValueError:
                     continue
-                if any(part in _SKIP_DIRS for part in rel_path.parts):
+                if any(part in _SKIP_DIRS for part in rel_path.parts) or (
+                    path_origin(rel_path.as_posix()) == "vendored"
+                ):
                     continue
                 try:
                     text = src.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
                 rel = rel_path.as_posix()
-                sources.append((src, text, rel))
-                for match in _iter_func_defs(text):
-                    func_to_files.setdefault(match.group(1), []).append(rel)
+                scanned = self._scan(rel, text, _scan_source)
+                sources.append((rel, scanned))
+                for name, external in scanned[0]:
+                    local_to.setdefault(name, set()).add(rel)
+                    if external:
+                        func_to_files.setdefault(name, []).append(rel)
 
-        for _src, text, rel in sources:
+        for rel, (_defs, calls, dlopens) in sources:
             seen: set[tuple[str, str]] = set()
-
-            def _emit(name: str, kind: str, *, seen: set = seen, rel: str = rel) -> None:
+            for kind, name in calls:
+                if kind in _NAME_LOOKUP_KINDS and rel in local_to.get(name, ()):
+                    # The file defines the name itself: ordinary lookup binds
+                    # the reference there, never to a same-named function in
+                    # another translation unit.
+                    continue
                 for target in func_to_files.get(name, ()):
                     key = (target, kind)
                     if key in seen or target == rel:
@@ -141,29 +215,10 @@ class CppDynamicHints(DynamicHintExtractor):
                         hint_source=f"{self.name}:{kind}",
                     ))
 
-            for m in _FN_PTR_ASSIGN_RE.finditer(text):
-                _emit(m.group(2), "fn_ptr")
-
-            for m in _DESIG_INIT_RE.finditer(text):
-                _emit(m.group(1), "desig_init")
-
-            for m in _DLSYM_RE.finditer(text):
-                _emit(m.group(1), "dlsym")
-
-            for m in _GETPROCADDR_RE.finditer(text):
-                _emit(m.group(1), "getprocaddress")
-
-            for m in _QT_CONNECT_STR_RE.finditer(text):
-                _emit(m.group(1), "qt_signal")
-                _emit(m.group(2), "qt_slot")
-            for m in _QT_CONNECT_PTR_RE.finditer(text):
-                _emit(m.group(1), "qt_signal")
-                _emit(m.group(2), "qt_slot")
-
-            for m in _DLOPEN_RE.finditer(text):
+            for library in dlopens:
                 edges.append(DynamicEdge(
                     source=rel,
-                    target=f"external:dlopen:{m.group(1)}",
+                    target=f"external:dlopen:{library}",
                     edge_type="dynamic_imports",
                     hint_source=f"{self.name}:dlopen",
                 ))

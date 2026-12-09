@@ -9,7 +9,7 @@
 {% if ctx.package_managers %}
 ## Toolchain
 
-`{{ ctx.repo_name }}` is managed with {% for pm in ctx.package_managers %}**{{ pm }}**{% if not loop.last %}, {% endif %}{% endfor %}. Install dependencies with your usual command for {{ ctx.package_managers[0] }} before anything else.
+`{{ ctx.repo_name }}` uses {% for pm in ctx.package_managers %}**{{ pm }}**{% if not loop.last %}, {% endif %}{% endfor %}. No install command is inferred from ecosystem detection alone.
 {% endif %}
 
 {% if ctx.entry_points %}
@@ -19,14 +19,32 @@
 {% endfor %}
 {% endif %}
 
-{% if ctx.readme_sections %}
-## From the README
+{% if ctx.user_docs %}
+## From the documentation
 
-Quoted verbatim from the repository's own README.
-{% for s in ctx.readme_sections %}
-### {{ s.heading }}
+Quoted verbatim from the repository's own install and usage documents.
+{% for s in ctx.user_docs %}
+### {{ s.heading or s.path }} (`{{ s.cite }}`)
 
-{{ s.body | trim }}
+{{ s.text | trim }}
+{% endfor %}
+{% endif %}
+
+{% if ctx.dev_docs %}
+## Working on the repository
+
+Quoted verbatim from the contributor documentation.
+{% for s in ctx.dev_docs %}
+### {{ s.heading or s.path }} (`{{ s.cite }}`)
+
+{{ s.text | trim }}
+{% endfor %}
+{% endif %}
+
+{% if ctx.manifest_scripts %}
+## Declared scripts
+{% for s in ctx.manifest_scripts %}
+- From `{{ s.working_directory }}`: `{{ s.invocation }}` (declared by `{{ s.manifest_path }}` as `{{ s.command }}`)
 {% endfor %}
 {% endif %}
 

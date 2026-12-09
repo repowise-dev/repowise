@@ -3,6 +3,9 @@ import {
   CO_CHANGES,
   describeCap,
   describeRelations,
+  formatVerbCounts,
+  relationDirections,
+  toggleVerb,
   indexRelationsByNode,
   summarizeRelations,
 } from "../../src/zoom/relation-summary";
@@ -83,17 +86,23 @@ describe("describeRelations", () => {
       rel("a", "c", "imports"),
       rel("a", "d", CO_CHANGES),
     ]);
-    expect(describeRelations(s)).toBe("3 relations: 2 imports, 1 co-changes");
+    expect(describeRelations(s)).toBe("3 relations: imports 2, co-changes 1");
   });
 
   it("keeps the singular readable rather than saying '1 relations, all imports'", () => {
     expect(describeRelations(summarizeRelations([rel("a", "b", "imports")]))).toBe(
-      "1 imports relation",
+      "1 relation: imports",
     );
   });
 
+  it("puts the count after the verb so a single call never reads '1 calls'", () => {
+    const s = summarizeRelations([rel("a", "b", "co-changes"), rel("a", "c", "co-changes"), rel("a", "d", "calls")]);
+    expect(describeRelations(s)).toBe("3 relations: co-changes 2, calls 1");
+    expect(formatVerbCounts(s.verbs)).toBe("co-changes 2 · calls 1");
+  });
+
   it("says so when there is nothing to show", () => {
-    expect(describeRelations(summarizeRelations([]))).toBe("No relations at this level");
+    expect(describeRelations(summarizeRelations([]))).toBe("No relations with the cards beside it");
   });
 });
 
@@ -109,5 +118,42 @@ describe("describeCap", () => {
     expect(describeCap(summarizeRelations(many))).toBe(
       `Showing the ${EDGE_MAX_PER_PARENT} strongest`,
     );
+  });
+});
+
+describe("toggleVerb", () => {
+  it("starts a filter from the unfiltered state", () => {
+    expect([...(toggleVerb(null, "calls") ?? [])]).toEqual(["calls"]);
+  });
+
+  it("accumulates, so the control is a multi-select and not a radio group", () => {
+    const one = toggleVerb(null, "calls");
+    expect([...(toggleVerb(one, "imports") ?? [])].sort()).toEqual(["calls", "imports"]);
+  });
+
+  it("returns to null when the last verb is removed, never to an empty set", () => {
+    // An empty set would draw no arrows at all, which is not what clearing the
+    // last chip asks for.
+    expect(toggleVerb(new Set(["calls"]), "calls")).toBeNull();
+  });
+
+  it("does not mutate the set it was given", () => {
+    const before = new Set(["calls"]);
+    toggleVerb(before, "imports");
+    expect([...before]).toEqual(["calls"]);
+  });
+});
+
+describe("relationDirections", () => {
+  it("splits a node's relations into the arrows leaving it and arriving at it", () => {
+    const d = relationDirections(
+      [rel("a", "b", "calls"), rel("a", "c", "calls"), rel("d", "a", "imports"), rel("a", "e", "imports")],
+      "a",
+    );
+    expect(d.outgoing).toEqual([
+      { verb: "calls", count: 2 },
+      { verb: "imports", count: 1 },
+    ]);
+    expect(d.incoming).toEqual([{ verb: "imports", count: 1 }]);
   });
 });

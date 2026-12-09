@@ -11,7 +11,9 @@ import { Button } from "@repowise-dev/ui/ui/button";
 import {
   AddRepoWizard,
   type AddRepoWizardAdapter,
+  type AddRepoWizardLabels,
 } from "@repowise-dev/ui/onboarding/add-repo-wizard";
+import { useTranslations } from "next-intl";
 
 interface Props {
   /** Render as a sidebar button (icon + label) vs standalone button */
@@ -31,6 +33,7 @@ export function AddRepoDialog({
 }: Props) {
   const { mutate } = useSWRConfig();
   const router = useRouter();
+  const t = useTranslations("repos");
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
@@ -55,17 +58,40 @@ export function AddRepoDialog({
       startIndex: (repoId) => startIndexJob(repoId),
       getProviderStatus: async () => {
         const res = await getProviders();
-        return res.active;
+        if (res.active.provider) return res.active;
+        // No model: ask which agent CLIs are signed in (a short process per
+        // CLI), so the wizard can offer one for the docs.
+        const detected = await getProviders(undefined, { detect: true }).catch(() => null);
+        const signedIn = (detected?.providers ?? [])
+          .filter((p) => p.detected === "signed_in")
+          .map((p) => p.name);
+        return { ...res.active, signedIn };
       },
-      settingsHref: "/settings",
+      settingsHref: "/settings/models",
       onDone: (repoId, jobId) => {
-        toast.success(jobId ? "Repository added, indexing started" : "Repository added");
+        toast.success(
+          jobId ? t("addDialog.toastStarted") : t("addDialog.toastAdded"),
+        );
         router.push(`/repos/${repoId}/overview`);
         router.refresh();
       },
     }),
-    [mutate, router],
+    [mutate, router, t],
   );
+  const labels: AddRepoWizardLabels = {
+    title: t("addDialog.title"),
+    lede: t("addDialog.lede"),
+    name: t("addDialog.name"),
+    localPath: t("addDialog.localPath"),
+    localPathHint: t("addDialog.localPathHint"),
+    remoteUrl: t("addDialog.remoteUrl"),
+    optional: t("addDialog.optional"),
+    branch: t("addDialog.branch"),
+    docStyle: t("addDialog.docStyle"),
+    cancel: t("addDialog.cancel"),
+    submit: t("addDialog.submit"),
+    submitting: t("addDialog.submitting"),
+  };
 
   return (
     <>
@@ -76,16 +102,16 @@ export function AddRepoDialog({
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-secondary)] transition-colors"
         >
           <Plus className="h-3.5 w-3.5 shrink-0" />
-          <span>Add Repository</span>
+          <span>{t("addDialog.trigger")}</span>
         </button>
       ) : (
         <Button variant="default" size="sm" onClick={() => setOpen(true)}>
           <Plus className="h-4 w-4 mr-1" />
-          Add Repository
+          {t("addDialog.trigger")}
         </Button>
       )}
 
-      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} />
+      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} labels={labels} />
     </>
   );
 }

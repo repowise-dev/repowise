@@ -1,0 +1,195 @@
+"""Keep one definition of a C++ name written once per ``#if`` arm.
+
+Platform and build-option code writes the same function in each arm::
+
+    #ifdef VIRTUAL_FILTER
+    bool Filter::pass(int ref) const { .. }
+    #else
+    inline bool Filter::pass(int ref) const { .. }
+    #endif
+
+Both arms balance their braces, so tree-sitter reads both as live code and the
+file defines the name twice. A compiler sees one arm. The parser does the same
+here: the twin in the first live arm (the first not inside an ``#if 0``)
+keeps the name, and each twin in another arm of the same group, declaration
+or definition, is dropped with everything nested in it, so the graph holds no
+node, call or edge from an arm that is not the one read. A name defined in one arm only is untouched, and so
+are types: an alias in one arm and a fallback class in the other
+(``using weekday = std::chrono::weekday;`` / ``class weekday {..}``) both stay,
+since receiver typing reads the class when the alias names nothing in the repo.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING
+
+from ..models import CallSite, Symbol
+from .preproc_arms import _ARM_SWITCH_RE, _DEAD_ARM_RE, _TOKEN_RE, _Arm, _Group, _GroupScan
+
+if TYPE_CHECKING:
+    from ..cpp_active_arms import ArmChooser, MacroFacts
+
+_CALLABLE_KINDS = frozenset({"function", "method"})
+_DEFINE_LINE = re.compile(rb"[ \t]*#[ \t]*define\b")
+_HEAD_COMMENT = re.compile(rb"/\*.*?\*/|//[^\n]*")
+
+
+class _RecordingScan(_GroupScan):
+    """The group scan, keeping every settled group."""
+
+    def __init__(self, source: bytes) -> None:
+        super().__init__(source)
+        self.groups: list[_Group] = []
+
+    def _settle(self, group: _Group) -> None:
+        self.groups.append(group)
+        super()._settle(group)
+
+
+def _groups(source: bytes) -> list[_Group]:
+    if not _ARM_SWITCH_RE.search(source):
+        return []
+    scan = _RecordingScan(source)
+    for match in _TOKEN_RE.finditer(source):
+        scan.token(match)
+    return scan.groups
+
+
+def inactive_arm_twins(
+    symbols: Iterable[Symbol], source: bytes, build_arm: _BuildArm | None = None
+) -> list[Symbol]:
+    """The symbols to drop: each twin of a name outside the arm kept, and what nests inside one.
+
+    Ids are compared before any discriminator is added, so twins whose
+    parameters differ by arm still count as one name. The first live arm is
+    kept, unless *build_arm* names the one a macro's build compiles.
+    """
+    symbols = list(symbols)
+    callables = Counter(s.id for s in symbols if s.kind in _CALLABLE_KINDS)
+    if not any(n > 1 for n in callables.values()):
+        return []
+    every = _groups(source)
+    if not any(len(g.arms) > 1 for g in every):
+        return []
+    line_starts = [0] + [m.end() for m in re.finditer(rb"\n", source)]
+    offsets = [line_starts[min(s.start_line, len(line_starts)) - 1] for s in symbols]
+    dead_arms = [a for g in every for a in g.arms if _is_dead(a.head)]
+    dropped: set[int] = set()
+    for group in every:
+        if len(group.arms) > 1:
+            dropped |= _later_twins(group, symbols, offsets, dead_arms, build_arm)
+    spans = [(symbols[i].start_line, symbols[i].end_line) for i in dropped]
+    return [
+        s
+        for i, s in enumerate(symbols)
+        if i in dropped or any(lo < s.start_line and s.end_line < hi for lo, hi in spans)
+    ]
+
+
+def _later_twins(
+    group: _Group,
+    symbols: list[Symbol],
+    offsets: list[int],
+    dead_arms: list[_Arm],
+    build_arm: _BuildArm | None = None,
+) -> set[int]:
+    """The positions of the callables of *group* whose twin sits in the arm that is kept."""
+    by_id: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for index, offset in enumerate(offsets):
+        arm = _arm_of(group, offset) if symbols[index].kind in _CALLABLE_KINDS else None
+        if arm is not None:
+            by_id[symbols[index].id].append((arm, index))
+    dropped: set[int] = set()
+    for found in by_id.values():
+        if len({arm for arm, _ in found}) < 2:
+            continue
+        found.sort()
+        choice = build_arm.pick([symbols[i] for _arm, i in found]) if build_arm else None
+        if choice is not None:
+            keep = found[choice][0]
+        else:
+            live = [arm for arm, i in found if not _inside_any(offsets[i], dead_arms)]
+            keep = min(live or [arm for arm, _ in found])
+        dropped.update(index for arm, index in found if arm != keep)
+    return dropped
+
+
+def _is_dead(head: bytes) -> bool:
+    """Is the arm opened by *head* ``#if 0`` / ``#elif 0``, a trailing comment allowed?"""
+    return _DEAD_ARM_RE.match(_HEAD_COMMENT.sub(b"", head).rstrip()) is not None
+
+
+def _inside_any(offset: int, arms: list[_Arm]) -> bool:
+    return any(arm.body_start <= offset < arm.body_end for arm in arms)
+
+
+def _arm_of(group: _Group, offset: int) -> int | None:
+    """The index of the arm of *group* whose body holds *offset*, or None."""
+    starts = [arm.body_start for arm in group.arms]
+    index = bisect_right(starts, offset) - 1
+    if index < 0 or offset >= group.arms[index].body_end:
+        return None
+    return index
+
+
+class _BuildArm:
+    """Names the ``#define`` twin a build compiles, reading the facts only when asked."""
+
+    def __init__(self, original: bytes, facts_for: Callable[[], MacroFacts | None]) -> None:
+        self._lines: list[bytes] | None = None
+        self._original = original
+        self._facts_for = facts_for
+        self._chooser: ArmChooser | None | bool = False
+
+    def pick(self, twins: list[Symbol]) -> int | None:
+        if not all(self._is_define(s.start_line) for s in twins):
+            return None
+        if self._chooser is False:
+            from ..cpp_active_arms import ArmChooser
+
+            facts = self._facts_for()
+            text = self._original.decode("utf-8", errors="replace")
+            self._chooser = ArmChooser(text, facts) if facts is not None else None
+        return self._chooser.pick(twins) if self._chooser else None
+
+    def _is_define(self, line: int) -> bool:
+        if self._lines is None:
+            self._lines = self._original.split(b"\n")
+        return 0 < line <= len(self._lines) and _DEFINE_LINE.match(self._lines[line - 1]) is not None
+
+
+def without_inactive_arm_twins(
+    language: str,
+    symbols: list[Symbol],
+    source: bytes,
+    *,
+    original: bytes | None = None,
+    macro_facts: Callable[[], MacroFacts | None] | None = None,
+) -> tuple[list[Symbol], list[Symbol]]:
+    """``(kept, dropped)``: a C++ file's symbols split by :func:`inactive_arm_twins`.
+
+    *macro_facts* returns the repo's :class:`MacroFacts` (or None); it is called
+    only when a macro has twins. *original* is the unsanitized source its
+    ``#if`` conditions are read from.
+    """
+    build_arm = (
+        _BuildArm(original if original is not None else source, macro_facts)
+        if macro_facts is not None
+        else None
+    )
+    dropped = inactive_arm_twins(symbols, source, build_arm) if language == "cpp" else []
+    if not dropped:
+        return symbols, []
+    gone = {id(s) for s in dropped}
+    return [s for s in symbols if id(s) not in gone], dropped
+
+
+def outside_dropped(sites: list[CallSite], dropped: list[Symbol]) -> list[CallSite]:
+    """*sites* without those inside a *dropped* symbol's lines."""
+    if not dropped:
+        return sites
+    return [c for c in sites if not any(s.start_line <= c.line <= s.end_line for s in dropped)]

@@ -1,9 +1,10 @@
 """Claude Code SessionStart context block: freshness states and gating.
 
 The block's whole value is calibrated trust, so the contract under test is
-which of the four states gets emitted (current / update-in-flight / behind /
-git-unavailable) and that a git failure never produces a false "current"
-claim. Outside an indexed repo the handler must stay silent.
+which state gets emitted (update-in-flight / behind), that a current index or
+a git failure says nothing (never a false "current" claim), and that the
+call-first line comes only where no generated CLAUDE.md block carries it.
+Outside an indexed repo the handler must stay silent.
 """
 
 from __future__ import annotations
@@ -32,13 +33,64 @@ def _handle(cwd: Path) -> str | None:
     return session_start._handle_claude_session_start(str(cwd))
 
 
-def test_current_index(repo, monkeypatch) -> None:
+def _write_agent_block(repo: Path) -> None:
+    """The block ``repowise init`` writes, which already carries the call-first line."""
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "CLAUDE.md").write_text(
+        f"{session_start._AGENT_BLOCK_MARKER} -->\n<!-- REPOWISE:END -->\n", encoding="utf-8"
+    )
+
+
+def test_current_index_is_silent(repo, monkeypatch) -> None:
+    monkeypatch.setattr(session_start, "_git_head", lambda p: _INDEXED)
+    _write_agent_block(repo)
+    assert _handle(repo) is None
+
+
+def test_subagent_start_emits_steer_even_with_claude_md_block(repo) -> None:
+    _write_agent_block(repo)
+    result = session_start._handle_claude_subagent_start(str(repo))
+    assert (
+        result
+        == f"[repowise {session_start.emitting_build()}] {session_start.AGENT_STEER_DEFERRED}"
+    )
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [session_start._handle_claude_session_start, session_start._handle_claude_subagent_start],
+)
+@pytest.mark.parametrize("state", [b"[]", b"\xff"])
+def test_invalid_state_is_ignored_by_both_handlers(tmp_path: Path, handler, state: bytes) -> None:
+    state_path = tmp_path / ".repowise" / "state.json"
+    state_path.parent.mkdir()
+    state_path.write_bytes(state)
+
+    assert handler(str(tmp_path)) is None
+
+
+def test_current_index_without_agent_block_gives_only_the_call_first_line(
+    repo, monkeypatch
+) -> None:
     monkeypatch.setattr(session_start, "_git_head", lambda p: _INDEXED)
     out = _handle(repo)
     assert out is not None
-    assert "current" in out
-    assert _INDEXED[:8] in out
-    assert "get_answer" in out
+    assert out.endswith(session_start.AGENT_STEER_DEFERRED)
+    assert "current" not in out
+    assert _INDEXED[:8] not in out
+
+
+def test_locked_index_skips_the_decision_queries(repo, monkeypatch) -> None:
+    """Each decision query would wait out its own busy timeout and fail."""
+    monkeypatch.setattr(session_start, "_git_head", lambda p: _INDEXED)
+    unlocked = _handle(repo)
+    monkeypatch.setattr(session_start, "index_locked", lambda p: True)
+    monkeypatch.setattr(
+        session_start,
+        "_decision_block",
+        lambda *a: pytest.fail("decision queries ran against a locked index"),
+    )
+    assert _handle(repo) == unlocked
 
 
 def test_behind_head_with_changed_count(repo, monkeypatch) -> None:
@@ -47,6 +99,7 @@ def test_behind_head_with_changed_count(repo, monkeypatch) -> None:
     monkeypatch.setattr(session_start, "_changed_file_count", lambda p, a, b: 12)
     out = _handle(repo)
     assert out is not None
+    assert out.startswith("[repowise ")
     assert f"indexed {_INDEXED[:8]}, now {_LIVE[:8]}" in out
     assert "(12 files changed since)" in out
     assert "stale_warning" in out
@@ -83,7 +136,9 @@ def test_git_failure_never_claims_current(repo, monkeypatch) -> None:
     out = _handle(repo)
     assert out is not None
     assert "current" not in out
-    assert "MCP tools" in out
+    assert out.endswith(session_start.AGENT_STEER_DEFERRED)
+    _write_agent_block(repo)
+    assert _handle(repo) is None
 
 
 def test_silent_outside_indexed_repo(tmp_path) -> None:
@@ -149,3 +204,29 @@ def test_temp_root_repowise_is_ignored(tmp_path, monkeypatch) -> None:
     repo = fake_tmp / "checkout"
     (repo / ".repowise").mkdir(parents=True)
     assert _shared._find_repo_root(repo) == repo.resolve()
+
+
+@pytest.mark.parametrize(
+    "bad", ["--output=/tmp/x", "-p", "--no-index", "HEAD~1", "abc", "g" * 40, ""]
+)
+def test_changed_file_count_rejects_non_commit_ids(tmp_path, monkeypatch, bad) -> None:
+    import subprocess
+
+    calls: list = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
+    assert session_start._changed_file_count(tmp_path, bad, _LIVE) is None
+    assert calls == []
+
+
+def test_changed_file_count_valid_id_passes_end_of_options(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    seen: list = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="a.py\nb.py\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert session_start._changed_file_count(tmp_path, "AbC1234", _LIVE) == 2
+    assert seen == [["git", "diff", "--name-only", "--end-of-options", "AbC1234", _LIVE]]

@@ -1,0 +1,387 @@
+"""The commit-window cache answers exactly what a fresh walk answers.
+
+``git log --numstat`` over the window costs seconds per update on a repository
+with wide commits, whatever the number of new commits. The cache keeps the
+last walk's records and asks git only for the commits since. These pin that
+the cached answer is the fresh one, in every shape of history the cache has
+to survive.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from repowise.core.ingestion.git_commit_index import _WINDOW_CACHE_NAME, load_commit_index
+
+
+def _init(tmp_path: Path):
+    import git as gitpython
+
+    repo = gitpython.Repo.init(tmp_path)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Alice")
+        cw.set_value("user", "email", "alice@example.com")
+    return repo
+
+
+def _commit(repo, path: str, text: str, message: str, ts: int) -> str:
+    root = Path(repo.working_dir)
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text, encoding="utf-8")
+    repo.index.add([path])
+    stamp = f"{ts} +0000"
+    return repo.index.commit(message, author_date=stamp, commit_date=stamp).hexsha
+
+
+def _flat(index) -> dict[str, list[tuple]]:
+    return {
+        path: [(r.sha, r.ts, r.added, r.deleted, r.subject, r.author_name) for r in recs]
+        for path, recs in index.items()
+    }
+
+
+def _walk(repo, files: set[str], cache_dir: Path | None, depth: int = 500):
+    return _flat(load_commit_index(repo, depth, files, cache_dir=cache_dir))
+
+
+def test_cache_appends_only_the_new_commits_and_matches_a_fresh_walk(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    files = {"a.py", "b.py"}
+    base = 1_700_000_000
+    _commit(repo, "a.py", "x = 1\n", "c0", base)
+    _commit(repo, "b.py", "y = 1\n", "c1", base + 10)
+
+    first = _walk(repo, files, cache_dir)
+    assert first == _walk(repo, files, None)
+    cached = json.loads((cache_dir / _WINDOW_CACHE_NAME).read_text(encoding="utf-8"))
+    assert cached["head"] == repo.head.commit.hexsha
+    assert len(cached["records"]) == 2
+
+    _commit(repo, "a.py", "x = 2\n", "c2", base + 20)
+    _commit(repo, "b.py", "y = 2\n", "c3", base + 30)
+
+    assert _walk(repo, files, cache_dir) == _walk(repo, files, None)
+    cached = json.loads((cache_dir / _WINDOW_CACHE_NAME).read_text(encoding="utf-8"))
+    assert cached["head"] == repo.head.commit.hexsha
+    assert len(cached["records"]) == 4
+
+
+def test_cache_is_cut_to_the_depth_like_the_walk(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(3):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, {"a.py"}, cache_dir, depth=3)
+    for i in range(3, 6):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+
+    assert _walk(repo, {"a.py"}, cache_dir, depth=3) == _walk(repo, {"a.py"}, None, depth=3)
+    cached = json.loads((cache_dir / _WINDOW_CACHE_NAME).read_text(encoding="utf-8"))
+    assert len(cached["records"]) == 3
+
+
+def test_a_merged_branch_with_older_commits_lands_where_the_walk_puts_it(tmp_path: Path) -> None:
+    """New commits are not always newer: a merged branch carries its own dates."""
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    files = {"a.py", "b.py"}
+    base = 1_700_000_000
+    _commit(repo, "a.py", "x = 1\n", "c0", base)
+    main_head = repo.head.commit.hexsha
+    _walk(repo, files, cache_dir)
+
+    repo.git.checkout("-b", "side")
+    _commit(repo, "b.py", "y = 1\n", "side older", base + 5)
+    repo.git.checkout(repo.head.reference.name and "master" if "master" in repo.heads else "main")
+    _commit(repo, "a.py", "x = 2\n", "main newer", base + 50)
+    repo.git.merge("side", "--no-ff", "-m", "merge side")
+    assert repo.head.commit.hexsha != main_head
+
+    assert _walk(repo, files, cache_dir) == _walk(repo, files, None)
+
+
+def test_a_rewritten_history_falls_back_to_the_full_walk(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    _commit(repo, "a.py", "x = 1\n", "c0", base)
+    _commit(repo, "a.py", "x = 2\n", "c1", base + 10)
+    _walk(repo, {"a.py"}, cache_dir)
+
+    repo.git.reset("--hard", "HEAD~1")
+    _commit(repo, "a.py", "x = 3\n", "c1 rewritten", base + 20)
+
+    assert _walk(repo, {"a.py"}, cache_dir) == _walk(repo, {"a.py"}, None)
+
+
+def test_a_cache_of_another_depth_or_version_is_ignored(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    _commit(repo, "a.py", "x = 1\n", "c0", base)
+    _walk(repo, {"a.py"}, cache_dir, depth=5)
+
+    stale = json.loads((cache_dir / _WINDOW_CACHE_NAME).read_text(encoding="utf-8"))
+    stale["records"] = ["garbage"]
+    (cache_dir / _WINDOW_CACHE_NAME).write_text(json.dumps(stale), encoding="utf-8")
+    # Same depth, same head: the cache is trusted, so garbage yields nothing.
+    assert _walk(repo, {"a.py"}, cache_dir, depth=5) == {}
+    # Another depth: the cache is ignored and the walk answers.
+    assert _walk(repo, {"a.py"}, cache_dir, depth=7) == _walk(repo, {"a.py"}, None, depth=7)
+    stale["version"] = 0
+    stale["depth"] = 7
+    (cache_dir / _WINDOW_CACHE_NAME).write_text(json.dumps(stale), encoding="utf-8")
+    assert _walk(repo, {"a.py"}, cache_dir, depth=7) == _walk(repo, {"a.py"}, None, depth=7)
+
+
+def test_no_cache_dir_writes_nothing(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    _commit(repo, "a.py", "x = 1\n", "c0", 1_700_000_000)
+    _walk(repo, {"a.py"}, None)
+    assert not list(tmp_path.glob("**/" + _WINDOW_CACHE_NAME))
+
+
+def _numstat_walks(monkeypatch) -> list[tuple[str, ...]]:
+    """Every ``git log --numstat`` the commit index asks for, by its revision args."""
+    from repowise.core.ingestion import git_commit_index
+
+    walks: list[tuple[str, ...]] = []
+    real = git_commit_index._log_records
+    monkeypatch.setattr(
+        git_commit_index,
+        "_log_records",
+        lambda repo, *revs: walks.append(revs) or real(repo, *revs),
+    )
+    return walks
+
+
+def test_skewed_dates_still_reuse_the_cache(tmp_path: Path, monkeypatch) -> None:
+    """A child dated before its parent leaves git's walk out of time order;
+    the cache must still serve, diffing only the new commit."""
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i, ts in enumerate((100, 300, 200, 400)):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + ts)
+    _walk(repo, {"a.py"}, cache_dir)
+    new = _commit(repo, "a.py", "x = 9\n", "c4", base + 150)
+
+    walks = _numstat_walks(monkeypatch)
+    warm = _walk(repo, {"a.py"}, cache_dir)
+    assert walks == [("--no-walk=unsorted", new)]
+    assert warm == _walk(repo, {"a.py"}, None)
+
+
+def test_a_force_push_diffs_only_the_rewritten_commits(tmp_path: Path, monkeypatch) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(4):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, {"a.py", "b.py"}, cache_dir)
+
+    repo.git.reset("--hard", "HEAD~2")
+    rewritten = _commit(repo, "b.py", "y = 1\n", "c2 rewritten", base + 25)
+
+    walks = _numstat_walks(monkeypatch)
+    files = {"a.py", "b.py"}
+    warm = _walk(repo, files, cache_dir)
+    assert walks == [("--no-walk=unsorted", rewritten)]
+    assert warm == _walk(repo, files, None)
+
+
+def test_a_branch_switch_matches_a_fresh_walk(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    _commit(repo, "a.py", "x = 0\n", "c0", base)
+    trunk = repo.active_branch.name
+    repo.git.checkout("-b", "side")
+    _commit(repo, "b.py", "y = 1\n", "side", base + 10)
+    _walk(repo, {"a.py", "b.py"}, cache_dir)
+    repo.git.checkout(trunk)
+    _commit(repo, "a.py", "x = 1\n", "trunk", base + 20)
+
+    assert _walk(repo, {"a.py", "b.py"}, cache_dir) == _walk(repo, {"a.py", "b.py"}, None)
+
+
+def test_deepening_a_shallow_clone_rediffs_its_old_boundary(tmp_path: Path) -> None:
+    """A shallow clone's boundary commit diffs against the empty tree; once the
+    clone is deepened its record changes, so the cached one must not be reused."""
+    import git as gitpython
+
+    origin = _init(tmp_path / "origin")
+    base = 1_700_000_000
+    for i in range(4):
+        _commit(origin, "a.py", "x = 1\n" * (i + 1), f"c{i}", base + i * 10)
+    clone_dir = tmp_path / "clone"
+    gitpython.Repo.clone_from(f"file://{tmp_path / 'origin'}", clone_dir, depth=2)
+    clone = gitpython.Repo(clone_dir)
+    cache_dir = clone_dir / ".repowise"
+    cache_dir.mkdir()
+    shallow = _walk(clone, {"a.py"}, cache_dir)
+    assert shallow == _walk(clone, {"a.py"}, None)
+
+    clone.git.fetch("--deepen=2")
+    deepened = _walk(clone, {"a.py"}, cache_dir)
+    assert deepened == _walk(clone, {"a.py"}, None)
+    assert deepened != shallow
+    clone.close()
+
+
+def test_unshallowing_at_the_same_head_drops_the_shallow_records(tmp_path: Path) -> None:
+    import git as gitpython
+
+    origin = _init(tmp_path / "origin")
+    for i in range(4):
+        _commit(origin, "a.py", "x = 1\n" * (i + 1), f"c{i}", 1_700_000_000 + i * 10)
+    clone_dir = tmp_path / "clone"
+    gitpython.Repo.clone_from(f"file://{tmp_path / 'origin'}", clone_dir, depth=2)
+    clone = gitpython.Repo(clone_dir)
+    cache_dir = clone_dir / ".repowise"
+    cache_dir.mkdir()
+    _walk(clone, {"a.py"}, cache_dir)
+
+    clone.git.fetch("--unshallow")
+    full = _walk(clone, {"a.py"}, cache_dir)
+    assert full == _walk(clone, {"a.py"}, None)
+    assert len(full["a.py"]) == 4
+    clone.close()
+
+
+def test_a_mailmap_change_is_not_served_from_the_cache(tmp_path: Path) -> None:
+    """``%aN`` follows the .mailmap at HEAD, so cached author names go stale."""
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    _commit(repo, "a.py", "x = 1\n", "c0", 1_700_000_000)
+    _walk(repo, {"a.py"}, cache_dir)
+    _commit(repo, ".mailmap", "Carol <alice@example.com>\n", "mailmap", 1_700_000_010)
+
+    warm = _walk(repo, {"a.py"}, cache_dir)
+    assert warm == _walk(repo, {"a.py"}, None)
+    assert warm["a.py"][0][-1] == "Carol"
+
+
+def _small_patch_limits(monkeypatch, *, scattered: int, run: int) -> None:
+    from repowise.core.ingestion import git_commit_index
+
+    monkeypatch.setattr(git_commit_index, "_MAX_PATCHED_COMMITS", scattered)
+    monkeypatch.setattr(git_commit_index, "_MIN_WALKED_RUN", run)
+
+
+def test_a_deep_jump_walks_only_the_commits_below_the_cache(tmp_path: Path, monkeypatch) -> None:
+    """Deepening past the scattered-patch cap reads the new older commits with
+    one ranged walk, not a full walk, and still answers what a fresh walk does."""
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    files = {"a.py", "b.py"}
+    base = 1_700_000_000
+    for i in range(12):
+        _commit(repo, "ab"[i % 2] + ".py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, files, cache_dir, depth=3)
+    _small_patch_limits(monkeypatch, scattered=2, run=3)
+
+    walks = _numstat_walks(monkeypatch)
+    deep = _walk(repo, files, cache_dir, depth=10)
+    head = repo.head.commit.hexsha
+    assert walks == [(head, "--skip=3", "-7")]
+    assert deep == _walk(repo, files, None, depth=10)
+    cached = json.loads((cache_dir / _WINDOW_CACHE_NAME).read_text(encoding="utf-8"))
+    assert (cached["depth"], len(cached["records"])) == (10, 10)
+
+
+def test_new_commits_and_a_deeper_window_patch_both_ends(tmp_path: Path, monkeypatch) -> None:
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(8):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, {"a.py"}, cache_dir, depth=2)
+    new = [_commit(repo, "a.py", f"y = {i}\n", f"n{i}", base + 100 + i) for i in range(4)]
+    _small_patch_limits(monkeypatch, scattered=0, run=3)
+
+    walks = _numstat_walks(monkeypatch)
+    warm = _walk(repo, {"a.py"}, cache_dir, depth=12)
+    assert walks == [(new[-1], "--skip=0", "-4"), (new[-1], "--skip=6", "-6")]
+    assert warm == _walk(repo, {"a.py"}, None, depth=12)
+
+
+def test_a_deep_region_extends_from_its_own_skip(tmp_path: Path, monkeypatch) -> None:
+    """A slice that starts below the window offsets its ranged walk by its skip."""
+    from repowise.core.ingestion.git_commit_index import _window_records
+
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(10):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _window_records(repo, 2, cache_dir, skip=3)
+    _small_patch_limits(monkeypatch, scattered=0, run=2)
+
+    walks = _numstat_walks(monkeypatch)
+    warm = _window_records(repo, 6, cache_dir, skip=3)
+    assert walks == [(repo.head.commit.hexsha, "--skip=5", "-4")]
+    assert warm == _window_records(repo, 6, None, skip=3)
+
+
+def test_a_ranged_walk_that_disagrees_with_the_order_is_a_miss(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.ingestion import git_commit_index
+
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(9):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, {"a.py"}, cache_dir, depth=2)
+    _small_patch_limits(monkeypatch, scattered=0, run=2)
+    real = git_commit_index._log_records
+
+    def _off_by_one(repo, *revs):
+        # The run's length, one commit further down: right size, wrong commits.
+        if len(revs) == 3 and revs[1].startswith("--skip="):
+            head, skip, count = revs
+            return real(repo, head, f"--skip={int(skip.split('=')[1]) + 1}", count)
+        return real(repo, *revs)
+
+    monkeypatch.setattr(git_commit_index, "_log_records", _off_by_one)
+    warm = _walk(repo, {"a.py"}, cache_dir, depth=6)
+    monkeypatch.setattr(git_commit_index, "_log_records", real)
+    assert warm == _walk(repo, {"a.py"}, None, depth=6)
+
+
+def test_too_many_walked_runs_take_one_full_walk(tmp_path: Path, monkeypatch) -> None:
+    """Every ranged walk re-traverses the commits above it, so many runs walk afresh."""
+    from repowise.core.ingestion import git_commit_index
+
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    for i in range(4):
+        _commit(repo, "a.py", f"x = {i}\n", f"c{i}", base + i * 10)
+    _walk(repo, {"a.py"}, cache_dir, depth=2)
+    for i in range(4):
+        _commit(repo, "a.py", f"y = {i}\n", f"n{i}", base + 100 + i)
+    _small_patch_limits(monkeypatch, scattered=0, run=2)
+    monkeypatch.setattr(git_commit_index, "_MAX_WALKED_RUNS", 1)
+
+    walks = _numstat_walks(monkeypatch)
+    warm = _walk(repo, {"a.py"}, cache_dir, depth=8)
+    assert walks == [(repo.head.commit.hexsha, "-8")]
+    assert warm == _walk(repo, {"a.py"}, None, depth=8)

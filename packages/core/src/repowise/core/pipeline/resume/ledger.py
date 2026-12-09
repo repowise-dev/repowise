@@ -31,9 +31,12 @@ def _store(session: Any) -> Any:
 class ResumeLedger:
     """Records phase lifecycle for one repository, committing each write."""
 
-    def __init__(self, session_factory: Any, repo_id: str) -> None:
+    def __init__(self, session_factory: Any, repo_id: str, *, reap_abandoned: bool = False) -> None:
         self._sf = session_factory
         self._repo_id = repo_id
+        # Only the run that owns the repo's init lock may reap: an overlapping
+        # run's open rows are live, not abandoned.
+        self._reap_abandoned = reap_abandoned
         # phase value -> job id, so mark_completed can transition the row we
         # opened in mark_started (the id survives across sessions once committed).
         self._job_ids: dict[str, str] = {}
@@ -45,14 +48,14 @@ class ResumeLedger:
 
         try:
             async with get_session(self._sf) as session:
-                jobs = await _store(session).list_jobs(repository_id=self._repo_id)
+                jobs = await _store(session).list_jobs(
+                    repository_id=self._repo_id, state=JobState.COMPLETED
+                )
         except Exception as exc:
             logger.debug("resume_ledger_read_failed", error=str(exc))
             return set()
         done: set[ResumePhase] = set()
         for j in jobs:
-            if j.state != JobState.COMPLETED:
-                continue
             try:
                 done.add(ResumePhase(j.phase))
             except ValueError:
@@ -61,18 +64,44 @@ class ResumeLedger:
 
     async def mark_started(self, phase: ResumePhase) -> None:
         from repowise.core.persistence import get_session
-        from repowise.core.persistence._interfaces.job_store import JobState
+        from repowise.core.persistence._interfaces.job_store import (
+            JobState,
+            reap_abandoned_jobs,
+        )
 
         try:
             async with get_session(self._sf) as session:
                 store = _store(session)
+                if self._reap_abandoned:
+                    # Open rows this ledger did not create belong to a run that died.
+                    await reap_abandoned_jobs(
+                        store,
+                        repository_id=self._repo_id,
+                        phases=[str(resume_phase) for resume_phase in ResumePhase],
+                        keep_ids=set(self._job_ids.values()),
+                    )
                 job = await store.create_job(repository_id=self._repo_id, phase=str(phase))
                 await store.update_state(job.id, JobState.RUNNING)
                 self._job_ids[str(phase)] = job.id
         except Exception as exc:
             logger.debug("resume_ledger_start_failed", phase=str(phase), error=str(exc))
 
-    async def mark_completed(self, phase: ResumePhase) -> None:
+    async def get_completed_job(self, phase: ResumePhase) -> Any | None:
+        """Return the latest COMPLETED job record for *phase*, if any."""
+        from repowise.core.persistence import get_session
+        from repowise.core.persistence._interfaces.job_store import JobState
+
+        try:
+            async with get_session(self._sf) as session:
+                jobs = await _store(session).list_jobs(
+                    repository_id=self._repo_id, phase=str(phase), state=JobState.COMPLETED
+                )
+                return jobs[0] if jobs else None
+        except Exception as exc:
+            logger.debug("resume_ledger_get_job_failed", phase=str(phase), error=str(exc))
+            return None
+
+    async def mark_completed(self, phase: ResumePhase, metadata: dict | None = None) -> None:
         from repowise.core.persistence import get_session
         from repowise.core.persistence._interfaces.job_store import JobState
 
@@ -83,8 +112,12 @@ class ResumeLedger:
                 if job_id is None:
                     # No open job (e.g. mark_started failed) — open one so the
                     # COMPLETED state still lands.
-                    job = await store.create_job(repository_id=self._repo_id, phase=str(phase))
+                    job = await store.create_job(
+                        repository_id=self._repo_id,
+                        phase=str(phase),
+                        metadata=metadata,
+                    )
                     job_id = job.id
-                await store.update_state(job_id, JobState.COMPLETED)
+                await store.update_state(job_id, JobState.COMPLETED, metadata=metadata)
         except Exception as exc:
             logger.debug("resume_ledger_complete_failed", phase=str(phase), error=str(exc))

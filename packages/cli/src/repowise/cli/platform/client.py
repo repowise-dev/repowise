@@ -93,6 +93,17 @@ class PlatformClient:
         timeout: float | None = None,
     ) -> bool:
         """POST ``payload`` as JSON to ``path``. Returns success, never raises."""
+        return 200 <= self.post_status(path, payload, timeout=timeout) < 300
+
+    def post_status(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> int:
+        """POST ``payload`` as JSON and return the HTTP status, ``0`` when the
+        request never got an answer. Never raises."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
             import httpx
@@ -103,11 +114,90 @@ class PlatformClient:
                 headers=self._headers(),
                 timeout=timeout or self.timeout,
             )
-            resp.raise_for_status()
-            return True
+            return resp.status_code
         except Exception:
-            # Network, JSON, HTTP-status — all advisory. The CLI works offline.
-            return False
+            # Network, JSON — all advisory. The CLI works offline.
+            return 0
+
+    def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """POST ``payload`` as JSON and return ``(status_code, parsed_body)``.
+
+        For account actions whose refusals the user has to read (a plan
+        limit, a missing GitHub App install), so unlike :meth:`post` the
+        status and body come back instead of a bool. A body that is not a
+        JSON object reads as ``{}``; no answer at all is ``(0, {})``.
+        """
+        return self.send_json("POST", path, payload, timeout=timeout)
+
+    def send_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Send *payload* as JSON with *method* and return ``(status_code, parsed_body)``.
+
+        :meth:`post_json` for any verb (``PATCH`` a setting, ``POST`` an
+        action with no body). Same contract: never raises, ``(0, {})`` when
+        nothing answered.
+        """
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        try:
+            import httpx
+
+            resp = httpx.request(
+                method,
+                url,
+                json=payload,
+                headers=self._headers(),
+                timeout=timeout or self.timeout,
+            )
+        except Exception:
+            return 0, {}
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        return resp.status_code, body if isinstance(body, dict) else {}
+
+    def get_json(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """GET ``path`` and return ``(status_code, parsed_body)``, like :meth:`post_json`.
+
+        For reads whose refusal the caller acts on (a repo not published yet, a
+        route an older server lacks), where :meth:`get` would fold it into the
+        same ``None`` as offline. No answer at all is ``(0, {})``.
+        """
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        try:
+            import httpx
+
+            resp = httpx.get(
+                url,
+                params=params,
+                headers=self._headers(),
+                timeout=timeout or self.timeout,
+            )
+        except Exception:
+            return 0, {}
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        return resp.status_code, body if isinstance(body, dict) else {}
 
     def post_form(
         self,

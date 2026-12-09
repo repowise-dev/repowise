@@ -203,20 +203,16 @@ class TestDeterministicPath:
             p.structural_key for p in named.pages
         )
 
-    def test_deterministic_titles_are_not_bare_directory_names(self):
-        """The name of this test is what it must actually assert.
+    def test_deterministic_titles_name_a_directory_without_its_path(self):
+        """A keyless title is the directory's own name, never a path.
 
-        A word-count bound alone would pass on "src ingest", which is the
-        exact failure the validator's bare-directory check exists to catch.
+        Without a model there is no capability to name, so the honest label is
+        the place, cased for reading: one to seven words, no separators.
         """
-        from repowise.core.generation.concept_tree.validation import (
-            _is_bare_directory,
-        )
-
         for group in group_files(FILES, params=TINY):
             title = deterministic_title(group)
-            assert 2 <= len(title.split()) <= 7
-            assert not _is_bare_directory(title, group.dirs), title
+            assert 1 <= len(title.split()) <= 7
+            assert "/" not in title and "(" not in title, title
 
 
 class TestValidator:
@@ -330,6 +326,35 @@ class TestPayload:
         assert any(n.startswith("a") for n in names)
         assert any(n.startswith("z") for n in names), names
 
+    def test_entry_point_hints_are_ranked_not_alphabetical(self):
+        """The hint is truncated to three, so the sort picks which three.
+
+        Alphabetical by basename put ``api.ts`` and the two barrels ahead of
+        ``main.py``, and this feeds the prompt that names the group.
+        """
+        from repowise.core.generation.concept_tree.grouping import ConceptGroup
+
+        members = [
+            "src/api.ts",
+            "src/deep/nested/index.ts",
+            "src/bootstrap.py",
+            "src/main.py",
+            "src/zzz/server.py",
+        ]
+        group = ConceptGroup(members=members, dirs=["src"], target_path="src")
+        payload, _ = build_payload([group], entry_points=set(members))
+        assert payload["groups"][0]["entry_points"] == ["bootstrap.py", "main.py", "server.py"]
+
+    def test_entry_point_hints_only_cover_the_group(self):
+        """A repo-wide entry set is filtered to this group's own members."""
+        from repowise.core.generation.concept_tree.grouping import ConceptGroup
+
+        group = ConceptGroup(members=["src/main.py"], dirs=["src"], target_path="src")
+        payload, _ = build_payload(
+            [group], entry_points={"src/main.py", "other/cli.py"}
+        )
+        assert payload["groups"][0]["entry_points"] == ["main.py"]
+
     def test_sibling_directories_are_shown_relative_to_what_they_share(self):
         from repowise.core.generation.concept_tree.grouping import ConceptGroup
 
@@ -339,15 +364,35 @@ class TestPayload:
             target_path="src/git_indexer",
         )
         payload, _ = build_payload([group])
-        assert sorted(payload["groups"][0]["subdirs"]) == ["git_indexer", "graph"]
+        assert sorted(payload["groups"][0]["subdirs"]) == [
+            "git_indexer (1 files)",
+            "graph (1 files)",
+        ]
+
+    def test_a_page_gathered_from_siblings_is_shown_where_its_files_are(self):
+        """Not as the one sibling it happens to be targeted at.
+
+        Shown only ``mcp_server/_savings``, the namer titled a page that was
+        mostly answer and health tools "MCP Answer Economics".
+        """
+        from repowise.core.generation.concept_tree.grouping import ConceptGroup
+
+        members = [f"srv/tool_answer/a{i}.py" for i in range(5)] + ["srv/_savings/s.py"]
+        group = ConceptGroup(
+            members=members,
+            dirs=["srv/_savings", "srv/tool_answer"],
+            target_path="srv/_savings",
+        )
+        entry = build_payload([group])[0]["groups"][0]
+        assert entry["dir"] == "srv"
+        assert entry["subdirs"] == ["tool_answer (5 files)", "_savings (1 files)"]
 
 
-def test_layer_prefixed_title_does_not_repeat_the_layer_word():
-    """A ``docs`` group in a "Docs & Tooling" layer is not "Docs Tooling Docs".
+def test_a_layer_label_does_not_prefix_a_title():
+    """A ``docs`` group in a "Docs Tooling" layer is "Docs", not "Docs Tooling Docs".
 
-    The layer prefix exists to disambiguate a one-word directory name. When
-    the label already contains that word the prefix adds nothing and the
-    repetition reads as a generation bug.
+    The layer is a badge beside the row; repeating it in the name pushed the
+    subject to the end ("Application Flask").
     """
     from repowise.core.generation.concept_tree.grouping import ConceptGroup
     from repowise.core.generation.concept_tree.naming import deterministic_title
@@ -357,10 +402,7 @@ def test_layer_prefixed_title_does_not_repeat_the_layer_word():
         dirs=["docs"],
         target_path="docs",
     )
-    title = deterministic_title(group, "Docs Tooling")
-
-    assert title == "Docs Tooling"
-    assert title.lower().split().count("docs") == 1
+    assert deterministic_title(group, "Docs Tooling") == "Docs"
 
 
 def test_a_trailing_number_stays_with_its_word():
@@ -374,9 +416,159 @@ def test_a_trailing_number_stays_with_its_word():
     from repowise.core.generation.concept_tree.naming import deterministic_title
 
     group = ConceptGroup(
-        members=["src/ui/c4/nodes/a.ts", "src/ui/c4/nodes/b.ts"],
-        dirs=["src/ui/c4/nodes"],
-        target_path="src/ui/c4/nodes",
+        members=["src/ui/c4/a.ts", "src/ui/c4/b.ts"],
+        dirs=["src/ui/c4"],
+        target_path="src/ui/c4",
     )
 
-    assert deterministic_title(group) == "C4 Nodes"
+    assert deterministic_title(group) == "C4"
+
+
+@pytest.mark.parametrize(
+    ("directory", "title"),
+    [
+        # A PascalCase name is one product or type name.
+        ("AnkiDroid", "AnkiDroid"),
+        ("GitHub", "GitHub"),
+        ("UserService", "UserService"),
+        # A brand with a short lowercase lead, and Gradle's fixed folder name.
+        ("iOS", "iOS"),
+        ("macOS", "macOS"),
+        ("iPhone", "iPhone"),
+        ("buildSrc", "buildSrc"),
+        # lowerCamelCase still reads as words, digits stay with their word.
+        ("pageGenerator", "Page Generator"),
+        ("userProfile", "User Profile"),
+        ("v2Api", "V2 API"),
+        ("userID", "User ID"),
+        ("myApp", "My App"),
+        # An all-lowercase word is title-cased whole, never split.
+        ("libfoo", "Libfoo"),
+        # Separators still split, and each lowercase word is title-cased.
+        ("home-screen-widgets", "Home Screen Widgets"),
+        ("dead_code", "Dead Code"),
+        ("anki-common", "Anki Common"),
+    ],
+)
+def test_a_directory_name_keeps_product_names_whole(directory, title):
+    """``AnkiDroid`` is one name; "Anki Droid" reads as not knowing the project.
+
+    ``pageGenerator`` is two words and still reads as two.
+    """
+    from repowise.core.generation.concept_tree.grouping import ConceptGroup
+
+    group = ConceptGroup(
+        members=[f"{directory}/a.kt", f"{directory}/b.kt"],
+        dirs=[directory],
+        target_path=directory,
+    )
+
+    assert deterministic_title(group) == title
+
+
+class TestCycleNaming:
+    """A cycle page was titled by the hash of its members, which nothing searches for."""
+
+    def test_a_cycle_inside_one_subsystem_is_named_for_it(self):
+        from repowise.core.generation.concept_tree.naming import scc_where
+
+        assert (
+            scc_where(
+                [
+                    "src/core/ingestion/resolvers/a.py",
+                    "src/core/ingestion/resolvers/b.py",
+                ]
+            )
+            == "Ingestion Resolvers"
+        )
+
+    def test_a_cycle_that_crosses_subsystems_names_the_biggest_two(self):
+        """Crossing is the interesting thing about it, so the title says so."""
+        from repowise.core.generation.concept_tree.naming import scc_where
+
+        where = scc_where(
+            [
+                "tests/a.py",
+                "tests/b.py",
+                "tests/c.py",
+                "packages/x.py",
+                "packages/y.py",
+                "docs/d.py",
+            ]
+        )
+        assert where == "Tests and Packages"
+
+    def test_a_crossing_cycle_breaks_size_ties_on_the_path(self):
+        """So the title does not move between runs on an unchanged repository."""
+        from repowise.core.generation.concept_tree.naming import scc_where
+
+        assert scc_where(["zeta/a.py", "alpha/b.py"]) == "Alpha and Zeta"
+
+    def test_members_with_no_directory_yield_no_name(self):
+        """Better to keep the id than to render a title claiming less than it."""
+        from repowise.core.generation.concept_tree.naming import scc_where
+
+        assert scc_where(["main.py"]) == ""
+
+    def test_the_name_is_stable_for_an_unchanged_cycle(self):
+        from repowise.core.generation.concept_tree.naming import scc_where
+
+        members = ["b/x.py", "a/y.py", "a/z.py"]
+        assert scc_where(sorted(members)) == scc_where(sorted(reversed(members)))
+
+    def test_titles_are_unique_across_the_run(self):
+        """Several cycles through one subsystem all describe themselves the same."""
+        from repowise.core.generation.page_generator.levels import _scc_titles
+
+        titles = _scc_titles(
+            [
+                ("scc-aaa", ["src/ingest/resolvers/a.py", "src/ingest/resolvers/b.py"]),
+                ("scc-bbb", ["src/ingest/resolvers/c.py", "src/ingest/resolvers/d.py"]),
+                ("scc-ccc", ["src/store/q.py", "src/store/r.py"]),
+            ]
+        )
+
+        assert len(set(titles.values())) == 3
+        # The one that keeps the plain name is decided by path order, not by
+        # input order, so a re-run does not swap them.
+        assert titles["scc-ccc"] == "Static Import Cycle: Store"
+
+    def test_a_nameless_cycle_falls_back_to_its_id(self):
+        from repowise.core.generation.page_generator.levels import _scc_titles
+
+        titles = _scc_titles([("scc-aaa", ["main.py"])])
+
+        assert titles["scc-aaa"] == "Static Import Cycle: scc-aaa"
+
+
+class TestTruncatedNamingIsVisible:
+    """A ceiling hit must be said out loud.
+
+    Truncation and a model that simply returned nothing produce the identical
+    outline — the deterministic fallback — so without this the two are
+    indistinguishable in a log, and the fixable one looks like the normal one.
+    """
+
+    class TruncatingProvider:
+        async def generate(self, *, system_prompt, user_prompt, **kwargs):
+            class R:
+                content = '{"names": {"g1": {"title": "Half A'  # cut mid-JSON
+                stop_reason = "max_tokens"
+                provider_stop_reason = "length"
+
+            return R()
+
+    @pytest.mark.asyncio
+    async def test_a_truncated_reply_is_logged(self):
+        from structlog.testing import capture_logs
+
+        with capture_logs() as logs:
+            _outline, report = await plan_outline(
+                _inputs(), provider=self.TruncatingProvider(), params=TINY, repair=False
+            )
+
+        events = [entry["event"] for entry in logs]
+        assert "concept_outline_naming_truncated" in events
+        # The outline is still complete — this is a visibility fix, not a
+        # behaviour change.
+        assert report.coverage == 1.0

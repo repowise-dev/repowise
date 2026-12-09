@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+import json
+
 import networkx as nx
 
 from repowise.core.generation.context_assembler import (
@@ -11,6 +14,7 @@ from repowise.core.generation.context_assembler import (
 )
 from repowise.core.generation.models import GenerationConfig
 from repowise.core.ingestion.models import (
+    Import,
     ParsedFile,
 )
 
@@ -85,6 +89,64 @@ def test_assemble_file_page_returns_context(
     assert ctx.language == "python"
 
 
+def test_assemble_file_page_deduplicates_import_statements_before_truncating(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    imports = [
+        Import(
+            raw_statement=f"import module_{i}",
+            module_path=f"module_{i}",
+            imported_names=[f"module_{i}"],
+            is_relative=False,
+            resolved_file=None,
+        )
+        for i in range(30)
+    ]
+    imports.insert(0, dataclasses.replace(imports[0], module_path="alias"))
+    parsed = dataclasses.replace(sample_parsed_file, imports=imports)
+    ctx = ContextAssembler(sample_config).assemble_file_page(
+        parsed,
+        sample_graph,
+        graph_metrics["pagerank"],
+        graph_metrics["betweenness"],
+        graph_metrics["community"],
+        sample_source_bytes,
+    )
+    assert ctx.imports == [f"import module_{i}" for i in range(30)]
+
+
+def test_assemble_file_page_does_not_retain_source(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics
+):
+    """No field carries the file's source text (issue #1394).
+
+    A run keeps one context per code file alive from level 2 until it ends, so
+    anything on the context is multiplied by the size of the repository. The
+    context used to carry a budget-trimmed copy of the whole file that nothing
+    read, which is what exhausted memory on large repositories. Asserted on the
+    values rather than on a field name so re-introducing the source under any
+    other name fails here too.
+    """
+    # A multi-line slice, because the per-file vocabulary legitimately keeps
+    # single words off the source and would make a one-word sentinel ambiguous.
+    body = "def sentinel_body():\n    return 41 + 1\n"
+    ctx = ContextAssembler(sample_config).assemble_file_page(
+        sample_parsed_file,
+        sample_graph,
+        graph_metrics["pagerank"],
+        graph_metrics["betweenness"],
+        graph_metrics["community"],
+        f"# header\n{body}".encode(),
+    )
+
+    retained = [
+        f.name
+        for f in dataclasses.fields(ctx)
+        if body in str(getattr(ctx, f.name))
+    ]
+    assert retained == []
+
+
 def test_assemble_file_page_dependents_from_graph(
     sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
 ):
@@ -104,6 +166,31 @@ def test_assemble_file_page_dependents_from_graph(
         sample_source_bytes,
     )
     assert "another.py" in ctx.dependents
+    assert ctx.dependents == sorted(ctx.dependents)
+
+
+def test_assemble_file_page_dependents_ignore_in_edge_order(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    """A graph patch re-adds re-resolved files' edges last; the page must not see it."""
+    path = sample_parsed_file.file_info.path
+    pages = []
+    for importers in (("a.py", "b.py", "c.py"), ("c.py", "a.py", "b.py")):
+        graph = sample_graph.copy()
+        for importer in importers:
+            graph.add_node(importer, node_type="file")
+            graph.add_edge(importer, path, edge_type="imports")
+        pages.append(
+            ContextAssembler(sample_config).assemble_file_page(
+                sample_parsed_file,
+                graph,
+                graph_metrics["pagerank"],
+                graph_metrics["betweenness"],
+                graph_metrics["community"],
+                sample_source_bytes,
+            ).dependents
+        )
+    assert pages[0] == pages[1]
 
 
 def test_assemble_file_page_dependencies_from_graph(
@@ -123,11 +210,8 @@ def test_assemble_file_page_dependencies_from_graph(
     assert "python_pkg/utils.py" in ctx.dependencies
 
 
-def test_assemble_file_page_filters_dependency_edges_by_semantics(
-    sample_config, sample_parsed_file, graph_metrics, sample_source_bytes
-):
-    """Only structural file-to-file edges become dependencies or dependents."""
-    path = sample_parsed_file.file_info.path
+def _semantic_edge_graph(path: str) -> nx.DiGraph:
+    """Every kind of edge a file node carries, structural or not."""
     graph = nx.DiGraph()
     file_nodes = (
         path,
@@ -153,6 +237,14 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
     graph.add_edge("historical_dependent.py", path, edge_type="co_changes")
     graph.add_edge(path, "external:third-party", edge_type="imports")
     graph.add_edge(path, "external_file.py", edge_type="imports")
+    return graph
+
+
+def test_assemble_file_page_filters_dependency_edges_by_semantics(
+    sample_config, sample_parsed_file, graph_metrics, sample_source_bytes
+):
+    """Only structural file-to-file edges become dependencies or dependents."""
+    graph = _semantic_edge_graph(sample_parsed_file.file_info.path)
 
     ctx = ContextAssembler(sample_config).assemble_file_page(
         sample_parsed_file,
@@ -164,7 +256,7 @@ def test_assemble_file_page_filters_dependency_edges_by_semantics(
     )
 
     assert ctx.dependencies == ["imported.py", "type_provider.py"]
-    assert ctx.dependents == ["importer.py", "framework_entrypoint.py"]
+    assert ctx.dependents == ["framework_entrypoint.py", "importer.py"]
 
 
 def test_assemble_file_page_token_budget_respected(
@@ -213,30 +305,37 @@ def test_assemble_file_page_private_undocumented_dropped_first():
 # ---------------------------------------------------------------------------
 
 
-def test_assemble_symbol_spotlight_callers(
-    sample_config, sample_parsed_file, sample_graph, graph_metrics
+def test_spotlight_lists_production_calls_and_counts_test_calls(
+    sample_config, sample_parsed_file, sample_graph
 ):
     assembler = ContextAssembler(sample_config)
     symbol = sample_parsed_file.symbols[0]  # Calculator class
-    # Add caller
     graph = sample_graph.copy()
-    graph.add_edge("caller.py", sample_parsed_file.file_info.path)
-    ctx = assembler.assemble_symbol_spotlight(
-        symbol, sample_parsed_file, graph_metrics["pagerank"], graph
+    graph.add_node("main.py", node_type="file")
+    graph.add_node("tests/test_calc.py", node_type="file", is_test=True)
+    graph.add_node("main.py::run", node_type="symbol", name="run", file_path="main.py")
+    graph.add_node(
+        "tests/test_calc.py::test_add",
+        node_type="symbol",
+        name="test_add",
+        file_path="tests/test_calc.py",
     )
-    assert "caller.py" in ctx.callers
+    graph.add_node(symbol.id, node_type="symbol", name=symbol.name)
+    graph.add_edge("main.py::run", symbol.id, edge_type="calls", confidence=1.0)
+    graph.add_edge("tests/test_calc.py::test_add", symbol.id, edge_type="calls", confidence=1.0)
+
+    ctx = assembler.assemble_symbol_spotlight(symbol, sample_parsed_file, graph)
+
+    assert [s["caller"] for s in ctx.call_sites] == ["run"]
+    assert ctx.test_call_sites == 1
 
 
-def test_assemble_symbol_spotlight_no_callers(
-    sample_config, sample_parsed_file, sample_graph, graph_metrics
-):
+def test_assemble_symbol_spotlight_no_callers(sample_config, sample_parsed_file, sample_graph):
     assembler = ContextAssembler(sample_config)
     symbol = sample_parsed_file.symbols[0]
-    ctx = assembler.assemble_symbol_spotlight(
-        symbol, sample_parsed_file, graph_metrics["pagerank"], sample_graph
-    )
-    # calculator.py is not imported by any file in sample_graph
-    assert isinstance(ctx.callers, list)
+    ctx = assembler.assemble_symbol_spotlight(symbol, sample_parsed_file, sample_graph)
+    assert ctx.call_sites == []
+    assert ctx.test_call_sites == 0
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +373,36 @@ def test_assemble_module_page_public_symbols(
     )
     ctx = assembler.assemble_module_page("python_pkg", "python", [fc], sample_graph)
     assert ctx.public_symbols >= 0
+
+
+def test_assemble_module_page_ranks_its_entry_points(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    """``module_page.j2`` renders these under an "Entry points" heading.
+
+    The input is ``file_contexts`` order — whatever the selector handed over —
+    so without ranking the heading led with whichever entry point happened to
+    be assembled first. Here that is a deep glue leaf.
+    """
+    from dataclasses import replace
+
+    assembler = ContextAssembler(sample_config)
+    base = assembler.assemble_file_page(
+        sample_parsed_file,
+        sample_graph,
+        graph_metrics["pagerank"],
+        graph_metrics["betweenness"],
+        graph_metrics["community"],
+        sample_source_bytes,
+    )
+    contexts = [
+        replace(base, file_path="src/features/api/index.ts", is_entry_point=True),
+        replace(base, file_path="src/util.py", is_entry_point=False),
+        replace(base, file_path="src/main.py", is_entry_point=True),
+    ]
+    ctx = assembler.assemble_module_page("python_pkg", "python", contexts, sample_graph)
+
+    assert ctx.entry_points == ["src/main.py", "src/features/api/index.ts"]
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +475,25 @@ def test_assemble_repo_overview_circular_dep_count(
     sccs = [frozenset(["a.py", "b.py"]), frozenset(["c.py"])]
     ctx = assembler.assemble_repo_overview(sample_repo_structure, {}, sccs, {})
     assert ctx.circular_dependency_count == 1
+
+
+def test_assemble_repo_overview_names_the_code_language_over_docs(
+    sample_config, sample_repo_structure
+):
+    """A Python project with more Markdown files than Python is still a Python project."""
+    assembler = ContextAssembler(sample_config)
+    docs_heavy = dataclasses.replace(
+        sample_repo_structure,
+        root_language_distribution={"markdown": 0.5, "python": 0.3, "yaml": 0.2},
+    )
+    ctx = assembler.assemble_repo_overview(docs_heavy, {}, [], {})
+    assert ctx.language_distribution == {"python": 0.3}
+
+    docs_only = dataclasses.replace(
+        sample_repo_structure, root_language_distribution={"markdown": 1.0}
+    )
+    ctx = assembler.assemble_repo_overview(docs_only, {}, [], {})
+    assert ctx.language_distribution == {"markdown": 1.0}
 
 
 # ---------------------------------------------------------------------------
@@ -450,20 +598,162 @@ def test_foreign_edge_rejects_this_files_own_symbols():
     were 70% of every dependency line on the file pages, and on some pages
     they were the entire list.
     """
-    from repowise.core.generation.context.assembler import _is_foreign_edge
+    from repowise.core.analysis.dead_code.file_reachability import is_foreign_edge
 
     path = "pkg/mod.py"
-    assert not _is_foreign_edge("pkg/mod.py", path)
-    assert not _is_foreign_edge("pkg/mod.py::Thing", path)
-    assert not _is_foreign_edge("pkg/mod.py::Thing::method", path)
-    assert not _is_foreign_edge("external:requests", path)
+    assert not is_foreign_edge("pkg/mod.py", path)
+    assert not is_foreign_edge("pkg/mod.py::Thing", path)
+    assert not is_foreign_edge("pkg/mod.py::Thing::method", path)
+    assert not is_foreign_edge("external:requests", path)
 
 
 def test_foreign_edge_keeps_real_neighbours():
-    from repowise.core.generation.context.assembler import _is_foreign_edge
+    from repowise.core.analysis.dead_code.file_reachability import is_foreign_edge
 
     path = "pkg/mod.py"
-    assert _is_foreign_edge("pkg/other.py", path)
-    assert _is_foreign_edge("pkg/other.py::Thing", path)
+    assert is_foreign_edge("pkg/other.py", path)
+    assert is_foreign_edge("pkg/other.py::Thing", path)
     # A path that merely shares a prefix is a different file.
-    assert _is_foreign_edge("pkg/mod_extra.py", path)
+    assert is_foreign_edge("pkg/mod_extra.py", path)
+
+
+def test_coupled_modules_name_the_package_not_the_parent_directory(sample_config):
+    """A coupled module must be somewhere a reader can navigate to.
+
+    The parent directory of a coupled file is a location, but on a monorepo it
+    is an arbitrarily deep one that names no subsystem. The package boundary is
+    the unit the rest of the wiki groups by.
+    """
+    assembler = ContextAssembler(sample_config)
+    git_meta_map = {
+        "packages/core/pyproject.toml": {},
+        "packages/ui/package.json": {},
+        "packages/core/src/a.py": {
+            "co_change_partners_json": json.dumps(
+                [
+                    {
+                        "file_path": "packages/ui/src/deep/nested/widget.ts",
+                        "co_change_count": 5,
+                        "structural": "unexplained",
+                    }
+                ]
+            )
+        },
+    }
+
+    _, _, _, coupled_modules, _, _ = assembler._module_git_enrichment(
+        ["packages/core/src/a.py"], {"packages/core/src/a.py"}, git_meta_map
+    )
+
+    assert coupled_modules == [{"path": "packages/ui", "count": 1}]
+
+
+def test_coupled_modules_survive_a_changed_files_only_git_map(sample_config, tmp_path):
+    """An incremental run passes only the changed files' git metadata.
+
+    Deriving package roots from that map alone finds no manifest, and every
+    coupled partner then falls back to the same top-level bucket. The roots
+    come off the checkout so the answer does not depend on what changed.
+    """
+    (tmp_path / "packages" / "core").mkdir(parents=True)
+    (tmp_path / "packages" / "ui").mkdir(parents=True)
+    (tmp_path / "packages" / "core" / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "packages" / "ui" / "package.json").write_text("{}\n")
+
+    assembler = ContextAssembler(sample_config, repo_path=tmp_path)
+    changed_only = {
+        "packages/core/src/a.py": {
+            "co_change_partners_json": json.dumps(
+                [
+                    {
+                        "file_path": "packages/ui/src/deep/widget.ts",
+                        "co_change_count": 5,
+                        "structural": "unexplained",
+                    }
+                ]
+            )
+        }
+    }
+
+    _, _, _, coupled_modules, _, _ = assembler._module_git_enrichment(
+        ["packages/core/src/a.py"], {"packages/core/src/a.py"}, changed_only
+    )
+
+    assert coupled_modules == [{"path": "packages/ui", "count": 1}]
+
+
+def test_coupled_modules_exclude_pairs_the_graph_explains(sample_config):
+    """The page says these modules co-change *without* a dependency between
+    them, so a pair the graph accounts for must not be listed."""
+    assembler = ContextAssembler(sample_config)
+    git_meta_map = {
+        "packages/core/pyproject.toml": {},
+        "packages/ui/package.json": {},
+        "packages/core/src/a.py": {
+            "co_change_partners_json": json.dumps(
+                [
+                    {
+                        "file_path": "packages/ui/src/imported.ts",
+                        "co_change_count": 9,
+                        "structural": "corroborated",
+                    },
+                    {
+                        "file_path": "packages/ui/src/lockfile-ish.json",
+                        "co_change_count": 9,
+                        "structural": "not_applicable",
+                    },
+                ]
+            )
+        },
+    }
+
+    _, _, _, coupled_modules, _, _ = assembler._module_git_enrichment(
+        ["packages/core/src/a.py"], {"packages/core/src/a.py"}, git_meta_map
+    )
+
+    assert coupled_modules == []
+
+
+def test_spotlight_uses_skip_the_defining_files_own_top_level(
+    sample_config, sample_parsed_file, sample_graph
+):
+    """``module.exports = fn`` in the defining file is an export, not a use;
+    another file's top-level call is a use, and selection counts the same."""
+    from repowise.core.ingestion.symbol_use import symbol_use
+
+    symbol = sample_parsed_file.symbols[0]
+    home = sample_parsed_file.file_info.path
+    graph = sample_graph.copy()
+    graph.add_node(symbol.id, node_type="symbol", name=symbol.name, file_path=home)
+    for path in (home, "app.py"):
+        node = f"{path}::__module__"
+        graph.add_node(node, node_type="symbol", kind="module", name="__module__", file_path=path)
+        graph.add_edge(node, symbol.id, edge_type="references" if path == home else "calls")
+
+    ctx = ContextAssembler(sample_config).assemble_symbol_spotlight(symbol, sample_parsed_file, graph)
+
+    assert [(s["caller"], s["caller_file"]) for s in ctx.call_sites] == [("__module__", "app.py")]
+    assert symbol_use(graph, symbol.id).cross_file == 1
+
+
+def test_file_page_symbols_carry_their_production_callers(
+    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
+):
+    symbol = sample_parsed_file.symbols[0]
+    graph = sample_graph.copy()
+    graph.add_node(symbol.id, node_type="symbol", name=symbol.name,
+                   file_path=sample_parsed_file.file_info.path)
+    graph.add_node("main.py::run", node_type="symbol", name="run", file_path="main.py")
+    graph.add_edge("main.py::run", symbol.id, edge_type="calls")
+
+    ctx = ContextAssembler(sample_config).assemble_file_page(
+        sample_parsed_file,
+        graph,
+        graph_metrics["pagerank"],
+        graph_metrics["betweenness"],
+        graph_metrics["community"],
+        sample_source_bytes,
+    )
+
+    by_name = {s["name"]: s for s in ctx.symbols}
+    assert by_name[symbol.name]["callers"] == 1

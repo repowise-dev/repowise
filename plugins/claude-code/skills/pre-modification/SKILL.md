@@ -1,10 +1,6 @@
 ---
-name: pre-modification-check
-description: >
-  Use before modifying, refactoring, or deleting files in a codebase that has Repowise indexed
-  (indicated by a .repowise/ directory). Activates when Claude is about to edit code, especially
-  shared utilities, core modules, or files the user didn't explicitly mention. Helps assess
-  impact and avoid breaking things.
+name: pre-modification
+description: Before editing or deleting shared or core files.
 user-invocable: false
 ---
 
@@ -16,7 +12,7 @@ Before modifying files in a Repowise-indexed codebase, assess the impact.
 
 Call `get_risk(targets=["path/to/file.py"])`. Per file it returns
 `hotspot_score`, `trend`, `risk_type`, `impact_surface` (top 3),
-`dependents_count`, `co_change_partners`, `primary_owner`, `bus_factor`,
+`dependents_count`, `co_change_partners`, `primary_owner`,
 `test_gap`, and `security_signals`. Read it for:
 - **Bug-fix history** (`defect_profile`) — present only on files with counted
   fixes: `fix_count` over the trailing 6 months, `last_fix_days_ago`, a

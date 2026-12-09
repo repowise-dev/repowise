@@ -2,16 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import pytest
 from click.testing import CliRunner
 
 from repowise.cli import __version__
+from repowise.cli.commands.generate_cmd.command import _write_state
 from repowise.cli.main import cli
 
 
 @pytest.fixture
 def runner():
     return CliRunner()
+
+
+def test_generate_state_preserves_sync_commit_when_head_is_unavailable():
+    state = {"last_sync_commit": "known-good-commit"}
+    outcome = SimpleNamespace(total_pages=1, remaining_template_pages=0, generated_pages=[])
+    provider = SimpleNamespace(provider_name="mock", model_name="mock")
+
+    with (
+        patch(
+            "repowise.cli.commands.generate_cmd.command.get_head_commit",
+            return_value=None,
+        ),
+        patch("repowise.cli.commands.generate_cmd.command.save_state"),
+    ):
+        _write_state(Path("/tmp/not-a-git-repository"), state, provider, outcome)
+
+    assert state["last_sync_commit"] == "known-good-commit"
 
 
 # ---------------------------------------------------------------------------
@@ -135,9 +158,14 @@ class TestErrorCases:
         the test below covers.
         """
         self._clear_provider_env_impl(monkeypatch)
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "No model configured" in result.output
+        # Built from code: `generate` is the model step, not the fast-to-full one.
+        out = " ".join(result.output.split())
+        assert "run repowise generate to have a model write it" in out
+        assert "update --full" not in out
 
     def test_init_explicit_provider_still_errors(self, runner, tmp_path, monkeypatch):
         """A named --provider that cannot resolve is a real error, not a fallback.
@@ -157,6 +185,7 @@ class TestErrorCases:
         """
         self._clear_provider_env_impl(monkeypatch)
         monkeypatch.setenv("REPOWISE_PROVIDER", "")
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "Unknown provider" not in result.output
@@ -283,23 +312,23 @@ class TestInitYesFlag:
                 return_value=fake_scan,
             ),
             patch(
-                "repowise.cli.commands.init_cmd.command.prompt_wiki_style",
+                "repowise.cli.ui.mode_selection.prompt_wiki_style",
                 side_effect=_fake_prompt_wiki_style,
             ),
             patch(
-                "repowise.cli.commands.init_cmd.command.resolve_provider",
+                "repowise.cli.commands.init_cmd._prepare._resolve_provider_stage",
                 side_effect=Exception("stop early"),
             ),
         ):
             runner.invoke(cli, ["init", "-y", "--index-only", str(tmp_path)])
             assert not prompt_called, "-y should bypass the wiki-style interactive prompt"
 
-    def test_yes_skips_mode_select_on_tty(self, runner, tmp_path):
-        """With -y on a TTY, the interactive mode-selection menu is never shown.
+    def test_yes_skips_plan_screen_on_tty(self, runner, tmp_path):
+        """With -y on a TTY, the plan screen is never shown.
 
         Without the ``and not yes`` guard on ``is_interactive`` a scripted
-        ``init -y`` would still block on ``interactive_mode_select`` whenever
-        stdin happens to be a TTY.
+        ``init -y`` would still block on the plan screen whenever stdin
+        happens to be a TTY.
         """
         from unittest.mock import MagicMock, patch
 
@@ -317,18 +346,18 @@ class TestInitYesFlag:
             ),
             patch("sys.stdin.isatty", return_value=True),
             patch(
-                "repowise.cli.commands.init_cmd.command.interactive_mode_select",
+                "repowise.cli.commands.init_cmd._plan.run_plan_screen",
                 side_effect=lambda *_a, **_kw: mode_select_called.append(True),
             ),
             # Stop before the real pipeline runs.
             patch(
-                "repowise.cli.commands.init_cmd.command.resolve_provider",
+                "repowise.cli.commands.init_cmd._prepare._resolve_provider_stage",
                 side_effect=Exception("stop early"),
             ),
         ):
             runner.invoke(cli, ["init", "-y", str(tmp_path)])
             assert not mode_select_called, (
-                "-y must bypass the interactive mode-selection menu even on a TTY"
+                "-y must bypass the plan screen even on a TTY"
             )
 
 
@@ -356,59 +385,6 @@ class TestBuildFilteredChangedPaths:
         assert result == ["src/main.py", ".claude/config.yml"]
 
 
-class TestGitMetadataToDict:
-    def test_converts_orm_row_to_dict(self):
-        from types import SimpleNamespace
-
-        from repowise.cli.commands.update_cmd import _git_metadata_to_dict
-
-        gm = SimpleNamespace(
-            file_path="src/main.py",
-            commit_count_total=42,
-            commit_count_90d=10,
-            commit_count_30d=3,
-            first_commit_at=None,
-            last_commit_at=None,
-            primary_owner_name="alice",
-            primary_owner_email="alice@example.com",
-            primary_owner_commit_pct=0.7,
-            top_authors_json="[]",
-            significant_commits_json="[]",
-            co_change_partners_json="[]",
-            commit_categories_json="{}",
-            is_hotspot=True,
-            is_stable=False,
-            churn_percentile=0.9,
-            age_days=100,
-            commit_count_capped=False,
-            lines_added_90d=120,
-            lines_deleted_90d=30,
-            avg_commit_size=15.0,
-            recent_owner_name="alice",
-            recent_owner_commit_pct=0.8,
-            bus_factor=2,
-            contributor_count=4,
-            original_path=None,
-            merge_commit_count_90d=1,
-            temporal_hotspot_score=0.8,
-            prior_defect_count=5,
-            prior_defect_raw_count=9,
-            change_entropy=0.42,
-            change_entropy_pct=0.6,
-        )
-
-        d = _git_metadata_to_dict(gm)
-        assert d["file_path"] == "src/main.py"
-        assert d["commit_count_total"] == 42
-        assert d["is_hotspot"] is True
-        assert d["bus_factor"] == 2
-        # Columns added by the newer health biomarkers must flow through too.
-        assert d["prior_defect_count"] == 5
-        assert d["prior_defect_raw_count"] == 9
-        assert d["change_entropy"] == 0.42
-        assert d["change_entropy_pct"] == 0.6
-
-
 class TestRescoreFailureFingerprint:
     def test_failed_rescore_does_not_advance_fingerprint(self, tmp_path, monkeypatch):
         """A failed re-score must not persist the new fingerprint, so the next
@@ -426,13 +402,117 @@ class TestRescoreFailureFingerprint:
         monkeypatch.setattr(update_cmd.persistence, "run_async", _boom)
         (tmp_path / "f.py").write_text("x = 1\n", encoding="utf-8")
 
-        update_cmd._run_full_health_rescore(
-            tmp_path, [], {"last_sync_commit": "base"}, "head1", "NEWFP"
-        )
+        with pytest.raises(RuntimeError, match="db down"):
+            update_cmd._run_full_health_rescore(
+                tmp_path, [], {"last_sync_commit": "base"}, "head1", "NEWFP"
+            )
 
         state_file = tmp_path / ".repowise" / "state.json"
         if state_file.exists():
             assert json.loads(state_file.read_text()).get("config_fingerprint") != "NEWFP"
+
+
+def _config_page(page_id: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        page_id=page_id,
+        title=page_id,
+        page_type="file_page",
+        target_path=f"{page_id}.py",
+        summary="",
+        content="body",
+        metadata={},
+        digest=None,
+    )
+
+
+class _FailingStore:
+    async def embed_batch(self, items):
+        raise ConnectionError("embedder unreachable")
+
+
+def test_config_embed_failure_is_counted_not_raised():
+    """A config-driven re-embed that fails reports a count; the run carries on.
+
+    Raising here kept the sync pointer behind, so a broken embedder failed
+    every later update before anything was saved.
+    """
+    from repowise.cli.commands.update_cmd.command import _embed_config_pages
+
+    pages = [_config_page("a"), _config_page("b")]
+
+    assert _embed_config_pages(_FailingStore(), pages) == 2
+
+
+def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command
+
+    monkeypatch.setattr(command, "_build_update_vector_store", lambda *a, **k: _FailingStore())
+    monkeypatch.setattr(command, "_vector_refresh_required", lambda run: True)
+    run = SimpleNamespace(
+        config=SimpleNamespace(traversal_changed=False, generation_changed=True),
+        repo_path=None,
+        cfg={},
+        degraded=[],
+    )
+    pages = SimpleNamespace(
+        docs_deferred=False,
+        pages=[_config_page("a"), _config_page("b")],
+        render_stats={"embed_failed_pages": 1},
+    )
+
+    command._config_vector_store(run, pages)
+
+    # Not summed with the render step's count: both cover the same pages.
+    assert pages.render_stats["embed_failed_pages"] == 2
+    # Not degraded, which a config rebuild would turn into an abort.
+    assert run.degraded == []
+
+
+def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypatch):
+    """Structure pages rendered on a config run are embedded once, at persist.
+
+    Embedding them at render time put a failed embed into ``degraded``, which a
+    config run turns into an abort before anything is saved.
+    """
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command, deterministic
+
+    calls: dict[str, bool] = {}
+
+    def _pages(**kwargs):
+        calls["pages"] = kwargs.get("embed_during_generation", True)
+        return []
+
+    def _page_ids(**kwargs):
+        calls["page_ids"] = kwargs.get("embed_during_generation", True)
+        return []
+
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _pages)
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_page_ids", _page_ids)
+    monkeypatch.setattr(command, "structure_ids_to_render", lambda run, prior: {"scc:1"})
+    run = SimpleNamespace(
+        config=SimpleNamespace(generation_changed=True),
+        **{
+            name: None
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "cfg", "degraded", "dead_code_report"]
+        },
+        affected=SimpleNamespace(regenerate=[]),
+    )
+
+    command._render_template_page_set(
+        SimpleNamespace(concurrency=1),
+        run,
+        SimpleNamespace(render_stats={}),
+        {},
+        full_scope=False,
+    )
+
+    assert calls == {"pages": False, "page_ids": False}
 
 
 class TestBuildRepoGraph:
@@ -449,12 +529,20 @@ class TestBuildRepoGraph:
 
         real_parse = ASTParser.parse_file
 
-        def _maybe_raise(self, fi, source):
+        def _maybe_raise(self, fi, source, *facts):
             if fi.path.endswith("bad.py"):
                 raise ValueError("boom")
-            return real_parse(self, fi, source)
+            return real_parse(self, fi, source, *facts)
 
         monkeypatch.setattr(ASTParser, "parse_file", _maybe_raise)
+        # The patch above cannot reach a spawned parse worker, so run the
+        # pool's in-process fallback, where it applies.
+        from repowise.core.pipeline.phases import ingestion as ing
+
+        def _no_pool(*_args, **_kwargs):
+            raise OSError("no pool in this test")
+
+        monkeypatch.setattr(ing, "run_with_deadline", _no_pool)
 
         printed: list[str] = []
 
@@ -466,11 +554,14 @@ class TestBuildRepoGraph:
         # it looks up console — patch the name there.
         monkeypatch.setattr(update_cmd.incremental, "console", _FakeConsole())
 
-        parsed_files, _src, _gb, _struct, _count = update_cmd._build_repo_graph(tmp_path, [])
+        parsed_files, _src, graph_builder, _struct, _count = update_cmd._build_repo_graph(
+            tmp_path, []
+        )
 
         paths = [pf.file_info.path for pf in parsed_files]
         assert any(p.endswith("good.py") for p in paths)
         assert not any(p.endswith("bad.py") for p in paths)
+        assert "bad.py" in graph_builder.traversed_file_paths
         assert any("Skipped" in line for line in printed)
 
     def test_includes_framework_edge_step(self, tmp_path, monkeypatch):
@@ -482,7 +573,7 @@ class TestBuildRepoGraph:
         (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
 
         monkeypatch.setattr(
-            "repowise.core.generation.editor_files.tech_stack.detect_tech_stack",
+            "repowise.core.ingestion.tech_stack.detect_tech_stack",
             lambda _p: [],
         )
 
@@ -498,3 +589,44 @@ class TestBuildRepoGraph:
         update_cmd._build_repo_graph(tmp_path, [])
 
         assert calls, "framework-edge step must run in the shared rebuild path"
+
+
+def test_required_vector_refresh_rejects_incompatible_existing_store(
+    tmp_path, monkeypatch
+):
+    import repowise.cli.providers as providers
+    from repowise.cli.commands.update_cmd.incremental import _build_update_vector_store
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
+    monkeypatch.setattr(providers, "build_embedder", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(providers, "resolve_embedder", lambda *_args, **_kwargs: "mock")
+    monkeypatch.setattr(providers, "build_vector_store", lambda *_args, **_kwargs: None)
+    degraded: list[str] = []
+
+    with pytest.raises(RuntimeError, match="cannot safely refresh"):
+        _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
+
+    assert degraded and "cannot safely refresh" in degraded[0]
+
+
+def test_delete_empties_the_repositorys_vector_stores(tmp_path):
+    """Every vector left after the repository's rows are gone is an orphan."""
+    from repowise.cli.commands.delete_cmd import _remove_vector_stores
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
+    asyncio.run(store.list_page_ids())  # a reader loaded it: it holds no file open
+    (tmp_path / ".repowise" / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"")
+
+    asyncio.run(_remove_vector_stores(str(tmp_path)))
+
+    # Emptied under the writer lock, with a manifest left so the removed
+    # LanceDB store can never be converted back.
+    assert asyncio.run(store.list_page_ids()) == set()
+    assert (tmp_path / ".repowise" / "vectors" / "manifest.json").is_file()
+    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert (tmp_path / ".repowise" / "wiki.db").exists()

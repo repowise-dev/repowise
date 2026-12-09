@@ -1,28 +1,39 @@
 /**
- * What a card's two dots mean, in words. Pure, browser-free.
+ * What a card says about itself, in words. Pure, browser-free.
  *
- * A card carries two dots and nothing on the surface named either. Worse, they
- * shared a palette: the role dot painted `--color-success` for "has an entry
- * point" while the health dot painted the same token for "healthy", so a reader
- * who worked out one dot would misread the other. Colour bands belong to health
- * (one accent, two semantics), so the role dot is now a single accent dot
- * meaning "there is something here" and this module supplies the words that say
- * what.
+ * The card draws its roles as icons and its health as a coloured number; the
+ * hover card and the detail sheet say the same in words, and add on-flow,
+ * which nearly every file is and so never earns a mark on the card.
  *
- * Naming all applicable roles also fixes a silent drop: the old dot ran a
- * priority cascade (entry > hotspot > dead > on-flow) and drew only the winner,
- * so a box that was both an entry point and a hotspot reported only "entry".
+ * Every applicable role is named, not the winner of a priority cascade: a box
+ * that is both an entry point and a hotspot is both.
  */
 
 import { bandForScore, HEALTH_BAND_LABEL } from "@repowise-dev/types/health";
-import type { ZoomNode } from "./types";
+import type { ZoomKind, ZoomNode } from "./types";
+
+/**
+ * Human label per node kind.
+ *
+ * One record, because two surfaces name the same five kinds: the hover tooltip
+ * over a card and the detail rail beside it. A reader moving between them is
+ * looking at one node, so a divergence here would read as two different
+ * things. The card itself shows the kind glyph, not the word.
+ */
+export const KIND_LABEL: Record<ZoomKind, string> = {
+  system: "System",
+  layer: "Layer",
+  group: "Group",
+  folder: "Folder",
+  file: "File",
+};
 
 /**
  * Every role that applies to a node, most notable first. Empty when the node
- * carries none, which is when the card draws no role dot at all.
+ * carries none.
  *
  * A container inherits a role from its subtree (`metrics.*_count`), matching
- * what the card's dot tests, so the words and the dot can never disagree.
+ * the counts in the card's footer, so the words and the icons never disagree.
  */
 export function nodeRoles(node: ZoomNode): string[] {
   const roles: string[] = [];
@@ -33,17 +44,9 @@ export function nodeRoles(node: ZoomNode): string[] {
   return roles;
 }
 
-/** True when the card should draw its role dot. */
-export function hasRole(node: ZoomNode): boolean {
-  return nodeRoles(node).length > 0;
-}
-
 /**
- * The health dot's band as a word, from the canonical 3-band scale in
- * `@repowise-dev/types/health` — the same `bandForScore` the dot itself paints
- * on. Not the 5-step Excellent/Good/Fair ladder the scan surfaces use: a 6.9
- * reads "Good" there and paints amber here, and a label that contradicts the
- * dot it sits beside is worse than no label.
+ * The health score's band as a word, on the same `bandForScore` the card's
+ * corner number is coloured by, so the label never contradicts the colour.
  */
 export function healthBandLabel(score: number | null): string | null {
   if (score === null) return null;

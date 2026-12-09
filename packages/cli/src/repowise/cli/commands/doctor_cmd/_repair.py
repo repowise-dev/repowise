@@ -1,0 +1,319 @@
+"""``repowise doctor --repair``: settings, store drift, agents, Claude Code registration."""
+
+from __future__ import annotations
+
+from pathlib import Path as _DoctorPath
+
+from repowise.cli.helpers import console, run_async
+
+from ._checks.context import CheckContext, StoreDrift, open_store
+
+
+async def _repair_fts(engine, sf, drift: StoreDrift) -> int:
+    """Re-index missing pages and delete orphans; returns entries repaired."""
+    from repowise.core.persistence import FullTextSearch, get_session
+
+    fts = FullTextSearch(engine)
+    try:
+        await fts.ensure_index()
+    except Exception as exc:
+        # The schema upgrade is not what was asked for, and it must not take
+        # the repair down with it: it once refused on a drifted store with an
+        # error telling the user to run this very command (issue #1309). Both
+        # repairs below work on either column set, so say so and carry on.
+        console.print(f"  [yellow]Full-text index upgrade skipped: {exc}[/yellow]")
+    repaired = 0
+    # Orphans first, deliberately. Deleting one needs only its page_id, so it
+    # works on any column set this class has ever written; re-indexing writes
+    # every column and would raise there, taking the runnable repair with it.
+    if drift.orphaned_fts:
+        # One transaction for the lot: per-id deletes cost a write lock each.
+        await fts.delete_many(list(drift.orphaned_fts))
+        repaired += len(drift.orphaned_fts)
+    if drift.missing_from_fts:
+        async with get_session(sf) as session:
+            from sqlalchemy import select
+
+            from repowise.core.persistence.models import Page
+
+            rows = await session.execute(
+                select(Page).where(Page.id.in_(list(drift.missing_from_fts)))
+            )
+            # ORM rows key on ``id``, not ``page_id``, so they go to
+            # index_many as tuples rather than to index_pages.
+            batch = [
+                (p.id, p.title, p.content, p.summary, p.target_path, p.digest)
+                for p in rows.scalars().all()
+            ]
+            await fts.index_many(batch)
+            repaired += len(batch)
+    return repaired
+
+
+def _announce_embedding(drift: StoreDrift, embedder_name: str) -> bool:
+    """Say what a re-embed will cost; True when doctor should leave it to reindex.
+
+    A hosted embedder here is a charge on a command people run to diagnose,
+    not to spend. It is bounded by the missing pages, not the wiki, unless the
+    store is empty.
+    """
+    missing = drift.missing_from_vector
+    reindex_instead = bool(missing) and embedder_name != "mock" and drift.vector_store_empty
+    if reindex_instead:
+        console.print(
+            f"  [yellow]The vector store is empty: {len(missing)} "
+            f"page(s) need embedding with {embedder_name}. Not starting a "
+            "paid re-embed of the whole wiki from doctor; run "
+            "`repowise reindex` to do it.[/yellow]"
+        )
+    elif missing and embedder_name != "mock":
+        console.print(
+            f"  [dim]Embedding {len(missing)} missing page(s) with {embedder_name}.[/dim]"
+        )
+    return reindex_instead
+
+
+async def _embed_missing(sf, vs, missing: set[str]):
+    """Yield once per page embedded, so a later failure keeps the count so far."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.models import Page
+    from repowise.core.persistence.vector_store import embed_item
+
+    async with get_session(sf) as session:
+        rows = await session.execute(select(Page).where(Page.id.in_(list(missing))))
+        for page in rows.scalars().all():
+            if not (page.title or "").strip():
+                # A vector no search can reach by name is not a repair; leave
+                # the page reported as missing.
+                console.print(f"  [yellow]Skipped {page.id}: no title to index it by.[/yellow]")
+                continue
+            # Same recipe as generation and ``reindex``, so a repaired page is
+            # comparable with its neighbours.
+            item = embed_item(
+                page.id,
+                title=page.title,
+                page_type=page.page_type or "",
+                target_path=page.target_path or "",
+                summary=page.summary or "",
+                content=page.content or "",
+                page_metadata=page.metadata_json,
+                digest=page.digest or "",
+            )
+            if item is None:
+                # Below the information floor, so its absence is correct. Said
+                # out loud so it does not read as the repair having failed.
+                console.print(f"  [dim]Left out {page.id}: too thin to index.[/dim]")
+                continue
+            await vs.embed_and_upsert(*item)
+            yield page.id
+
+
+async def _repair_vectors(sf, repo_path: _DoctorPath) -> int:
+    """Re-embed missing pages and delete orphans; returns entries repaired."""
+    repaired = 0
+    try:
+        from repowise.cli.providers import (
+            build_embedder,
+            build_vector_store,
+            resolve_embedder_for_repo,
+        )
+        from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+        from repowise.core.persistence.vector_store.numpy_store import (
+            has_pending_decision_rekey,
+            vectors_dir,
+        )
+
+        from ._checks.stores import _reconcile
+
+        # Repair with the embedder that built this store, not a hardcoded
+        # mock: writing 8-wide mock vectors into a real store rebuilds it at
+        # the mock's width. build_vector_store refuses that and returns None.
+        embedder_name = resolve_embedder_for_repo(repo_path)
+        repowise_dir = repo_path / ".repowise"
+        if has_pending_decision_rekey(vectors_dir(repo_path)):
+            await recover_pending_decision_vectors(repo_path)
+            repaired += 1
+        # The diagnostic scan ran before we took the writer lock. An update
+        # in between can make a former orphan the only valid copy of a vector.
+        drift, _, error = await _reconcile(repo_path, repowise_dir)
+        if error is not None:
+            raise RuntimeError(error)
+        reindex_instead = _announce_embedding(drift, embedder_name)
+        if not drift.orphaned_vector and (reindex_instead or not drift.missing_from_vector):
+            return repaired
+        embedder = build_embedder(embedder_name, repo_path)
+        vs = build_vector_store(_DoctorPath(repo_path), embedder)
+        if vs is None:
+            raise RuntimeError(
+                "no embedder available that can write this store; "
+                "set an embedder key and run `repowise reindex`"
+            )
+        try:
+            if drift.missing_from_vector and not reindex_instead:
+                async for _page_id in _embed_missing(sf, vs, drift.missing_from_vector):
+                    repaired += 1
+            if drift.orphaned_vector:
+                # One write for every orphan, not one per id.
+                await vs.delete_many(sorted(drift.orphaned_vector))
+                repaired += len(drift.orphaned_vector)
+        finally:
+            await vs.close()
+    except Exception as exc:
+        console.print(f"[yellow]Vector repair skipped: {exc}[/yellow]")
+    return repaired
+
+
+async def _repair_stores(ctx: CheckContext) -> int:
+    engine, sf = await open_store(ctx.repo_path)
+    drift = ctx.drift
+    repaired = 0
+    if drift.missing_from_fts or drift.orphaned_fts:
+        repaired += await _repair_fts(engine, sf, drift)
+    from repowise.core.persistence.database import VECTORS_DIRNAME
+
+    from ._checks.stores import _store_present
+
+    if (_store_present(ctx.repowise_dir / VECTORS_DIRNAME) or drift.vector_store_empty) and (
+        drift.missing_from_vector or drift.orphaned_vector or drift.decision_rekey_pending
+    ):
+        from repowise.core.update_lock import holding_update_lock
+
+        with holding_update_lock(ctx.repo_path) as locked:
+            if locked:
+                repaired += await _repair_vectors(sf, ctx.repo_path)
+            else:
+                console.print(
+                    "[yellow]Vector repair skipped: another update is writing this index.[/yellow]"
+                )
+    await engine.dispose()
+    return repaired
+
+
+def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
+    has_mismatches = ctx.drift.has_mismatches()
+    if has_mismatches:
+        console.print("\n[bold]Repairing store mismatches...[/bold]")
+        repaired_count = run_async(_repair_stores(ctx))
+        console.print(f"[bold green]Repaired {repaired_count} entries.[/bold green]")
+        if ctx.stale_guidance:
+            console.print(f"[yellow]{ctx.stale_guidance}[/yellow]")
+    elif not (
+        ctx.registration_wedged
+        or ctx.agents_need_refresh
+        or ctx.invalid_settings
+        or ctx.retired_settings
+        or ctx.legacy_vector_dir is not None
+    ):
+        if ctx.stale_guidance:
+            console.print(f"[yellow]No store drift to repair. {ctx.stale_guidance}[/yellow]")
+        elif repo_ok:
+            console.print("[green]Nothing to repair.[/green]")
+        else:
+            console.print(
+                "[yellow]Nothing here for --repair to fix; see the FAIL rows "
+                "above and run the fix each one names.[/yellow]"
+            )
+
+
+def _refresh_agents(repo_path: _DoctorPath) -> None:
+    from repowise.cli.commands.agents_cmd import refresh_wired_agents
+
+    console.print("\n[bold]Refreshing agent integrations...[/bold]")
+    payload = refresh_wired_agents(repo_path)
+    for agent in payload["agents"]:
+        for scope, write in agent["writes"].items():
+            for entry in write["files"]:
+                console.print(f"  {agent['id']} [{scope}]: {entry['action']} {entry['path']}")
+    if not payload["changed"]:
+        console.print(
+            "[yellow]Nothing moved. A hook whose matcher is stale needs "
+            "[bold]repowise hook rewrite install[/bold]; a damaged config file "
+            "has to be fixed or removed by hand.[/yellow]"
+        )
+
+
+def _reregister_claude(repo_path: _DoctorPath) -> None:
+    from repowise.cli.editor_integrations.claude_config import register_with_claude_code
+
+    fixed = register_with_claude_code(repo_path)
+    if fixed:
+        console.print(
+            f"[bold green]Re-registered the Claude Code MCP entry ({fixed}).[/bold green]"
+        )
+    else:
+        console.print(
+            "[yellow]Could not re-register the Claude Code MCP entry; "
+            "run `repowise init` to redo editor setup.[/yellow]"
+        )
+
+
+def _reset_invalid_settings(ctx: CheckContext) -> None:
+    """Put each config.yaml value repowise ignores back to its default.
+
+    Only the file: an environment variable is the shell's to change. Each
+    reset says what moved and how to set the value again.
+    """
+    from repowise.core.settings.writers import reset_value
+
+    console.print("\n[bold]Resetting settings repowise could not use...[/bold]")
+    for key in ctx.invalid_settings:
+        try:
+            reset_value(ctx.repo_path, key)
+        except Exception as exc:
+            console.print(f"  [yellow]{key}: not reset ({exc})[/yellow]")
+            continue
+        console.print(
+            f"  [green]{key}[/green] is back to its default; "
+            f"set it again with 'repowise config set {key} <value>'"
+        )
+
+
+def _remove_retired_settings(ctx: CheckContext) -> None:
+    """Drop config.yaml keys repowise no longer reads; every other key is kept."""
+    from repowise.core.settings.writers import write_file_value
+
+    console.print("\n[bold]Removing settings repowise no longer reads...[/bold]")
+    for key in ctx.retired_settings:
+        try:
+            write_file_value(ctx.repo_path, key, None)
+        except Exception as exc:
+            console.print(f"  [yellow]{key}: not removed ({exc})[/yellow]")
+            continue
+        console.print(f"  [green]{key}[/green] removed from .repowise/config.yaml")
+
+
+def _remove_legacy_vector_store(legacy: _DoctorPath) -> None:
+    """Delete a converted LanceDB store. An older repowise holding it open keeps it."""
+    import shutil
+
+    try:
+        shutil.rmtree(legacy)
+    except OSError as exc:
+        console.print(
+            f"[yellow]Old vector store not removed ({exc}). Close any older repowise "
+            "process using it and run `repowise doctor --repair` again.[/yellow]"
+        )
+        return
+    console.print(f"[green]Removed the old vector store at {legacy}.[/green]")
+
+
+def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
+    """Invalid settings, then store drift, agent integrations and the Claude Code entry.
+
+    *repo_ok* is the repo's overall health. When it is False, the
+    "nothing to do" branch points at the failing rows instead of
+    reporting the repo clean.
+    """
+    if ctx.invalid_settings:
+        _reset_invalid_settings(ctx)
+    if ctx.retired_settings:
+        _remove_retired_settings(ctx)
+    _report_store_repair(ctx, repo_ok=repo_ok)
+    if ctx.legacy_vector_dir is not None:
+        _remove_legacy_vector_store(ctx.legacy_vector_dir)
+    if ctx.agents_need_refresh:
+        _refresh_agents(ctx.repo_path)
+    if ctx.registration_wedged:
+        _reregister_claude(ctx.repo_path)

@@ -139,3 +139,89 @@ class TestJvmSampleNoFalsePositives:
         # exported class shouldn't be flagged unused.
         exports = _names(jvm_report, DeadCodeKind.UNUSED_EXPORT)
         assert "UserService" not in exports
+
+
+def _analyze_repo(repo: Path):
+    traverser = FileTraverser(repo)
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=repo)
+    for fi in traverser.traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    graph = builder.build()
+    report = DeadCodeAnalyzer(graph, git_meta_map={}).analyze({"min_confidence": 0.0})
+    return graph, report
+
+
+class TestKotlinTopLevelFunctionImports:
+    """Issue #3081: a Kotlin utility file imported by function name is live."""
+
+    def _write(self, repo: Path) -> None:
+        util = repo / "core/src/main/kotlin/com/acme/util/StringUtils.kt"
+        app = repo / "app/src/main/kotlin/com/acme/app/Main.kt"
+        util.parent.mkdir(parents=True)
+        app.parent.mkdir(parents=True)
+        util.write_text(
+            "package com.acme.util\n\n"
+            'fun String.shout(): String = uppercase() + "!"\n\n'
+            "fun twice(s: String): String = s + s\n"
+        )
+        app.write_text(
+            "package com.acme.app\n\n"
+            "import com.acme.util.shout\nimport com.acme.util.twice\n\n"
+            'fun main() {\n    println(twice("hi".shout()))\n}\n'
+        )
+
+    def test_import_edge_targets_the_utility_file(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        graph, _ = _analyze_repo(tmp_path)
+
+        util = "core/src/main/kotlin/com/acme/util/StringUtils.kt"
+        app = "app/src/main/kotlin/com/acme/app/Main.kt"
+        assert graph.has_edge(app, util)
+        assert not graph.has_node("external:com.acme.util.shout")
+        assert not graph.has_node("external:com.acme.util.twice")
+
+    def test_utility_file_is_not_unreachable(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        _, report = _analyze_repo(tmp_path)
+
+        unreachable = _paths(report, DeadCodeKind.UNREACHABLE_FILE)
+        assert not any(p.endswith("StringUtils.kt") for p in unreachable)
+
+
+class TestKotlinSamePackageCallAcrossModules:
+    """An extension function called from its package in another Gradle module is live."""
+
+    def _write(self, repo: Path) -> None:
+        files = {
+            "settings.gradle.kts": 'include(":common", ":feature")\n',
+            "common/build.gradle.kts": 'plugins { kotlin("jvm") }\n',
+            "feature/build.gradle.kts": (
+                'plugins { kotlin("jvm") }\n'
+                'dependencies { implementation(project(":common")) }\n'
+            ),
+            "common/src/main/kotlin/com/acme/lib/Store.kt": (
+                "package com.acme.lib\n\nclass Store {\n    fun size(): Int = 0\n}\n\n"
+                "fun <T> withStore(block: Store.() -> T): T = Store().block()\n"
+            ),
+            "common/src/main/kotlin/com/acme/browse/Queries.kt": (
+                "package com.acme.browse\n\nimport com.acme.lib.Store\n\n"
+                "fun Store.firstIds(ids: List<Long>): List<Long> = ids.map { it + size() }\n"
+            ),
+            "feature/src/main/kotlin/com/acme/browse/Rows.kt": (
+                "package com.acme.browse\n\nimport com.acme.lib.withStore\n\n"
+                "class Rows(private val ids: List<Long>) {\n"
+                "    fun first(): List<Long> = withStore { firstIds(ids) }\n}\n"
+            ),
+        }
+        for rel, text in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def test_the_extension_file_is_not_unreachable(self, tmp_path: Path) -> None:
+        self._write(tmp_path)
+        _, report = _analyze_repo(tmp_path)
+
+        unreachable = _paths(report, DeadCodeKind.UNREACHABLE_FILE)
+        assert "common/src/main/kotlin/com/acme/browse/Queries.kt" not in unreachable

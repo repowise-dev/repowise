@@ -6,22 +6,34 @@ every public name, so existing imports are unaffected.
 
 from __future__ import annotations
 
+import asyncio
 import json
-from datetime import datetime
+import logging
+import os
+import subprocess
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...forges import read_remote_url, strip_credentials
+from ...git_head import read_head_commit, resolve_git_dir
+from ...utc import as_utc
 from ..models import (
     GenerationJob,
     Page,
+    PageVersion,
     Repository,
     WebhookEvent,
     _new_uuid,
     _now_utc,
 )
 from ._shared import _VALID_JOB_STATUSES
+from .page_rekey import rekey_repo_level_pages
+
+_log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Repository CRUD
@@ -33,10 +45,11 @@ async def upsert_repository(
     *,
     name: str,
     local_path: str,
-    url: str = "",
-    default_branch: str = "main",
+    url: str | None = None,
+    default_branch: str | None = None,
     settings: dict | None = None,
     head_commit: str | None = None,
+    stamp_head: bool = False,
     repo_id: str | None = None,
 ) -> Repository:
     """Create or update a repository record.
@@ -49,83 +62,354 @@ async def upsert_repository(
     per-repo session routing keyed by that id resolves consistently. Ignored
     when a row for ``local_path`` already exists (the existing id wins).
 
+    ``url``, ``default_branch`` and ``settings`` overwrite an existing row only
+    when passed; ``None`` keeps the stored value, so a command that only needs
+    the row never resets a ``master`` branch to ``main``. Pass ``""`` to clear
+    the url. An empty branch counts as not passed, since a repository always
+    has one. When the call creates the row or records a sync and leaves either
+    one unset, it is read from git: the remote url (``origin``, else
+    ``upstream``) with credentials removed, and the default branch. A value
+    git cannot give keeps the stored one, and a new row defaults to ``""``
+    and ``"main"``.
+
     ``head_commit`` records the git commit the index was built against — the
-    value the MCP ``_meta`` freshness check compares to the live HEAD. Callers
-    that already know the synced commit may pass it; otherwise it is read from
-    ``local_path``'s git HEAD via plain file I/O (no ``git`` subprocess). This
-    runs at the start of every index/update, so the stored commit tracks each
-    sync and the MCP staleness signal stays calibrated instead of being NULL
-    forever (which silently disabled the preferred HEAD-vs-index comparison).
+    value the MCP ``_meta`` freshness check compares to the live HEAD. A new
+    row always gets one: the passed value, else ``local_path``'s git HEAD read
+    via plain file I/O (no ``git`` subprocess). An existing row's commit moves
+    only when the caller records a sync, by passing ``head_commit`` or
+    ``stamp_head=True`` (read HEAD). Callers that only need the row, such as
+    decisions, scans and server registration, leave it alone: moving it there
+    made the database claim an index at HEAD while ``state.json`` still named
+    the last real sync. ``updated_at`` (see :func:`index_synced_at`) moves with
+    the commit stamp for the same reason.
+
+    A repo-local store (``<local_path>/.repowise/wiki.db``) holds one
+    repository. When its single row names another directory because the repo
+    was moved or copied with its index, the row is re-pointed at ``local_path``
+    (see :func:`_relocated_row`) instead of a second row being added, and a
+    rename moves the repo-level pages to the ids the new folder name builds
+    (see :func:`rekey_repo_level_pages`, #5366).
     """
     result = await session.execute(select(Repository).where(Repository.local_path == local_path))
     repo = result.scalar_one_or_none()
+    relocated = False
+    if repo is None:
+        # A write must not split the store when git cannot answer.
+        repo = await _relocated_row(session, local_path, adopt_undecided=True)
+        relocated = repo is not None
 
-    resolved_head = head_commit or _read_head_commit(local_path)
+    stamping = repo is None or stamp_head or head_commit is not None
+    resolved_head = (head_commit or _read_head_commit(local_path)) if stamping else None
+    if stamping and (url is None or not default_branch):
+        # Off the event loop: the branch read runs git, and the server awaits this.
+        git_url, git_branch = await asyncio.to_thread(_read_git_remote, local_path)
+        url = git_url if url is None else url
+        default_branch = default_branch or git_branch
 
     if repo is None:
         repo = Repository(
             id=repo_id or _new_uuid(),
             name=name,
             local_path=local_path,
-            url=url,
-            default_branch=default_branch,
+            url=url or "",
+            default_branch=default_branch or "main",
             settings_json=json.dumps(settings or {}),
             head_commit=resolved_head,
         )
         session.add(repo)
     else:
+        if relocated and repo.name != name:
+            # The re-point changed the folder the repo-level page ids are
+            # built from; move the stored pages with it (#5366) or the
+            # overview is rebuilt from scratch under the new id while the
+            # old page is left behind never to be found again.
+            await rekey_repo_level_pages(
+                session, repository_id=repo.id, old_name=repo.name, new_name=name
+            )
         repo.name = name
-        repo.url = url
-        repo.default_branch = default_branch
+        if url is not None:
+            repo.url = url
+        if default_branch:
+            repo.default_branch = default_branch
         if settings is not None:
-            repo.settings_json = json.dumps(settings)
+            repo.settings_json = json.dumps(keep_analysis_ran(repo.settings_json, settings))
         # Only advance the stamp when we could read a real commit; never blank
         # out a previously recorded one (e.g. a transient non-checkout path).
         if resolved_head:
             repo.head_commit = resolved_head
-        repo.updated_at = _now_utc()
+        if stamping:
+            repo.updated_at = _now_utc()
 
+    if relocated or stamping:
+        await _adopt_savings_ledger(session, local_path)
     await session.flush()
     return repo
+
+
+def index_synced_at(repo: Repository | None) -> datetime | None:
+    """When *repo*'s index last synced to the checkout, timezone-aware, or ``None``.
+
+    The one "indexed at" every surface reports. Only a sync moves it: an index
+    run's stamping :func:`upsert_repository` and git-totals write, and the
+    "up to date" re-stamp in ``reconcile_repo_head_commit``.
+    """
+    return as_utc(getattr(repo, "updated_at", None))
+
+
+ANALYSIS_RAN_KEY = "analysis_ran_at"
+
+
+def _settings_dict(raw: str | None) -> dict:
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+#: ``[{"path", "url"}]`` of the ``.gitmodules`` entries the last index skipped.
+#: Absent when there are none.
+UNINDEXED_SUBMODULES_KEY = "unindexed_submodules"
+
+
+def keep_analysis_ran(old_json: str | None, new_settings: dict) -> dict:
+    """Carry the index-written keys (stage stamps, skipped submodules) across a
+    wholesale settings replace."""
+    old = _settings_dict(old_json)
+    kept = {k: v for k, v in new_settings.items() if k != UNINDEXED_SUBMODULES_KEY}
+    if ANALYSIS_RAN_KEY in old and ANALYSIS_RAN_KEY not in kept:
+        kept[ANALYSIS_RAN_KEY] = old[ANALYSIS_RAN_KEY]
+    # Only an index writes the submodule list: a settings save that read it
+    # before a reindex must not put the old list back.
+    if UNINDEXED_SUBMODULES_KEY in old:
+        kept[UNINDEXED_SUBMODULES_KEY] = old[UNINDEXED_SUBMODULES_KEY]
+    return kept
+
+
+def unindexed_submodules(repo: Repository | None) -> list[dict[str, str]]:
+    """The submodules *repo*'s last index skipped, as ``{"path", "url"}``."""
+    stored = _settings_dict(getattr(repo, "settings_json", None)).get(UNINDEXED_SUBMODULES_KEY)
+    if not isinstance(stored, list):
+        return []
+    return [s for s in stored if isinstance(s, dict) and isinstance(s.get("path"), str)]
+
+
+def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str]]) -> None:
+    """Store *submodules* on *repo*'s settings; an empty list clears the key."""
+    settings = _settings_dict(repo.settings_json)
+    if submodules:
+        settings[UNINDEXED_SUBMODULES_KEY] = list(submodules)
+    elif settings.pop(UNINDEXED_SUBMODULES_KEY, None) is None:
+        return
+    repo.settings_json = json.dumps(settings)
+
+
+async def stamp_analysis_ran(
+    session: AsyncSession, repository_id: str, stage: str, *, whole_repo: bool = True
+) -> None:
+    """Record that *stage* ("security" or "dead_code") just persisted a result.
+
+    Called only on the success path of the stage's own write, so the stamp
+    proves the stage ran, which a completed index job does not. A write for
+    the whole repository clears the stage's failure stamp; one scoped to some
+    files leaves it, as the rest still hold what the failed run left.
+    """
+    clear = failed_stage(stage) if whole_repo else None
+    await _write_stamp(session, repository_id, stage, clear=clear)
+
+
+def failed_stage(stage: str) -> str:
+    """The stamp key that records *stage* failing on the last run that tried it."""
+    return f"{stage}_failed"
+
+
+async def stamp_analysis_failed(session: AsyncSession, repository_id: str, stage: str) -> None:
+    """Record that *stage* raised on this run, so its stored result is not served as current.
+
+    The success stamp stays: it still says when the stage last finished.
+    """
+    await _write_stamp(session, repository_id, failed_stage(stage))
+
+
+async def _write_stamp(
+    session: AsyncSession, repository_id: str, key: str, *, clear: str | None = None
+) -> None:
+    repo = await session.get(Repository, repository_id)
+    if repo is None:
+        return
+    settings = _settings_dict(repo.settings_json)
+    stamps = settings.get(ANALYSIS_RAN_KEY)
+    if not isinstance(stamps, dict):
+        stamps = {}
+    stamps[key] = datetime.now(UTC).isoformat()
+    if clear:
+        stamps.pop(clear, None)
+    settings[ANALYSIS_RAN_KEY] = stamps
+    repo.settings_json = json.dumps(settings)
+    await session.flush()
 
 
 def _read_head_commit(local_path: str) -> str | None:
     """Return the repo's current git HEAD SHA via plain file I/O, or None.
 
-    Dependency-free (no ``git`` binary, no gitpython): parse ``.git/HEAD`` and
-    follow at most one ref, falling back to ``packed-refs``. Returns ``None``
-    when *local_path* is not a git checkout (hosted/ephemeral indexes) or the
-    ref can't be resolved. Mirrors the MCP ``_meta`` reader so the value we
-    write is read back the same way — keeping freshness comparisons honest.
+    Dependency-free (no ``git`` binary, no gitpython). Returns ``None`` when
+    *local_path* is not a git checkout (hosted/ephemeral indexes) or the ref
+    can't be resolved. A linked worktree or submodule keeps ``.git`` as a
+    ``gitdir:`` pointer file; the shared reader follows that pointer and
+    resolves the branch against the common dir, so the stored commit is the
+    worktree's own.
+
+    The MCP ``_meta.read_live_head`` reader calls the same helper. The old
+    ``is_dir()`` guard treated a pointer file as non-git on both sides so the
+    written commit and the read-back comparison stayed symmetric; they still
+    share one implementation, and a ``None`` read still never blanks a
+    commit already stored.
     """
+    return read_head_commit(local_path)
+
+
+def _read_git_remote(local_path: str) -> tuple[str | None, str | None]:
+    """``(remote url without credentials, default branch)``, ``None`` where git has no answer."""
+    git_dir = resolve_git_dir(local_path)
+    # Without a HEAD git would search parent directories and answer for another repo.
+    if git_dir is None or not (git_dir / "HEAD").is_file():
+        return None, None
+    # Deferred: git_refs pulls in the change-risk stack, which a session open never needs.
+    from ...git_refs import default_branch
+
+    remote = read_remote_url(local_path)
+    return (strip_credentials(remote) if remote else None), default_branch(local_path)
+
+
+def _same_dir(a: str | Path, b: str | Path) -> bool:
+    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+
+
+def _store_dir(session: AsyncSession) -> Path | None:
+    """The directory whose own ``.repowise/wiki.db`` backs *session*, or ``None``.
+
+    A configured database is shared by contract, wherever its file sits.
+    """
+    from ..database import get_configured_db_url
+
+    if get_configured_db_url() is not None:
+        return None
+    bind = session.bind
+    url = getattr(bind, "url", None)
+    database = getattr(url, "database", None)
+    if not database or not str(getattr(url, "drivername", "")).startswith("sqlite"):
+        return None
+    db_file = Path(database)
+    if db_file.name != "wiki.db" or db_file.parent.name != ".repowise":
+        return None
+    return db_file.parent.parent
+
+
+#: ``(store dir, row id, checkout path, checkout HEAD)`` whose row git said is
+#: another repo's, with when git said so. A miss on every path-keyed read does
+#: not rerun the git checks; a new HEAD or a re-indexed store misses the entry,
+#: and an entry older than _REJECTION_TTL_S is checked again, since a fetch can
+#: bring the indexed commit in without moving HEAD.
+_REJECTED_ROWS: dict[tuple[str, str, str, str], float] = {}
+_REJECTION_TTL_S = 60.0
+
+
+async def _relocated_row(
+    session: AsyncSession, local_path: str, *, adopt_undecided: bool = False
+) -> Repository | None:
+    """The single row of ``local_path``'s own store, re-pointed at ``local_path``.
+
+    A repo moved, renamed or copied together with its ``.repowise`` keeps the
+    old ``local_path`` in its row. Adding a second row there split the index:
+    servers resolving "the" repository picked the stale one. Only a store that
+    lives in ``local_path`` and holds exactly one row is re-pointed, and only
+    when that row is this checkout's (see :func:`_same_checkout`). Any other
+    store (a configured or shared database, a server registry) keeps one row
+    per path. When git could not run, ``adopt_undecided`` decides: a write
+    (``upsert_repository``) adopts instead of adding a second row, a read
+    reports the repo unindexed for that call and asks again next time.
+    """
+    store_dir = _store_dir(session)
+    if store_dir is None or not _same_dir(store_dir, local_path):
+        return None
+    rows = (await session.scalars(select(Repository).limit(2))).all()
+    if len(rows) != 1:
+        return None
+    repo = rows[0]
+    # The checkout's HEAD is in the key: a pull or checkout that brings the
+    # indexed commit in moves it, and the row is checked again.
+    key = (str(store_dir), repo.id, local_path, _read_head_commit(local_path) or "")
+    rejected_at = _REJECTED_ROWS.get(key)
+    if rejected_at is not None and time.monotonic() - rejected_at < _REJECTION_TTL_S:
+        return None
+    same = await asyncio.to_thread(_same_checkout, repo, local_path)
+    if same is False:
+        # Only git's own answer is remembered; a failed git call is retried.
+        _REJECTED_ROWS[key] = time.monotonic()
+        return None
+    if same is None and not adopt_undecided:
+        return None
+    _log.info("Index moved from %s to %s; updating its repository row", repo.local_path, local_path)
+    repo.local_path = local_path
+    return repo
+
+
+async def _adopt_savings_ledger(session: AsyncSession, local_path: str) -> None:
+    """File the savings ledger of ``local_path``'s own store under ``local_path``.
+
+    Runs on a re-point and on every sync, so a relocation that failed on a busy
+    sidecar, or happened before the ledger followed the row, is picked up later.
+    """
+    store_dir = _store_dir(session)
+    if store_dir is None or not _same_dir(store_dir, local_path):
+        return
+    from ...savings.recorder import relocate_ledger
+
+    await asyncio.to_thread(relocate_ledger, local_path)
+
+
+def _same_checkout(repo: Repository, local_path: str) -> bool | None:
+    """Whether *repo*'s row describes the checkout at *local_path*, None when git failed.
+
+    Called only for the single row of *local_path*'s own store, so the row is
+    this checkout's unless git says otherwise: when the row names an indexed
+    commit and *local_path* is a git checkout, they must share that commit,
+    the remote url, or history (the indexed commit is reachable here). Where
+    the old directory sits plays no part: an index built on another machine
+    names a path that never exists here, and an unrelated repo's index copied
+    in is still another repo.
+    """
+    head = repo.head_commit
+    current = _read_head_commit(local_path)
+    if not head or not current or head == current:
+        return True
+    remote = read_remote_url(local_path)
+    if repo.url and remote and strip_credentials(remote) == repo.url:
+        return True
+    return _has_commit(local_path, head)
+
+
+def _has_commit(local_path: str, sha: str) -> bool | None:
+    """Whether *sha* is a commit in *local_path*, or None when git could not run."""
+    from ...analysis.git_cli import run_git
+
     try:
-        git_dir = Path(local_path) / ".git"
-        # Linked worktrees use a ``.git`` *file* (gitdir pointer), not a dir;
-        # treated as non-git here on purpose so this stays in lockstep with the
-        # MCP ``_meta._read_live_head`` reader (same is_dir() guard), keeping
-        # the written commit and the read-back comparison symmetric.
-        if not git_dir.is_dir():
-            return None
-        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-    except OSError:
+        return run_git(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=local_path).returncode == 0
+    except (OSError, subprocess.SubprocessError):
         return None
-    if head.startswith("ref: "):
-        ref_rel = head[5:].strip()
-        try:
-            return (git_dir / ref_rel).read_text(encoding="utf-8").strip() or None
-        except OSError:
-            pass
-        try:
-            for raw in (git_dir / "packed-refs").read_text(encoding="utf-8").splitlines():
-                if raw.startswith("#") or raw.startswith("^"):
-                    continue
-                sha, _, name = raw.partition(" ")
-                if name.strip() == ref_rel:
-                    return sha.strip() or None
-        except OSError:
-            return None
-        return None
-    return head or None
+
+
+async def set_repo_function_mod_p80(session: AsyncSession, repo_id: str, value: int) -> None:
+    """Store the repo-wide function-mod p80 a full index measured.
+
+    Deliberately not folded into :func:`update_repo_git_totals`: that one
+    carries whole-history git totals (#730), and this is a health quantity that
+    happens to live on the same row. No-ops on a missing repo.
+    """
+    repo = await session.get(Repository, repo_id)
+    if repo is None:
+        return
+    repo.function_mod_p80 = int(value)
 
 
 async def update_repo_git_totals(
@@ -133,12 +417,14 @@ async def update_repo_git_totals(
     repo_id: str,
     *,
     total_commit_count: int | None = None,
+    total_merge_commit_count: int | None = None,
     first_commit_at: datetime | None = None,
     total_contributor_count: int | None = None,
     first_commit_author: str | None = None,
     first_commit_subject: str | None = None,
     total_lines_added: int | None = None,
     total_lines_deleted: int | None = None,
+    churn_anchor_sha: str | None = None,
 ) -> None:
     """Store a repo's whole-history git totals, captured at index time (#730).
 
@@ -150,12 +436,18 @@ async def update_repo_git_totals(
     """
     updates = {
         "total_commit_count": total_commit_count,
+        "total_merge_commit_count": total_merge_commit_count,
         "first_commit_at": first_commit_at,
         "total_contributor_count": total_contributor_count,
         "first_commit_author": first_commit_author,
         "first_commit_subject": first_commit_subject,
         "total_lines_added": total_lines_added,
         "total_lines_deleted": total_lines_deleted,
+        # Rides with the churn pair by construction: the capture sets it only
+        # when the walk produced numbers, so "applied only when non-None" keeps
+        # anchor and totals moving together rather than letting one advance
+        # past the other.
+        "churn_anchor_sha": churn_anchor_sha,
     }
     if all(v is None for v in updates.values()):
         return
@@ -165,6 +457,8 @@ async def update_repo_git_totals(
     for attr, value in updates.items():
         if value is not None:
             setattr(repo, attr, value)
+    # Index persist is the only caller, so this is a sync; it also moves the
+    # stamp ``index_stamp`` caches whole-history answers on.
     repo.updated_at = _now_utc()
     await session.flush()
 
@@ -175,9 +469,102 @@ async def get_repository(session: AsyncSession, repo_id: str) -> Repository | No
 
 
 async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repository | None:
-    """Return a Repository by local_path, or None."""
+    """Return the Repository at *local_path*, or None.
+
+    A row whose ``local_path`` equals *local_path* wins. On a miss, the single
+    row of *local_path*'s own store is adopted when it is this checkout's (see
+    :func:`_relocated_row`): an index built in one directory and moved or
+    copied to another (another machine, a renamed folder) still names the old
+    path, and every reader keyed on the path would call the repo unindexed.
+    The row is re-pointed at *local_path* and its repo-level pages re-keyed to
+    the folder name there (#5366), once, so later lookups hit the exact path.
+    A configured or shared store, a store with two or more rows, or a row from
+    another repo is never adopted.
+    """
     result = await session.execute(select(Repository).where(Repository.local_path == local_path))
-    return result.scalar_one_or_none()
+    repo = result.scalar_one_or_none()
+    if repo is not None:
+        return repo
+    return await _adopt_relocated_row(session, local_path)
+
+
+async def _adopt_relocated_row(session: AsyncSession, local_path: str) -> Repository | None:
+    """Re-point and return the store's only row when it is *local_path*'s, else None.
+
+    Runs inside a savepoint: a read-only caller (the MCP server, status,
+    doctor) that cannot write, say because an update holds the lock, gets
+    ``None`` as before the store was moved, never a storage error or a
+    half-done move. The savings ledger follows only after the row moved.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        async with session.begin_nested():
+            repo = await _relocated_row(session, local_path)
+            if repo is None:
+                return None
+            old_name, new_name = repo.name, Path(local_path).name
+            if old_name != new_name:
+                # The folder the repo-level page ids are built from moved with
+                # the store; re-key now, before the exact-path lookup stops
+                # missing and the name change becomes invisible (#5366).
+                await rekey_repo_level_pages(
+                    session, repository_id=repo.id, old_name=old_name, new_name=new_name
+                )
+                repo.name = new_name
+    except (SQLAlchemyError, OSError) as exc:
+        _log.debug("Could not adopt the moved index's row for %s: %s", local_path, exc)
+        return None
+    await _adopt_savings_ledger(session, local_path)
+    return repo
+
+
+async def adopt_moved_repository(session: AsyncSession, local_path: str) -> Repository | None:
+    """Return the repository row for *local_path*, adopting a moved store's only row.
+
+    Kept for the update path, which adopts before it writes so
+    :func:`upsert_repository` never inserts a second row. The rule lives in
+    :func:`get_repository_by_path`, which every reader shares.
+    """
+    return await get_repository_by_path(session, local_path)
+
+
+async def adopt_moved_repository_best_effort(root: Path) -> bool:
+    """Point a moved or copied checkout's only repository row at *root*.
+
+    Run once before an update reads or writes by path: in a moved checkout the
+    exact-path lookups miss, and the update would insert a second row. See
+    :func:`adopt_moved_repository` for the rule.
+
+    Returns True when a row was rewritten. Never raises and never creates a
+    store: a missing store, a locked one or a storage error leaves the update
+    to behave exactly as it did before.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from ..database import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        has_db_store,
+        resolve_db_url,
+    )
+
+    if not has_db_store(root):
+        return False
+    engine = None
+    try:
+        engine = create_engine(resolve_db_url(root))
+        async with get_session(create_session_factory(engine)) as session:
+            exact = select(Repository.id).where(Repository.local_path == str(root))
+            if (await session.execute(exact)).first() is not None:
+                return False
+            return await _adopt_relocated_row(session, str(root)) is not None
+    except (SQLAlchemyError, OSError):
+        return False
+    finally:
+        if engine is not None:
+            await engine.dispose()
 
 
 async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
@@ -187,10 +574,18 @@ async def delete_repository(session: AsyncSession, repo_id: str) -> bool:
 
     NOTE: The caller should clean up the FTS index *before* calling this,
     since the CASCADE will delete Page rows and we lose the page IDs.
+
+    ``PageVersion`` is swept explicitly first. Its ``page_id`` foreign key is
+    declared without ``ondelete="CASCADE"``, so the cascade that removes the
+    repository's ``Page`` rows leaves the snapshots pointing at rows that no
+    longer exist and SQLite aborts the whole statement with ``FOREIGN KEY
+    constraint failed``. The pipeline's page-pruning paths already pre-delete
+    snapshots for exactly this reason; deletion is the one path that did not.
     """
     repo = await session.get(Repository, repo_id)
     if repo is None:
         return False
+    await session.execute(delete(PageVersion).where(PageVersion.repository_id == repo_id))
     await session.delete(repo)
     await session.flush()
     return True

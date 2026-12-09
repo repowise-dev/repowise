@@ -17,24 +17,68 @@ export { RepoIdentityHeader } from "./repo-identity-header";
 export type { RepoIdentityHeaderProps, RepoIdentityMeta } from "./repo-identity-header";
 
 export { RepoAvatar, githubOwnerFromRemote } from "./repo-avatar";
+export { remoteWebUrl } from "../lib/github";
 export type { RepoAvatarProps } from "./repo-avatar";
 
-export { HealthLede, healthBand } from "./health-lede";
-export type { HealthLedeProps } from "./health-lede";
+export { RepoRows } from "./repo-rows";
+export type { RepoRow, RepoRowsProps } from "./repo-rows";
+
+export { HealthLede } from "./health-lede";
+export type { HealthLedeCopy, HealthLedeProps } from "./health-lede";
 
 export { ReadsColumn } from "./reads-column";
 export type { ReadItem, ReadBarSegment } from "./reads-column";
 
 export { ChangeLine } from "./change-line";
-export type { ChangeLineProps, ChangeStat } from "./change-line";
+export type { ChangeLineCopy, ChangeLineProps, ChangeStat } from "./change-line";
 
 export { CommitRows, DecisionRows } from "./activity-lists";
 export type { CommitRow, DecisionRow } from "./activity-lists";
 
+export { AttentionAreas } from "./attention-areas";
+export type { AttentionAreasCopy } from "./attention-areas";
+export type { AttentionSectionCopy } from "./attention-section";
 export { AttentionRows } from "./attention-rows";
+export { AttentionSources } from "./attention-sources";
 export type { AttentionRowItem } from "./attention-rows";
 
 export { HotspotTable } from "./hotspot-table";
+export { actionHref } from "./action-href";
+export { NextActions, renderActionTitle } from "./next-actions";
+export type { NextActionsCopy, NextActionsProps } from "./next-actions";
 export { ExploreList } from "./explore-list";
+export { ExploreCards } from "./explore-cards";
+export type { ExploreCard, ExploreCardsProps } from "./explore-cards";
 export type { ExploreEntry } from "./explore-list";
 export { LanguageBar } from "./language-bar";
+
+export { Snapshot, SNAPSHOT_COPY, buildSnapshotFigures } from "./snapshot";
+export type { SnapshotCopy, SnapshotFigure, SnapshotPrompt, SnapshotPrompts, SnapshotProps } from "./snapshot";
+export { WeekChangeLine, WEEK_CHANGE_COPY, weekChange, weekMoved, weekStart } from "./week-change";
+export type { WeekChange, WeekChangeCopy } from "./week-change";
+export { NextStepCard, NEXT_STEP_COPY, nextStep } from "./next-step-card";
+export type { NextStep, NextStepCardProps, NextStepCopy } from "./next-step-card";
+
+export { OverviewBody } from "./overview-body";
+export { OVERVIEW_BODY_COPY } from "./overview-body";
+export type { OverviewBodyCopy, OverviewBodyProps, OverviewBodySlots } from "./overview-body";
+
+export {
+  buildChangeStats,
+  buildExplore,
+  buildExploreCards,
+  buildLanguageDistribution,
+  buildReads,
+  buildRibbon,
+  COVERAGE_ADD_COMMAND,
+  docPageCount,
+  previousSnapshotAt,
+  resolveOverviewRoutes,
+} from "./overview-model";
+export type {
+  ExploreEntryKey,
+  InventoryCopy,
+  OverviewModelCopy,
+  OverviewRoutes,
+  ResolvedOverviewRoutes,
+} from "./overview-model";

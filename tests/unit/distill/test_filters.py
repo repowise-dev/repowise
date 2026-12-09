@@ -19,6 +19,7 @@ import statistics
 import pytest
 
 from repowise.core.distill.budget import estimate_tokens, savings_pct
+from repowise.core.distill.diagnostics import parse_diagnostics
 from repowise.core.distill.filters.base import is_error_line
 from repowise.core.distill.registry import filter_registry
 
@@ -108,6 +109,188 @@ def test_go_panic_traceback_survives(load_fixture) -> None:
     assert "exit status 2" in distilled
     # Passing subtests are summarized away.
     assert "TestParserPython3/basic" not in distilled
+
+
+def test_go_verbose_failure_messages_survive(load_fixture) -> None:
+    _raw, distilled = _distill(
+        load_fixture, "go_test_verbose_fail.txt", "test_output", "go test -v ./..."
+    )
+    assert "(13 passing tests omitted)" in distilled
+    assert "--- FAIL: TestPick" in distilled
+    assert "pick_test.go:10: unexpected value" in distilled
+    pick_fail_idx = distilled.index("--- FAIL: TestPick")
+    pick_msg_idx = distilled.index("pick_test.go:10: unexpected value")
+    assert pick_fail_idx < pick_msg_idx
+
+    assert "--- FAIL: TestSub/upper" in distilled
+    assert "pick_test.go:16: subtest broke: 3" in distilled
+    sub_fail_idx = distilled.index("--- FAIL: TestSub/upper")
+    sub_msg_idx = distilled.index("pick_test.go:16: subtest broke: 3")
+    assert sub_fail_idx < sub_msg_idx
+
+    assert "TestMany/case" not in distilled
+    assert "FAIL" in distilled
+
+
+def test_go_parallel_interleaved_distill() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestA",
+            "=== PAUSE TestA",
+            "=== RUN   TestB",
+            "=== PAUSE TestB",
+            "=== CONT  TestA",
+            "=== CONT  TestB",
+            "    test_b.go:42: info message from passing TestB",
+            "--- PASS: TestB (0.01s)",
+            "    test_a.go:10: failure reason for TestA",
+            "--- FAIL: TestA (0.02s)",
+            "FAIL",
+        ]
+    )
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestA (0.02s)" in distilled
+    assert "test_a.go:10: failure reason for TestA" in distilled
+    assert "test_b.go:42: info message from passing TestB" not in distilled
+    assert "(1 passing tests omitted)" in distilled
+
+
+def test_go_chatty_test_buffer_capped_to_20() -> None:
+    lines = ["=== RUN   TestChattyFail"]
+    for i in range(35):
+        lines.append(f"    chatty_test.go:{i}: log output line {i}")
+    lines.extend(
+        [
+            "--- FAIL: TestChattyFail (0.05s)",
+            "FAIL",
+        ]
+    )
+    raw = "\n".join(lines)
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestChattyFail (0.05s)" in distilled
+    assert "log output line 0" in distilled
+    assert "log output line 9" in distilled
+    assert "log output line 14" not in distilled
+    assert "log output line 25" in distilled
+    assert "log output line 34" in distilled
+
+
+def test_go_passing_test_preserves_error_lines() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestPassingWithError",
+            "    pass_test.go:10: warning: failed connection attempt 1, retrying",
+            "    pass_test.go:11: connection established successfully",
+            "--- PASS: TestPassingWithError (0.01s)",
+            "PASS",
+        ]
+    )
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "failed connection attempt 1" in distilled
+    assert "connection established successfully" not in distilled
+    assert "(1 passing tests omitted)" in distilled
+
+
+def test_go_crash_diagnostics_survive_exit_status() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestCrash",
+            "panic: runtime error: index out of range",
+            "goroutine 1 [running]:",
+            "repowise/internal/crash.TestCrash(0x0)",
+            "exit status 2",
+            "FAIL\texample.com/crash\t0.01s",
+        ]
+    )
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "panic: runtime error: index out of range" in distilled
+    assert "goroutine 1 [running]:" in distilled
+    assert "exit status 2" in distilled
+
+
+def test_go_failure_message_not_evicted_by_many_logs() -> None:
+    lines = [
+        "=== RUN   TestEviction",
+        "    fail_test.go:5: assertion error: expected 1 got 2",
+    ]
+    for i in range(30):
+        lines.append(f"    fail_test.go:{10 + i}: debug message {i}")
+    lines.extend(
+        [
+            "--- FAIL: TestEviction (0.05s)",
+            "FAIL",
+        ]
+    )
+    raw = "\n".join(lines)
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "assertion error: expected 1 got 2" in distilled
+    assert "debug message 29" in distilled
+    assert "debug message 15" not in distilled
+
+
+def test_go_parent_diagnostics_survive_subtests() -> None:
+    raw = "\n".join(
+        [
+            "=== RUN   TestParent",
+            "=== RUN   TestParent/sub",
+            "--- PASS: TestParent/sub (0.01s)",
+            "    parent_test.go:25: got 1, want 2",
+            "--- FAIL: TestParent (0.02s)",
+            "FAIL",
+        ]
+    )
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestParent (0.02s)" in distilled
+    assert "parent_test.go:25: got 1, want 2" in distilled
+
+
+def test_go_error_heavy_test_strictly_bounded_to_20() -> None:
+    lines = ["=== RUN   TestManyErrors"]
+    for i in range(35):
+        lines.append(f"    fail_test.go:{i}: error message {i}")
+    lines.extend(
+        [
+            "--- FAIL: TestManyErrors (0.05s)",
+            "FAIL",
+        ]
+    )
+    raw = "\n".join(lines)
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestManyErrors (0.05s)" in distilled
+    assert "error message 0" in distilled
+    assert "error message 9" in distilled
+    assert "error message 14" not in distilled
+    assert "error message 15" in distilled
+    assert "error message 34" in distilled
+
+
+def test_go_failure_diagnostic_survives_many_subsequent_logs() -> None:
+    lines = [
+        "=== RUN   TestPick",
+        "    pick_test.go:10: got \"alpha\" want \"beta\"",
+    ]
+    for i in range(30):
+        lines.append(f"    pick_test.go:{20 + i}: debug output line {i}")
+    lines.extend(
+        [
+            "--- FAIL: TestPick (0.05s)",
+            "FAIL",
+        ]
+    )
+    raw = "\n".join(lines)
+    f = filter_registry.get("test_output")
+    distilled = f.distill(raw, command="go test -v ./...")
+    assert "--- FAIL: TestPick (0.05s)" in distilled
+    assert "got \"alpha\" want \"beta\"" in distilled
+    assert "debug output line 29" in distilled
+    assert "debug output line 15" not in distilled
 
 
 def test_cargo_failures_section_survives(load_fixture) -> None:
@@ -238,6 +421,160 @@ def test_lint_unrecognized_raises() -> None:
         f.distill("random text\n" * 50, command="npm run lint")
 
 
+# -- distill --format json: structured diagnostics -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fixture", "count", "first", "source"),
+    [
+        ("tsc_errors.txt", 6, ("src/components/chat/chat-interface.tsx", 112, 18, "error", "TS2345"), "tsc"),
+        ("mypy_errors.txt", 8, ("packages/core/src/repowise/core/distill/markers.py", 31, None, "error", "assignment"), "mypy"),
+        ("eslint_fail.txt", 19, (None, 9, 5, "error", "react-hooks/rules-of-hooks"), "eslint"),
+        ("ruff_check_concise.txt", 671, (None, 14, 22, "warning", "TC003"), "concise"),
+        ("ruff_check_full.txt", 67, (None, 33, 1, "warning", "I001"), "ruff_full"),
+        ("clippy_warnings.txt", 15, ("src/walker.rs", 42, 9, "warning", "unused_variables"), "clippy"),
+        ("golangci_lint.txt", 24, ("internal/scan/walker.go", 42, 2, "warning", "ineffassign"), "golangci"),
+    ],
+)  # fmt: skip
+def test_parse_diagnostics_fixtures(load_fixture, fixture, count, first, source) -> None:
+    result = parse_diagnostics(load_fixture(fixture), 1)
+    assert result["status"] == "errors"
+    assert result["source"] == source
+    assert len(result["diagnostics"]) == count
+    d = result["diagnostics"][0]
+    file, line, col, severity, code = first
+    if file is not None:  # Windows-captured fixtures: only check the path is filled
+        assert d["file"] == file
+    assert d["file"]
+    assert (d["line"], d["col"], d["severity"], d["code"]) == (line, col, severity, code)
+
+
+@pytest.mark.parametrize(
+    ("output", "record"),
+    [
+        (
+            "Program.cs(10,5): error CS1002: ; expected [/src/app.csproj]",
+            ("Program.cs", 10, 5, "error", "CS1002", "msbuild"),
+        ),
+        (
+            "main.c:3:5: error: unknown type name 'foo' [-Wfoo]",
+            ("main.c", 3, 5, "error", "-Wfoo", "gnu"),
+        ),
+        (
+            "Main.java:7: error: ';' expected",
+            ("Main.java", 7, None, "error", None, "gnu"),
+        ),
+        (
+            "./main.go:12:2: undefined: x",
+            ("./main.go", 12, 2, "error", None, "gnu"),
+        ),
+        (
+            'app.py:4: error: Name "x" is not defined  [name-defined]',
+            ("app.py", 4, None, "error", "name-defined", "mypy"),
+        ),
+        (
+            "app/(auth)/page.tsx(3,7): error TS2322: Type 'string' is not assignable.",
+            ("app/(auth)/page.tsx", 3, 7, "error", "TS2322", "tsc"),
+        ),
+    ],
+)
+def test_parse_diagnostics_single_lines(output, record) -> None:
+    result = parse_diagnostics(output + "\n", 1)
+    assert result["status"] == "errors"
+    [d] = result["diagnostics"]
+    assert (d["file"], d["line"], d["col"], d["severity"], d["code"], d["source"]) == record
+
+
+def test_parse_diagnostics_windows_drive_path() -> None:
+    [d] = parse_diagnostics("C:\\src\\main.c:3:5: error: bad\n", 1)["diagnostics"]
+    assert (d["file"], d["line"], d["col"]) == ("C:\\src\\main.c", 3, 5)
+
+
+def test_parse_diagnostics_gcc_fatal_error_not_lost_beside_errors() -> None:
+    out = (
+        "main.c:3:5: error: unknown type name 'foo'\n"
+        "main.c:1:10: fatal error: missing.h: No such file or directory\n"
+    )
+    result = parse_diagnostics(out, 1)
+    assert result["source"] == "gnu"
+    assert [d["severity"] for d in result["diagnostics"]] == ["error", "error"]
+    assert "missing.h" in result["diagnostics"][1]["message"]
+
+
+def test_parse_diagnostics_dotnet_summary_duplicates_collapse() -> None:
+    line = "Program.cs(10,5): error CS1002: ; expected [/src/app.csproj]\n"
+    out = line + "\nBuild FAILED.\n\n" + line + "    0 Warning(s)\n    1 Error(s)\n"
+    [d] = parse_diagnostics(out, 1)["diagnostics"]
+    assert d["message"] == "; expected"
+
+
+def test_parse_diagnostics_gnu_note_attaches_to_previous() -> None:
+    out = "./a.go:1:1: undefined: x\n./a.go:1:1: note: declared here\n"
+    [d] = parse_diagnostics(out, 1)["diagnostics"]
+    assert "declared here" in d["message"]
+
+
+@pytest.mark.parametrize(
+    ("output", "exit_code", "status"),
+    [
+        ("", 0, "clean"),
+        ("bash: tsc: command not found\n", 127, "unavailable"),
+        ("bash: tsc: command not found\nhint: install typescript\n", 1, "unavailable"),
+        ("sh: 1: tsc: not found\n", 1, "unavailable"),
+        ("something went sideways\nno idea\n", 1, "unparsed"),
+        ("E   AssertionError: 'command not found' not in output\n", 1, "unparsed"),
+        # severity-less path:line lines that are not diagnostics
+        ("x.py:12: DeprecationWarning: old\n12:30:45: starting\nserver.go:42: listening\n", 0, "clean"),
+        ("x.py:3: note: Revealed type is 'int'\nSuccess: no issues found in 1 source file\n", 0, "clean"),
+    ],
+)  # fmt: skip
+def test_parse_diagnostics_status(output, exit_code, status) -> None:
+    result = parse_diagnostics(output, exit_code)
+    assert result["status"] == status
+    assert result["exit_code"] == exit_code
+    assert result["diagnostics"] == []
+    if status == "unavailable":
+        assert result["reason"] in ("bash: tsc: command not found", "sh: 1: tsc: not found")
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (  # npm run check: tsc then eslint
+            "src/a.ts(3,7): error TS2322: Type 'string' is not assignable.\n"
+            "/repo/src/b.ts\n  9:5  error  Bad hook  react-hooks/rules-of-hooks\n",
+            [("/repo/src/b.ts", "eslint"), ("src/a.ts", "tsc")],
+        ),
+        (  # mypy then gcc, including a fatal error
+            "app.py:4: error: Name \"x\" is not defined  [name-defined]\n"
+            "main.c:3:5: error: unknown type name 'foo'\n"
+            "main.c:1:10: fatal error: missing.h: No such file or directory\n",
+            [("app.py", "mypy"), ("main.c", "gnu"), ("main.c", "gnu")],
+        ),
+        (  # ruff then mypy
+            "app.py:1:8: F401 [*] `os` imported but unused\n"
+            "app.py:4: error: Name \"x\" is not defined  [name-defined]\n",
+            [("app.py", "mypy"), ("app.py", "concise")],
+        ),
+        (  # tsc and eslint on the same line
+            "/repo/src/a.ts(3,7): error TS2322: Type 'string' is not assignable.\n"
+            "/repo/src/a.ts\n  3:7  error  Bad hook  react-hooks/rules-of-hooks\n",
+            [("/repo/src/a.ts", "eslint"), ("/repo/src/a.ts", "tsc")],
+        ),
+    ],
+)  # fmt: skip
+def test_parse_diagnostics_mixed_tools_keeps_both(output, expected) -> None:
+    result = parse_diagnostics(output, 1)
+    assert [(d["file"], d["source"]) for d in result["diagnostics"]] == expected
+
+
+def test_parse_diagnostics_records_beat_exit_127() -> None:
+    out = "src/a.ts(3,7): error TS2322: bad.\nsh: 1: missingtool: not found\n"
+    result = parse_diagnostics(out, 127)
+    assert result["status"] == "errors"
+    assert "reason" not in result
+
+
 # -- git family -------------------------------------------------------------------
 
 
@@ -266,13 +603,52 @@ def test_git_status_clean_tree() -> None:
     assert "clean" in distilled
 
 
-def test_git_log_subjects_only(load_fixture) -> None:
+def test_git_log_subject_and_author(load_fixture) -> None:
     raw, distilled = _distill(load_fixture, "git_log_full.txt", "git_log", "git log -40")
     lines = distilled.splitlines()
-    assert "40 commits" in lines[0]
-    # Most recent commit subject is present with its short sha.
-    assert any("2ef3f76c" in ln for ln in lines)
+    assert lines[0] == "40 commits (subject and author)"
+    # Most recent commit is present with its short sha and author, no email.
+    first = next(ln for ln in lines if "2ef3f76c" in ln)
+    assert "Raghav Chamadiya" in first
+    assert "@" not in distilled
     assert _pct(raw, distilled) >= 80.0
+
+
+@pytest.mark.parametrize(
+    ("command", "kept"),
+    [
+        ("git log", 20),
+        ("git log -n 30", 30),
+        ("git log -n30", 30),
+        ("git log --max-count=25", 25),
+        ("git log --max-count 25 --stat", 25),
+        ("git log -35", 35),
+        ("git log -n 5 -n 33", 33),
+    ],
+)
+def test_git_log_honours_an_explicit_count(load_fixture, command: str, kept: int) -> None:
+    _raw, distilled = _distill(load_fixture, "git_log_full.txt", "git_log", command)
+    assert len(distilled.splitlines()) == kept + 1
+
+
+def test_git_log_caps_an_explicit_count_at_the_ceiling() -> None:
+    from repowise.core.distill.filters import git_log
+
+    total = git_log.MAX_REQUESTED + 50
+    commit = "commit {:040x}\nAuthor: A <a@x>\nDate:   Thu Jun 5 10:12:01 2026 +0530\n\n    s\n"
+    raw = "\n".join(commit.format(i) for i in range(total))
+    distilled = filter_registry.get("git_log").distill(raw, command="git log -n 500")
+    lines = distilled.splitlines()
+    assert lines[0] == f"{total} commits (showing 100 most recent; subject and author)"
+    assert len(lines) == git_log.MAX_REQUESTED + 1
+
+
+def test_git_log_oneline_honours_an_explicit_count() -> None:
+    raw = "\n".join(f"{i:07x}a subject {i}" for i in range(60))
+    distilled = filter_registry.get("git_log").distill(raw, command="git log --oneline -n 50")
+    lines = distilled.splitlines()
+    assert lines[0] == "60 commits (showing 50 most recent; oneline)"
+    assert len(lines) == 51
 
 
 def test_git_diff_keeps_structure(load_fixture) -> None:
@@ -400,3 +776,57 @@ def test_all_core_filters_registered() -> None:
         "file_listing",
         "logs",
     }
+
+
+def test_git_log_zero_count_renders_only_the_header(load_fixture) -> None:
+    _raw, distilled = _distill(load_fixture, "git_log_full.txt", "git_log", "git log -n 0")
+    assert distilled == "40 commits (showing 0 most recent; subject and author)"
+
+
+def test_a_small_listing_keeps_every_name() -> None:
+    """A 94-entry ``ls`` sampled to four names forced a second call; small ones stay whole."""
+    from repowise.core.distill.filters.file_listing import _LOSSLESS_ENTRIES
+
+    f = filter_registry.get("file_listing")
+    assert f is not None
+    flat = [f"module_{i:03d}.py" for i in range(94)]
+    tree = [f"pkg/sub{i % 7}/file_{i:03d}.py" for i in range(_LOSSLESS_ENTRIES)]
+    for names in (flat, tree):
+        distilled = f.distill("\n".join(names) + "\n", command="ls")
+        for name in names:
+            assert name.rsplit("/", 1)[-1] in distilled
+        assert "more" not in distilled
+
+
+def test_a_flood_is_still_sampled() -> None:
+    from repowise.core.distill.filters.file_listing import _LOSSLESS_ENTRIES
+
+    f = filter_registry.get("file_listing")
+    assert f is not None
+    names = [f"pkg/file_{i:04d}.py" for i in range(_LOSSLESS_ENTRIES + 1)]
+    distilled = f.distill("\n".join(names) + "\n", command="find pkg")
+    assert "more" in distilled
+    assert names[-1].rsplit("/", 1)[-1] not in distilled
+
+
+def test_ls_long_keeps_every_entry_when_small(load_fixture) -> None:
+    raw, distilled = _distill(load_fixture, "ls_la.txt", "file_listing", "ls -la")
+    entries = [ln.split()[-1] for ln in raw.splitlines() if ln[:1] in "-dl" and len(ln.split()) >= 9]
+    assert entries
+    assert "more entries" not in distilled
+    for name in entries:
+        assert name in distilled
+
+
+def test_parse_diagnostics_rustc_abort_summary_is_not_a_record() -> None:
+    out = (
+        "error[E0308]: mismatched types\n"
+        " --> src/main.rs:2:18\n"
+        "  |\n"
+        '2 |     let x: i32 = "a";\n'
+        "  |                  ^^^ expected `i32`, found `&str`\n"
+        "\n"
+        "error: aborting due to 1 previous error\n"
+    )
+    [d] = parse_diagnostics(out, 1)["diagnostics"]
+    assert (d["file"], d["line"], d["source"]) == ("src/main.rs", 2, "clippy")

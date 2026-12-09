@@ -2,18 +2,18 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "dev.repowise/repowise",
   "title": "Repowise",
-  "description": "Codebase intelligence for AI coding agents — graph, git history, docs, decisions, code health.",
+  "description": "This repo's dependency graph, git history and decisions, so your agent answers from evidence.",
   "repository": {
     "url": "https://github.com/repowise-dev/repowise",
     "source": "github"
   },
   "websiteUrl": "https://www.repowise.dev",
-  "version": "0.17.1",
+  "version": "0.63.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "repowise",
-      "version": "0.17.1",
+      "version": "0.63.0",
       "transport": {
         "type": "stdio"
       },
@@ -26,8 +26,8 @@
         {
           "type": "positional",
           "valueHint": "repo_path",
-          "description": "Absolute path to the repository to serve (must be indexed first with `repowise init`)",
-          "isRequired": true,
+          "description": "Path to the repository to serve, indexed first with `repowise init`. Optional: if omitted, the server serves the nearest indexed repository at or above the working directory, falling back to the working directory itself when there is none.",
+          "isRequired": false,
           "format": "filepath"
         },
         {
@@ -37,6 +37,12 @@
           "description": "Transport protocol"
         }
       ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.repowise.dev/mcp"
     }
   ]
 }

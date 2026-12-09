@@ -1,14 +1,9 @@
 """CLI test configuration.
 
-CLI commands write user-level config as a side effect (``repowise init``
-registers the MCP server and hooks in ``~/.claude/settings.json``, enables
-tool search, and touches Claude Desktop / Codex config). A test that drives a
-command end-to-end against a pytest tmp_path would therefore leak that temp
-path into the developer's real settings, a wedged registration that breaks
-every subsequent Claude Code session until repaired. The autouse fixture
-below points "home" at a per-test temp directory so no CLI test can ever
-touch real user-level config; tests that build their own fake home simply
-patch over it.
+Home isolation (``_isolated_home``) lives in ``tests/unit/conftest.py`` and
+covers every unit test. CLI tests also pin ``Path.home`` to that directory, so
+a command that writes user-level config cannot reach the real one even through
+a variable the shared fixture does not move.
 """
 
 from __future__ import annotations
@@ -19,9 +14,47 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path_factory, monkeypatch):
-    fake_home = tmp_path_factory.mktemp("home")
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("USERPROFILE", str(fake_home))
-    monkeypatch.setattr(Path, "home", lambda: fake_home)
-    return fake_home
+def _pinned_home(_isolated_home, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: _isolated_home)
+
+
+@pytest.fixture(autouse=True)
+def _unicode_terminal(monkeypatch):
+    """Pin the Unicode glyphs, whatever stdout the test runner itself has.
+
+    Glyphs follow the encoding stdout had when ``repowise.cli`` was imported, so
+    a ``-s`` run on a cp1252 pipe would otherwise switch every test to ASCII.
+    Tests of the ASCII forms set the encoding themselves.
+    """
+    from repowise.cli import _stdio
+
+    monkeypatch.setattr(_stdio, "_original_stdout_encoding", "utf-8")
+
+
+@pytest.fixture
+def instrumented(monkeypatch):
+    """Run a command group under the root's telemetry wrapper.
+
+    Returns ``run(group, args) -> (result, fields)``: the ``CliRunner`` result
+    and the keyword arguments of the one ``command_run`` event recorded.
+    """
+    from click.testing import CliRunner
+
+    from repowise.cli._instrumented_group import InstrumentedGroup
+    from repowise.cli.platform import telemetry
+
+    recorded: list[dict] = []
+    monkeypatch.setattr(telemetry, "maybe_show_notice", lambda: None)
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: recorded.append(kw))
+
+    def run(group, args):
+        # Outcome fields are per process; a test that called a command's helper
+        # outside the group (init's, say) leaves some behind in this worker.
+        telemetry.drain_command_outcome()
+        root = InstrumentedGroup("repowise")
+        root.add_command(group)
+        result = CliRunner(mix_stderr=False).invoke(root, [group.name, *args])
+        assert len(recorded) == 1, result.output
+        return result, recorded.pop()
+
+    return run
