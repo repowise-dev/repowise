@@ -579,13 +579,21 @@ def unsynced_sources(root: Path, environ: Mapping[str, str] | None = None) -> tu
 def sources_by_sync(
     root: Path, environ: Mapping[str, str] | None = None
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Configured sources at *root* by name: ``(never synced, stored a sync)``."""
+    """Configured sources at *root* by name: ``(never synced, stored a sync)``.
+
+    A name stored a sync once every configured source of that name did (each
+    seam keeps its own ledger): Sentry's issue pass can store an empty batch
+    without reaching Sentry, so one stored seam says nothing about the rest.
+    """
     from repowise.core.repo_config import load_repo_config
 
     config = load_repo_config(root)
-    planned = [p for p in plan_sources(config, environ, root=root) if p.configured]
-    stored = [bool(ledger_entry(root, p).get("last_stored_at")) for p in planned]
+    stored: dict[str, bool] = {}
+    for p in plan_sources(config, environ, root=root):
+        if p.configured:
+            done = bool(ledger_entry(root, p).get("last_stored_at"))
+            stored[p.name] = stored.get(p.name, True) and done
     return (
-        tuple(p.name for p, s in zip(planned, stored, strict=True) if not s),
-        tuple(p.name for p, s in zip(planned, stored, strict=True) if s),
+        tuple(name for name, done in stored.items() if not done),
+        tuple(name for name, done in stored.items() if done),
     )

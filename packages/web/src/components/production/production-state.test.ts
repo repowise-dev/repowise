@@ -69,6 +69,21 @@ describe("productionOffers", () => {
     expect(offers[1]!.found).toBeNull();
   });
 
+  it("lists only plugins whose data lands on Production: issue history lands on Commits", () => {
+    const forge = row("plugin_suggested", {
+      plugin: "forge",
+      surface: "setup",
+      view: "repo.commits",
+      command: "repowise sources sync --source forge",
+    });
+    expect(productionOffers([sentry, postgres, forge]).map((o) => o.plugin)).toEqual([
+      "sentry",
+      "postgres",
+    ]);
+    // With only issue history left, the page has no step of its own open.
+    expect(productionState([forge], true, 3).kind).toBe("full");
+  });
+
   it("keeps profiles found on disk beside the plugin cards, and never offers a plan as a check", () => {
     const found = row("evidence_found", { title: "Connect the profile at app.prof" });
     const otel = row("plugin_suggested", {

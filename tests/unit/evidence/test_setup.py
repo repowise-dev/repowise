@@ -547,7 +547,6 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
         "repowise plugins add sentry",
         "repowise config set plugins.sentry.org '<value>'",
         "repowise config set plugins.sentry.projects '<value>'",
-        "repowise config set plugins.sentry.runtime_root '<value>'",
         "repowise sources sync --source sentry",
     ]
     # The token comes from .repowise/.env: a placeholder in the step would win over it.

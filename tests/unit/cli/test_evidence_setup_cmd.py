@@ -390,7 +390,9 @@ def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(
     words = " ".join(text.split())
     assert "Production errors: Sentry is declared in pyproject.toml." in words
     assert "repowise plugins add sentry" in words
-    assert "repowise config set plugins.sentry.runtime_root '<value>'" in words
+    assert "repowise config set plugins.sentry.org '<value>'" in words
+    # Only the settings the plugin requires are steps; an optional one is never asked before install.
+    assert "repowise config set plugins.sentry.runtime_root" not in words
     assert "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" in words
     assert "SENTRY_TOKEN=<token> in its environment" not in words
     # Everything else is printed as it was (log lines aside).

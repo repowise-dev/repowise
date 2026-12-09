@@ -3693,7 +3693,8 @@
       "hidden": {
         "tests": "Coverage step hidden. Show",
         "docs": "Documentation step hidden. Show",
-        "production": "Production step hidden. Show"
+        "production": "Production step hidden. Show",
+        "commits": "Issue history step hidden. Show"
       },
       "hosted": {
         "docs": "Or use repowise.dev, model included",
