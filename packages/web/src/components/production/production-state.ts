@@ -15,6 +15,8 @@ export interface ProductionOffer {
   plugin: string | null;
   /** The command that shows the step worked (a plugin's first sync); null when there is none. */
   verify: string | null;
+  /** What in the repository suggested it, e.g. "sentry-sdk in pyproject.toml"; null when the row names nothing. */
+  found: string | null;
 }
 
 /**
@@ -66,6 +68,7 @@ export function productionOffers(
     step,
     plugin: row.plugin ?? null,
     verify: verifyOf(row),
+    found: row.why?.find((w) => w.label === "found")?.value ?? null,
   }));
 }
 

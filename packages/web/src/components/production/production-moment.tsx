@@ -2,12 +2,8 @@
 
 import useSWR from "swr";
 import { useFormatter, useTranslations } from "next-intl";
-import {
-  PLUGIN_MARKS,
-  PluginMark,
-  isPluginMarkId,
-  type PluginMarkId,
-} from "@repowise-dev/ui/shared/plugin-mark";
+import type { SetupPluginEntry } from "@repowise-dev/types/generated/http";
+import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import {
   StepEmpty,
   type StepEmptyLabels,
@@ -22,32 +18,6 @@ import { stepPrompt } from "@/components/setup/page-step";
 import type { ProductionOffer } from "./production-state";
 
 const QUIET = { revalidateOnFocus: false, shouldRetryOnError: false } as const;
-
-/**
- * Catalog plugin ids whose mark has another id. Ceiling: the setup rows carry
- * the plugin id, not the catalog's `mark`; once the Setup payload serves the
- * catalog entry, read its `mark` instead of this table.
- */
-const MARK_OF: Record<string, PluginMarkId> = {
-  postgres: "postgresql",
-  forge: "github",
-};
-
-function markOf(plugin: string): PluginMarkId | null {
-  return MARK_OF[plugin] ?? (isPluginMarkId(plugin) ? plugin : null);
-}
-
-/** The plugin's mark, named by the mark's title (its id when it has no mark). */
-function OfferMark({ plugin }: { plugin: string }) {
-  const mark = markOf(plugin);
-  return (
-    <PluginMark
-      mark={mark}
-      title={mark ? PLUGIN_MARKS[mark].title : plugin}
-      size={32}
-    />
-  );
-}
 
 interface Figure {
   key: string;
@@ -132,20 +102,30 @@ function KnownNow({ repoId }: { repoId: string }) {
 export function ProductionMoment({
   repoId,
   offers,
+  plugins,
 }: {
   repoId: string;
   offers: readonly ProductionOffer[];
+  /** The Setup payload's catalog entries, by plugin id: each card's name, mark and what it adds. */
+  plugins: Record<string, SetupPluginEntry> | null | undefined;
 }) {
   const t = useTranslations("views.production.moment");
   const s = useTranslations("setup.step");
   const { repo } = useRepo(repoId);
   const repoName = repo?.name ?? repoId;
-  const items: StepItem[] = offers.map((offer) => ({
-    step: offer.step,
-    prompt: () => stepPrompt(repoName, offer.step),
-    verifyCommand: offer.verify,
-    mark: offer.plugin ? <OfferMark plugin={offer.plugin} /> : undefined,
-  }));
+  const items: StepItem[] = offers.map((offer) => {
+    const entry = offer.plugin ? plugins?.[offer.plugin] : undefined;
+    return {
+      // A plugin's card says what that plugin adds; the row's own payoff is one line for every plugin.
+      step: entry ? { ...offer.step, payoff: entry.unlocks } : offer.step,
+      prompt: () => stepPrompt(repoName, offer.step),
+      verifyCommand: offer.verify,
+      reason: offer.found ? t("found", { what: offer.found }) : null,
+      mark: offer.plugin ? (
+        <PluginMark mark={entry?.mark} title={entry?.title ?? offer.plugin} size={32} />
+      ) : undefined,
+    };
+  });
   const [first, ...more] = items;
   if (!first) return null;
   const labels: StepEmptyLabels = {

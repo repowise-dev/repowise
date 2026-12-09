@@ -358,6 +358,8 @@ export interface StepEmptyProps {
   verifyCommand?: string | null | undefined;
   /** A mark beside the step's title, e.g. the plugin's `PluginMark`. */
   mark?: ReactNode;
+  /** Why this repository is offered the step, e.g. "Found sentry-sdk in pyproject.toml." */
+  reason?: string | null | undefined;
   /** Further steps that each fill the page on their own (one per suggested
    *  plugin, say), listed under the first, each with its own prompt. */
   more?: readonly StepItem[] | undefined;
@@ -373,6 +375,7 @@ export interface StepItem {
   prompt: () => string;
   verifyCommand?: string | null | undefined;
   mark?: ReactNode;
+  reason?: string | null | undefined;
 }
 
 const MICRO_LABEL =
@@ -389,12 +392,13 @@ export function StepEmpty({
   preview,
   verifyCommand,
   mark,
+  reason,
   more = [],
   footer,
   onCopyPrompt,
   className,
 }: StepEmptyProps) {
-  const items: StepItem[] = [{ step, prompt, verifyCommand, mark }, ...more];
+  const items: StepItem[] = [{ step, prompt, verifyCommand, mark, reason }, ...more];
   return (
     <section
       aria-label={more.length > 0 ? labels.stepHeading : step.title}
@@ -420,9 +424,13 @@ export function StepEmpty({
   );
 }
 
-/** One step: title (with its mark), full account, the agent prompt, the command, the verify line. */
+/**
+ * One step: title (with its mark), its payoff and why it is offered, the
+ * agent prompt, the command, the verify line. The full account rides in the
+ * prompt.
+ */
 function StepCard({
-  item: { step, prompt, verifyCommand, mark },
+  item: { step, prompt, verifyCommand, mark, reason },
   labels,
   onCopyPrompt,
 }: {
@@ -436,8 +444,11 @@ function StepCard({
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-[var(--color-text-primary)]">{step.title}</p>
         <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          {step.impact}
+          {step.payoff}
         </p>
+        {reason ? (
+          <p className="mt-1 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{reason}</p>
+        ) : null}
         <div className="mt-4">
           <AiPromptButton
             copyText={prompt}

@@ -668,6 +668,7 @@
         "knowsHeading": "What Repowise knows now",
         "addsHeading": "What connecting adds",
         "verify": "Check with",
+        "found": "Found {what}.",
         "symbols": "symbols in the graph across {files, number} files, each with what calls it.",
         "commits": "commits read from history, {fixes, number} of them fixes, so each change has an owner and a risk.",
         "causes": "performance causes found in production code from its shape alone. A connected run ranks them by measured time.",

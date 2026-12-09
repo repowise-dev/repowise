@@ -20,6 +20,7 @@ const row = (rule: string, over: Partial<NextAction> = {}) =>
 
 const sentry = row("plugin_suggested", {
   plugin: "sentry",
+  why: [{ label: "found", value: "sentry-sdk in pyproject.toml", basis: "measured" }],
   title: "Connect production errors from Sentry",
   command: "repowise plugins add sentry",
   commands: [
@@ -64,6 +65,8 @@ describe("productionOffers", () => {
     expect(offers[0]!.verify).toBe("repowise sources sync --source sentry");
     expect(offers[1]!.verify).toBeNull();
     expect(offers[0]!.step.title).toBe("Connect production errors from Sentry");
+    expect(offers[0]!.found).toBe("sentry-sdk in pyproject.toml");
+    expect(offers[1]!.found).toBeNull();
   });
 
   it("offers the generic evidence step when the repository gives no plugin signal", () => {

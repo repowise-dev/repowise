@@ -114,7 +114,7 @@ function useProductionStep(repoId: string) {
   const band = usePageStepBand({ repoId, view: PRODUCTION_VIEW, nudges: [hasPlugin && "plugins"] });
   const lead =
     state.kind === "empty" ? (
-      <ProductionMoment repoId={repoId} offers={state.offers} />
+      <ProductionMoment repoId={repoId} offers={state.offers} plugins={data?.setup?.plugins} />
     ) : state.kind === "band" ? (
       band.element
     ) : null;

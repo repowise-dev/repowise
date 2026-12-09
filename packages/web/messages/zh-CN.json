@@ -668,6 +668,7 @@
         "knowsHeading": "Repowise 现在已知的内容",
         "addsHeading": "接入之后能看到什么",
         "verify": "验证命令",
+        "found": "发现 {what}。",
         "symbols": "个符号已在图谱中，分布于 {files, number} 个文件，每个都标出了调用方。",
         "commits": "次提交已从历史中读取，其中 {fixes, number} 次是修复，因此每次改动都有负责人和风险。",
         "causes": "个性能问题仅凭代码结构在生产代码中找到。接入真实运行后，会按实测耗时排序。",
