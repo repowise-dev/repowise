@@ -17,6 +17,7 @@ from repowise.core.analysis.dead_code.serving import (
     build_summary,
     build_tiers,
     compute_impact,
+    coverage_line,
     dead_code_finding_id,
     excluded_kinds,
     merge_summary_counts,
@@ -27,9 +28,12 @@ from repowise.core.analysis.dead_code.serving import (
     split_production,
     summary_counts,
 )
-from repowise.core.analysis.finding_registry import excluded_types, served_previews
+from repowise.core.analysis.finding_registry import excluded_types, is_shown, served_previews
 from repowise.core.persistence.crud import get_dead_code_findings
-from repowise.core.persistence.crud.analysis.dead_code import finding_origins
+from repowise.core.persistence.crud.analysis.dead_code import (
+    finding_origins,
+    production_languages,
+)
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
@@ -332,6 +336,15 @@ async def get_dead_code(
     _attach_resolution_basis(summary, resolution_basis)
     _drop_empty_tier_descriptions(tiers)
     result = {"headline": _headline(summary, tiers), **result}
+    # A list that holds every match can read as exhaustive; say what no pass judged.
+    if _shows_every_match(tiers) and (
+        line := coverage_line(
+            await _production_languages(ctx),
+            private_listed=_private_shown(include_internals, filters),
+            private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
+        )
+    ):
+        result = {"headline": result["headline"], "coverage": line, **result}
 
     result["_meta"] = _build_meta(repository=repository)
     _attach_preview(result)
@@ -401,6 +414,27 @@ async def _knows_directory(
         .limit(1)
     )
     return row.first() is not None
+
+
+async def _production_languages(ctx: Any) -> list[str]:
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        return await production_languages(session, repository.id)
+
+
+def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
+    """Whether a call with *include_internals* lists ``unused_internal``: the
+    registry withholds a hidden type even when asked for it."""
+    return include_internals and is_shown(
+        "unused_internal",
+        requested=["unused_internal"],
+        include_provisional=filters.include_unverified,
+    )
+
+
+def _shows_every_match(tiers: dict[str, Any]) -> bool:
+    """Whether the tiers list every finding that matched, none cut by the limit."""
+    return all(len(t["findings"]) == t["count"] for t in tiers.values())
 
 
 def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:

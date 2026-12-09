@@ -295,6 +295,11 @@ There is no allowlist file for dead-code findings; use the dashboard status.
 - Languages without dynamic-import markers get no dynamic-import cap.
 - Rust private items are never reported: rustc's `dead_code` lint covers them
   with type and macro information this analysis lacks.
+- Public methods and fields are judged by no pass: unused-export skips
+  members (they are reached through their type) and unused-internal judges
+  private symbols only. Outside TypeScript and JavaScript the same holds for
+  public constants. A `get_dead_code` reply that lists every match says so in
+  `coverage`, and `repowise dead-code` prints the same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -13,6 +14,7 @@ from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_del
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
+    PRODUCTION_ORIGIN,
     CrossRepoLookup,
     ServedFinding,
     finding_origins_from,
@@ -23,8 +25,9 @@ from repowise.core.analysis.dead_code.serving import (
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import path_origin
 
-from ...models import DeadCodeFinding, HealthFileMetric, _new_uuid
+from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
 from .shown import gated_counts, shown, ungated
@@ -337,6 +340,31 @@ async def finding_origins(
         )
         held[folder] = list(rows.scalars())
     return finding_origins_from(findings, stored, held=held)
+
+
+async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
+    """The languages of the repository's production files, most files first,
+    for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
+    files every dead-code surface lists findings for. Empty when dead-code
+    analysis never stored a result, so no surface says what it judged."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.components.store import dead_code_ran
+
+    if not await dead_code_ran(session, repository_id):
+        return []
+
+    rows = await session.execute(
+        select(GraphNode.node_id, GraphNode.language).where(
+            GraphNode.repository_id == repository_id, GraphNode.node_type == "file"
+        )
+    )
+    stored = await stored_origins(session, repository_id, None)
+    counts = Counter(
+        language
+        for path, language in rows.tuples()
+        if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return [language for language, _ in counts.most_common()]
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:

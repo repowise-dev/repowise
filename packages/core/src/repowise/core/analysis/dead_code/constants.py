@@ -34,6 +34,13 @@ _DEAD_CODE_EXEMPT_LANGUAGES: frozenset[str] = (
     _NON_CODE_LANGUAGES | _LANG_REGISTRY.dead_code_exempt_languages()
 )
 
+# Languages whose private symbols the unused-internal pass never judges. Rust:
+# the compiler's ``dead_code`` lint already reports these, with macro expansion
+# and types a static graph cannot match. The exempt languages (COBOL) are
+# entered by a runtime the graph cannot see, as in the file and export passes;
+# a COBOL paragraph is judged by ``cobol_paragraphs`` instead.
+_UNJUDGED_INTERNAL_LANGUAGES: frozenset[str] = _DEAD_CODE_EXEMPT_LANGUAGES | {"rust"}
+
 # Extensions a JS tool's config file may take.
 _JS_TOOL_EXTS: tuple[str, ...] = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 # A JS tool's config file: ``<tool>.config.<ext>`` and variants like
