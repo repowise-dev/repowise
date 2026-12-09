@@ -18,11 +18,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.evidence.error_payload import NO_ERROR_RUNS, most_users
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.server.mcp_server._error_groups import group_brief, release_note, run_brief
+
+if TYPE_CHECKING:
+    from repowise.core.plugins.catalog import CatalogEntry, Signal
 
 _log = logging.getLogger("repowise.mcp.health")
 
@@ -65,7 +69,7 @@ async def errors_block(
         limit=None if files is not None else max(req.cursor + cap, 1),
     )
     if found is None:
-        return await _no_error_runs(session, repository.id)
+        return await _no_error_runs(session, repository)
     ranked = sorted(found["groups"], key=most_users)
     shown = ranked[req.cursor : req.cursor + cap]
     raised = {g["raised_in"] for g in shown if g["raised_in"]}
@@ -80,24 +84,46 @@ async def errors_block(
     return _block(found, groups, shown, total, req.cursor)
 
 
-async def _no_error_runs(session: Any, repo_id: str) -> dict[str, Any]:
+async def _no_error_runs(session: Any, repository: Any) -> dict[str, Any]:
     """The empty state, with ``connect`` when the production code reports to an
-    error tracker: which one, and the command that plans connecting it. Nothing
-    more when none is declared, so a repository with no tracker pays nothing."""
-    from repowise.core.evidence.runtime_setup import error_reporters
-    from repowise.core.evidence.setup import SETUP_COMMAND, errors_reporter
+    error tracker: its catalog ``plugin``, what connecting it gives and the next
+    step left. Nothing more when none is declared, so a repository with no
+    tracker pays nothing."""
+    from repowise.core.plugins.catalog import CATALOG, load_signals
 
+    root = Path(repository.local_path)
     try:
         # Its own savepoint: an index older than a column it reads keeps the
         # empty state instead of losing the block.
         async with session.begin_nested():
-            reporter = errors_reporter(await error_reporters(session, repo_id))
+            signals = await load_signals(session, repository.id, root)
     except Exception:
         _log.debug("get_health: error tracker read failed", exc_info=True)
-        reporter = None
-    if reporter is None:
         return {"status": NO_ERROR_RUNS}
-    return {"status": NO_ERROR_RUNS, "connect": {"source": reporter[0], "command": SETUP_COMMAND}}
+    # Catalog order offers Sentry, which syncs every window, before OpenTelemetry.
+    tracker = next((e for e in CATALOG if e.id in signals and "error_event" in e.kinds), None)
+    if tracker is None:
+        return {"status": NO_ERROR_RUNS}
+    return {"status": NO_ERROR_RUNS, "connect": _connect(root, tracker, signals)}
+
+
+def _connect(root: Path, tracker: CatalogEntry, signals: Mapping[str, Signal]) -> dict[str, Any]:
+    """*tracker*'s first step left from its catalog row (install, a setting, a
+    first sync) and what it unlocks; the evidence plan when the row cannot be
+    read or reads synced with no run stored."""
+    from repowise.core.evidence.setup import SETUP_COMMAND
+    from repowise.core.plugins.catalog import catalog_rows
+
+    try:
+        # The MCP server loaded the repository's .env at start, so the process
+        # environment is what plugin settings resolve from.
+        row = next(r for r in catalog_rows(root, signals=signals) if r.entry.id == tracker.id)
+    except Exception:
+        _log.debug("get_health: plugin catalog read failed", exc_info=True)
+        row = None
+    if row is None or row.next_command is None:
+        return {"plugin": tracker.id, "command": SETUP_COMMAND}
+    return {"plugin": tracker.id, "unlocks": tracker.unlocks, "command": row.next_command}
 
 
 def _block(
