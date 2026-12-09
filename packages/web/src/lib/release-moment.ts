@@ -185,7 +185,7 @@ function segments(path: string): string[] {
 }
 
 /** `/repos/abc/chat/123` matches `/repos/:id/chat`. A route that names a query
- *  (`/repos/:id/code-health?tab=performance`) matches only a location that
+ *  (`/repos/:id/code-health?tab=dead-code`) matches only a location that
  *  carries it, so a highlighted tab is not cleared by opening another tab. */
 export function routeMatches(route: string, location: string): boolean {
   const [routePath = "", routeQuery = ""] = route.split("?");
@@ -200,7 +200,7 @@ export function routeMatches(route: string, location: string): boolean {
 
 /** Whether the nav entry at `href` is where a highlighted `route` lives: its
  *  own page, or a page or tab beneath it that has no entry of its own
- *  (`/settings/setup` under Settings, `?tab=performance` on Code Health). The
+ *  (`/settings/setup` under Settings, `?tab=dead-code` on Code Health). The
  *  root and `exact` entries own only their own page, so Dashboard never claims
  *  every route and the workspace overview never claims its siblings. A route
  *  above every entry (`/repos/:id/report`) marks none. */

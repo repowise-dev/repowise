@@ -288,8 +288,8 @@ the queue's lead name.
 causes in three tiers: confirmed first, then causes a leading workload measured
 (the `measured` facet), then the rest in their static order. Nothing is hidden:
 a cause with flat query counts, and a cause measured against its cold name,
-stay among the rest in their static order. Each row of the Performance tab
-carries `runtime_evidence`, what the evidence says about it: `confirmed`,
+stay among the rest in their static order. Each row of the Production page's
+queue carries `runtime_evidence`, what the evidence says about it: `confirmed`,
 `measured` (with the workload, and `basis: measured_in_tests` when only a
 unit-test run ranks it), `counter_evidence` (flat query counts), `ran`
 (query counts that settle nothing), or `not_exercised`, with the leading
@@ -314,7 +314,7 @@ detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 lead with `now`. A measured hotspot with no next step, which Fix first labels
 `investigate`, is not in `now`: `repowise health`, the Overview card and the
 Code Health page count it apart (`0 causes worth fixing now · 3 to investigate`,
-and the Performance tab's `now` sentence reads `1 worth doing now. 3 to investigate
+and the Production page's `now` sentence reads `1 worth doing now. 3 to investigate
 before acting`), and the summary's `investigate` field holds that count when it
 is not 0.
 Its stored state is `investigate`, so it is left out of the default queue as
@@ -357,7 +357,7 @@ is.
 |---|---|
 | CLI | `repowise health` and `repowise next` list performance work inside Fix first |
 | MCP | `get_health(include=["performance"])`; open one cause with `opportunity_id` |
-| Dashboard | Code Health, Performance tab: one scope (Worth doing now, All production, Everything) with every count inside it, causes grouped by area, each with its steps and the raw observations as evidence |
+| Dashboard | Production page: one scope (Worth doing now, All production, Everything) with every count inside it, causes grouped by area, each with its steps and the raw observations as evidence |
 
 MCP filters: `performance_view` (`detail` or `summary`), `performance_context`
 (`production` by default; `tooling`, `test`, `unknown` or `all`),

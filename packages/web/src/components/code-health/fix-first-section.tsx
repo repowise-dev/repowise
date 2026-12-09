@@ -28,7 +28,7 @@ export function fixPlanHref(repoId: string, item: FixItem): string | null {
   if (!id) return null;
   const opp = encodeURIComponent(id);
   if (item.kind === "refactor") return `/repos/${repoId}/refactoring?opportunity=${opp}`;
-  if (item.kind === "perf_fix") return `/repos/${repoId}/code-health?tab=performance&opportunity=${opp}`;
+  if (item.kind === "perf_fix") return `/repos/${repoId}/production?opportunity=${opp}`;
   return null;
 }
 

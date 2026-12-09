@@ -156,6 +156,12 @@ describe("getRepositoryChatContext", () => {
     });
   });
 
+  it("reads the Production page as health context", () => {
+    expect(
+      getRepositoryChatContext("/repos/r1/production", params({ opportunity: "perf2_x" })),
+    ).toEqual({ kind: "health", label: "Production" });
+  });
+
   it("does not throw on malformed encoded route targets", () => {
     expect(getRepositoryChatContext("/repos/r1/symbols/%E0%A4%A")).toEqual({
       kind: "symbol",

@@ -21,7 +21,7 @@ export function relatedWorkHref(repoId: string): RelatedWorkHref {
       case "refactoring":
         return refactoringOpportunityHref(repoId, item.id);
       case "performance":
-        return `${prefix}/code-health?tab=performance&opportunity=${encodeURIComponent(item.id)}&file=${file}`;
+        return `${prefix}/production?opportunity=${encodeURIComponent(item.id)}&file=${file}`;
       case "findings":
         return `${fileEntityPath(prefix, filePath)}?tab=health`;
       case "fix_first":

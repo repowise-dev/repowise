@@ -142,6 +142,7 @@
     "knowledgeGraph": "知识图谱",
     "codeHealth": "代码健康",
     "refactoring": "重构",
+    "production": "生产环境",
     "files": "文件",
     "commits": "提交",
     "contributors": "代码所有权",
@@ -188,6 +189,7 @@
     "health": "代码健康",
     "costs": "用量与节省",
     "risk": "风险",
+    "production": "生产环境",
     "security": "安全",
     "settings": "设置",
     "knowledgeGraph": "知识图谱",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "收起",
       "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
       "tabs": {
-        "performance": "性能",
         "findings": "发现",
         "deadCode": "死代码",
         "map": "地图"
@@ -659,6 +660,10 @@
       "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
       "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
       "showTestLinks": "显示测试关联"
+    },
+    "production": {
+      "title": "生产环境",
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。"
     },
     "refactoring": {
       "title": "重构",

@@ -41,6 +41,7 @@ _REPO_VIEWS = (
     "files",
     "codeHealth",
     "refactoring",
+    "production",
     "tests",
     "security",
     "contributors",
