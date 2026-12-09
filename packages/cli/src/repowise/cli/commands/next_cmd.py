@@ -384,8 +384,9 @@ def _setup_prompt(target: Any) -> str:
 
     From the workspace root the workspace form names the indexed members
     whose last stored setup answer (``.repowise/setup.json``) does not say
-    zero steps left, so no member is read in full here; with ``--repo`` it
-    names that member alone, so the agent still goes into its directory.
+    zero steps left, so no member is read in full here (when every
+    member says zero, one line says so); with ``--repo`` it names that member
+    alone, so the agent still goes into its directory.
     """
     from repowise.core.agent_prompts import render_finish_setup, render_finish_setup_workspace
     from repowise.core.setup_state import read_setup_state
@@ -398,8 +399,11 @@ def _setup_prompt(target: Any) -> str:
         return render_finish_setup_workspace([picked.path])
     indexed = [r.path for r in target.ws_config.repos if (ws_root / r.path / ".repowise").is_dir()]
     waiting = [p for p in indexed if read_setup_state(ws_root / p).get("open") != 0]
-    members = waiting or indexed
-    return render_finish_setup_workspace(members) if members else render_finish_setup()
+    if waiting:
+        return render_finish_setup_workspace(waiting)
+    if indexed:
+        return "Setup has no step left in any indexed repository of this workspace."
+    return render_finish_setup()
 
 
 def _answer_pass(root: Path, *, dismissed: bool, fmt: str) -> None:

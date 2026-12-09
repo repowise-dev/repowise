@@ -707,3 +707,7 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
         next_command, ["--prompt", "setup", "--repo", "api"], catch_exceptions=False
     ).output
     assert out == render_finish_setup_workspace(["api"]) + "\n"
+    # Every member says zero steps left: one line, not a pass over finished repos.
+    (tmp_path / "web" / ".repowise" / "setup.json").write_text('{"open": 0}', encoding="utf-8")
+    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
+    assert out == "Setup has no step left in any indexed repository of this workspace.\n"
