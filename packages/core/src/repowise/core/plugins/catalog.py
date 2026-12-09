@@ -62,8 +62,15 @@ class CatalogEntry:
     #: Its brand mark, a simple-icons slug a surface renders from icons it ships.
     #: Never an image URL: nothing is fetched to draw it.
     mark: str
-    #: Setting keys asked for before install: every required one, and any a setup step asks.
+    #: Setting keys asked for before install: the ones the plugin requires (no default),
+    #: so the steps read the same before and after the install.
     settings: tuple[str, ...] = ()
+    #: The web view its payoff lands on (a telemetry view id): Production for what the
+    #: running system reports, Commits for issue history, which marks commits as fixes.
+    view: str = "repo.production"
+    #: The payoff in one short line, said where :attr:`view` shows it (a setup row's
+    #: ``payoff``); empty: the plugin rule's line.
+    payoff: str = ""
     #: Its rung on the setup ladder.
     rung: int = 5
 
@@ -79,6 +86,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each production error names the function it was raised in, the route it broke "
             "and the tests that cover it."
         ),
+        payoff="Connect Sentry to see each production error at the function it hit.",
         kinds=("error_event", "issue_link"),
         signal="error_reporter:sentry",
         verify="repowise sources sync --source sentry",
@@ -88,7 +96,6 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "REPOWISE_PLUGIN_SENTRY_TOKEN",
             "plugins.sentry.org",
             "plugins.sentry.projects",
-            "plugins.sentry.runtime_root",
         ),
     ),
     # Built in: the Collector's file exporter writes OTLP/JSON that
@@ -101,6 +108,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each production error your services report names the function it was raised in "
             "and the route it broke."
         ),
+        payoff="Store your traces to see each production error at the function it hit.",
         kinds=("error_event",),
         signal="error_reporter:opentelemetry",
         verify="repowise evidence add traces.json",
@@ -115,6 +123,7 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "Each function shows the database time it costs in production, and a query run "
             "once per item in a loop is named as N+1."
         ),
+        payoff="Connect Postgres to see the database time each function costs.",
         kinds=("statement_stats",),
         signal="postgres_driver",
         verify="repowise sources sync --source postgres",
@@ -133,12 +142,14 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "A commit tied to a Linear bug counts as a fix in prior defects, change risk and "
             "health, even when its message never says fix."
         ),
+        payoff="Connect Linear so commits tied to a bug count as fixes in change risk.",
         kinds=("issue_link",),
         signal=None,
         verify="repowise sources sync --source linear",
         docs=_PLUGINS_DOCS,
         mark="linear",
         settings=("REPOWISE_PLUGIN_LINEAR_TOKEN",),
+        view="repo.commits",
     ),
     CatalogEntry(
         id="forge",
@@ -148,12 +159,14 @@ CATALOG: tuple[CatalogEntry, ...] = (
             "A commit linked to a bug or incident issue counts as a fix in prior defects, "
             "change risk and health."
         ),
+        payoff="Connect issues so commits tied to a bug count as fixes in change risk.",
         kinds=("issue_link",),
         signal="forge_remote",
         verify="repowise sources sync --source forge",
         docs=f"{_DOCS}/plugins#github-and-gitlab-issues-built-in",
         mark="github",
         settings=("REPOWISE_PLUGIN_FORGE_TOKEN",),
+        view="repo.commits",
     ),
 )
 
@@ -322,7 +335,10 @@ def _row(
             missing=tuple(result["missing"]),
             next_command=result["next_command"],
         )
-    if any(ledger_entry(root, p).get("last_stored_at") for p in planned):
+    # Every source of its name, as `sources_by_sync` counts them: Sentry's issue
+    # pass can store an empty batch without reaching Sentry, so one stored seam
+    # says nothing about the connection.
+    if all(ledger_entry(root, p).get("last_stored_at") for p in planned):
         return CatalogRow(item, "synced", signal)
     return CatalogRow(item, "not_synced", signal, next_command=sync_command(item.id))
 

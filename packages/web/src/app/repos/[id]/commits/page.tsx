@@ -4,6 +4,7 @@ import { GitCommitHorizontal } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ByChangeView, type ByChangeParams } from "@/components/commits/by-change-view";
 import { CommitsView } from "@/components/commits/commits-view";
+import { PageStepBand } from "@/components/setup/page-step";
 import { parseCommitsView, reviewHref } from "@/lib/changes";
 import { getTranslations } from "next-intl/server";
 
@@ -40,6 +41,8 @@ export default async function CommitsPage({
 
   return (
     <PageShell icon={<GitCommitHorizontal />} title={t("title")} description={description}>
+      {/* Issue history's step lands here, over either grouping: a commit tied to a bug issue counts as a fix. */}
+      <PageStepBand repoId={id} view="repo.commits" className="mb-4" />
       {view === "changes" ? <ByChangeView repoId={id} params={sp} /> : <CommitsView repoId={id} searchParams={sp} />}
     </PageShell>
   );
