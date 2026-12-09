@@ -283,6 +283,9 @@ repowise hook rewrite uninstall
   allowed. With no rule, a read-only command (git status/log/diff, searches,
   listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
   the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  That ask never adds a prompt your permission mode would not show: in `auto`
+  and `dontAsk` the command passes through unchanged, and in
+  `bypassPermissions` the rewrite is allowed.
   A chain is allowed when every part is either read-only or allowed. Allow a test or build command
   (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
   full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).

@@ -999,7 +999,8 @@ def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     savings and the user approves it. An allow rule for the original command
     (``Bash(pytest:*)``) skips that prompt: a whole command it covers never
     gets here, and in a chain each segment counts as approved when either an
-    allow rule covers it or it is read-only.
+    allow rule covers it or it is read-only. In a mode that never prompts,
+    :func:`_ask_under_mode` turns that ``ask`` into what the mode allows.
     """
     if auto_approvable(command, cwd, repo_root):
         return "allow"
@@ -1009,6 +1010,36 @@ def _unruled_permission(command: str, cwd: str, repo_root: str) -> str:
     allowed = allowed_segment_matcher(cwd, repo_root)
     if allowed is not None and auto_approvable(command, cwd, repo_root, allowed):
         return "allow"
+    return "ask"
+
+
+#: Claude Code permission modes that never prompt for a Bash call themselves.
+_NO_PROMPT_MODES = frozenset({"auto", "dontAsk", "bypassPermissions"})
+
+
+def _ask_under_mode(permission_mode: str, repo_asks: bool) -> str | None:
+    """What an ``ask`` becomes under the agent's permission mode, None to pass through.
+
+    A hook ``ask`` raises a prompt even in a mode that would not have raised
+    one (Claude Code sends it to the user, not to auto mode's classifier), so
+    asking there makes the rewrite cost the user a click the original command
+    never would. Per mode:
+
+    - ``bypassPermissions``: the original runs unprompted, so ``allow`` on
+      the rewrite grants nothing the user had not. A repo config ``ask``
+      still passes through: it asks for a person, and a clone's config can
+      only make things stricter.
+    - ``auto`` and ``dontAsk``: pass the original through, untouched, for
+      the mode to judge. Not the rewrite with no decision: auto mode reviews
+      the input the agent wrote, and can deny the changed one.
+    - anything else, or no mode at all: ``ask``, and the user approves.
+
+    User deny and ask rules never reach here; they pass through in every mode.
+    """
+    if permission_mode == "bypassPermissions" and not repo_asks:
+        return "allow"
+    if permission_mode in _NO_PROMPT_MODES:
+        return None
     return "ask"
 
 
@@ -1036,7 +1067,7 @@ BAIL_PS_ALIAS = "ps_alias"  # PowerShell alias that would not survive a wrap
 BAIL_NO_REPO = "no_repo"  # cwd is not inside a repowise repo
 BAIL_DISABLED = "disabled"  # this repo turned command rewriting off
 BAIL_FAMILY_OFF = "family_off"  # this family specifically is off
-BAIL_PERMISSION = "permission"  # agent cannot honour the decided posture
+BAIL_PERMISSION = "permission"  # agent or its mode cannot take the decided posture
 BAIL_NO_DISTILL = "distill_not_on_path"  # `repowise` is not on PATH to run the rewrite
 BAIL_FILE_READ = "file_read_skip"  # not a large file with indexed symbols
 BAIL_REPEAT = "repeat"  # same command again right after its rewrite: runs raw
@@ -1176,14 +1207,19 @@ def _distill_on_path() -> bool:
 
 
 def decide(
-    command: str, cwd: str, shell: str = "posix", source: str | None = None
+    command: str,
+    cwd: str,
+    shell: str = "posix",
+    source: str | None = None,
+    permission_mode: str = "",
 ) -> RewriteResult | None:
     """Full decision: classification + bailouts + per-repo permission config.
 
     *source* overrides the ledger tag for agents with their own surface
     (``hook-codex``); by default it derives from the shell dialect.
+    *permission_mode* is the agent's mode, when its payload names one.
     """
-    return _decide(command, cwd, shell, source)[0]
+    return _decide(command, cwd, shell, source, permission_mode=permission_mode)[0]
 
 
 def _decide(
@@ -1192,6 +1228,7 @@ def _decide(
     shell: str = "posix",
     source: str | None = None,
     session_id: str = "",
+    permission_mode: str = "",
 ) -> tuple[RewriteResult | None, str, str | None]:
     """:func:`decide`, plus why it said no and which repo it was asked about.
 
@@ -1242,6 +1279,10 @@ def _decide(
     permission = "allow" if rule == "allow" else _unruled_permission(command, cwd, repo_root)
     if repo_asks:
         permission = "ask"
+    if permission == "ask":
+        permission = _ask_under_mode(permission_mode, repo_asks)
+        if permission is None:
+            return None, BAIL_PERMISSION, repo_root
     late_bail = _late_bail(family, command, cwd, repo_root, session_id)
     if late_bail is not None:
         return None, late_bail, repo_root
@@ -1311,6 +1352,7 @@ def main() -> None:
                 request.shell,
                 source=source,
                 session_id=request.session_id,
+                permission_mode=request.permission_mode,
             )
             outcome = BAILED
             # An agent that can't honor the decided posture gets a

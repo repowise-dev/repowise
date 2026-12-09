@@ -43,9 +43,12 @@ your allow rules cover is rewritten and allowed. With no rule, a read-only
 command (git status/log/diff, searches, listings, logs, file reads) is rewritten
 and allowed, and the rest (tests, lints, builds, installs, infra plans) are
 rewritten and ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
+A rewrite never prompts more than your permission mode: in `auto` and `dontAsk`
+a command that would ask passes through unchanged, and in `bypassPermissions`
+it is rewritten and allowed.
 
-**What you may notice:** tests and builds now prompt unless you allow them in
-Claude Code. To keep them distilled without a prompt, add rules such as these to
+**What you may notice:** in the default mode, tests and builds now prompt unless
+you allow them in Claude Code. To keep them distilled without a prompt, add rules such as these to
 `~/.claude/settings.json`:
 
 ```jsonc
