@@ -297,7 +297,7 @@ def _configured_agents(probe: _Probe) -> list[str]:
     return [
         str(row.get("display_name", ""))
         for row in _listing_rows(probe.agents)
-        if row.get("registrations")
+        if row.get("registrations") and row.get("display_name")
     ]
 
 
