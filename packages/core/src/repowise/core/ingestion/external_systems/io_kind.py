@@ -73,6 +73,9 @@ _DB_NAMES: frozenset[str] = frozenset({
     # Ruby (require-feature names; ``pg`` / ``mysql2`` / ``redis`` above are
     # shared with the Node ecosystem).
     "activerecord", "active_record", "sequel", "mongoid", "sqlite3", "mongo",
+    # PHP (Composer ``vendor/name`` package names).
+    "doctrine/dbal", "doctrine/orm", "predis/predis", "mongodb/mongodb",
+    "illuminate/database",
     # Object Pascal / Delphi (``uses`` clause unit names; ``firedac`` resolves
     # a qualified ``FireDAC.Comp.Client`` too via the progressive dotted-prefix
     # candidates the import classifier already generates).
@@ -106,6 +109,8 @@ _NETWORK_NAMES: frozenset[str] = frozenset({
     # Ruby (require-feature names; ``require "net/http"`` resolves via its
     # ``http`` segment above).
     "httparty", "faraday", "rest-client", "rest_client", "typhoeus", "excon",
+    # PHP (Composer package names)
+    "guzzlehttp/guzzle", "symfony/http-client",
     # Object Pascal / Delphi (``uses`` clause unit names). Indy's client unit
     # is ``IdHTTP`` itself, not a package root, so it is seeded bare. The
     # modern RTL client is the fully qualified ``System.Net.HttpClient`` --
