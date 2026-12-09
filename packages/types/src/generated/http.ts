@@ -437,6 +437,21 @@ export interface ArtifactUpdateRequest {
   pinned: boolean;
 }
 
+/** One first-party catalog entry and its first step left here, as the CLI lists it. */
+export interface AvailableRow {
+  id: string;
+  title: string;
+  package?: string | null;
+  unlocks: string;
+  state: string;
+  signal?: CatalogSignal | null;
+  missing?: CatalogMissingSetting[];
+  next_command?: string | null;
+  verify: string;
+  docs: string;
+  mark: string;
+}
+
 export interface BenchmarkGroup {
   runs: BenchmarkRun[];
   rows: BenchmarkRow[];
@@ -588,6 +603,19 @@ export interface CardRef {
   id: string;
   start_line?: number | null;
   end_line?: number | null;
+}
+
+/** A setting the entry still needs; ``env`` is its variable when it has one. */
+export interface CatalogMissingSetting {
+  key: string;
+  fix: string;
+  env?: string | null;
+}
+
+/** Why the catalog suggests an entry for this repository. */
+export interface CatalogSignal {
+  detector: string;
+  evidence: string;
 }
 
 export interface ChangeAuthor {
@@ -4529,6 +4557,7 @@ export interface PluginRow {
   seams?: string[];
   storage?: PluginStorage;
   version?: string | null;
+  description?: string | null;
   configured?: boolean;
   missing?: PluginMissingSetting[];
   settings?: PluginSettingState[];
@@ -4554,6 +4583,7 @@ export interface PluginsResponse {
   api_version: number;
   plugins?: PluginRow[];
   sources?: SourceRow[];
+  available?: AvailableRow[];
   seams?: Record<string, SeamRow>;
   document_extractors?: Record<string, string>;
   syncing?: string[];

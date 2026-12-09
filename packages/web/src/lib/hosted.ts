@@ -61,7 +61,7 @@ export const NUDGES = {
     moment: "keys",
   },
   plugins: {
-    text: "Hosted repowise.dev has ready-made integrations.",
+    text: "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams.",
     surface: "plugins",
     moment: "integrations",
     href: integrationsLink("plugins"),

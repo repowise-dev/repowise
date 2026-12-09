@@ -53,6 +53,8 @@ export interface WelcomeDialogProps {
   setup: SetupResponse | null;
   /** Index facts the first prompts name. */
   promptFacts: FirstPromptFacts;
+  /** The step it opens on; the agent step when the first index's "connect your agent" opened it. */
+  startAt?: "repo" | "agent";
 }
 
 /** Enter on the dialog itself (not on a control inside it) moves on a step.
@@ -76,16 +78,17 @@ export function advancesOnEnter(e: KeyboardEvent<HTMLElement>): boolean {
 export function WelcomeDialog(props: WelcomeDialogProps) {
   const { open, onOpenChange, repoId } = props;
   const t = useTranslations("welcome");
-  const [index, setIndex] = useState(0);
+  const startIndex = STEPS.indexOf(props.startAt ?? "repo");
+  const [index, setIndex] = useState(startIndex);
   const step = STEPS[index]!;
   const last = index === STEPS.length - 1;
   const heading = useRef<HTMLHeadingElement>(null);
   const body = useRef<HTMLDivElement>(null);
 
-  // Each opening starts at the first step.
+  // Each opening starts at its first step.
   useEffect(() => {
-    if (open) setIndex(0);
-  }, [open]);
+    if (open) setIndex(startIndex);
+  }, [open, startIndex]);
 
   // The heading names the step; moving focus there announces it. A new step
   // starts at the top of the scroll.

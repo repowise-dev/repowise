@@ -117,7 +117,9 @@ connecting it gives), `state` (`not_installed`, `not_loaded`,
 [`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
 
 The web UI shows the same listing on the repository's Settings > Plugins page,
-with a Sync now button for each configured source. The page reads
+with the `available` entries as cards first (suggested ones on top, each with an
+agent prompt and its commands), then the sources with a Sync now button for
+each configured one, then the installed plugins. The page reads
 `GET /api/repos/{id}/plugins`, which returns this JSON, so an agent can call
 it too. `POST /api/repos/{id}/plugins/sync` starts a sync of one source
 (`{"source": "<name>"}`) or of every configured one (`{}`) and answers `202`

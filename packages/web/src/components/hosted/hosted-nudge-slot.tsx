@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { HostedNudge } from "@repowise-dev/ui/shared/hosted-nudge";
+import { HostedNudge, type HostedNudgeProps } from "@repowise-dev/ui/shared/hosted-nudge";
 import { config } from "@/lib/config";
 import { NUDGES, hostedLink, pickNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
@@ -17,6 +17,7 @@ interface Props {
   text?: string;
   /** Replaces the "Publish it free" step; `null` shows none. */
   action?: ReactNode;
+  tone?: HostedNudgeProps["tone"];
   className?: string;
 }
 
@@ -31,7 +32,7 @@ export function useNudgeId(
   return pickNudge(candidates, identity, tipsShown);
 }
 
-export function HostedNudgeSlot({ candidates, repoId, text, action, className }: Props) {
+export function HostedNudgeSlot({ candidates, repoId, text, action, tone, className }: Props) {
   const id = useNudgeId(candidates);
   if (!id) return null;
   const nudge: Nudge = NUDGES[id];
@@ -41,6 +42,7 @@ export function HostedNudgeSlot({ candidates, repoId, text, action, className }:
       id={id}
       text={text ?? nudge.text}
       href={nudge.href ?? hostedLink(nudge.surface, nudge.moment)}
+      tone={tone}
       className={className}
       action={
         action !== undefined ? (

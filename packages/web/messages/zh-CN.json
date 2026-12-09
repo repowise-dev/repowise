@@ -1307,7 +1307,7 @@
       },
       "plugins": {
         "title": "插件",
-        "description": "插件为 repowise 补充 git 之外的数据，比如问题跟踪器。这里列出每个插件的状态、设置和剩下要做的配置，以及每个数据源上次同步的情况。"
+        "description": "连接 git 之外的数据后，回答会指出代码背后的生产错误、慢查询和缺陷修复。这个仓库已经在用的放在最前面。"
       },
       "all": {
         "title": "全部设置",
@@ -1418,18 +1418,50 @@
       "syncNow": "立即同步",
       "syncNowAria": "立即同步 {source}",
       "syncFailed": "同步没有启动。",
-      "emptyTitle": "尚未安装插件",
-      "emptyBody": "插件为 repowise 补充 git 之外的信息：问题跟踪器提供缺陷和决策，还有生产环境证据、团队目录和新的输出。",
+      "suggestedTitle": "为此仓库推荐",
+      "availableTitle": "可以连接的插件",
+      "moreTitle": "更多插件",
+      "connectedTitle": "已连接",
+      "catalogStates": {
+        "not_installed": "未安装",
+        "not_loaded": "已安装，但未能加载",
+        "needs_settings": "还需要一项设置",
+        "not_applicable": "这里没有可读取的内容",
+        "not_synced": "可以进行首次同步",
+        "synced": "已连接"
+      },
+      "reason": "发现了 {evidence}",
+      "copyPrompt": "复制给智能体的提示词",
+      "copyPromptFor": "复制给智能体的提示词，用于连接 {title}",
+      "copied": "已复制",
+      "copyFailed": "无法复制",
+      "setupGuide": "设置指南",
+      "secretNote": "它的密钥特意在你的终端里设置，这样密钥值不会经过此页面或你的智能体。",
+      "verifyWith": "然后检查是否生效",
+      "buildTitle": "编写你自己的插件",
+      "buildBody": "插件为 repowise 补充 git 之外的信息，比如其他问题跟踪器、生产环境数据或团队目录。",
       "guide": "阅读插件指南",
-      "emptyBuild": "开始编写你自己的插件：",
-      "hostedIntegrations": "托管版 repowise.dev 提供现成的集成。"
+      "buildStart": "用这个命令开始",
+      "hostedIntegrations": "在 repowise.dev 上，这些插件只需在卡片上连接，并会自动保持同步，你的机器上不需要任何令牌，团队还能使用更多集成。"
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "代码仓库已添加，索引已开始",
       "toastAdded": "代码仓库已添加",
-      "trigger": "添加代码仓库"
+      "trigger": "添加代码仓库",
+      "title": "添加代码仓库",
+      "lede": "索引在这台机器上运行，不需要 API 密钥。之后连接你的智能体，它就能根据这张地图回答问题，不必一个个文件地读。",
+      "name": "名称",
+      "localPath": "本地路径",
+      "localPathHint": "本地 git 检出目录的绝对路径。",
+      "remoteUrl": "远程 URL",
+      "optional": "（可选）",
+      "branch": "默认分支",
+      "docStyle": "文档风格",
+      "cancel": "取消",
+      "submit": "继续",
+      "submitting": "正在添加…"
     },
     "delete": {
       "button": "删除代码仓库",
@@ -1453,7 +1485,8 @@
       "description": "一次点击即可构建代码索引、健康信号与文档。整个过程都能实时查看。",
       "starting": "正在启动…",
       "action": "为该仓库建立索引",
-      "takeTour": "开始导览"
+      "ready": "现在你的智能体可以直接问代码在哪里、一次改动会影响什么，不必一个个文件地读。",
+      "connectAgent": "下一步，连接你的智能体"
     },
     "coordinator": {
       "status": "状态",

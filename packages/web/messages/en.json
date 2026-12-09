@@ -1493,7 +1493,7 @@
       },
       "plugins": {
         "title": "Plugins",
-        "description": "Plugins add data repowise can't read from git, such as an issue tracker. Each one lists its state, its settings and what's left to set up; each source shows its last sync."
+        "description": "Connect what lives outside git, and answers name the production errors, slow queries and bug fixes behind the code. The ones this repository already uses come first."
       },
       "all": {
         "title": "All settings",
@@ -1605,18 +1605,50 @@
       "syncNow": "Sync now",
       "syncNowAria": "Sync {source} now",
       "syncFailed": "The sync didn't start.",
-      "emptyTitle": "No plugins installed",
-      "emptyBody": "Plugins feed repowise what lives outside git: issue trackers for defects and decisions, production evidence, team directories, and new outputs.",
+      "suggestedTitle": "Suggested for this repository",
+      "availableTitle": "Plugins you can connect",
+      "moreTitle": "More plugins",
+      "connectedTitle": "Connected",
+      "catalogStates": {
+        "not_installed": "Not installed",
+        "not_loaded": "Installed, did not load",
+        "needs_settings": "Needs a setting",
+        "not_applicable": "Nothing to read here",
+        "not_synced": "Ready for a first sync",
+        "synced": "Connected"
+      },
+      "reason": "Found {evidence}",
+      "copyPrompt": "Copy prompt for your agent",
+      "copyPromptFor": "Copy prompt for your agent to connect {title}",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy",
+      "setupGuide": "Setup guide",
+      "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
+      "verifyWith": "Then check it worked",
+      "buildTitle": "Build your own plugin",
+      "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
       "guide": "Read the plugin guide",
-      "emptyBuild": "Start your own plugin:",
-      "hostedIntegrations": "Hosted repowise.dev has ready-made integrations."
+      "buildStart": "Start one with",
+      "hostedIntegrations": "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams."
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "Repository added, indexing started",
       "toastAdded": "Repository added",
-      "trigger": "Add repository"
+      "trigger": "Add repository",
+      "title": "Add repository",
+      "lede": "Indexing runs on this machine and needs no API key. Then connect your agent, so it answers from the map instead of reading file after file.",
+      "name": "Name",
+      "localPath": "Local path",
+      "localPathHint": "Absolute path to a local git checkout.",
+      "remoteUrl": "Remote URL",
+      "optional": "(optional)",
+      "branch": "Default branch",
+      "docStyle": "Documentation style",
+      "cancel": "Cancel",
+      "submit": "Continue",
+      "submitting": "Adding…"
     },
     "delete": {
       "button": "Delete Repository",
@@ -1640,7 +1672,8 @@
       "description": "One click builds the code index, health signals, and documentation. You can watch it happen live.",
       "starting": "Starting…",
       "action": "Index this repo",
-      "takeTour": "Take the tour"
+      "ready": "Your agent can now ask where code lives and what a change breaks, instead of reading file after file.",
+      "connectAgent": "Next, connect your agent"
     },
     "coordinator": {
       "status": "Status",
