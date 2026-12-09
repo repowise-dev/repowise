@@ -87,15 +87,25 @@ def _subject_paths(pid: str, subjects: dict[str, set[str]], all_paths: set[str])
     return {target.split("::", 1)[0]} if kind in _FILE_TYPES else all_paths
 
 
-def _stale_priority(prior: Any, revision: dict, source_changed: bool) -> bool | None:
+def _stale_priority(
+    prior: Any, revision: dict, source_changed: bool, template_changed: bool = False
+) -> bool | None:
     """None preserves a current/model page; False puts changed sources first."""
     if prior is None:
         return not source_changed
     if prior.provider_name != "template":
         return None
     previous = prior.metadata.get(RENDER_REVISION, {})
-    if prior.freshness_status == "fresh" and previous == revision:
-        return None
+    if prior.freshness_status == "fresh":
+        if previous == revision:
+            return None
+        if not previous and not template_changed and not source_changed:
+            # A page rendered outside a budget run stores no record, so there is
+            # nothing to compare against. Its absence says how the page was
+            # written, not that its subject changed; reading it as stale marked
+            # the whole template wiki stale after every init or plain update.
+            # A changed source still refreshes it.
+            return None
     source_changed = source_changed or (bool(previous) and previous.get("source") != revision["source"])
     source_changed = source_changed or (bool(previous) and previous.get("facts") != revision["facts"])
     return not source_changed
@@ -158,7 +168,9 @@ def _record_plan(run: Any, candidates: set[str], stale: list, budget: int) -> No
         run.render_stats["render_stale_ids"] = run.gen.render_stale_ids
 
 
-async def select_render_batch(run: Any, budget: int, changed_paths: set[str]) -> None:
+async def select_render_batch(
+    run: Any, budget: int, changed_paths: set[str], *, template_changed: bool = False
+) -> None:
     """Keep current pages and select changed subjects before renderer-only work."""
     candidates, subjects = await _render_census(run)
     renderer = _renderer_revision(run)
@@ -179,7 +191,10 @@ async def select_render_batch(run: Any, budget: int, changed_paths: set[str]) ->
                         facts.get(path, "") for path in sorted(paths)
                     ).encode()).hexdigest()}
         run.render_revisions[pid] = revision
-        priority = _stale_priority(run.gen._prior_pages.get(pid), revision, bool(paths & changed_paths))
+        priority = _stale_priority(
+            run.gen._prior_pages.get(pid), revision, bool(paths & changed_paths),
+            template_changed=template_changed,
+        )
         if priority is not None:
             stale.append((priority, pid))
     _record_plan(run, candidates, stale, budget)

@@ -41,7 +41,8 @@ def _repository(tmp_path: Path):
     return parsed, source, builder, structure
 
 
-def _render(tmp_path: Path, prior: dict, *, budget: int, changed=(), stats=None, cap=None, git_meta=None):
+def _render(tmp_path: Path, prior: dict, *, budget: int, changed=(), stats=None, cap=None,
+            git_meta=None, template_changed=False):
     parsed, source, builder, structure = _repository(tmp_path)
     config = GenerationConfig(deterministic=True, max_concurrency=1, enable_onboarding=False,
                               max_file_pages=cap)
@@ -51,7 +52,7 @@ def _render(tmp_path: Path, prior: dict, *, budget: int, changed=(), stats=None,
     return run_async(generator.generate_all(
         parsed, source, builder, structure, tmp_path.name,
         render_budget=budget, changed_paths=set(changed), render_stats=stats,
-        git_meta_map=git_meta,
+        git_meta_map=git_meta, template_changed=template_changed,
     ))
 
 
@@ -119,6 +120,30 @@ def test_changed_history_refreshes_template_content_with_unchanged_source(tmp_pa
     assert _render(tmp_path, prior, budget=100, git_meta={
         "a.py": {"commit_count_total": 7, "bug_fix_count": 2, "bus_factor": 1},
     }) == []
+
+
+def test_a_fresh_page_rendered_outside_a_budget_run_is_current(tmp_path):
+    """A page the budget planner has never recorded is not stale by itself.
+
+    ``render_revision`` is written only by a budget run, so every page a full
+    ``init`` or an ordinary ``update`` rendered stores no record. Reading that
+    absence as stale marked the whole template wiki stale on the first budget
+    run and re-rendered it in batches.
+    """
+    prior = {}
+    _remember(prior, _render(tmp_path, prior, budget=100))
+    for page in prior.values():
+        page.metadata.pop("render_revision", None)
+    assert _render(tmp_path, prior, budget=1) == []
+
+
+def test_a_template_change_still_refreshes_a_page_without_a_record(tmp_path):
+    """The template's own change keeps its one regeneration schedule."""
+    prior = {}
+    _remember(prior, _render(tmp_path, prior, budget=100))
+    for page in prior.values():
+        page.metadata.pop("render_revision", None)
+    assert _render(tmp_path, prior, budget=1, template_changed=True)
 
 
 def test_budget_preserves_model_written_page(tmp_path):
@@ -369,6 +394,85 @@ def test_checkpoint_links_use_module_names_and_saved_titles_outside_scope():
     assert run.render_related_pages["module_page:src/ingest"][0]["title"] == "Storage"
 
 
+def test_an_empty_repository_records_an_empty_plan(tmp_path):
+    """No source to parse is a finished run, not a failed plan."""
+    stats = {}
+    pages = deterministic.regenerate_deterministic_pages(
+        repo_path=tmp_path, parsed_files=[], source_map={}, graph_builder=None,
+        repo_structure=None, git_meta_map={}, regenerate_paths=[], cfg={},
+        concurrency=1, degraded=[], full_scope=True, render_budget=1, stats_out=stats,
+    )
+    assert pages == []
+    assert stats["render_stale_ids"] == set()
+
+
+def test_the_update_command_reports_template_changes_to_the_planner(tmp_path, monkeypatch):
+    """A renderer upgrade, a wiki rebuild or a generation change reaches the planner."""
+    from types import SimpleNamespace
+
+    captured = {}
+    monkeypatch.setattr(
+        deterministic, "regenerate_deterministic_pages",
+        lambda **kwargs: captured.update(kwargs) or [],
+    )
+    run = SimpleNamespace(
+        repo_path=tmp_path, parsed_files=[], source_map={}, graph_builder=None,
+        repo_structure=None, render_git_meta={}, affected=SimpleNamespace(regenerate=[]),
+        cfg={}, degraded=[], dead_code_report=None, file_diffs=[],
+        renderer_changed=True, wiki_rebuild=False,
+        config=SimpleNamespace(generation_changed=False),
+    )
+    out = command._TemplatePages(docs_mode="deterministic")
+    command._render_template_page_set(
+        SimpleNamespace(render_budget=1, concurrency=1), run, out, {}, True
+    )
+    assert captured["template_changed"] is True
+
+
+def test_a_changed_source_still_refreshes_a_page_without_a_record(tmp_path):
+    """No record only says how the page was written; a changed subject still wins."""
+    prior = {}
+    _remember(prior, _render(tmp_path, prior, budget=100))
+    for page in prior.values():
+        page.metadata.pop("render_revision", None)
+    refreshed = _render(tmp_path, prior, budget=1, changed={"a.py"})
+    assert [page.page_id for page in refreshed] == ["file_page:a.py"]
+
+
+def test_a_missing_render_plan_fails_the_run(tmp_path, monkeypatch):
+    """A budget run that produced no plan must not record completion.
+
+    The planner reports the pages it marked stale; without that set the run cannot
+    tell what was rendered or left behind, and advancing ``last_docs_commit`` would
+    hide the untouched pages from every later run.
+    """
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd.options import UpdateRun
+    from repowise.core.pipeline import PhaseTimings
+
+    run = UpdateRun(start=0.0, timings=PhaseTimings())
+    run.repo_path = tmp_path
+    run.head = "abc123"
+    run.config = SimpleNamespace(generation_changed=False)
+    run.parsed_files = []
+    run.file_diffs = []
+    run.git_meta_map = {}
+    run.affected = SimpleNamespace(regenerate=[])
+
+    monkeypatch.setattr(deterministic, "hydrate_symbol_complexity", lambda *a, **k: None)
+    monkeypatch.setattr(deterministic, "with_stored_git_meta", lambda *a, **k: {})
+    monkeypatch.setattr(deterministic, "load_prior_page_ids", lambda *a, **k: {})
+    # Planning failed: no pages and no ``render_stale_ids`` in the stats.
+    monkeypatch.setattr(command, "_render_template_page_set", lambda *a, **k: [])
+
+    out = command._TemplatePages(docs_mode="deterministic")
+    with pytest.raises(RuntimeError, match="planning failed"):
+        command._render_template_pages(
+            SimpleNamespace(render_budget=1, defer_docs=False), run, out
+        )
+
+
 def test_checkpoint_failure_keeps_old_rows_stale(tmp_path, monkeypatch):
     import sqlite3
 
@@ -377,7 +481,9 @@ def test_checkpoint_failure_keeps_old_rows_stale(tmp_path, monkeypatch):
     from .test_update_reconciles_stale_pages import _seed
 
     (tmp_path / ".repowise").mkdir()
-    run_async(_seed(tmp_path, {"a.py": "fresh"}))
+    # A fresh template page with no revision record now counts as current, so
+    # the page this test needs in the batch is seeded stale.
+    run_async(_seed(tmp_path, {"a.py": "stale"}))
 
     async def fail_write(*args, **kwargs):
         raise OSError("checkpoint disk unavailable")

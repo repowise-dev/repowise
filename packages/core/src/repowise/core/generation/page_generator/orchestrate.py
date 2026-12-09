@@ -117,6 +117,7 @@ class _GenerationRun:
         changed_paths: set[str] | None = None,
         render_stats: dict | None = None,
         on_render_plan: Callable[[set[str]], Any] | None = None,
+        template_changed: bool = False,
     ) -> None:
         self.gen = gen
         self.config = gen._config
@@ -161,6 +162,10 @@ class _GenerationRun:
         self.changed_paths = changed_paths or set()
         self.render_stats = render_stats
         self.on_render_plan = on_render_plan
+        # Whether the template's own inputs changed this run: a renderer
+        # upgrade, a wiki rebuild or a configuration-driven generation.
+        # A page with no revision record is current unless this is set.
+        self.template_changed = template_changed
         self.render_revisions: dict = {}
         self.git_meta_map = git_meta_map
         self.resume = resume
@@ -882,7 +887,10 @@ class _GenerationRun:
                     raise ValueError("render_budget requires a positive deterministic page budget")
                 from .render_budget import select_render_batch
 
-                await select_render_batch(self, self.render_budget, self.changed_paths)
+                await select_render_batch(
+                    self, self.render_budget, self.changed_paths,
+                    template_changed=self.template_changed,
+                )
                 if self.render_stats is not None:
                     self.render_stats["render_backlog"] = self.gen.render_backlog
                     self.render_stats["render_page_ids"] = self.gen.render_page_ids

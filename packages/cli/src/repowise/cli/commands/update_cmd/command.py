@@ -2188,7 +2188,10 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
         run.renderer_changed or run.wiki_rebuild or run.state.get("pending_render_pages")
     ) or (bool(out.pages) and len(degraded) == degraded_before_render)
     if opts.render_budget is not None:
-        if "render_stale_ids" not in out.render_stats and not out.renderer_render_ok:
+        if "render_stale_ids" not in out.render_stats:
+            # Without the plan nothing can be rendered or marked stale, and the
+            # changed files' pages would silently keep last run's text while
+            # last_sync_commit advanced past them.
             raise RuntimeError("Documentation render planning failed; completion was not recorded.")
         stale_ids = out.render_stats.get("render_stale_ids")
         selected: set[str] = stale_ids if isinstance(stale_ids, set) else set()
@@ -2256,6 +2259,9 @@ def _render_template_page_set(
             stats_out=out.render_stats,
             render_budget=render_budget,
             changed_paths={fd.path for fd in run.file_diffs},
+            template_changed=(
+                run.renderer_changed or run.wiki_rebuild or run.config.generation_changed
+            ),
             embed_during_generation=not run.config.generation_changed,
         )
     pages = regenerate_deterministic_pages(

@@ -295,6 +295,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         changed_paths: set[str] | None = None,
         render_stats: dict | None = None,
         on_render_plan: Callable[[set[str]], Any] | None = None,
+        template_changed: bool = False,
     ) -> list[GeneratedPage]:
         """Generate all wiki pages for a repository.
 
@@ -377,6 +378,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
             changed_paths=changed_paths,
             render_stats=render_stats,
             on_render_plan=on_render_plan,
+            template_changed=template_changed,
         )
 
     # ------------------------------------------------------------------

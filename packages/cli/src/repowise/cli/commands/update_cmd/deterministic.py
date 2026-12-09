@@ -140,6 +140,7 @@ def regenerate_deterministic_pages(
     render_budget: int | None = None,
     changed_paths: set[str] | None = None,
     only_page_ids: set[str] | None = None,
+    template_changed: bool = False,
 ) -> list:
     """Re-render the template pages for *regenerate_paths*. Never raises.
 
@@ -172,6 +173,7 @@ def regenerate_deterministic_pages(
         render_budget=render_budget,
         changed_paths=changed_paths,
         only_page_ids=only_page_ids,
+        template_changed=template_changed,
     )
 
 
@@ -277,6 +279,7 @@ def _render_pages(
     embed_during_generation: bool = True,
     render_budget: int | None = None,
     changed_paths: set[str] | None = None,
+    template_changed: bool = False,
 ) -> list:
     """Render the changed files' pages from structure (free, no LLM).
 
@@ -307,6 +310,10 @@ def _render_pages(
         else {p: s for p, s in source_map.items() if p in regen_set}
     )
     if not affected_parsed:
+        # Nothing to parse is an empty plan, not a failed one: a budget run must
+        # still record completion for a repository with no source left.
+        if render_budget is not None and stats_out is not None:
+            stats_out.setdefault("render_stale_ids", set())
         return []
 
     try:
@@ -390,6 +397,7 @@ def _render_pages(
                     on_warning=degraded.append,
                     render_budget=render_budget,
                     changed_paths=changed_paths,
+                    template_changed=template_changed,
                     render_stats=stats_out,
                     on_page_ready=checkpoint.commit_page if render_budget is not None else None,
                     on_render_plan=prepare_render if render_budget is not None else None,
