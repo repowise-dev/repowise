@@ -15,6 +15,7 @@ from repowise.core.analysis.actions.engine import (
     rule_actions,
     with_setup,
 )
+from repowise.core.analysis.actions.model import RULE_RUNG, RUNGS
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
@@ -37,6 +38,7 @@ FRESH = SetupFacts(
     runtime_stored=False,
     evidence_files=(FoundFile(".benchmarks/Linux/0001_x.json", 1, "pytest-benchmark"),),
     background_records=24,
+    unsynced_sources=(),
     agent_calls=1,
     claude_code_calls=1,
     first_call_at="2026-11-19T10:42:07Z",
@@ -241,15 +243,41 @@ def test_every_setup_rule_is_in_the_vocabulary_and_has_a_setup_prompt() -> None:
 
 
 def test_setup_rows_rank_in_ladder_order() -> None:
-    """Index and agent lead (the onboarding step), then sync, docs, coverage, settings."""
-    ladder = [
-        "sync_hook_missing",
-        "docs_model_ready",
-        "coverage_found",
-        "coverage_missing",
-        "settings_suggested",
-    ]
-    assert sorted(ladder, key=ACTION_RULES.index) == ladder
+    """The improve_signal block of ACTION_RULES is the ladder: every rule there has a
+    rung, the block is sorted by it, and nothing else follows it."""
+    stored = {"coverage_missing", "coverage_stale", "runtime_missing", "runtime_stale"}
+    assert set(RULE_RUNG) == {r.__name__ for r in rules.SETUP_RULES} | stored
+    assert set(RULE_RUNG.values()) <= set(RUNGS.values())
+    block = ACTION_RULES[-len(RULE_RUNG) :]
+    assert set(block) == set(RULE_RUNG)
+    assert [RULE_RUNG[r] for r in block] == sorted(RULE_RUNG[r] for r in block)
+    # The running system's plugin sources sit with the evidence rows, before depth.
+    assert block.index("sources_unsynced") < block.index("settings_suggested")
+    assert RUNGS == {
+        "map": 1,
+        "agent": 2,
+        "answers": 3,
+        "coverage": 4,
+        "running_system": 5,
+        "team": 6,
+        "depth": 7,
+    }
+
+
+def test_setup_rules_run_in_action_rules_order() -> None:
+    names = [r.__name__ for r in rules.SETUP_RULES]
+    assert names == sorted(names, key=ACTION_RULES.index)
+
+
+def test_every_row_in_the_view_carries_its_rung() -> None:
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=FRESH)
+    rows = view["horizons"]["week"]["actions"]
+    assert {a["rule"]: a["rung"] for a in rows} == {
+        "sync_hook_missing": 1,
+        "coverage_found": 4,
+        "evidence_found": 5,
+        "decisions_unchecked": 7,
+    }
 
 
 def test_an_unread_history_reports_the_settings_step_unavailable() -> None:
@@ -265,7 +293,11 @@ def test_once_completed_later_rows_appear_quietly_without_the_offer() -> None:
     first = rank_actions(ruled, {}, now=NOW, setup=done)["setup"]
     assert first["open"] == 0 and first["completed"] is True
 
-    later = replace(done, claude_code_calls=AGENT_CALLS_UNLOCK, completed=True)
+    assert first["rungs_done"] == sorted(RUNGS.values())
+
+    later = replace(
+        done, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(first["rungs_done"])
+    )
     view = rank_actions(ruled, {}, now=NOW, setup=later)
     rows = {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert {"always_load_suggested", "distill_suggested"} <= rows
@@ -391,7 +423,9 @@ def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "load_agent_usage", lambda root: None)
     assert onboarding_step_at(tmp_path).stage == "connect_agent"
     monkeypatch.setattr(
-        service, "load_agent_usage", lambda root: {"claude-code": SimpleNamespace(calls=3)}
+        service,
+        "load_agent_usage",
+        lambda root: {"claude-code": SimpleNamespace(calls=3, first="2026-12-01T10:00:00Z")},
     )
     assert onboarding_step_at(tmp_path).stage == "write_docs"
     from repowise.core.setup_state import record_docs_priced
@@ -480,3 +514,102 @@ def test_no_error_tracker_leaves_the_evidence_step_as_it_was() -> None:
     for runtime_stored in (True, False):
         quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=())
         assert rules.evidence_found(quiet).actions == ()
+
+
+#: Every fact read, and every step done: what a finished setup reads.
+DONE = replace(
+    FRESH, sync_hook=True, coverage_ingested=True, runtime_stored=True, background_records=0
+)
+
+
+def test_rungs_done_are_sticky_and_a_step_on_a_done_rung_stays_quiet() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # Rungs with no step on a read that saw every fact join at once; open ones wait.
+    first = rank_actions(ruled, {}, now=NOW, setup=FRESH)["setup"]
+    assert first["rungs_done"] == [2, 3, 6] and first["completed"] is False
+    # A read with a fact unavailable adds none, and keeps the ones stored.
+    unread = replace(FRESH, rungs_done=frozenset({2, 3, 6}), background_records=None)
+    assert rank_actions(ruled, {}, now=NOW, setup=unread)["setup"]["rungs_done"] == [2, 3, 6]
+    # A depth row on a rung done already does not reopen setup.
+    later = replace(
+        DONE, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(RUNGS.values())
+    )
+    block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
+    assert block["open"] == 2 and block["completed"] is True and block["offer"] is None
+
+
+def test_a_finished_setup_from_before_rungs_is_offered_again_for_the_running_system() -> None:
+    from repowise.core.analysis.actions.setup import LEGACY_RUNGS_DONE, stored_rungs_done
+
+    legacy = stored_rungs_done({"completed": True})
+    assert legacy == LEGACY_RUNGS_DONE and 5 not in legacy
+    assert stored_rungs_done({}) == frozenset()
+    assert stored_rungs_done({"completed": True, "rungs_done": [1, 5]}) == {1, 5}
+
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # A rung-5 row open (an error tracker in the code): the pass is offered once more.
+    errors = replace(
+        DONE,
+        runtime_stored=False,
+        evidence_files=(FoundFile(".benchmarks/x.json", 1, "pytest-benchmark"),),
+        rungs_done=legacy,
+    )
+    block = rank_actions(ruled, {}, now=NOW, setup=errors)["setup"]
+    assert block["completed"] is False and block["offer"] == "finish_setup"
+    assert 5 not in block["rungs_done"]
+    # Declined before: declined still.
+    declined = {SETUP_STATE_ID: ActionStateRecord("dismissed", "")}
+    block = rank_actions(ruled, declined, now=NOW, setup=errors)["setup"]
+    assert block["dismissed"] is True and block["offer"] is None
+
+    # No rung-5 row: still complete, and the running system is marked done.
+    block = rank_actions(ruled, {}, now=NOW, setup=replace(DONE, rungs_done=legacy))["setup"]
+    assert block["completed"] is True and block["offer"] is None
+    assert block["rungs_done"] == sorted(RUNGS.values())
+
+
+def test_a_snoozed_step_keeps_its_rung_open() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    one_left = replace(DONE, sync_hook=False)
+    sync = _fired(one_left)["sync_hook_missing"]
+    until = datetime(2026, 12, 3, tzinfo=UTC)
+    snoozed = ActionStateRecord("snoozed", sync.fingerprint, until=until)
+    block = rank_actions(ruled, {sync.action_id: snoozed}, now=NOW, setup=one_left)["setup"]
+    assert 1 not in block["rungs_done"] and block["completed"] is False
+
+
+@pytest.mark.parametrize(
+    ("calls", "configured", "state"),
+    [(3, ("Claude Code",), "called"), (0, ("Claude Code",), "configured"), (0, (), "none")],
+)
+def test_the_agent_fact(calls: int, configured: tuple[str, ...], state: str) -> None:
+    from repowise.core.analysis.actions.setup import agent_fact
+
+    facts = replace(FRESH, agent_calls=calls, configured_agents=configured)
+    assert agent_fact(facts) == {
+        "state": state,
+        "first_call_at": FRESH.first_call_at,
+        "configured": list(configured),
+    }
+    block = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)["setup"]
+    assert block["agent"]["state"] == state
+
+
+def test_the_onboarding_step_reads_the_views_agent_fact(tmp_path) -> None:
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    view = {"horizons": {}, "setup": {"agent_calls": 0, "agent": {"configured": ["Cursor"]}}}
+    step = view_onboarding(view, tmp_path)
+    assert step["stage"] == "connect_agent" and step["rung"] == 2
+    assert step["command"] is None and "Connected: Cursor." in step["impact"]
+    view["setup"]["agent"]["configured"] = []
+    assert view_onboarding(view, tmp_path)["command"] == "repowise agents add"
+
+
+def test_a_rung_whose_rule_could_not_tell_is_not_marked_done() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # The hook could not be read, though every fact readable() checks was.
+    unread_hook = replace(DONE, sync_hook=None)
+    assert unread_hook.readable
+    block = rank_actions(ruled, {}, now=NOW, setup=unread_hook)["setup"]
+    assert 1 not in block["rungs_done"] and block["rungs_open"] == []

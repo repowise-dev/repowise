@@ -132,6 +132,19 @@ it never joins.
 repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
 ```
 
+A continuous profiler's merged profile is a pprof file too. From Pyroscope,
+`profilecli` writes one for a service and a time range:
+
+```bash
+profilecli query profile --url "$PYROSCOPE_URL" --query '{service_name="api"}' \
+  --profile-type process_cpu:cpu:nanoseconds:cpu:nanoseconds \
+  --from now-1h --to now --output=pprof=api.pprof
+repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit <deployed sha>
+```
+
+A profile added by hand is stored under the `--class` you give it, never as
+`production`: only a connected source stores a production profile.
+
 Git Bash on Windows rewrites a POSIX path argument such as `/app` into a path
 under the Git install (`C:/Program Files/Git/app`), so every frame reads
 `outside_root`. Run the command as `MSYS_NO_PATHCONV=1 repowise evidence add ...`,
@@ -313,6 +326,105 @@ repowise sources sync --source postgres
 Each later sync (by hand, from cron, or at the end of `repowise update`) stores
 what ran since the one before. Its README has the role to create and every
 setting.
+
+### Continuous profilers
+
+A continuous profiler already holds production CPU time per function. Any of
+them that exports a merged profile as pprof works with no plugin:
+
+- **Pyroscope** (Grafana Pyroscope, Grafana Cloud Profiles): `profilecli query profile --output=pprof=<file>`, as below.
+- **Parca and Polar Signals Cloud**: download the merged profile of a query as pprof from the UI.
+- **Google Cloud Profiler**: the Download button on the profiler page saves the
+  selected profiles as gzipped pprof, which `evidence add` reads as it is.
+
+One window by hand, with the commit that was deployed while it ran:
+
+```bash
+profilecli query profile --profile-type=process_cpu:cpu:nanoseconds:cpu:nanoseconds \
+  --query='{service_name="api"}' --from=2026-12-09T09:00:00Z --to=2026-12-09T10:00:00Z \
+  --output=pprof=api.pprof
+repowise evidence add api.pprof --workload "pyroscope:api" --class load_test \
+  --environment production --window 2026-12-09T09:00:00Z/2026-12-09T10:00:00Z \
+  --commit <deployed sha> --runtime-root /app
+```
+
+`profilecli` reads the server from `PROFILECLI_URL` (Grafana Cloud also needs
+`PROFILECLI_USERNAME` and `PROFILECLI_PASSWORD`, a tenant `PROFILECLI_TENANT_ID`).
+Pass `--runtime-root` when the service ran from another directory than the
+checkout, a container's `/app`. A file added by hand is a `load_test` run,
+which ranks functions as a production run does.
+
+To store every window as `production`, with its window and deployed commit
+on each row, let repowise fetch it. `production` comes from a source you
+install, never from `--class`, so save this as `pyroscope_source.py`:
+
+```python
+"""Pyroscope as an evidence source: each sync stores the merged CPU profile since the last one."""
+
+import os
+import subprocess
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from repowise.core.evidence.sources import SourceBatch, SourceNotDue, SourceRefused, evidence_sources
+
+SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
+PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+
+
+class PyroscopeSource:
+    name = f"pyroscope-{SERVICE}"  # one source, and one cursor, per service
+    kinds = ("profile",)
+    settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
+
+    def fetch(self, request):
+        if not os.environ.get("DEPLOYED_SHA"):
+            raise SourceRefused("set DEPLOYED_SHA to the full commit SHA deployed")
+        until = datetime.now(UTC).replace(microsecond=0)
+        since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
+        if until - since < timedelta(minutes=15):
+            raise SourceNotDue("windows are 15 minutes or more", due_at=since + timedelta(minutes=15))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "window.pprof")
+            subprocess.run(
+                ["profilecli", "query", "profile", f"--profile-type={PROFILE_TYPE}",
+                 f'--query={{service_name="{SERVICE}"}}',
+                 f"--from={since.isoformat()}", f"--to={until.isoformat()}",
+                 f"--output=pprof={out}"],
+                check=True,
+            )
+            data = out.read_bytes()
+        yield SourceBatch(
+            kind="profile", workload=f"pyroscope:{SERVICE}", workload_class="production",
+            commit=os.environ["DEPLOYED_SHA"], measured_at=until, window=(since, until),
+            data=data, format="pprof", runtime_root=os.environ.get("RUNTIME_ROOT"),
+            next_cursor=until.isoformat(),
+        )
+
+
+def register():
+    evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
+```
+
+Then load it as a plugin and sync, by hand or from cron:
+
+```bash
+export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
+export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
+repowise sources sync --source pyroscope-api
+```
+
+Each sync stores the window since the last one, and `repowise update` syncs it
+too while the variables are set. A window is stored against `DEPLOYED_SHA`, so
+keep it to one deploy: if the service labels its profiles with the commit it
+runs (Pyroscope's `service_git_ref`), add that label to the query, and
+otherwise sync right before each deploy, then set the new `DEPLOYED_SHA`.
+Run it once per service, each with its own `PYROSCOPE_SERVICE` and cursor. For wall time, change
+the profile type to the service's wall-clock one: the pprof reader takes CPU
+and wall time samples, not allocations. Writing your own source for another
+profiler follows
+[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source).
 
 ### Production errors
 
@@ -509,6 +621,21 @@ service:
   pipelines:
     traces: {exporters: [file]}
 ```
+
+Traces already stored in Grafana Tempo read the same way. Find the failing
+traces with a TraceQL search, save each one's trace-by-id response on its own
+line, and add the file:
+
+```bash
+curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
+  | jq -r '.traces[].traceID' \
+  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
+repowise evidence add traces.json --runtime-root /app
+```
+
+Both `/api/traces/<id>` and `/api/v2/traces/<id>` responses are read. Tempo
+keeps the traces it sampled, so a group's count is the events in the file, not
+every request that failed.
 
 Set the release to the deployed commit, so each sample is checked at the code
 that ran. Groups whose sample has no commit are counted as `release_unknown`

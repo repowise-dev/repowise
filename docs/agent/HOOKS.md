@@ -276,13 +276,17 @@ repowise hook rewrite uninstall
 - A rewrite is always `repowise distill <one recognized command>`, and it
   follows your Claude Code rules for the command as written, since Claude Code
   matches rules against the rewritten text. A command your deny or ask rules
-  match is never rewritten, one your allow rules cover is rewritten and
-  allowed, and the rest are rewritten and ask. Allow a test or build command
-  (for example `Bash(pytest:*)`) to keep it distilled without a prompt.
+  match is never rewritten, and one your allow rules cover is rewritten and
+  allowed. With no rule, a read-only command (git status/log/diff, searches,
+  listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
+  the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  A chain is allowed when every part is either read-only or allowed. Allow a test or build command
+  (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
+  full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).
 - A repo's `.repowise/config.yaml` can ask or turn rewriting off, never allow.
-- Compound commands, redirections and watch modes are never rewritten. On
-  macOS/Linux, a single pipe into `head`, `tail`, `grep` or `rg` is rewritten as
-  one quoted command.
+- Substitution, file redirects and watch modes are never rewritten. On
+  macOS/Linux, a chain or pipeline whose every part is recognized or inert is
+  rewritten as one quoted command.
 - `repowise hook rewrite install --allow-rule` adds
   `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` for the agent's
   own `repowise distill` calls.

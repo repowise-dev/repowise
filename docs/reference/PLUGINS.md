@@ -9,7 +9,7 @@ This page gets you from nothing to a working, published plugin. The
 [plugin reference](PLUGINS_REFERENCE.md) has the full contract for every seam,
 the failure rules, the settings and sync details, and the testing helpers.
 
-The plugin API is experimental. Read [Stability](#stability) before you publish.
+The evidence, issue and settings contracts hold for every 0.64.x release. Read [Stability](#stability) before you publish.
 
 ## What a plugin can do
 
@@ -238,12 +238,13 @@ search GitHub for the `repowise-plugin` topic or PyPI for the
 
 ## Stability
 
-The plugin API is experimental and can change in a minor release; a breaking
-change bumps `PLUGIN_API_VERSION` and is named in
-[CHANGELOG.md](../CHANGELOG.md). Set `MIN_PLUGIN_API_VERSION` in your module to
-the oldest version your plugin works with, and see
-[the version policy](PLUGINS_REFERENCE.md#stability) for what counts as
-breaking.
+The evidence-source and issue-source seams, the `repowise-evidence-v1`
+document, the error export formats and plugin settings do not break within
+0.64.x. A breaking change waits for a minor release, bumps
+`PLUGIN_API_VERSION` and is named in [CHANGELOG.md](../CHANGELOG.md). Set
+`MIN_PLUGIN_API_VERSION` in your module to the oldest version your plugin
+works with, and see [the version policy](PLUGINS_REFERENCE.md#stability) for
+what counts as breaking.
 
 Need a seam that does not exist yet? See
 [Proposing a new seam](PLUGINS_REFERENCE.md#proposing-a-new-seam).

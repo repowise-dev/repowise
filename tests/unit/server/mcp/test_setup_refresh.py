@@ -143,11 +143,18 @@ async def test_the_next_core_session_is_sent_the_setup_line(indexed, monkeypatch
 @pytest.mark.parametrize(
     "last",
     [
-        {"open": 3, "offer": None, "dismissed": False, "completed": True},
+        {
+            "open": 3,
+            "offer": None,
+            "dismissed": False,
+            "completed": True,
+            "rungs_done": [1, 2, 3, 4, 5, 6, 7],
+        },
         {"open": 3, "offer": None, "dismissed": True, "completed": False},
         {"open": 3, "offer": FINISH_SETUP_OFFER, "dismissed": False, "completed": False},
+        {"open": 3, "offer": None, "dismissed": True, "completed": True},
     ],
-    ids=["completed", "dismissed", "already-offered"],
+    ids=["completed", "dismissed", "already-offered", "dismissed-before-rungs"],
 )
 async def test_no_refresh_when_the_answer_cannot_change(indexed, monkeypatch, last) -> None:
     root, factory = indexed
@@ -159,6 +166,24 @@ async def test_no_refresh_when_the_answer_cannot_change(indexed, monkeypatch, la
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
     assert not _setup_refresh._tasks
     assert (root / ".repowise" / "setup.json").read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    ("last", "needed"),
+    [
+        # Finished before setup completed per rung: the running system is not done.
+        ({"completed": True}, True),
+        ({"completed": True, "rungs_done": [1, 2, 3, 4, 6, 7]}, True),
+        ({"completed": True, "rungs_done": [1, 3, 4, 5, 7]}, False),
+        ({"completed": False, "offer": None}, True),
+    ],
+)
+def test_a_completed_answer_refreshes_while_a_rung_with_steps_is_not_done(
+    tmp_path, last, needed
+) -> None:
+    (tmp_path / ".repowise").mkdir()
+    write_setup_state(tmp_path, **last)
+    assert _setup_refresh._needed(str(tmp_path)) is needed
 
 
 async def test_a_direct_or_failed_call_starts_nothing(indexed, monkeypatch) -> None:

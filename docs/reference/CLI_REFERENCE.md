@@ -661,13 +661,23 @@ repowise next --horizon quarter --all
   for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
   shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
   **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
-- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass):
-  sync, docs with a model (a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code),
-  coverage, runtime evidence, settings, then decisions and plugin sources. The decisions row counts as done once
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass),
+  the setup ladder's: 1 the map (sync), 2 your agent (the onboarding step, no row), 3 written answers (docs with
+  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code), 4 coverage, 5 the
+  running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load,
+  distill, decisions). The decisions row counts as done once
   `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
   more records or a new setting appear.
-  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `title`,
-  `impact`, `command`; `null` once past it).
+  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
+  `impact`, `command`; `null` once past it), and each row its `rung` (`null` off the ladder).
+- Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
+  with every fact); a rung once done stays done, `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is done.
+  A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
+  it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
+  recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
+  `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
+  `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
