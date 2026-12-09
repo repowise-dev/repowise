@@ -2981,7 +2981,9 @@ repowise plugins add sentry --format json   # the plan only: method and command,
 - Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
   and no uv), it prints the command for a person to run and exits 3. In a source checkout that holds
   `plugins/repowise-<id>`, the command installs that copy (`-e <path>`), since the checkout may need a release not
-  on PyPI yet; `--format json` prints
+  on PyPI yet. When the checkout's own version is older than the plugin's repowise pin (before a release), that copy
+  goes in with `--no-deps` after a first command that installs the plugin's other dependencies (`first_command` in
+  JSON); `--format json` prints
   `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.
 - `--format json` without `--yes` prints `{"status": "plan", "plugin", "package", "method", "command",
   "next_command"}` (plus `keep_command` for a uv tool) and installs nothing. Text output with no terminal prints the
@@ -3062,15 +3064,14 @@ gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or pi
   covers it before the value is on disk. An existing line for `VAR` is replaced in place.
 - When `VAR` is also set in the environment, the output says so, since that value wins over the file.
 - On success it prints the command that checks the value works: its plugin's sync for a catalog plugin token
-  (`repowise sources sync --source sentry`), `repowise doctor` for a provider key, else `repowise plugins`.
+  (`repowise sources sync --source sentry`), `repowise doctor` for a provider key, else `repowise plugins`. It names
+  the repository when `--path` was given.
 - `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins",
-  "verify_command"}`. With no value
-  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+  "verify_command"}`. With no value (nothing on stdin and no terminal) it exits 3, and `--format json` prints
   `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
   short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
-  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back) as `not_a_variable_name`
-(a dotted setting key such as `plugins.sentry.org` names `repowise config set <key>` instead),
-  and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back, or a dotted setting key such
+  as `plugins.sentry.org`, which names `repowise config set <key>` instead) as `not_a_variable_name`, and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
   `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
 
 An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.

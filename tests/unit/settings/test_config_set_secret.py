@@ -89,7 +89,8 @@ def test_json_reports_saved_without_the_value(repo, monkeypatch):
         "file": str(repo / ".repowise" / ".env"),
         "replaced": False,
         "environment_wins": True,
-        "verify_command": "repowise sources sync --source forge",
+        # The repository it was saved in, as the needs_human command names it.
+        "verify_command": f"repowise sources sync --source forge{path_flag(str(repo))}",
     }
 
 

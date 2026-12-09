@@ -492,7 +492,7 @@ def config_set_secret(variable: str, path: str | None, from_stdin: bool, fmt: st
     _refuse_tracked_env(root, fmt)
     command = f"{set_secret_command(name)}{path_flag(path)}"
     value = _secret_value(name, command, fmt, from_stdin=from_stdin)
-    _save_secret(root, name, value, fmt)
+    _save_secret(root, name, value, fmt, path)
 
 
 def _refuse_setting_key(variable: str, fmt: str) -> None:
@@ -617,9 +617,9 @@ def _secret_value(name: str, command: str, fmt: str, *, from_stdin: bool = False
     ``--format json`` is how an agent runs it, and an agent's stdin is often a
     pipe left open or ``NUL``: reading it would wait forever, a prompt would
     wait on a console nobody sees. So JSON reads stdin only when *from_stdin*
-    (``--stdin``) says a value is piped, and never prompts. A flag, not a
-    peek at the pipe: a producer slower than any wait (a vault read) would be
-    taken for no value. In text mode piped stdin is read to its end.
+    (``--stdin``) says a value is piped, and never prompts. It is a flag, not
+    a peek at the pipe, since a producer slower than any wait (a vault read)
+    would be taken for no value. In text mode piped stdin is read to its end.
     """
     from repowise.cli.errors import failed_exit
     from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
@@ -649,7 +649,7 @@ def _secret_value(name: str, command: str, fmt: str, *, from_stdin: bool = False
     raise failed_exit("needs_human", EXIT_NEEDS_HUMAN)
 
 
-def _save_secret(root: Path, name: str, value: str, fmt: str) -> None:
+def _save_secret(root: Path, name: str, value: str, fmt: str, path: str | None = None) -> None:
     import os
 
     from repowise.cli.ui.env_persistence import _save_key_to_dotenv
@@ -669,7 +669,7 @@ def _save_secret(root: Path, name: str, value: str, fmt: str) -> None:
         # The path and the OS reason only: neither carries the value.
         emit_refusal("env_unwritable", f"Nothing was saved. {exc}", fmt)
     overridden = bool((os.environ.get(name) or "").strip())
-    verify = _verify_command(name)
+    verify = _verify_command(name, path)
     if fmt == "json":
         emit_json(
             {
@@ -692,14 +692,27 @@ def _save_secret(root: Path, name: str, value: str, fmt: str) -> None:
     console.print(f"  Verify: [cyan]{escape(verify)}[/cyan]")
 
 
-def _verify_command(name: str) -> str:
-    """The command that shows *name* works: its catalog plugin's sync, else the listing or doctor."""
+def _verify_command(name: str, path: str | None = None) -> str:
+    """The command that shows *name* works: its catalog plugin's sync, else doctor or the listing.
+
+    Each names the repository with *path* when it takes one (``repowise plugins`` reads the
+    current directory only).
+    """
     from repowise.core.plugins.catalog import CATALOG
 
     if name in _provider_key_vars():
-        return "repowise doctor"
+        import shlex
+
+        # doctor takes the repository as an argument, not --path.
+        return f"repowise doctor {shlex.quote(path)}" if path else "repowise doctor"
     item = next((i for i in CATALOG if name in i.settings), None)
-    return item.verify if item is not None else "repowise plugins"
+    if item is None:
+        return "repowise plugins"
+    return (
+        f"{item.verify}{path_flag(path)}"
+        if item.verify.startswith("repowise sources sync")
+        else item.verify
+    )
 
 
 @config_group.command(name="hints")

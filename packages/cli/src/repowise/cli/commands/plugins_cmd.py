@@ -319,7 +319,7 @@ def plugins_report() -> dict:
 def plugins_command(ctx: click.Context, show_seams: bool, fmt: str) -> None:
     """List loaded plugins, their sources and the catalog of plugins to add.
 
-    --seams adds the implementation each seam uses; --format json always holds it.
+    --seams adds the implementation each seam uses, and --format json always holds it.
     """
     if ctx.invoked_subcommand is None:
         _list_plugins(fmt, show_seams=show_seams)
@@ -347,7 +347,8 @@ def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
     # A never-synced source whose catalog row names the same next step is said once, there.
     catalog_next = {r["id"]: r["next_command"] for r in report["available"]}
     for src in report["sources"]:
-        if src["last_sync"] or catalog_next.get(src["source"]) != src["next_command"]:
+        said = src["source"] in catalog_next and catalog_next[src["source"]] == src["next_command"]
+        if src["last_sync"] or not said:
             _print_source_row(src)
     _print_available(report["available"])
     _print_seams(report, show_seams=show_seams)
@@ -506,6 +507,8 @@ def _refuse_unknown_plugin(plugin_id: str, fmt: str) -> None:
 
 def _plan_payload(item, plan) -> dict:
     payload = {"plugin": item.id, "package": item.package, "method": plan.method}
+    if plan.first:
+        payload["first_command"] = plan.first
     payload["command"] = plan.command
     if plan.keep:
         payload["keep_command"] = plan.keep
@@ -525,7 +528,9 @@ def _hand_over(item, plan, fmt: str) -> None:
     else:
         notices = notice_console(fmt)
         notices.print(f"[yellow]{escape(why)}[/yellow] Run it yourself:")
-        notices.print(f"  [bold]{escape(plan.command)}[/bold]")
+        for line in (plan.first, plan.command):
+            if line:
+                notices.print(f"  [bold]{escape(line)}[/bold]")
         notices.print(
             f"[dim]Then run repowise plugins add {escape(item.id)} again for the steps left.[/dim]"
         )

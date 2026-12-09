@@ -390,11 +390,46 @@ def test_a_source_checkout_names_its_own_copy_of_the_plugin(
     # Before a release the plugin is not on PyPI; the checkout holds it.
     local = tmp_path / "plugins" / "repowise-sentry"
     monkeypatch.setattr(extras, "_checkout_plugin", lambda package: local)
+    monkeypatch.setattr(extras, "_checkout_requirements", lambda local: (("httpx",), True))
     plan = _plugin(EDITABLE, tmp_path)
     assert not plan.runnable and plan.reason == "this is a source checkout"
-    assert plan.argv == (PY, "-m", "pip", "install", "-e", str(local))
+    assert plan.argv == (PY, "-m", "pip", "install", "-e", str(local)) and not plan.first
     monkeypatch.setattr(extras, "_checkout_plugin", lambda package: None)
     assert _plugin(EDITABLE, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
+
+
+def test_a_checkout_older_than_the_plugin_pin_installs_it_without_deps_after_its_deps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Before the release bump the checkout says 0.63.0 and the plugin pins >=0.64,
+    # which no resolver meets: the plugin goes in with --no-deps, its own deps first.
+    local = tmp_path / "plugins" / "repowise-postgres"
+    monkeypatch.setattr(extras, "_checkout_plugin", lambda package: local)
+    monkeypatch.setattr(
+        extras, "_checkout_requirements", lambda local: (("psycopg[binary]<4,>=3.1",), False)
+    )
+    plan = _plugin(EDITABLE, tmp_path)
+    assert plan.argv == (PY, "-m", "pip", "install", "--no-deps", "-e", str(local))
+    assert plan.first == f'{PY} -m pip install "psycopg[binary]<4,>=3.1"'
+    monkeypatch.setattr(extras, "_checkout_requirements", lambda local: ((), False))
+    assert _plugin(EDITABLE, tmp_path).first == ""
+
+
+@pytest.mark.parametrize(
+    ("running", "met"), [("0.63.0", False), ("0.64.0", True), ("0.64.0rc1", False)]
+)
+def test_checkout_requirements_reads_the_plugin_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, running: str, met: bool
+) -> None:
+    import importlib.metadata
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["repowise>=0.64", "httpx>=0.27,<1"]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: running)
+    others, pin_met = extras._checkout_requirements(tmp_path)
+    assert others == ("httpx<1,>=0.27",) and pin_met is met
+    assert extras._checkout_requirements(tmp_path / "missing") == ((), False)
 
 
 def test_an_installed_copy_never_takes_the_checkout_path(
