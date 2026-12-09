@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { NextAction } from "@repowise-dev/types/generated/http";
 
 import {
@@ -223,9 +223,9 @@ describe("StepEmpty", () => {
     expect(screen.getByText("repowise status")).toBeInTheDocument();
   });
 
-  it("lists further steps under the first, each with its own prompt, and the footer once", () => {
+  it("lists further steps under the first, each with its own prompt, and the footer once", async () => {
     const sentry: StepRow = { ...open, rule: "plugin_suggested", title: "Connect Sentry", command: "repowise plugins add sentry" };
-    const postgres: StepRow = { ...open, rule: "plugin_suggested", title: "Connect PostgreSQL", command: "repowise plugins add postgres" };
+    const postgres: StepRow = { ...open, rule: "plugin_suggested", title: "Connect PostgreSQL", payoff: "Each function shows its database time.", command: "repowise plugins add postgres" };
     render(
       <StepEmpty
         step={sentry}
@@ -245,6 +245,11 @@ describe("StepEmpty", () => {
     expect(screen.getByText("repowise plugins add postgres")).toBeInTheDocument();
     expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
     expect(screen.getAllByText("One tip")).toHaveLength(1);
+    expect(screen.getByText(postgres.payoff)).toBeInTheDocument();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("postgres"));
   });
 });
 

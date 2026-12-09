@@ -45,17 +45,22 @@ function productionRows(
   return rows.map((row, i) => ({ row, step: steps[i]! }));
 }
 
-/** A plugin step's last command, its first sync, when it is not the step's own command. */
+/**
+ * A plugin step's last command, its first sync, when the step has more than
+ * one: a single command (OpenTelemetry's evidence plan) is the step itself,
+ * not a check.
+ */
 function verifyOf(row: NextAction): string | null {
-  if (row.rule !== "plugin_suggested") return null;
   const commands = row.commands ?? [];
+  if (row.rule !== "plugin_suggested" || commands.length < 2) return null;
   const last = commands[commands.length - 1]?.cli ?? null;
   return last && last !== row.command ? last : null;
 }
 
 /**
  * What the empty page offers: a card per connection step (each suggested
- * plugin, a source to sync); with none, the generic evidence step.
+ * plugin, a source to sync), and profiles or benchmarks already on disk
+ * (`evidence_found`); with none of those, the generic evidence step.
  */
 export function productionOffers(
   actions: readonly NextAction[] | undefined,
@@ -63,7 +68,7 @@ export function productionOffers(
   const rows = productionRows(actions).filter(
     ({ row }) => row.rule !== "runtime_stale",
   );
-  const connect = rows.filter(({ row }) => !EVIDENCE_RULES.includes(row.rule));
+  const connect = rows.filter(({ row }) => row.rule !== "runtime_missing");
   return (connect.length > 0 ? connect : rows).map(({ row, step }) => ({
     step,
     plugin: row.plugin ?? null,

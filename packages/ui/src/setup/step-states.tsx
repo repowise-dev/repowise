@@ -414,7 +414,12 @@ export function StepEmpty({
         <ul className="mt-3 divide-y divide-[var(--color-border-subtle)]">
           {items.map((item) => (
             <li key={`${item.step.rule}:${item.step.title}`} className="py-4 first:pt-0 last:pb-0">
-              <StepCard item={item} labels={labels} onCopyPrompt={onCopyPrompt} />
+              <StepCard
+                item={item}
+                labels={labels}
+                named={items.length > 1}
+                onCopyPrompt={onCopyPrompt}
+              />
             </li>
           ))}
         </ul>
@@ -432,10 +437,13 @@ export function StepEmpty({
 function StepCard({
   item: { step, prompt, verifyCommand, mark, reason },
   labels,
+  named,
   onCopyPrompt,
 }: {
   item: StepItem;
   labels: StepEmptyLabels;
+  /** Several cards: each prompt button names its step, so the names differ. */
+  named: boolean;
   onCopyPrompt?: (() => void) | undefined;
 }) {
   return (
@@ -455,7 +463,7 @@ function StepCard({
             {...(onCopyPrompt ? { onClick: onCopyPrompt } : {})}
             label={labels.copyPrompt}
             copiedLabel={labels.copied}
-            {...(mark ? { ariaLabel: `${labels.copyPrompt}: ${step.title}` } : {})}
+            {...(named ? { ariaLabel: `${labels.copyPrompt}: ${step.title}` } : {})}
           />
         </div>
         {step.command && <CommandLine command={step.command} />}

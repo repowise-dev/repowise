@@ -69,6 +69,18 @@ describe("productionOffers", () => {
     expect(offers[1]!.found).toBeNull();
   });
 
+  it("keeps profiles found on disk beside the plugin cards, and never offers a plan as a check", () => {
+    const found = row("evidence_found", { title: "Connect the profile at app.prof" });
+    const otel = row("plugin_suggested", {
+      plugin: "opentelemetry",
+      command: "repowise evidence setup",
+      commands: [{ purpose: "Collector", cli: "repowise evidence setup --format json" }],
+    });
+    const offers = productionOffers([found, otel]);
+    expect(offers.map((o) => o.step.rule)).toEqual(["evidence_found", "plugin_suggested"]);
+    expect(offers[1]!.verify).toBeNull();
+  });
+
   it("offers the generic evidence step when the repository gives no plugin signal", () => {
     const offers = productionOffers([missing]);
     expect(offers).toHaveLength(1);

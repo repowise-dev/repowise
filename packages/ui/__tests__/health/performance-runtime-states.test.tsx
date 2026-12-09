@@ -1,4 +1,4 @@
-import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { MeasuredFunction, MeasuredResponse } from "@repowise-dev/types/runtime-evidence";
 
@@ -202,15 +202,11 @@ describe("Runtime evidence notices", () => {
 
   it("leaves the stale notice to the host while the host asks for the refresh itself", async () => {
     const getMeasured = vi.fn(async () => unranked("stale", "repowise evidence setup"));
-    render(
-      <PerformanceView
-        adapter={adapter({ getMeasured, listEvidenceRuns: async () => ({ ...RUNS, runs: [] }) })}
-        stepAsks={{ stale: true }}
-      />,
-    );
-    await waitFor(() => expect(getMeasured).toHaveBeenCalled());
-    expect(await screen.findByRole("region", { name: "Performance causes" })).toBeTruthy();
-    await new Promise((r) => setTimeout(r, 50));
+    const listEvidenceRuns = vi.fn(async () => ({ ...RUNS, runs: [] }));
+    render(<PerformanceView adapter={adapter({ getMeasured, listEvidenceRuns })} stepAsks={{ stale: true }} />);
+    // The runs are read only once the stale status has landed; let that read answer too.
+    await waitFor(() => expect(listEvidenceRuns).toHaveBeenCalled());
+    await act(async () => {});
     expect(screen.queryByText("Measured at another commit.")).toBeNull();
   });
 
