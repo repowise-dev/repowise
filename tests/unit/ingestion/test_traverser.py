@@ -2178,6 +2178,11 @@ class TestDTraceScripts:
         f.write_text(content, encoding="utf-8")
         assert _detect_language(f) == "unknown"
 
+    def test_a_crlf_probe_line_is_dtrace(self, tmp_path: Path) -> None:
+        f = tmp_path / "probe.d"
+        f.write_bytes(b"/* trace opens */\r\nsyscall::open:entry\r\n{\r\n    trace(copyinstr(arg0));\r\n}\r\n")
+        assert _detect_language(f) == "unknown"
+
     @pytest.mark.parametrize(
         "content",
         [
