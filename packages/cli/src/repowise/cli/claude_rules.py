@@ -67,19 +67,18 @@ def _user_dir() -> str:
 
 def _project_dirs(starts: list[str]) -> list[str]:
     """Every folder from each start up to the filesystem root, once each."""
-    seen: list[str] = []
+    seen: dict[str, None] = {}  # ordered, and O(1) to test
     for start in starts:
         if not start:
             continue
         current = os.path.abspath(start)
         for _ in range(_MAX_WALK):
-            if current not in seen:
-                seen.append(current)
+            seen.setdefault(current)
             parent = os.path.dirname(current)
             if parent == current:
                 break
             current = parent
-    return seen
+    return list(seen)
 
 
 def settings_files(cwd: str, repo_root: str | None) -> list[str]:
@@ -186,20 +185,25 @@ def _subcommands(command: str) -> list[list[str]]:
 def _drop_wrapper(words: list[str]) -> None:
     """Remove one leading wrapper, with its options, from *words* in place."""
     head = words[0]
-    if head in _PLAIN_WRAPPERS or (
-        head == "xargs" and len(words) > 1 and not words[1].startswith("-")
-    ):
+    if head in _PLAIN_WRAPPERS or _is_bare_xargs(words):
         words.pop(0)
-        return
-    if head not in ("nice", "stdbuf", "timeout"):
-        return
-    words.pop(0)
+    elif head in ("nice", "stdbuf", "timeout"):
+        words.pop(0)
+        _drop_options(words)
+        if head == "timeout" and words:
+            words.pop(0)  # the duration
+
+
+def _is_bare_xargs(words: list[str]) -> bool:
+    return words[0] == "xargs" and len(words) > 1 and not words[1].startswith("-")
+
+
+def _drop_options(words: list[str]) -> None:
+    """Drop leading options, and the value of those that take one, in place."""
     while words and words[0].startswith("-"):
         # `nice -n 5`, `timeout -s KILL`, `timeout -k 5`, `stdbuf -o L`
         if words.pop(0) in _VALUED_WRAPPER_FLAGS and words:
             words.pop(0)
-    if head == "timeout" and words:
-        words.pop(0)  # the duration
 
 
 def _strip_wrappers(words: list[str]) -> list[str]:

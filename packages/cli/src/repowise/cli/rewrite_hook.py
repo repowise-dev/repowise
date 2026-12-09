@@ -619,27 +619,13 @@ def _read_commands_config(config_path: str) -> tuple[bool, str | None, dict]:
     ``permission`` is None when the file does not set one. Missing file,
     missing yaml, malformed yaml → enabled, no permission, no overrides.
     """
-    enabled, permission, families = True, None, {}
-    try:
-        with open(config_path, encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        return enabled, permission, families
-    try:
-        import yaml  # type: ignore[import-untyped]
-
-        data = yaml.safe_load(text) or {}
-    except Exception:
-        return enabled, permission, families
-    if not isinstance(data, dict):
-        return enabled, permission, families
-    distill = data.get("distill")
-    if not isinstance(distill, dict):
-        return enabled, permission, families
+    distill = _read_distill_block(config_path)
+    if distill is None:
+        return True, None, {}
     from repowise.core.settings.model import flag
 
-    if not flag(distill.get("enabled"), True):
-        enabled = False
+    enabled = flag(distill.get("enabled"), True)
+    permission, families = None, {}
     commands = distill.get("commands")
     if isinstance(commands, dict):
         if not flag(commands.get("enabled"), True):
@@ -653,6 +639,23 @@ def _read_commands_config(config_path: str) -> tuple[bool, str | None, dict]:
         if isinstance(raw_families, dict):
             families = raw_families
     return enabled, permission, families
+
+
+def _read_distill_block(config_path: str) -> dict | None:
+    """The ``distill:`` mapping in *config_path*; None when absent or unreadable."""
+    try:
+        with open(config_path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        data = yaml.safe_load(text) or {}
+    except Exception:
+        return None
+    distill = data.get("distill") if isinstance(data, dict) else None
+    return distill if isinstance(distill, dict) else None
 
 
 def _user_config_path() -> str:
