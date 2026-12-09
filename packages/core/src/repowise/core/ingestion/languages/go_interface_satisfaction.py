@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..heritage_resolver import heritage_ancestors
+from ..language_data import get_builtin_types
 from ..symbol_identity import make_symbol_id
 from ..type_names import bare_type_name, type_qualifier
 
@@ -120,13 +121,7 @@ _UNKNOWN = "?"
 _PREDECLARED_ALIASES = {"byte": "uint8", "rune": "int32", "any": "interface{}"}
 
 # Predeclared Go types: written bare, they name no package's type.
-_BUILTIN_TYPES = frozenset(
-    {
-        "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
-        "int", "int8", "int16", "int32", "int64", "rune", "string", "uint",
-        "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
-    }
-)
+_PREDECLARED = get_builtin_types("go")
 
 
 class _Spelling:
@@ -199,7 +194,7 @@ def _type_text(node: Node, sp: _Spelling) -> str:
         return _UNKNOWN
     if not node.children:
         text = sp.src[node.start_byte : node.end_byte].decode("utf-8", "ignore")
-        if node.type == "type_identifier" and text not in _BUILTIN_TYPES:
+        if node.type == "type_identifier" and text not in _PREDECLARED:
             return f"{sp.own}.{text}"
         return _PREDECLARED_ALIASES.get(text, text)
     return " ".join(_type_text(child, sp) for child in node.children)
