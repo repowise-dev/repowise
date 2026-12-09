@@ -775,3 +775,31 @@ def test_cursor_for_is_the_rule_ledger_cursor_applies(installed) -> None:
         expected = ledger_cursor(entry, planned)
         assert cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned) == expected
     assert [ledger_cursor(e, planned) for e in cases] == ["7", None, None, None, None, None]
+
+
+def test_one_source_on_two_seams_missing_one_setting_says_so_once() -> None:
+    missing = {
+        "source": "sentry",
+        "state": "not_configured",
+        "message": "needs REPOWISE_PLUGIN_SENTRY_TOKEN",
+        "next_command": "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN",
+    }
+    results = [
+        _result(seam="evidence-source", **missing),
+        _result(seam="issue-source", **missing),
+        _result(source="forge", seam="issue-source", state="stored"),
+        _result(source="forge", seam="issue-source", state="stored"),
+    ]
+    merged = sources_cmd._merged(results)
+    assert [(r["source"], r.get("seams")) for r in merged] == [
+        ("sentry", ["evidence-source", "issue-source"]),
+        ("forge", None),
+        ("forge", None),
+    ]
+    assert "seams" not in results[0]  # the JSON rows stay one per seam
+    line = sources_cmd._line(merged[0])
+    assert line.count("Next:") == 1
+    assert line.startswith("[bold]sentry[/bold] (evidence-source and issue-source): ")
+    # Ended differently: each seam keeps its own line.
+    refused = _result(source="sentry", seam="evidence-source", state="refused", message="401")
+    assert len(sources_cmd._merged([refused, _result(seam="issue-source", **missing)])) == 2

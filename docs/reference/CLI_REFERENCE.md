@@ -1664,7 +1664,8 @@ repowise sources sync --source postgres --format json
 
 - JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
   `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
-  that sets it). Top level `next` (`title`, `impact`, `command`) is where setup goes next, as the closing `Next:` line says.
+  that sets it). Text output says a source on two seams that ended the same way (Sentry's errors and issues
+  missing one token) on one line. Top level `next` (`title`, `impact`, `command`) is where setup goes next, as the closing `Next:` line says.
 - `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
   `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
   `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.
@@ -2922,12 +2923,14 @@ repowise telemetry disable               # or: enable
 
 ### `repowise plugins`
 
-List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, seams registered,
-implementation per seam. Plugin commands load only for an unknown command name or a command listing. Each plugin
+List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, then the catalog
+below. `--seams` adds what each plugin registered, the implementation per seam and the document extractors; the
+default text ends with one line counting the seams, and `--format json` always holds them. Plugin commands load only for an unknown command name or a command listing. Each plugin
 also says whether it is configured and, for each required setting it declares that has no value, the command that
 sets it (`configured` and `missing` in JSON). The JSON also lists each plugin's declared `settings` (set or not, never
 the value), its `next_command`, `version` and package `description`, and every fetching source under `sources` with
-its `last_sync`.
+its `last_sync`. A source that never synced and whose catalog row names the same next step is listed once, in the
+catalog.
 
 An Available section follows: each plugin in the catalog of first-party plugins and built-in sources (Sentry,
 OpenTelemetry, Postgres, Linear, GitHub or GitLab issues), the ones this repository gives a reason for first with that
@@ -2945,6 +2948,7 @@ repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write
 
 | Flag | What it does | Default |
 |------|--------------|---------|
+| `--seams` | Also list each plugin's registrations, the implementation per seam and the document extractors. | off |
 | `--format` | `table` or `json`. | `table` |
 
 `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It
@@ -2975,7 +2979,11 @@ repowise plugins add sentry --format json   # the plan only: method and command,
   repowise-<id>` line that keeps it across `uv tool upgrade`. That line is rebuilt from the tool's own receipt with
   every `--with` and every plugin added in place before, since it replaces the tool's list.
 - Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
-  and no uv), it prints the command for a person to run and exits 3; `--format json` prints
+  and no uv), it prints the command for a person to run and exits 3. In a source checkout that holds
+  `plugins/repowise-<id>`, the command installs that copy (`-e <path>`), since the checkout may need a release not
+  on PyPI yet. When the checkout's own version is older than the plugin's repowise pin (before a release), that copy
+  goes in with `--no-deps` after a first command that installs the plugin's other dependencies (`first_command` in
+  JSON); `--format json` prints
   `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.
 - `--format json` without `--yes` prints `{"status": "plan", "plugin", "package", "method", "command",
   "next_command"}` (plus `keep_command` for a uv tool) and installs nothing. Text output with no terminal prints the
@@ -3026,7 +3034,7 @@ repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token wit
 | `list` | Settings by area, with their values and where each came from. `--area` keeps one area (`account`, `attribution`, `decisions`, `distill`, `editor`, `events`, `evidence`, `generation`, `health`, `hooks`, `indexing`, `mcp`, `performance`, `providers`, `report`, `server`); `--changed` keeps settings not at their default; `--suggested` keeps settings worth changing in this repository, with why and the command; `--all` adds debug and test settings. |
 | `explain KEY` | What one setting does, what it accepts, and how to change it. |
 | `get KEY` | One setting's value and where it came from. |
-| `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). |
+| `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). A value that is a whole `<...>` placeholder copied from a printed command (`<value>`) is refused as `invalid_value`. |
 | `reset KEY` | Put one setting back to its default. |
 | `set-secret VAR` | Save a plugin secret or a provider API key in the repository's git-ignored `.repowise/.env` (below). |
 | `hints on\|off` | The repowise.dev tip (below). |
@@ -3043,8 +3051,11 @@ repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN             # a hidden p
 gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or piped in on stdin
 ```
 
-- The value comes from a hidden prompt when stdin is a terminal, else from stdin (surrounding whitespace dropped).
-  It is never an argument, so it stays out of shell history, and it is never printed, logged or put in JSON.
+- The value comes from a hidden prompt when stdin is a console, else from stdin (surrounding whitespace dropped).
+  `--stdin` reads stdin and never prompts. It is never an argument, so it stays out of shell history, and it is
+  never printed, logged or put in JSON. On Windows `NUL` counts as no console, so `< NUL` never opens a prompt.
+- `--format json` never prompts and reads stdin only with `--stdin`: without it the answer is `needs_human` at once
+  (exit 3), so an agent whose stdin is a pipe left open never waits.
 - `VAR` is a plugin secret (`secret=True`, such as `REPOWISE_PLUGIN_SENTRY_TOKEN`) or an LLM or embedding provider
   API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). A destination setting such as
   `REPOWISE_PLUGIN_FORGE_API_URL` is refused (`env_only`) with its `export` line, since only the process environment
@@ -3052,12 +3063,15 @@ gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or pi
 - The file is written through the same writer `repowise init` uses for provider keys, so `.repowise/.gitignore`
   covers it before the value is on disk. An existing line for `VAR` is replaced in place.
 - When `VAR` is also set in the environment, the output says so, since that value wins over the file.
-- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins"}`. With no value
-  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+- On success it prints the command that checks the value works: its plugin's sync for a catalog plugin token
+  (`repowise sources sync --source sentry`), `repowise doctor` for a provider key, else `repowise plugins`. It names
+  the repository when `--path` was given.
+- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins",
+  "verify_command"}`. With no value (nothing on stdin and no terminal) it exits 3, and `--format json` prints
   `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
   short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
-  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back) as `not_a_variable_name`,
-  and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back, or a dotted setting key such
+  as `plugins.sentry.org`, which names `repowise config set <key>` instead) as `not_a_variable_name`, and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
   `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
 
 An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.

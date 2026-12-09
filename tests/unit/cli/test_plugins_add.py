@@ -312,3 +312,17 @@ def test_each_install_records_once_how_it_ended(repo, monkeypatch) -> None:
     )
     _add("sentry", "--yes", "--format", "json")
     assert ended() == [("sentry", "failed")]
+
+
+def test_a_source_checkout_hands_over_its_own_copy_deps_first(repo, monkeypatch) -> None:
+    local = Path("plugins") / "repowise-sentry"
+    monkeypatch.setattr(extras, "_checkout_plugin", lambda package: local)
+    monkeypatch.setattr(extras, "_checkout_requirements", lambda local: (("httpx<1",), False))
+    _method(monkeypatch, extras.EDITABLE)
+    code, out = _add("sentry", "--yes", "--format", "json")
+    assert code == 3 and repo["ran"] == []
+    assert out["first_command"] == f'{PY} -m pip install "httpx<1"'
+    assert out["command"] == f"{PY} -m pip install --no-deps -e {local}"
+    code, text = _add("sentry", "--yes")
+    assert code == 3
+    assert text.index('install "httpx<1"') < text.index("--no-deps -e")

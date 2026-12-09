@@ -57,3 +57,42 @@ def _reconfigure(stream: IO[str] | None) -> None:
     # ValueError: unsupported argument on a non-text wrapper.
     with contextlib.suppress(OSError, ValueError):
         reconfigure(encoding="utf-8", errors="replace")
+
+
+def stdin_is_console(stream: IO[str] | None = None, *, windows: bool | None = None) -> bool:
+    """Whether *stream* (default stdin) is a terminal a person types into.
+
+    On Windows ``isatty()`` is true for every character device, ``NUL``
+    included, so a run with ``< NUL`` (how agents start a command with no
+    input) would open a hidden prompt nobody answers. There the console API
+    decides: ``GetConsoleMode`` succeeds only on a console input handle.
+    *windows* exists for tests.
+    """
+    stream = sys.stdin if stream is None else stream
+    if stream is None:
+        return False
+    try:
+        if not stream.isatty():
+            return False
+    except (AttributeError, OSError, ValueError):  # closed, detached or no tty test
+        return False
+    if not (sys.platform == "win32" if windows is None else windows):
+        return True
+    return _windows_console(stream)
+
+
+def _windows_console(stream: IO[str]) -> bool:
+    """Whether *stream*'s handle is a Windows console input; False when it cannot be asked."""
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_mode = kernel32.GetConsoleMode
+        get_mode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        get_mode.restype = wintypes.BOOL
+        return bool(get_mode(handle, ctypes.byref(wintypes.DWORD())))
+    except (AttributeError, ImportError, OSError, ValueError):
+        return False
