@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from click.testing import CliRunner
 from repowise.cli.commands import config_cmd
 from repowise.cli.main import cli
 from repowise.core.repo_config import load_repo_env, save_repo_env_key
+from repowise.core.settings.views import path_flag
 from repowise.core.settings.writers import EnvOnlyError, set_value
 
 TOKEN = "REPOWISE_PLUGIN_FORGE_TOKEN"
@@ -99,7 +102,8 @@ def test_no_value_asks_for_a_person(repo):
     out = _json(repo, TOKEN, stdin="")
     assert out["_exit"] == 3
     assert out["status"] == "needs_human"
-    assert out["command"] == f"repowise config set-secret {TOKEN}"
+    # The person runs it from anywhere, so it names this repository.
+    assert out["command"] == f"repowise config set-secret {TOKEN}{path_flag(str(repo))}"
     assert out["why"]
     assert not (repo / ".repowise" / ".env").exists()
     code, text = _run(repo, TOKEN, stdin="﻿\n")
@@ -120,6 +124,25 @@ def test_anything_but_a_repo_secret_is_refused(repo, variable, code, says):
     assert says in out["message"] + out.get("remedy", "")
     assert SECRET not in json.dumps(out)
     assert not (repo / ".repowise" / ".env").exists()
+
+
+def test_a_pasted_assignment_is_refused_without_quoting_it(repo):
+    out = _json(repo, f"{TOKEN}={SECRET}", stdin="")
+    assert out["_exit"] == 1 and out["error"] == "not_a_variable_name"
+    assert SECRET not in json.dumps(out)
+
+
+def test_a_tracked_env_file_is_refused(repo):
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    env = repo / ".repowise" / ".env"
+    env.write_text("OTHER=1\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-f", ".repowise/.env"]):
+        subprocess.run([git, *args], cwd=repo, check=True, capture_output=True)
+    out = _json(repo, TOKEN, stdin=SECRET)
+    assert out["_exit"] == 1 and out["error"] == "env_tracked"
+    assert env.read_text(encoding="utf-8") == "OTHER=1\n"
 
 
 def test_a_value_the_file_would_cut_short_is_refused(repo):

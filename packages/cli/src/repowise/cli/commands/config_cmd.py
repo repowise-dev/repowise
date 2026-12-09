@@ -477,8 +477,34 @@ def config_set_secret(variable: str, path: str | None, fmt: str) -> None:
     name = variable.strip().upper()
     _refuse_unsaveable(name, fmt)
     root = _repo(path, fmt)
-    value = _secret_value(name, fmt)
+    _refuse_tracked_env(root, fmt)
+    value = _secret_value(name, f"{set_secret_command(name)}{path_flag(path)}", fmt)
     _save_secret(root, name, value, fmt)
+
+
+def _refuse_tracked_env(root: Path, fmt: str) -> None:
+    """Refuse when git already tracks ``.repowise/.env``: an ignore rule cannot hide it then."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", ".repowise/.env"],
+            cwd=root,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return  # no git to ask, so nothing can commit the file either
+    if proc.returncode == 0:
+        emit_refusal(
+            "env_tracked",
+            "Nothing was saved. Git tracks .repowise/.env in this repository, so a secret "
+            "written there would show in the next commit.",
+            fmt,
+            remedy="Untrack it with `git rm --cached .repowise/.env`, then run this again.",
+        )
 
 
 def _provider_key_vars() -> list[str]:
@@ -495,9 +521,19 @@ def _plugin_secret_vars() -> list[str]:
 
 def _refuse_unsaveable(name: str, fmt: str) -> None:
     """Refuse *name* unless it is a plugin secret or a provider API key."""
+    import re
+
     from repowise.core.settings import by_env
     from repowise.core.settings.plugins import is_destination_var
 
+    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", name):
+        # Not quoted back: a pasted NAME=value would put the value in the output.
+        emit_refusal(
+            "not_a_variable_name",
+            "Give the variable's name only (letters, digits and _). The value is asked "
+            "for next, never taken from the command line.",
+            fmt,
+        )
     if name in _provider_key_vars():
         return
     setting = by_env(name)
@@ -528,7 +564,7 @@ def _interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
-def _secret_value(name: str, fmt: str) -> str:
+def _secret_value(name: str, command: str, fmt: str) -> str:
     """The value from a hidden prompt or piped stdin. Surrounding whitespace is dropped,
     as the ``.env`` reader drops it. Asks for a person when there is neither.
 
@@ -547,10 +583,9 @@ def _secret_value(name: str, fmt: str) -> str:
     else:
         value = sys.stdin.read() if sys.stdin is not None else ""
     # PowerShell 5.1 starts piped text with a byte order mark.
-    value = value.lstrip("﻿").strip()
+    value = value.lstrip(chr(0xFEFF)).strip()
     if value:
         return value
-    command = set_secret_command(name)
     why = f"No value for {name} came in. A person runs this in a terminal and types it."
     if fmt == "json":
         emit_json({"status": "needs_human", "command": command, "why": why})
