@@ -901,20 +901,6 @@ _FRAMEWORK_DECORATORS: tuple[str, ...] = (
     "HEAD",
     "OPTIONS",
     "Route",
-    # ---- HarmonyOS / ArkUI decorators -------------------------------
-    # Component entry points, declarative UI builders and reactive hooks
-    # invoked by the ArkUI runtime.
-    "Entry",
-    "ComponentV2",
-    "CustomDialog",
-    "Builder",
-    "LocalBuilder",
-    "Styles",
-    "Extend",
-    "AnimatableExtend",
-    "Monitor",
-    "Computed",
-    "Concurrent",
 )
 
 # Decorator *suffixes* that indicate framework registration whatever the
