@@ -264,6 +264,7 @@ class ResumeController:
         health_report: Any | None,
         decision_report: Any | None,
         git_metadata_list: list[dict],
+        dead_code_failed: bool = False,
         doc_drift_report: Any | None = None,
         vector_store: Any | None = None,
         repo_path: str | None = None,
@@ -286,6 +287,7 @@ class ResumeController:
 
         view = SimpleNamespace(
             dead_code_report=dead_code_report,
+            dead_code_failed=dead_code_failed,
             health_report=health_report,
             decision_report=decision_report,
             doc_drift_report=doc_drift_report,

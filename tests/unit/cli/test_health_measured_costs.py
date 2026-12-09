@@ -282,3 +282,24 @@ def test_the_store_gives_the_reason_only_when_evidence_is_stored(tmp_path, tmp_p
     assert list(view) == ["status", "note"] and view["status"] == "not_ranked"
     # Every frame outside the checkout: the note says to profile the process that runs repo code.
     assert view["note"].startswith("client: no sampled frame is in repo code")
+
+
+def test_entry_point_verify_indents_second_command_under_first() -> None:
+    from repowise.cli.commands.ask_cmd import _run_lines
+
+    verify = (
+        "repowise perf measure --save before -- node main.js\n"
+        "repowise perf measure --against before -- node main.js"
+    )
+    out = _rendered({"measured": {"runs": [RUN], "rows": [{**ROW, "verify": verify}]}})
+    assert (
+        "     verify: repowise perf measure --save before -- node main.js\n"
+        "             repowise perf measure --against before -- node main.js"
+    ) in out
+
+    run_lines = _run_lines({"workload": "node main.js", "verify": verify})
+    assert run_lines[-2:] == [
+        "     verify: repowise perf measure --save before -- node main.js",
+        "             repowise perf measure --against before -- node main.js",
+    ]
+

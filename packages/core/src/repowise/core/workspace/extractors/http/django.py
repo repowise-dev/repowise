@@ -94,7 +94,7 @@ class DjangoDialect:
         for route in outside_comments(ctx, django_routes(ctx.content)):
             # No chain under a regex prefix: no one path.
             for nesting in django_nestings(lists, route.offset) or ():
-                path = join_prefixes(mount, *nesting, route.path or "")
+                path = join_prefixes(mount, *nesting, route.path or "") or "/"
                 out.extend(_route_contracts(ctx, views, route, path))
         return out
 
@@ -108,15 +108,22 @@ def _route_contracts(
     verbs = _class_view_verbs(ctx, views, route) or _function_view_verbs(views, route)
     if verbs is not None:
         return _verb_contracts(ctx, path, line, verbs)
+    # Calls such as `login_required(view)` name the wrapper, not the view.
+    handler = None if route.handler_call else route.handler
+    sym = views.function(handler) if views is not None and handler else None
+    if views is not None:
+        # An unresolved import must not fall back to a same-named repo function.
+        handler = sym.qualified_name if sym is not None else None
     c = build_provider_contract(
         ctx,
         method="*",
         path_raw=path,
         framework="django",
         line=line,
-        # `login_required(view)` names the decorator, not the view.
-        handler=None if route.handler_call else route.handler,
+        handler=handler,
     )
+    if c is not None and sym is not None:
+        c.symbol_id = sym.symbol_id
     return [c] if c is not None else []
 
 

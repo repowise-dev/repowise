@@ -32,6 +32,9 @@ MODE = plugin_setting(
     "synctest", "mode", "str", "fast", "How hard to read.", choices=("fast", "full")
 )
 TOKEN = plugin_setting("synctest", "token", "str", None, "Read-only database token.", secret=True)
+ENDPOINT = plugin_setting(
+    "synctest", "endpoint", "str", "", "Where the token is sent.", destination=True
+)
 
 #: The token a test sets; it must never reach a file, a log or the output.
 SECRET = "tok-s3cr3t-sentinel-5b1e"
@@ -44,7 +47,7 @@ _STATEMENTS = [
 class SyncSource:
     name = "synctest"
     kinds = ("statement_stats",)
-    settings = (DB, MODE, TOKEN)
+    settings = (DB, MODE, TOKEN, ENDPOINT)
 
     def __init__(self) -> None:
         self.requests: list[SourceRequest] = []
@@ -85,7 +88,7 @@ class SyncSource:
 
 
 def register() -> None:
-    register_settings(DB, MODE, TOKEN)
+    register_settings(DB, MODE, TOKEN, ENDPOINT)
     evidence_sources.register(SyncSource.name, SyncSource())
 
 
@@ -95,19 +98,29 @@ def no_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield from _with_entry_points(monkeypatch, [])
 
 
+_EPS = [
+    importlib.metadata.EntryPoint(
+        "synctest", "tests.unit.settings.plugin_double:register", plugins.ENTRY_POINT_GROUP
+    )
+]
+
+
 @pytest.fixture
 def installed(monkeypatch: pytest.MonkeyPatch) -> Iterator[SyncSource]:
     """This module loaded as the only plugin; yields its source."""
-    eps = [
-        importlib.metadata.EntryPoint(
-            "synctest", "tests.unit.settings.plugin_double:register", plugins.ENTRY_POINT_GROUP
-        )
-    ]
-    for _ in _with_entry_points(monkeypatch, eps):
+    for _ in _with_entry_points(monkeypatch, _EPS):
         yield evidence_sources.get("synctest")
 
 
-def _with_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[Any]) -> Iterator[None]:
+@pytest.fixture
+def installed_not_loaded(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """This module installed as the only plugin, not yet loaded by anything."""
+    yield from _with_entry_points(monkeypatch, _EPS, load=False)
+
+
+def _with_entry_points(
+    monkeypatch: pytest.MonkeyPatch, eps: list[Any], *, load: bool = True
+) -> Iterator[None]:
     from repowise.core.issues import issue_sources
 
     seams = (evidence_sources, issue_sources)
@@ -123,14 +136,15 @@ def _with_entry_points(monkeypatch: pytest.MonkeyPatch, eps: list[Any]) -> Itera
         lambda **kw: eps if kw.get("group") == plugins.ENTRY_POINT_GROUP else [],
     )
     monkeypatch.delenv(plugins.ENV_VAR, raising=False)
-    for s in (DB, MODE, TOKEN):
+    for s in (DB, MODE, TOKEN, ENDPOINT):
         monkeypatch.delenv(s.env.name, raising=False)
     plugins.reset()
     # Settings a plugin installed in this environment registered earlier in
     # the run are set aside too, and everything is put back afterwards.
     try:
         with registry.plugin_settings_set_aside():
-            plugins.load_plugins()
+            if load:
+                plugins.load_plugins()
             yield None
     finally:
         plugins.reset()

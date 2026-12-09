@@ -450,3 +450,33 @@ def test_steps_the_pass_ran_let_setup_complete(tmp_path):
     )
     view = rank_actions({**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts)
     assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
+
+
+def test_an_error_tracker_in_the_code_offers_to_connect_its_errors() -> None:
+    stored = replace(
+        FRESH,
+        runtime_stored=True,
+        evidence_files=(),
+        error_reporters=(("opentelemetry", "go.mod"), ("sentry", "requirements.txt")),
+    )
+    step = _fired(stored)["evidence_found"]
+    assert step.title == "Connect production errors from Sentry"
+    assert [(w.label, w.value) for w in step.why] == [("Sentry declared in", "requirements.txt")]
+    assert step.command == "repowise evidence setup"
+    assert [c.cli for c in step.commands] == ["repowise evidence setup --format json"]
+    # No files: the web's evidence row reads the step's impact for it.
+    assert step.details == ()
+    assert step.done_when == "A production error run is stored."
+
+
+def test_found_files_lead_the_evidence_step_before_the_error_tracker() -> None:
+    files = replace(FRESH, error_reporters=(("sentry", "requirements.txt"),))
+    assert _fired(files)["evidence_found"] == _fired(FRESH)["evidence_found"]
+
+
+def test_no_error_tracker_leaves_the_evidence_step_as_it_was() -> None:
+    otel = replace(FRESH, runtime_stored=True, error_reporters=(("opentelemetry", "go.mod"),))
+    assert _fired(otel)["evidence_found"].title == "Connect production errors from OpenTelemetry"
+    for runtime_stored in (True, False):
+        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=())
+        assert rules.evidence_found(quiet).actions == ()

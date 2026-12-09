@@ -14,10 +14,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence.crud import count_symbols_by_repo, indexed_file
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import production_counts_by_repo
 from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GitMetadata,
     GraphNode,
     HealthFileMetric,
@@ -26,7 +25,7 @@ from repowise.core.persistence.models import (
 )
 from repowise.server.mcp_server._meta import read_live_head, resolve_indexed_commit
 from repowise.server.schemas import RepoResponse
-from repowise.server.services.hotspots import shown_hotspot
+from repowise.server.services.hotspots import DEFAULT_HELD, shown_hotspot, unscored_held_paths
 
 # One grouped query's answer: ``(repository_id, figures)`` per row.
 _Figures = list[tuple[str, dict[str, Any]]]
@@ -79,17 +78,10 @@ async def _page_figures(session: AsyncSession) -> _Figures:
 
 
 async def _dead_export_figures(session: AsyncSession) -> _Figures:
-    # Open unused exports: the one dead-code figure the dashboard quotes.
-    result = await session.execute(
-        select(DeadCodeFinding.repository_id, func.count(DeadCodeFinding.id))
-        .where(
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        )
-        .group_by(DeadCodeFinding.repository_id)
-    )
-    return [(repo_id, {"dead_export_count": int(dead or 0)}) for repo_id, dead in result.all()]
+    # Open unused exports in production code: the one dead-code figure the
+    # dashboard quotes, counted as the Dead code page counts it.
+    counts = await production_counts_by_repo(session, ("unused_export",))
+    return [(repo_id, {"dead_export_count": n}) for repo_id, n in counts.items()]
 
 
 async def _hotspot_figures(session: AsyncSession) -> _Figures:
@@ -101,8 +93,17 @@ async def _hotspot_figures(session: AsyncSession) -> _Figures:
         .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
         .group_by(g.repository_id)
     )
+    # The grouped count reads a file with no health row as production; take off
+    # each repository's no-row hotspots whose path reads as a held origin.
+    skipped = await unscored_held_paths(session, DEFAULT_HELD)
     return [
-        (repo_id, {"tracked_file_count": int(tracked or 0), "hotspot_count": int(hotspots or 0)})
+        (
+            repo_id,
+            {
+                "tracked_file_count": int(tracked or 0),
+                "hotspot_count": int(hotspots or 0) - len(skipped.get(repo_id, ())),
+            },
+        )
         for repo_id, tracked, hotspots in result.all()
     ]
 

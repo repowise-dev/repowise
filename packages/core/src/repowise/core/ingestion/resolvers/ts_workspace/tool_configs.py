@@ -6,6 +6,7 @@ they reach would read as unreachable.
 
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from collections.abc import Iterable, Iterator
@@ -237,7 +238,63 @@ def _iter_script_tokens(script: str) -> list[str]:
     return [tok.strip("'\"") for tok in cleaned.split() if tok.strip("'\"")]
 
 
-# Bare directory tokens (``eslint src runtime-tests build``).
+# Tools that read the files they are given and never run them: linters,
+# formatters, type checkers, spell checkers. ``eslint src/`` names every file in
+# ``src/``, which says the files are linted, not that anything loads them, and
+# rooting them all hid every orphan under the directory from dead code.
+_READ_ONLY_SCRIPT_TOOLS: frozenset[str] = frozenset({
+    "eslint", "prettier", "stylelint", "biome", "oxlint", "dprint", "tslint",
+    "xo", "standard", "tsc", "vue-tsc", "svelte-check", "cspell", "markdownlint",
+    "markdownlint-cli2", "jscpd",
+})
+
+# Words that launch the tool named after them (``npx eslint``, ``pnpm exec``).
+_SCRIPT_LAUNCHERS: frozenset[str] = frozenset({
+    "npx", "pnpx", "bunx", "yarn", "pnpm", "npm", "exec", "dlx", "cross-env",
+})
+
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+#: Flags of a read-only tool whose value is a file the tool loads and runs.
+_LOADED_FILE_FLAGS: frozenset[str] = frozenset({"--config", "-c", "--plugin"})
+
+_COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||;|\||&")
+
+
+def _executing_script_tokens(script: str) -> list[str]:
+    """Tokens of the commands in *script* that may run the files they name.
+
+    A command whose tool only reads its arguments (:data:`_READ_ONLY_SCRIPT_TOOLS`)
+    contributes only the files it loads (``--config``, ``--plugin``); every other
+    command contributes all its tokens.
+    """
+    tokens: list[str] = []
+    for command in _COMMAND_SEPARATOR_RE.split(script):
+        words = _iter_script_tokens(command)
+        tool = next(
+            (
+                w
+                for w in words
+                if w not in _SCRIPT_LAUNCHERS
+                and not w.startswith("-")
+                and not _ENV_ASSIGNMENT_RE.match(w)
+            ),
+            "",
+        )
+        # ``eslint@9`` and ``@biomejs/biome@1`` name the tool with a version.
+        name = posixpath.basename(tool)
+        name = name[:1] + name[1:].split("@", 1)[0]
+        if name not in _READ_ONLY_SCRIPT_TOOLS:
+            tokens.extend(words)
+            continue
+        tokens.extend(
+            value for flag, value in itertools.pairwise(words) if flag in _LOADED_FILE_FLAGS
+        )
+    return tokens
+
+
+# Bare directory tokens (``node --test tests``, ``vitest run runtime-tests``).
 _SCRIPT_DIR_TOKENS: frozenset[str] = frozenset({
     "src", "lib", "app", "test", "tests", "scripts",
     "benchmarks", "perf-measures", "runtime-tests", "build",
@@ -332,7 +389,7 @@ def _package_script_targets(
     for command in scripts.values():
         if not isinstance(command, str):
             continue
-        for token in _iter_script_tokens(command):
+        for token in _executing_script_tokens(command):
             targets.update(_script_token_targets(token, pkg_prefix, dirs_in_repo, path_set))
     return targets
 
@@ -348,6 +405,8 @@ def find_npm_script_entry_targets(ctx: ResolverContext) -> set[str]:
 
     Covers source paths (``tsx bench/x.ts``), glob arguments (``"src/**/*.ts"``),
     bare directory tokens, and every source file under an experiment directory.
+    Arguments of a linter, formatter or type checker do not count: those tools
+    read files, they never load them.
     """
     if ctx.repo_path is None:
         return set()

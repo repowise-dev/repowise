@@ -280,7 +280,7 @@ describe("the last 7 days", () => {
     const s = withHistory([["2026-11-20T10:00:00Z", 7.74, 6.76], ["2026-11-30T10:00:00Z", 8.0, 6.7]]);
     render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={period} weekWins={wins} />);
     expect(
-      screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved, 2 added · hotspots 6.6 \(−0\.1\)/),
+      screen.getByText(/Health 8\.0 \(\+0\.3\) · 5 findings resolved or improved, 2 added or worsened · hotspots 6.6 \(−0\.1\)/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Biggest single cleanup: Drop the legacy parser, 4 findings resolved." }),
@@ -292,6 +292,19 @@ describe("the last 7 days", () => {
     const quiet = { ...period, findings_resolved: 0, findings_introduced: 0 } as PeriodHealthSummaryResponse;
     render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={quiet} />);
     expect(screen.getByText("Nothing changed this week.")).toBeInTheDocument();
+  });
+
+  it("uses resolved-or-improved and added-or-worsened wording for improved-only and worsened-only windows", () => {
+    const s = withHistory([["2026-11-20T10:00:00Z", 8.04, 6.66]]);
+    const onlyImprovedAndWorsened = {
+      ...period,
+      findings_resolved: 0,
+      findings_improved: 2,
+      findings_introduced: 0,
+      findings_worsened: 1,
+    } as PeriodHealthSummaryResponse;
+    render(<OverviewBody summary={s} routes={{ base: "/r" }} now={NOW} week={onlyImprovedAndWorsened} />);
+    expect(screen.getByText(/2 findings resolved or improved, 1 added or worsened/)).toBeInTheDocument();
   });
 
   it("says when the trend is under a week old", () => {

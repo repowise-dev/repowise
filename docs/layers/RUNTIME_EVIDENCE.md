@@ -67,7 +67,7 @@ collect, and reports what is stored. The commands always come from `setup`, so
 the prompt is the same for every stack.
 
 ```text
-Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
+Connect runtime evidence to Repowise for this repository. From the repository root, run `repowise evidence setup --format json`. It prints, for each build unit, how to collect coverage and, where it can, profiles, and a `next_call`: the steps to run next, each with the directory (`cwd`) it runs in and any environment variables (`env`) it sets. Run those steps in order, exactly as printed, without changing their flags. If a step fails, read the error, fix the cause (a missing tool or dependency) and run the step again. When the steps are done, run `repowise evidence setup --format json` again and follow the new `next_call`. Stop when `next_call` is null or repeats what you already did. A step or runtime target with `<args>` in it (`next_call.optional` names the targets) is yours to finish: replace `<args>` with arguments that exercise real work, in the command and in its `ingest` line's workload (for a CLI `app`: `build --release`, and the workload `app build`), then run both. If the program cannot run here, run the steps of `next_call.fallback` instead, when it has one. A `next_call` whose `purpose` asks for what only I have (a token, an account's names) waits for me: ask me once, never make a value up, and skip it if I give none. Then tell me what `repowise evidence status` reports, and the `reason` setup gave or why you stopped.
 ```
 
 Workloads already measured at HEAD are not asked for again, so rerunning
@@ -122,6 +122,20 @@ When a run starts worker processes, profile each one and pass every file to one
 ```bash
 repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
 ```
+
+A profile recorded where the code ran from another directory (a container's
+`/app`, a deploy's `/srv/api`) joins with that directory as `--runtime-root`.
+Frames are read under it and placed on the checkout's files. A frame outside
+it never joins.
+
+```bash
+repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
+```
+
+Git Bash on Windows rewrites a POSIX path argument such as `/app` into a path
+under the Git install (`C:/Program Files/Git/app`), so every frame reads
+`outside_root`. Run the command as `MSYS_NO_PATHCONV=1 repowise evidence add ...`,
+or from PowerShell or cmd.
 
 ## Reading the results
 
@@ -281,7 +295,7 @@ repowise evidence add statements.csv --workload "prod db" --commit <deployed sha
 
 Every value in the statement text is masked before it is stored. Each statement
 joins the function that issues it, read from the statement sites the index
-stores for SQLAlchemy, Django, PostgREST clients, Prisma, and literal SQL in
+stores for SQLAlchemy, Django, PostgREST clients, Prisma, TypeORM, and literal SQL in
 Python, Go and Java ([statement sites](../architecture/runtime-evidence.md#statement-sites)).
 A statement sent once per item of a loop the code shows gets an N+1 step and
 enters Fix first with its batch as the first step.
@@ -299,6 +313,218 @@ repowise sources sync --source postgres
 Each later sync (by hand, from cron, or at the end of `repowise update`) stores
 what ran since the one before. Its README has the role to create and every
 setting.
+
+### Production errors
+
+Each error group your error tracker holds for a window is one entry of an
+`error_event` document: its type, how many events and users it had in the
+window, and the stack of one sample event with that event's release and route.
+`evidence add` stores the run and names, for each group, the function the error
+was raised in, the route's handler and every repository frame on the stack.
+
+```bash
+repowise evidence add errors.json --environment production
+repowise evidence status
+# sentry:sentry.io/acme/api (errors, production): 41 groups over 11-29..12-06, 33 placed on a function.
+```
+
+The file can be what the tracker gives you, read as it is:
+
+- one Sentry event's JSON (the event page's JSON link, or the API's latest
+  event of an issue), several of them, or the export the `repowise-sentry`
+  plugin writes;
+- OpenTelemetry traces or logs as OTLP/JSON, which the Collector's `file`
+  exporter writes. Exceptions recorded on spans and logged with their
+  `exception.*` attributes are read; each service is its own workload
+  (`otel:<service.name>`).
+
+`--workload` is optional for a file that names one service (an
+OpenTelemetry `service.name`, a `repowise-sentry` export's project): the run is
+stored under that name (`otel:api`, `sentry:sentry.io/acme/api`). A file that
+names several needs `--workload` with one of them, and a Sentry event's JSON,
+which names none, needs it too.
+
+When the code ran from another directory than the checkout (a container's
+`/app`), pass it as `--runtime-root /app`. Set the SDK's release (or
+OpenTelemetry's `service.version`) to the full commit SHA, so each sample is
+checked at the commit that ran.
+
+C and C++ crashes reported by sentry-native are read the same way, with three
+settings:
+
+- Upload the build's debug files before it ships
+  (`sentry-cli debug-files upload ./build`), so Sentry gives each frame its
+  file, line and function. A crash Sentry could not symbolicate places nothing.
+- Set the release to the commit SHA: `SENTRY_RELEASE=$(git rev-parse HEAD)`
+  in the environment, or `sentry_options_set_release(options, "<sha>")`.
+- Pass the source root the build compiled from as `--runtime-root` (the path
+  the debug info names, such as `/src/game`).
+
+The crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in the C and C++
+runtimes and in system headers (libc, libstdc++, `ntdll.dll`, `/usr/include`)
+are passed over, so a crash inside `strlen` or `std::vector::at` names the
+repository function that called it. A lambda reads as the function it is
+written in, an inlined template as itself. Two kinds of frame place nothing:
+a frame with no file in any other module, and every frame Sentry recovered by
+scanning the stack. Sentry marks native frames in-app only through the
+project's stack trace rules. With no rules, each frame's file decides.
+
+C# frames are placed by the file and line the portable PDB gives them (the
+default build), so ship the `.pdb` files with the app and pass the directory
+it was built in as `--runtime-root`. Set `SENTRY_RELEASE` to the commit SHA:
+with none, the .NET SDK reports `<assembly>@<version>`, which places nothing.
+A lambda, local function or async method reads as the method it is written
+in. A handler written inline in top-level statements and a property getter
+place nothing. A Kotlin class declared in a file of another name (`TaxRules`
+in `Rules.kt`) is found by the file its frame names.
+
+These were measured on real apps with planted faults, reported by the real
+SDKs: 0 wrong functions and 0 wrong frames, and no frame placed when the
+release was unset, another commit, or not a SHA.
+
+| Language | Sources measured |
+|---|---|
+| Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
+| Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
+| C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
+| Go (gin) | OpenTelemetry traces |
+| C and C++ | sentry-native |
+
+Counts and the stack are two claims. `count` and `users` are the group's
+totals over the window. The frames, release and route come from the one sample
+event, and only that sample's frames are joined, at that sample's commit:
+
+- The function an error was raised in is the innermost repository frame of
+  the exception that was reported. Library, vendored and generated frames are
+  passed over. When that frame does not join, the group names no function and
+  says why. The frame above it is never taken instead.
+- Each frame joins only when the sample's release is the full commit SHA and
+  git can read that commit here. Set the SDK's `release` to the deployed
+  commit (`release=$(git rev-parse HEAD)`, one line per SDK below). A sample
+  with no commit, or one this checkout has not fetched, places no frame.
+- A file that changed between the sample's commit and the indexed commit
+  joins nothing.
+- A route joins its handler only as an exact template, as route latency does.
+  In a repository of several services, the handler must also sit in a
+  service the sample's joined frames ran in, so a route two services share
+  never names the other one's handler.
+
+Exception messages, users, request data and URLs are never stored. A window
+with no errors stores an empty run, so "no errors over this window" is a fact.
+A run states the window it covers. At most 30 frames per stack (repository
+frames first) and 500 groups per run (most users, then most events, first) are
+joined. Cut frames are counted as `frames_truncated` and cut groups as
+truncated. A file whose every group was refused (a message where the type
+belongs, a malformed stack) is not stored, so it never reads as a quiet window.
+
+Where the groups show up (each reads every error workload's newest run):
+
+- `get_answer`: a question about production failures ("what fails in
+  production", "why does `GET /api/users/42` return 500", "what does
+  `parse_invoice` throw") leads with up to 3 groups in `errors`, with the tests
+  that cover the function each was raised in. A route, path, function or type
+  the question names must match a group, or nothing is added.
+- `get_context`: an `errors` line on a function or file a group was raised
+  in, or whose route it handles; `include=["errors"]` lists the groups.
+- `get_health(include=["errors"])`: the groups, most users first;
+  `include=["errors", "suspects"]` adds the changes to read for each one.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
+  with the tests of the function it was raised in (`tests`, `tests_basis`, as
+  a measured row names them).
+- Dashboard: Code Health, Performance tab, a Production errors list under the
+  production route windows: each group's type, its window's events and users,
+  the sample's route and release, the function it was raised in (or why none
+  is named) and its tests, with a prompt that hands the group to an agent.
+- The agent instruction files gain one line pointing at
+  `get_context(include=["errors"])` once an error run is stored, rewritten by
+  the `evidence add` or `sources sync` that stores it.
+
+With no error run stored, every one of these is unchanged.
+
+<img src="../../.github/assets/evidence/production-errors-answer.webp" alt="An excerpt of a get_answer reply to what failed in production on GET /api/v1/snapshot: it leads with the stored groups, the first a JSONDecodeError raised in _CurrentSnapshotCache.get with its route, handler, release and the repository functions on its stack" width="100%" />
+
+<img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, its events, route and the function it was raised in, with its test count and handler where known" width="100%" />
+
+A group is **new** when the newest run of its workload and environment holds
+it and no earlier stored run of that workload and environment does. Only an
+unhandled group at error or fatal level, with at least 5 events or 2 users,
+and placed on the function it was raised in counts. The first run of a
+workload and environment is a baseline, so nothing in it is new. A
+fingerprint version change re-keys every fingerprint group, so the first run
+at a new version is a baseline for those groups too. A group is remembered as
+far back as stored runs go (`history_runs`), and a group the tracker says it
+first saw before the oldest stored run is never new. When an earlier run
+kept only its first 500 groups, a group is new only if the tracker says it
+first saw it after that run started. Alerts read this one rule
+(`crud.new_error_groups`).
+
+#### Connect your error tracker
+
+When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
+run is stored, `repowise evidence setup` prints how to connect it (under
+`errors` in `--format json`), and `repowise next` lists it as the
+"Connect production errors from Sentry" setup step. The offer leaves once an
+error run is stored. A manifest counts only when its folder holds production
+code, so a test fixture's or an example's does not, and neither does a dev
+dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
+`package.json`, `go.mod`, Maven and Gradle builds, `.csproj`, `Cargo.toml` and
+CMake's `find_package(sentry)`.
+OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
+`go.opentelemetry.io/otel`) do not count, since a library declares them and
+they send nothing by themselves.
+
+Sentry, through the `repowise-sentry` plugin:
+
+```bash
+pip install repowise-sentry
+repowise config set plugins.sentry.org acme
+repowise config set plugins.sentry.projects api
+repowise config set plugins.sentry.runtime_root /app
+# .repowise/.env: an internal-integration token with org:read, project:read, event:read
+REPOWISE_PLUGIN_SENTRY_TOKEN=<token>
+repowise sources sync --source sentry
+```
+
+The runtime root is the directory the deployed app's code lives in (a
+container's `/app`). Leave it out when the app runs from the checkout itself;
+set elsewhere and left out, groups name no function (`outside_root`).
+
+An agent running this step from `evidence setup` asks you once for the
+organization and project slugs and to save the token in `.repowise/.env`
+yourself. It never asks for the token in the chat and never makes one up, and
+it checks that the SDK's release is set to the deployed commit (below).
+
+With no token, any event's JSON (the event page's JSON link) works offline:
+`repowise evidence add event.json --workload api --runtime-root /app`.
+
+OpenTelemetry, through the Collector's `file` exporter (add `file` to the
+exporters the traces pipeline already lists), then
+`repowise evidence add traces.json --runtime-root /app`:
+
+```yaml
+exporters:
+  file:
+    path: ./traces.json
+service:
+  pipelines:
+    traces: {exporters: [file]}
+```
+
+Set the release to the deployed commit, so each sample is checked at the code
+that ran. Groups whose sample has no commit are counted as `release_unknown`
+and place no frame:
+
+| SDK | Release set to the commit |
+|---|---|
+| Python | `sentry_sdk.init(release=sha)`, or `SENTRY_RELEASE=$(git rev-parse HEAD)` in the environment |
+| Node | `Sentry.init({ release: sha })`, or `SENTRY_RELEASE` in the environment |
+| Browser JavaScript | `Sentry.init({ release: sha })`, with the SHA written in at build time |
+| Go | `sentry.Init(sentry.ClientOptions{Release: sha})`, or `SENTRY_RELEASE` |
+| Java and Kotlin | `options.setRelease(sha)`, `sentry.release` in `sentry.properties`, or `SENTRY_RELEASE`. Set it explicitly: unset, Spring Boot takes the commit from `git.properties`, which names the commit the jar was built from, not always the one deployed |
+| .NET | `options.Release = sha`, or `SENTRY_RELEASE` |
+| Rust | `ClientOptions { release: Some(sha.into()), .. }`, or `SENTRY_RELEASE` |
+| C and C++ (sentry-native) | `sentry_options_set_release(options, sha)`, or `SENTRY_RELEASE` |
+| OpenTelemetry | `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=$(git rev-parse HEAD)` |
 
 ### Other services
 
@@ -319,6 +545,7 @@ The `evidence:` block of `.repowise/config.yaml`:
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
+| `errors.max_workloads` | `20` | Production error workloads (a project or service, per environment) stored. A run of one more is not stored |
 | `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
 | `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked. A run that counts no samples ranks by order alone |
 | `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |
@@ -365,10 +592,11 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 | Surface | What it gives |
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
-| MCP | `get_answer` leads speed questions with up to 3 measured rows. `get_health(include=["performance"])` lists them under `performance_measured`. `get_context` adds a `measured` line to a function. `get_change_risk` adds the `measured` block |
-| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings |
-| Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function |
-| REST | The measured view and `GET /api/repos/{repo_id}/evidence/tests` |
+| MCP | `get_answer` leads speed questions with up to 3 measured rows, and production failure questions with up to 3 error groups. `get_health(include=["performance"])` lists measured rows under `performance_measured`, `get_health(include=["errors"])` the error groups. `get_context` adds a `measured` line to a function and an `errors` line where a group was raised. `get_change_risk` adds the `measured` block |
+| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
+| Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function, and production errors at `get_context(targets=["<file>"], include=["errors"])` once an error run is stored |
+| REST | The measured view, `GET /api/repos/{repo_id}/evidence/tests` and `GET /api/repos/{repo_id}/evidence/errors` |
+| Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |
 
 Fields of each MCP row:
 [MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md#performance).

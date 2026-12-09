@@ -191,6 +191,24 @@ class FunctionComplexity:
             "max_nesting": self.max_nesting,
         }
 
+    def fact_row(self, symbol_id: str) -> dict[str, Any]:
+        """This function's ``function_facts`` row, keyed on its graph *symbol_id*:
+        what ``write_function_facts`` stores and ``stored_fact_row`` reads back."""
+        facts = self.facts
+        return {
+            "symbol_id": symbol_id,
+            "awaits": facts.awaits if facts else None,
+            "is_generator": facts.is_generator if facts else None,
+            "uses_receiver": facts.uses_receiver if facts else None,
+            "receiver_assigns": facts.receiver_assigns if facts else None,
+            "receiver_assigns_known": (facts.receiver_assigns is not None if facts else None),
+            "early_exits": facts.early_exits if facts else None,
+            **self.stored_metrics(),
+            "body_digest": self.body_digest,
+            "body_tokens": self.body_tokens,
+            "eager_defaults": self.eager_defaults,
+        }
+
 
 @dataclass
 class CohesionGroup:
