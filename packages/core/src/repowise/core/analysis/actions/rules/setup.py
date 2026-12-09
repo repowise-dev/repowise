@@ -20,7 +20,7 @@ from repowise.core.evidence.setup import (
 )
 from repowise.core.source_sync import sync_command
 
-from ..model import Action, ActionDetail, RuleOutcome, WhyFact, fingerprint
+from ..model import RULE_RANK, Action, ActionDetail, RuleOutcome, WhyFact, fingerprint
 from ..setup import (
     AGENT_CALLS_UNLOCK,
     NAMED_FILES,
@@ -443,17 +443,23 @@ def distill_suggested(facts: SetupFacts) -> RuleOutcome:
     )
 
 
-SETUP_RULES: tuple[SetupRule, ...] = (
-    sync_hook_missing,
-    coverage_found,
-    evidence_found,
-    sources_unsynced,
-    decisions_unchecked,
-    docs_model_ready,
-    provider_missing,
-    settings_suggested,
-    always_load_suggested,
-    distill_suggested,
+#: In ladder order, as ``model.ACTION_RULES`` lists them.
+SETUP_RULES: tuple[SetupRule, ...] = tuple(
+    sorted(
+        (
+            sync_hook_missing,
+            docs_model_ready,
+            provider_missing,
+            coverage_found,
+            evidence_found,
+            sources_unsynced,
+            settings_suggested,
+            always_load_suggested,
+            distill_suggested,
+            decisions_unchecked,
+        ),
+        key=lambda rule: RULE_RANK[rule.__name__],
+    )
 )
 
 #: A stored rule a live step replaces when the step fires: a found report is
