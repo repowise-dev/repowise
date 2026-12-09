@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import useSWR from "swr";
 import {
   MCP_ALWAYS_LOAD_KEY,
   McpToolSurfaceEditor,
@@ -19,6 +20,30 @@ import { useTranslations } from "next-intl";
 
 function enabledNames(surface: McpToolSurface): Set<string> {
   return new Set(surface.tools.filter((t) => t.enabled).map((t) => t.name));
+}
+
+/**
+ * One line on the tools a repository offers: each client's default, a named
+ * set and its size, or a custom list and its size. Keys are under
+ * `settings.mcpTools`.
+ */
+export function mcpToolsSummaryText(
+  surface: McpToolSurface,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string {
+  if (surface.override == null) return t("perRepoDefault");
+  const count = surface.tools.filter((tool) => tool.enabled).length;
+  return surface.profile ? t("perRepoProfile", { profile: surface.profile, count }) : t("perRepoCustom", { count });
+}
+
+/** The summary under a repository's row in global Agents; nothing until it loads or if it cannot. */
+export function McpToolsSummary({ repoId }: { repoId: string }) {
+  const t = useTranslations("settings.mcpTools");
+  const { data } = useSWR(["mcp-tool-surface", repoId], () => getMcpToolSurface(repoId), {
+    revalidateOnFocus: false,
+  });
+  if (!data) return null;
+  return <span className="block text-xs text-[var(--color-text-tertiary)]">{mcpToolsSummaryText(data, t)}</span>;
 }
 
 /**

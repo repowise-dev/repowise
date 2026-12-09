@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { PAGE_SHELL_DESCRIPTION, PAGE_SHELL_TITLE } from "@repowise-dev/ui/shared/page-shell";
 import { cn } from "@/lib/utils/cn";
 
 /**
@@ -81,6 +82,11 @@ export function groupFromHash(hash: string, groups: readonly SettingsGroupId[]):
   return (groups as readonly string[]).includes(id) ? (id as SettingsGroupId) : null;
 }
 
+/** The group a route segment names, or null when it names none. */
+export function asSettingsGroup(segment: string | undefined): SettingsGroupId | null {
+  return (SETTINGS_GROUPS as readonly string[]).includes(segment ?? "") ? (segment as SettingsGroupId) : null;
+}
+
 /** Every group's title, from `settings.groups.<id>.title`. */
 export function settingsGroupTitles(t: (key: string) => string): Record<SettingsGroupId, string> {
   return Object.fromEntries(SETTINGS_GROUPS.map((g) => [g, t(`${g}.title`)])) as Record<
@@ -89,7 +95,11 @@ export function settingsGroupTitles(t: (key: string) => string): Record<Settings
   >;
 }
 
-/** One sub-page: its heading, one line on what it holds, then its rows. */
+/**
+ * One sub-page: the page heading names the tab, one sentence says what it
+ * holds and how it saves, then its rows. "Settings" itself is in the
+ * breadcrumb and the sidebar, so the heading never repeats it.
+ */
 export function SettingsGroup({
   title,
   description,
@@ -103,15 +113,11 @@ export function SettingsGroup({
 }) {
   return (
     <section aria-labelledby="settings-group-title" className={cn("flex flex-col gap-4", className)}>
-      <header>
-        <h2 id="settings-group-title" className="text-base font-semibold text-[var(--color-text-primary)]">
+      <header className="space-y-1">
+        <h1 id="settings-group-title" className={PAGE_SHELL_TITLE}>
           {title}
-        </h2>
-        {description && (
-          <p className="mt-1 max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
-            {description}
-          </p>
-        )}
+        </h1>
+        {description && <p className={`${PAGE_SHELL_DESCRIPTION} [text-wrap:pretty]`}>{description}</p>}
       </header>
       {children}
     </section>
