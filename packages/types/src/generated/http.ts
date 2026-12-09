@@ -99,12 +99,14 @@ export interface ActionsSetup {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  /** Every rung with a step left is reached: the pass is offered again only when a step appears on a rung not reached yet. */
   completed?: boolean;
-  /** Setup ladder rungs done so far; a rung once done stays done. */
+  /** Setup ladder rungs done now: reached, with no step open on them, and the agent rung only once an agent has called. */
   rungs_done?: number[];
   /** Setup ladder rungs with a step left, shown or snoozed. */
   rungs_open?: number[];
+  /** Rungs done at some read; a step that appears later on one shows quietly. */
+  rungs_reached?: number[];
   agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
@@ -5718,12 +5720,14 @@ export interface SetupSteps {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
+  /** Every rung with a step left is reached: the pass is offered again only when a step appears on a rung not reached yet. */
   completed?: boolean;
-  /** Setup ladder rungs done so far; a rung once done stays done. */
+  /** Setup ladder rungs done now: reached, with no step open on them, and the agent rung only once an agent has called. */
   rungs_done?: number[];
   /** Setup ladder rungs with a step left, shown or snoozed. */
   rungs_open?: number[];
+  /** Rungs done at some read; a step that appears later on one shows quietly. */
+  rungs_reached?: number[];
   agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;

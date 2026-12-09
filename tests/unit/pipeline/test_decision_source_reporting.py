@@ -127,7 +127,7 @@ async def test_a_source_that_never_ran_is_not_an_honest_zero(_patched):
     not_run = next(t for lvl, t in progress.messages if lvl == "info" and "Not run" in t)
     assert "pull requests" in not_run
     assert "git history" in not_run
-    assert "No LLM provider" in not_run
+    assert "(no LLM provider" in not_run  # an aside, lower case mid-sentence
 
 
 async def test_a_structural_run_says_why_instead_of_no_provider(_patched):
