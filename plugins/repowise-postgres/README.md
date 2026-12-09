@@ -40,18 +40,20 @@ it already. If the extension lives in its own schema, also run
 In a repository repowise has indexed:
 
 ```bash
-export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
 
-The URL is read from the environment on every run and never written to a
-file, a log or a message. `repowise update` runs the same sync after its own
+The URL looks like `postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full`.
+`config set-secret` asks for it without showing it and saves it in the repository's git-ignored
+`.repowise/.env`, and an exported variable of the same name wins over the
+file. It never goes into a log or a message. `repowise update` runs the same sync after its own
 work, and so does every later update. To run it on a schedule, call
 `repowise sources sync` from cron or CI.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `REPOWISE_PLUGIN_POSTGRES_URL` | required | The read-only role's URL. A secret: environment only |
+| `REPOWISE_PLUGIN_POSTGRES_URL` | required | The read-only role's URL. A secret, saved with `repowise config set-secret` or exported |
 | `plugins.postgres.workload` | `prod db` | The workload the runs are stored under |
 | `plugins.postgres.role` | every role | Only the statements this database role ran, such as the application's own role |
 | `plugins.postgres.min_window_hours` | `12` | The shortest window a sync stores |

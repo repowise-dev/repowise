@@ -67,7 +67,7 @@ def test_a_source_missing_a_setting_says_the_command_that_sets_it(installed, roo
     assert r["next_command"] == "repowise config set plugins.synctest.db '<value>'"
     assert [m["fix"] for m in r["missing"]] == [
         "repowise config set plugins.synctest.db '<value>'",
-        "export REPOWISE_PLUGIN_SYNCTEST_TOKEN=<value>",
+        "repowise config set-secret REPOWISE_PLUGIN_SYNCTEST_TOKEN",
     ]
     assert installed.requests == []
     assert _entry(root) == {}

@@ -560,7 +560,10 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     )
     assert "leave that step out when the app runs from this checkout" in errors["purpose"]
     # The person saves the token; the agent never asks for it in the chat or invents one.
-    assert "save it themselves as REPOWISE_PLUGIN_SENTRY_TOKEN=<token>" in errors["purpose"]
+    assert (
+        "save it themselves with `repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN`"
+        in errors["purpose"]
+    )
     assert "Never ask for the token in the chat and never make one up" in errors["purpose"]
     assert "SENTRY_RELEASE=<sha>" in errors["purpose"]
     # An organization off sentry.io names its instance where the token goes.

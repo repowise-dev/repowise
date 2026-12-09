@@ -41,3 +41,16 @@ def test_the_default_is_shorter_than_the_full_surface(tmp_path) -> None:
     full = codex._context(codex._MCP_CONTEXT, _repo(tmp_path / "b", "standard"))
     assert "semantic search, implementation context, and decision history" in default
     assert len(default) < len(full)
+
+
+def test_session_start_carries_the_setup_line_only_while_offered(tmp_path) -> None:
+    from repowise.core.setup_state import record_setup, session_setup_line
+
+    repo = _repo(tmp_path, None)
+    line = session_setup_line(2)
+    assert line not in codex._handle_codex_context_event("SessionStart", str(repo))
+    record_setup(repo, {"open": 2, "offer": "finish_setup", "dismissed": False})
+    assert line in codex._handle_codex_context_event("SessionStart", str(repo))
+    assert line not in codex._handle_codex_context_event("UserPromptSubmit", str(repo))
+    record_setup(repo, {"open": 2, "offer": "finish_setup", "dismissed": True})
+    assert line not in codex._handle_codex_context_event("SessionStart", str(repo))

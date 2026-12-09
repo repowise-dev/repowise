@@ -65,7 +65,7 @@ async def errors_block(
         limit=None if files is not None else max(req.cursor + cap, 1),
     )
     if found is None:
-        return {"status": NO_ERROR_RUNS}
+        return await _no_error_runs(session, repository.id)
     ranked = sorted(found["groups"], key=most_users)
     shown = ranked[req.cursor : req.cursor + cap]
     raised = {g["raised_in"] for g in shown if g["raised_in"]}
@@ -78,6 +78,26 @@ async def errors_block(
             brief["suspects"] = await _suspects(session, repository, group)
     total = len(ranked) if files is not None else sum(r["groups"] for r in found["runs"])
     return _block(found, groups, shown, total, req.cursor)
+
+
+async def _no_error_runs(session: Any, repo_id: str) -> dict[str, Any]:
+    """The empty state, with ``connect`` when the production code reports to an
+    error tracker: which one, and the command that plans connecting it. Nothing
+    more when none is declared, so a repository with no tracker pays nothing."""
+    from repowise.core.evidence.runtime_setup import error_reporters
+    from repowise.core.evidence.setup import SETUP_COMMAND, errors_reporter
+
+    try:
+        # Its own savepoint: an index older than a column it reads keeps the
+        # empty state instead of losing the block.
+        async with session.begin_nested():
+            reporter = errors_reporter(await error_reporters(session, repo_id))
+    except Exception:
+        _log.debug("get_health: error tracker read failed", exc_info=True)
+        reporter = None
+    if reporter is None:
+        return {"status": NO_ERROR_RUNS}
+    return {"status": NO_ERROR_RUNS, "connect": {"source": reporter[0], "command": SETUP_COMMAND}}
 
 
 def _block(

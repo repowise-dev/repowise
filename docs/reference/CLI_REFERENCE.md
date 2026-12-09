@@ -2945,8 +2945,8 @@ repowise attribution purge [PATH] [--yes]
 
 ### `repowise config`
 
-Find, explain and change settings. Six subcommands: `list`, `explain`, `get`, `set`, `reset`, `hints`. Every
-setting is described in [CONFIG.md](CONFIG.md).
+Find, explain and change settings. Seven subcommands: `list`, `explain`, `get`, `set`, `reset`, `set-secret`,
+`hints`. Every setting is described in [CONFIG.md](CONFIG.md).
 
 ```bash
 repowise config list --area mcp           # settings in one area, with values and where each came from
@@ -2955,6 +2955,7 @@ repowise config explain mcp.tools         # what one setting does, what it accep
 repowise config get mcp.tools             # its value and where it came from
 repowise config set mcp.tools standard    # change it; prints what changed, its effect and the undo command
 repowise config reset mcp.tools           # back to the default
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token without showing it, saves it git-ignored
 ```
 
 | Subcommand | What it does |
@@ -2964,10 +2965,41 @@ repowise config reset mcp.tools           # back to the default
 | `get KEY` | One setting's value and where it came from. |
 | `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). |
 | `reset KEY` | Put one setting back to its default. |
+| `set-secret VAR` | Save a plugin secret or a provider API key in the repository's git-ignored `.repowise/.env` (below). |
 | `hints on\|off` | The repowise.dev tip (below). |
 
-`list`, `explain`, `get`, `set` and `reset` take `--path` (a path inside the repository, default the current
-directory) and `--format` (`table` or `json`, default `table`).
+`list`, `explain`, `get`, `set`, `reset` and `set-secret` take `--path` (a path inside the repository, default the
+current directory) and `--format` (`table` or `json`, default `table`).
+
+#### `repowise config set-secret VAR`
+
+Saves a token once, so every later run, shell and agent session in the repository has it.
+
+```bash
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN             # a hidden prompt in a terminal
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or piped in on stdin
+```
+
+- The value comes from a hidden prompt when stdin is a terminal, else from stdin (surrounding whitespace dropped).
+  It is never an argument, so it stays out of shell history, and it is never printed, logged or put in JSON.
+- `VAR` is a plugin secret (`secret=True`, such as `REPOWISE_PLUGIN_SENTRY_TOKEN`) or an LLM or embedding provider
+  API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). A destination setting such as
+  `REPOWISE_PLUGIN_FORGE_API_URL` is refused (`env_only`) with its `export` line, since only the process environment
+  may say where a token is sent. Anything else is refused (`not_a_repo_secret`) with the list it accepts.
+- The file is written through the same writer `repowise init` uses for provider keys, so `.repowise/.gitignore`
+  covers it before the value is on disk. An existing line for `VAR` is replaced in place.
+- When `VAR` is also set in the environment, the output says so, since that value wins over the file.
+- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins"}`. With no value
+  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+  `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
+  short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back) as `not_a_variable_name`,
+  and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
+
+An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.
+`repowise plugins`, `repowise sources sync`, `repowise config explain` and `repowise config set` name this command
+for every plugin secret.
 
 #### `repowise config hints on|off`
 

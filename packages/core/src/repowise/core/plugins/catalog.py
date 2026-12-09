@@ -347,14 +347,19 @@ def missing_settings(row: CatalogRow) -> list[dict[str, Any]]:
     install the keys the catalog says the plugin asks for, after it the plugin's
     own answer. ``secret`` marks one read from the environment alone, keyed by
     its variable, which only the person has."""
+    from repowise.core.settings.plugins import set_secret_command
     from repowise.core.settings.views import set_command
 
     if row.state == "not_installed":
-        keys = [
-            (k, set_command(k, "<value>") if k.startswith("plugins.") else None)
+        fixes = [
+            {
+                "key": k,
+                "fix": set_command(k, "<value>")
+                if k.startswith("plugins.")
+                else set_secret_command(k),
+            }
             for k in row.entry.settings
         ]
-        fixes = [{"key": k, "fix": fix or f"export {k}=<value>"} for k, fix in keys]
     else:
         fixes = [{"key": m["key"], "fix": m["fix"]} for m in row.missing]
     return [{**m, "secret": not m["key"].startswith("plugins.")} for m in fixes]
@@ -374,7 +379,7 @@ def row_steps(row: CatalogRow) -> list[dict[str, Any]]:
         steps.append(_step(f"Install {item.package} where repowise runs", row.next_command))
     for m in sorted(missing_settings(row), key=lambda m: m["secret"]):
         purpose = (
-            f"Only the person has {m['key']}, so ask them to save it in .repowise/.env"
+            f"Only the person has {m['key']}, so they run this in their own terminal"
             if m["secret"]
             else f"Set {m['key']}, asking the person for its value once"
         )

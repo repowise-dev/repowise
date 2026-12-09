@@ -139,7 +139,7 @@ never more. To turn hooks off, see [HOOKS.md](../agent/HOOKS.md).
   for naming a commit and an author on screen.
 - **Recall is keyword bound** unless an issue source links your tracker. A fix
   whose subject does not name it as one, and that no bug issue names, is invisible.
-  GitHub and GitLab issues need no plugin: set `REPOWISE_PLUGIN_FORGE_TOKEN`
+  GitHub and GitLab issues need no plugin: save `REPOWISE_PLUGIN_FORGE_TOKEN` with `repowise config set-secret`
   ([how](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab)).
   With [repowise-sentry](../../plugins/repowise-sentry/README.md#fixes-from-sentry)
   configured, a commit Sentry records as resolving an error counts too, quoted

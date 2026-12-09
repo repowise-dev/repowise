@@ -321,8 +321,8 @@ def _state_line(row: Any) -> str:
     secrets = [m["key"] for m in missing if m["secret"]]
     if secrets:
         line += (
-            f" {', '.join(secrets)} is a secret only the person has, so they save it in "
-            ".repowise/.env themselves."
+            f" {', '.join(secrets)} is a secret only the person has, so they save it "
+            "themselves with `repowise config set-secret` in their own terminal."
         )
     if item.id == "sentry":
         line += f" {SENTRY_BASE_URL_NOTE}"

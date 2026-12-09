@@ -451,6 +451,34 @@ async def test_health_lists_groups_only_when_asked(setup_mcp, session, monkeypat
     assert symptom.at == datetime(2026, 12, 5, 1, tzinfo=UTC)
 
 
+@pytest.mark.asyncio
+async def test_the_empty_state_says_how_to_connect_a_declared_tracker(setup_mcp, monkeypatch):
+    import repowise.core.evidence.runtime_setup as runtime_setup
+    from repowise.server.mcp_server import get_health
+
+    async def declared(session, repo_id):
+        return (("opentelemetry", "svc/go.mod"), ("sentry", "api/pyproject.toml"))
+
+    monkeypatch.setattr(runtime_setup, "error_reporters", declared)
+    block = (await get_health(include=["errors"]))["errors"]
+    assert block == {
+        "status": "no_error_runs",
+        "connect": {"source": "sentry", "command": "repowise evidence setup --format json"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failed_tracker_read_keeps_the_empty_state(setup_mcp, monkeypatch):
+    import repowise.core.evidence.runtime_setup as runtime_setup
+    from repowise.server.mcp_server import get_health
+
+    async def broken(session, repo_id):
+        raise RuntimeError("no such column: code_origin")
+
+    monkeypatch.setattr(runtime_setup, "error_reporters", broken)
+    assert (await get_health(include=["errors"]))["errors"] == {"status": "no_error_runs"}
+
+
 def test_a_file_line_says_raised_only_of_groups_raised_in_it():
     elsewhere = _g(group_key="h", raised_in=f"{MODELS}::save", type="OSError")
     line = errors_line("file", FILE, [_g(), elsewhere], {"e1": _RUN}, pointer=False)
