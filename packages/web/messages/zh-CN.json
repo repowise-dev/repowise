@@ -179,6 +179,7 @@
     "deadCode": "死代码",
     "blastRadius": "影响范围",
     "decisions": "决策",
+    "decision": "决策",
     "commits": "提交",
     "changes": "变更",
     "owners": "代码所有权",
