@@ -2760,6 +2760,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet; `json`: with target, scope, repo, docs URL. | `table` |
 
+- `add` (local) ends the way `init` does: `Restart <agents>` for each agent whose config it wrote or changed (an instruction file alone needs none), then the first question to ask. JSON carries the same as init's summary: `restart_hosts` (`id`, `name`) and `first_prompt` (null when no agent is wired).
 - `refresh` only repoints wired agents (after an upgrade or repo move), never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry, writing nothing, for hosts like Cline, Zed, Gemini CLI.
 

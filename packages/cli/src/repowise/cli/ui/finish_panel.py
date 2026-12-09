@@ -367,11 +367,7 @@ def connected_lines(setup: Any) -> list[RenderableType]:
         # Each of these loads its MCP config only at startup, so a host whose
         # config this run wrote or moved has not loaded it yet.
         if restart:
-            who = "both" if len(restart) == 2 and set(restart) == set(connected) else and_join(restart)
-            restart_line = f"[bold {BRAND}]Restart {escape(who)}[/] to load the repowise tools."
-            if "Claude Code" in restart:
-                restart_line += " [dim]In Claude Code, /mcp also works.[/dim]"
-            lines.append(line(restart_line))
+            lines.append(line(restart_text(restart, connected)))
         else:
             lines.append(
                 dim_line("Already connected; restart an agent only if the tools are not showing.")
@@ -396,6 +392,16 @@ def connected_lines(setup: Any) -> list[RenderableType]:
     # The rewrite hook is not offered here: it is a setup row in repowise next
     # once Claude Code has used the index enough for it to pay off.
     return lines
+
+
+def restart_text(restart: list[str], connected: list[str] | None = None) -> str:
+    """The restart line for the agents named in *restart*; ``both`` when they are all *connected*."""
+    pair = len(restart) == 2 and set(restart) == set(connected or ())
+    who = "both" if pair else and_join(restart)
+    text = f"[bold {BRAND}]Restart {escape(who)}[/] to load the repowise tools."
+    if "Claude Code" in restart:
+        text += " [dim]In Claude Code, /mcp also works.[/dim]"
+    return text
 
 
 def ask_lines(prompt: str) -> list[RenderableType]:
