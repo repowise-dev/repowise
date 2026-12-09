@@ -1817,3 +1817,32 @@ def test_unscored_origin_reads_the_generated_banner_from_the_checkout(tmp_path):
     # No checkout to read: the path alone decides.
     assert unscored_origin(rel, None) == "production"
     assert unscored_origin("src/missing.ts", tmp_path) == "production"
+
+
+def test_go_build_ignore_and_blank_import_tools_files_are_tooling() -> None:
+    gen_union = "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+    tidydeps = (
+        "//go:build for_go_mod_tidy_only\n\n"
+        "package deps\n\n"
+        "import (\n"
+        '\t_ "github.com/example/alpha"\n'
+        '\t_ "github.com/example/beta" // pin tool\n'
+        ")\n"
+    )
+    single_blank_import = (
+        '//go:build tools\n\npackage tools\n\nimport _ "golang.org/x/tools/cmd/stringer"\n'
+    )
+    legacy_ignore = "// +build ignore\n\npackage main\n\nfunc main() {}\n"
+    linux_code = "//go:build linux\n\npackage shape\n\nfunc Area() int { return 1 }\n"
+    tools_with_func = (
+        '//go:build tools\n\npackage tools\n\nimport _ "github.com/example/tool"\n\nfunc Run() {}\n'
+    )
+    unconstrained_blank_import = 'package deps\n\nimport _ "github.com/lib/pq"\n'
+
+    assert code_origin("shape/gen_union.go", gen_union) == "tooling"
+    assert code_origin("deps/tidydeps.go", tidydeps) == "tooling"
+    assert code_origin("deps/single.go", single_blank_import) == "tooling"
+    assert code_origin("shape/gen_legacy.go", legacy_ignore) == "tooling"
+    assert code_origin("shape/area.go", linux_code) == "production"
+    assert code_origin("pkg/tools_with_func.go", tools_with_func) == "production"
+    assert code_origin("deps/driver.go", unconstrained_blank_import) == "production"
