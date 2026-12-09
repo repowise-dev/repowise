@@ -193,8 +193,10 @@ labels count as bugs, and how to point it at a self-managed host are in
 
 ## Plugins from this repository
 
-Maintained here, under [`plugins/`](../../plugins/), released on PyPI on their
-own and tested against every change to repowise:
+Maintained here, under [`plugins/`](../../plugins/), each on its own version
+line and tested against every change to repowise. Install one with
+`pip install repowise-<name>`. repowise-postgres and repowise-sentry need
+repowise 0.64 or later.
 
 | Plugin | Uses | What it does |
 |--------|------|--------------|
