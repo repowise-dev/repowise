@@ -12,7 +12,7 @@ import * as React from "react";
 import type { AvailableRow } from "@repowise-dev/types/generated/http";
 import { AiPromptButton } from "../health/ai-prompt-button";
 import { buildPluginAiPrompt } from "../health/ai-prompt-builder";
-import { CommandLine } from "../shared/command-line";
+import { CommandLine, FillCommand, hasPlaceholder } from "../shared/command-line";
 import { PluginMark } from "../shared/plugin-mark";
 import { cn } from "../lib/cn";
 import { SETTINGS_MICRO_LABEL } from "./settings-primitives";
@@ -72,7 +72,14 @@ function CatalogCommands({ row, labels }: { row: AvailableRow; labels: PluginsPa
       {secret && (
         <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)]">{labels.secretNote}</p>
       )}
-      <CommandLine command={command} />
+      {hasPlaceholder(command) ? (
+        <FillCommand
+          commands={[command]}
+          labels={{ show: labels.showCommand, hide: labels.hideCommand, note: labels.fillNote }}
+        />
+      ) : (
+        <CommandLine command={command} />
+      )}
       {row.verify !== command && (
         <>
           <p className="mt-2 text-xs text-[var(--color-text-tertiary)]">{labels.verifyWith}</p>

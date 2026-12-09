@@ -342,6 +342,34 @@ describe("rows a setup rule raises", () => {
     expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
   });
 
+  it("orders a plugin's steps install, settings, secret, sync, with placeholders behind Show command", async () => {
+    renderPage(
+      setupFixture({
+        setup: stepsFixture([
+          stepFixture("plugin_suggested", {
+            plugin: "sentry",
+            title: "Connect production errors from Sentry",
+            command: "repowise config set plugins.sentry.org '<value>'",
+            commands: [
+              { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+              { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+              { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
+            ],
+          }),
+        ]),
+      }),
+    );
+    const el = (await screen.findByText("Connect production errors from Sentry")).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    expect(row.queryByText("repowise config set plugins.sentry.org '<value>'")).toBeNull();
+    const text = el.textContent!;
+    expect(text.indexOf("Show command")).toBeLessThan(text.indexOf("set-secret"));
+    expect(text.indexOf("set-secret")).toBeLessThan(text.indexOf("sources sync"));
+    fireEvent.click(row.getByRole("button", { name: "Show command" }));
+    expect(row.getByText(/Replace <value> with your own/)).toBeTruthy();
+    expect(row.getByText("repowise config set plugins.sentry.org '<value>'")).toBeTruthy();
+  });
+
   it("lists rows usage unlocked under Tune", async () => {
     renderPage(
       setupFixture({

@@ -263,6 +263,16 @@ describe("PluginsPanel catalog", () => {
     expect(within(card).getByRole("link", { name: "Setup guide" })).toHaveAttribute("href", sentry.docs);
   });
 
+  it("puts a setting with a placeholder behind Show command, with who fills it in", () => {
+    const needsOrg = { ...sentry, next_command: "repowise config set plugins.sentry.org '<value>'" };
+    render(<PluginsPanel data={{ ...catalog, available: [needsOrg] }} guideHref="/guide" />);
+    const card = within(screen.getByRole("listitem", { name: "Sentry" }));
+    expect(card.queryByText(needsOrg.next_command)).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "Show command" }));
+    expect(card.getByText(/Replace <value> with your own/)).toBeInTheDocument();
+    expect(card.getByText(needsOrg.next_command)).toBeInTheDocument();
+  });
+
   it("falls back to the install command and keeps connected cards free of actions", () => {
     const bare = { ...linear, next_command: null };
     render(<PluginsPanel data={{ ...catalog, available: [bare, forge] }} guideHref="/guide" />);

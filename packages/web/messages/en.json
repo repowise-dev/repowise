@@ -1635,6 +1635,9 @@
       "setupGuide": "Setup guide",
       "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
       "verifyWith": "Then check it worked",
+      "showCommand": "Show command",
+      "hideCommand": "Hide command",
+      "fillNote": "Replace {placeholder} with your own. Your agent asks you for it.",
       "buildTitle": "Build your own plugin",
       "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
       "guide": "Read the plugin guide",
@@ -1777,10 +1780,7 @@
         "readerLevel": "Reader level"
       },
       "modelAsk": "Add a model to write the how and why on these pages.",
-      "modelReady": "A model is ready. {source}.",
-      "modelAskSub": "{count, plural, one {# page is} other {# pages are}} built from the index. Your agent's answers already use the index without one.",
-      "copyPrompt": "Copy prompt",
-      "copied": "Copied"
+      "modelAskSub": "{count, plural, one {# page is} other {# pages are}} built from the index. Your agent's answers already use the index without one."
     },
     "tree": {
       "searchPlaceholder": "Search docs...",
@@ -2595,9 +2595,9 @@
   "overview": {
     "ask": {
       "placeholder": "Ask how something works, where it lives, or what a change would break",
-      "suggestion1": "How does authentication work?",
-      "suggestion2": "Where is the retry logic?",
-      "suggestion3": "Why is this module structured this way?",
+      "tour": "What does {repo} do, and where should I start reading?",
+      "risky": "Which files in {repo} are riskiest to change, and why?",
+      "unused": "What code in {repo} does nothing call any more?",
       "label": "Ask a question about this codebase",
       "submit": "Ask",
       "hotspotOwners": "Who knows {path} best, and why does it change so often?",
@@ -3688,6 +3688,7 @@
       "copied": "Copied",
       "showCommand": "Show command",
       "hideCommand": "Hide command",
+      "fillNote": "Replace {placeholder} with your own. Your agent asks you for it.",
       "dismiss": "Hide this step",
       "refresh": "Refresh",
       "hidden": {
@@ -3697,7 +3698,7 @@
       },
       "hosted": {
         "docs": "Or use repowise.dev, model included",
-        "plugins": "Hosted repowise.dev has ready-made integrations."
+        "plugins": "Or use repowise.dev, connected from a card with no tokens here"
       }
     },
     "maintenance": "Index maintenance",
