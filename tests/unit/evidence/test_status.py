@@ -104,6 +104,22 @@ def test_newest_is_by_measurement_time_like_the_ranking() -> None:
     assert status["runs_stored"] == {"benchmark": 1, "profile": 2}
 
 
+def test_equal_measurement_times_pick_the_run_added_later() -> None:
+    # Two different files measured at the same time: the later ingest is newest,
+    # whichever id sorts higher.
+    measured = datetime(2026, 1, 1, tzinfo=UTC)
+    status = evidence_status(
+        [
+            _run("a-newer", "build", None, ingested_at=datetime(2026, 3, 1, tzinfo=UTC),
+                 measured_at=measured),
+            _run("z-older", "build", None, ingested_at=datetime(2026, 2, 1, tzinfo=UTC),
+                 measured_at=measured),
+        ],
+        None,
+    )
+    assert [w["run_id"] for w in status["workloads"]] == ["a-newer"]
+
+
 def test_a_partial_run_is_newest_only_without_a_complete_one() -> None:
     # Ranking skips partial runs, so status names the complete run it ranks.
     status = evidence_status(

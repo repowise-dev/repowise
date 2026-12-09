@@ -426,14 +426,17 @@ def _ingest_time(run: Any) -> float:
     return at.timestamp() if at else 0.0
 
 
-def run_age_key(run: Any) -> tuple[float, str]:
-    """Sort key for "newest run": when it was measured, else when it was stored, then its id.
+def run_age_key(run: Any) -> tuple[float, float, str]:
+    """Sort key for "newest run": when it was measured, else when it was stored;
+    then when it was stored, so of two runs measured at the same time the one
+    added later is newer; then its id.
 
     The one precedence between ``measured_at`` and ``ingested_at``; a reader
     ordering runs by age sorts by this, never by its own pick of the two.
     """
-    at = as_utc(run.measured_at or getattr(run, "ingested_at", None))
-    return (at.timestamp() if at else 0.0, run.id)
+    stored = as_utc(getattr(run, "ingested_at", None))
+    at = as_utc(run.measured_at) or stored
+    return (at.timestamp() if at else 0.0, stored.timestamp() if stored else 0.0, run.id)
 
 
 def _workload_row(row: _Row) -> dict[str, Any]:
@@ -722,7 +725,7 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
     unit-test run never becomes the basis over a leading run that ranks the
     function.
     """
-    newest = run_age_key(row.run)[0]
+    measured, stored, _ = run_age_key(row.run)
     tier = TIERS.index(row.tier)
     if row.run.workload_class not in LEAD_CLASSES:
         tier = min(tier, TIERS.index("ranked"))
@@ -731,7 +734,8 @@ def _basis_order(row: _Row) -> tuple[Any, ...]:
         -tier,
         row.run.workload_class not in LEAD_CLASSES,
         row.rank if row.rank is not None else float("inf"),
-        -newest,
+        -measured,
+        -stored,
         row.run.id,
     )
 
