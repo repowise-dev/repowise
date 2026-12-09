@@ -150,8 +150,10 @@ class EvidenceRunsResponse(_Strict):
     runs: list[EvidenceRunSummary]
 
 
-class NewerRun(_Strict):
+class NewerRun(_OmitAbsentWindow):
     """A workload's newer run that ranks nothing, listed in place of by an older one."""
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("note",)
 
     run_id: str
     commit: str | None
@@ -161,6 +163,9 @@ class NewerRun(_Strict):
     #: few samples in production code or no production frame. ``stale``: another
     #: commit whose function bodies changed since.
     reason: Literal["ahead_of_index", "not_ranked", "stale"]
+    #: Why a ``not_ranked`` run ranks nothing, when one is known: most of its
+    #: time outside repo code, or too few samples. Absent otherwise.
+    note: str | None = None
 
 
 class MeasuredChanged(_Strict):
@@ -169,6 +174,18 @@ class MeasuredChanged(_Strict):
     symbol_id: str
     #: Its self share of the run when it was measured.
     share: float
+
+
+class MeasuredCovering(_Strict):
+    """A function that holds a run's time through one helper other callers
+    share while ranking for none of it (``evidence.covering``)."""
+
+    symbol_id: str
+    #: Its inclusive share of the run.
+    share: float
+    #: The shared helper its time goes through.
+    through: str
+    reason: str
 
 
 class MeasuredRun(_OmitAbsentWindow):
@@ -206,8 +223,21 @@ class MeasuredRun(_OmitAbsentWindow):
     #: Functions this run measured whose code changed since, so it no longer
     #: ranks them (costliest first, at most three); absent when none did.
     changed_since: list[MeasuredChanged] | None = None
+    #: Functions that hold the run's time through one shared helper while
+    #: ranking for none of it: act there before the rows under them; absent
+    #: when none does.
+    covering: list[MeasuredCovering] | None = None
+    #: The command line stored with the run (``evidence add --command``), which
+    #: an entry point's verify reruns; absent when none was stored.
+    workload_command: str | None = None
 
-    _omit_absent: ClassVar[tuple[str, ...]] = ("window", "note", "changed_since")
+    _omit_absent: ClassVar[tuple[str, ...]] = (
+        "window",
+        "note",
+        "changed_since",
+        "covering",
+        "workload_command",
+    )
 
 
 class MeasuredOwner(_Strict):
@@ -229,6 +259,17 @@ class MeasuredLastChange(_Strict):
     pr: int | None
 
 
+class MeasuredDrivenThrough(_Strict):
+    """The callers driving a caller on one path with a measured function."""
+
+    #: Each driver with the least share of the function's time it can have
+    #: driven (drivers are stored per function, not per path).
+    drivers: dict[str, float]
+    #: Per driver reached past other callers on one path, those callers,
+    #: nearest first. Absent when no driver was.
+    via: dict[str, list[str]] | None = None
+
+
 class MeasuredVerdict(_Strict):
     """Whether to act on a measured row, and why not when not (``evidence.verdict``)."""
 
@@ -243,8 +284,39 @@ class MeasuredVerdict(_Strict):
     symbol: str | None = None
 
 
-class MeasuredRow(_Strict):
+class MeasuredClosure(_Strict):
+    """Most of a measured function's time ran in closures it defines, outside its own run."""
+
+    #: Share of the function's time (with callees) the closures hold.
+    share: float
+    #: The closure's start line and its own name, when one closure holds it and they are known.
+    line: int | None = None
+    name: str | None = None
+    #: More than one closure holds it.
+    several: bool | None = None
+
+
+class MeasuredDatabase(_Strict):
+    """A profile row's database time (``evidence.measured_fold.database_time``)."""
+
+    #: The production statement window it was read from.
+    run_id: str
+    workload_name: str
+    #: Of the window's stored statement time; null when the window stored none.
+    share: float | None
+    calls: int
+    total_ms: float
+    #: Mean time per call across its statements; null with no calls.
+    mean_ms: float | None
+    #: Distinct statements the function issues.
+    statements: int
+
+
+class MeasuredRow(_OmitAbsentWindow):
     """One ranked production function of one run."""
+
+    #: Sent only when it holds a value, so rows without it keep their bytes.
+    _omit_absent: ClassVar[tuple[str, ...]] = ("constructed_by", "database", "closure")
 
     symbol_id: str
     file_path: str
@@ -270,6 +342,13 @@ class MeasuredRow(_Strict):
     #: The share of the function's time each listed caller drove, for the ones
     #: the run measured; empty when the run recorded no callers.
     caller_shares: dict[str, float] = Field(default_factory=dict)
+    #: For a listed caller on one path with this function (it drives 90% or
+    #: more of it, and 90% or more of its own time is here), the callers
+    #: driving it in turn. Absent otherwise.
+    driven_through: dict[str, MeasuredDrivenThrough] | None = None
+    #: The listed callers that reach a Python ``__init__`` by constructing its
+    #: class (``Foo(...)``), not by calling it. Absent otherwise.
+    constructed_by: list[str] | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None
@@ -296,19 +375,30 @@ class MeasuredRow(_Strict):
     #: workloads' runs names it (``evidence.compare``); only where the host
     #: read the comparisons.
     slower: MeasuredRowSlower | None = None
-    #: ``import time`` on a module body's row (the time to import its file);
-    #: absent on a function's row.
+    #: ``import time`` on a module body's row (the time to import its file),
+    #: ``template line 27`` on a template line's, the closures on a row whose
+    #: ``closure`` is set; absent on any other function's row.
     label: str | None = None
+    #: Most of its time ran in closures it defines, outside its own run
+    #: (``evidence.action_row.row_closure``); ``label`` then names them. Absent otherwise.
+    closure: MeasuredClosure | None = None
     #: Whether to act on it (``evidence.verdict``), on a row of a run that
     #: leads whose run recorded what is inside it; absent otherwise.
     verdict: MeasuredVerdict | None = None
+    #: On a profile row: what the statements the join put on this function did
+    #: in the newest production statement window that names it. Beside
+    #: ``share``, never in it (a CPU profile does not see the wait); absent
+    #: when no window names the function.
+    database: MeasuredDatabase | None = None
     #: Where each field that holds a value came from: ``workload_hotness``
     #: (``statement_stats`` on a production statement row, ``route_latency``
     #: on a production route row),
-    #: ``symbols``, ``call_graph``, ``run_drivers``, ``function_blame``, the
+    #: ``symbols``, ``call_graph`` (``callers`` and ``constructed_by``),
+    #: ``run_drivers``, ``function_blame``, the
     #: ``tests_basis``, ``run_inside`` or ``static_finding``, the
     #: ``verify_basis``, ``performance_findings``, ``compare``; ``run_inside``
-    #: for ``verdict``.
+    #: for ``verdict`` and ``closure``; ``statement_sites`` for a statement row's ``relationship``;
+    #: ``statement_stats`` for ``database``.
     sources: dict[str, str] = Field(default_factory=dict)
 
 
@@ -323,6 +413,21 @@ class StatementFacts(_Strict):
     statements: int
 
 
+class StatementRelationship(_Strict):
+    """The ORM relationship whose own load sent a statement row's statements."""
+
+    #: ``Owner.attr``, as the code spells it.
+    name: str
+    #: ``file:line`` where it is declared; null when the index no longer holds it.
+    defined: str | None
+    #: Functions whose code reads the attribute: context, not the issuer (a
+    #: template or serializer may read it too), at most ten; null when the
+    #: reader could not tell.
+    read_from: list[str] | None
+    #: How many functions read it, listed or not; null with ``read_from``.
+    read_from_total: int | None = None
+
+
 class StatementRow(MeasuredRow):
     """One function's production statements in one run, as a measured row.
 
@@ -335,6 +440,10 @@ class StatementRow(MeasuredRow):
 
     freshness: MeasuredFreshness | None = None
     statements: StatementFacts
+    #: Set when an ORM relationship's own load sent the statements (the join's
+    #: ``relationship`` issuer): ``symbol_id`` is then the relationship's key
+    #: (``<file>::<Owner>::<attr>``), with no lines, callers, owner or tests.
+    relationship: StatementRelationship | None = None
 
 
 class UnattributedStatements(_Strict):
@@ -772,3 +881,80 @@ class SuiteCostResponse(_Strict):
     #: Every test of the basis runs, folded at ingest before the row cap; null
     #: when a basis run was stored before the fold existed.
     suite: SuiteSummary | None = None
+
+
+#: ``stored``: at least one production error run is stored; ``no_error_runs``: none is.
+ErrorsStatusToken = Literal["stored", "no_error_runs"]
+
+
+class ErrorWindow(_Strict):
+    """The window an error run's counts cover."""
+
+    start: UTCDateTime | None
+    end: UTCDateTime | None
+
+
+class ErrorRun(_Strict):
+    """One error workload's newest run: ``evidence.error_payload.error_run``."""
+
+    run_id: str
+    workload: str
+    environment: str
+    window: ErrorWindow
+    measured_at: UTCDateTime | None
+    #: Error groups the run stores.
+    groups: int
+    #: Groups that name the function they were raised in.
+    placed: int
+    #: The rest, by why their function is not named (``release_unknown``, ``library``, ...).
+    unplaced: dict[str, int]
+
+
+class ErrorGroup(_Strict):
+    """One error group: ``evidence.error_payload.error_group``.
+
+    ``count`` and ``users`` are the group's totals over its run's window;
+    ``sample_commit``, the route and the frames are one sample event's. No
+    message, user, request or URL is stored.
+    """
+
+    run_id: str
+    group_key: str
+    type: str
+    handled: bool | None
+    level: str | None
+    status: str | None
+    count: int
+    users: int | None
+    first_seen: UTCDateTime | None
+    last_seen: UTCDateTime | None
+    #: What ``first_seen``, ``last_seen`` and ``count`` cover.
+    seen_scope: Literal["window", "lifetime", "events"] | None
+    sample_event: str | None
+    sample_commit: str | None
+    method: str | None
+    route: str | None
+    #: The route's handler, when the route joined one at the sample's commit.
+    handler: str | None
+    #: The function it was raised in; null with ``raised_reason``.
+    raised_in: str | None
+    raised_line: int | None
+    raised_reason: str | None
+    #: Other repository functions on the sample stack, in stack order.
+    on_stack: list[str]
+    #: The tests of the function it was raised in, as a measured row names
+    #: them (at most three); null when no function is named or nothing is known.
+    tests: list[str] | None = None
+    #: ``per_test_map``: tests the per-test map saw run its lines;
+    #: ``call_graph``: its nearest tests by call graph, where no map has its file.
+    tests_basis: Literal["per_test_map", "call_graph"] | None = None
+
+
+class ErrorsResponse(_Strict):
+    """Each error workload's newest run and its groups, most users first."""
+
+    status: ErrorsStatusToken
+    runs: list[ErrorRun]
+    groups: list[ErrorGroup]
+    #: Groups the runs store in all; ``groups`` lists at most ``limit``.
+    total: int

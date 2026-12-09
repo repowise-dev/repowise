@@ -179,6 +179,7 @@
     "deadCode": "Dead Code",
     "blastRadius": "Blast Radius",
     "decisions": "Decisions",
+    "decision": "Decision",
     "commits": "Commits",
     "changes": "Changes",
     "owners": "Ownership",
@@ -329,7 +330,7 @@
       },
       "headline": {
         "unit": "{n, plural, one {commit made health better} other {commits made health better}}",
-        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving {resolved, plural, one {# finding} other {# findings}}.",
+        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving or improving {resolved, plural, one {# finding} other {# findings}}.",
         "mixed": "{worse, plural, one {# commit made it worse} other {# made it worse}}, {both} of them while also making something better. {neutral} had no health impact.",
         "quiet": "None of the {analysed, plural, one {# analysed commit} other {# analysed commits}} changed a health finding.",
         "empty": "No commits in this window.",
@@ -1586,6 +1587,7 @@
       "neverSynced": "Never synced",
       "stored": "Stored {batches, plural, one {# batch} other {# batches}}",
       "syncStates": {
+        "not_due": "Not due yet",
         "unavailable": "Unavailable",
         "refused": "Refused",
         "failed": "Failed"
@@ -1747,16 +1749,16 @@
       "showFreshnessDots": "Show freshness dots on every row",
       "pageCount": "{count, plural, one {# page} other {# pages}}",
       "summary": {
-        "stale": "{count} stale",
-        "outdated": "{count} outdated",
-        "unwritten": "{count} not written"
+        "stale": "{count, number} stale",
+        "outdated": "{count, number} outdated",
+        "unwritten": "{count, number} not written"
       },
       "noMatches": "No matching pages",
-      "showMore": "Show {next} more ({remaining} left)",
+      "showMore": "Show {next, number} more ({remaining, number} left)",
       "stubTitle": "Built from the index. A model has not written this page yet.",
       "onboarding": "Onboarding",
-      "walkthroughs": "Walkthroughs ({count})",
-      "supportingPackages": "Supporting packages ({count})",
+      "walkthroughs": "Walkthroughs ({count, number})",
+      "supportingPackages": "Supporting packages ({count, number})",
       "codeReference": "Reference",
       "codeReferenceMeta": "{files, plural, one {# file} other {# files}} · {symbols, plural, one {# symbol} other {# symbols}}{other, plural, =0 {} other { · # other}}",
       "referenceApi": "API",
@@ -2297,6 +2299,51 @@
       "batchPromptAction": "Copy prompt for these {count}",
       "batchPromptTitle": "Prompt for {count, plural, one {# hotspot} other {# hotspots}}",
       "batchPromptDescription": "One prompt that has your agent work through these hotspots one at a time, highest score first."
+    },
+    "performanceErrors": {
+      "title": "Production errors",
+      "lede": "Each error tracker workload's newest window, most users first. Events and users are the window's totals; the route, the release and the function it was raised in come from one sample event. These rows do not reorder the queue.",
+      "noErrors": "No errors recorded in this window.",
+      "releaseNote": "Some groups name no function because their sample has no readable release: set the error SDK's release to the deployed commit SHA.",
+      "unhandled": "unhandled",
+      "raisedIn": "raised in",
+      "noFunction": "no function named:",
+      "releaseNotSet": "release not set",
+      "sampleAt": "sample at {sha}",
+      "handler": "handler",
+      "onStack": "{count, number} more on the stack",
+      "events": "{count, plural, one {# event} other {# events}}",
+      "users": "{count, plural, one {# user} other {# users}}",
+      "groups": "{groups, plural, one {# group} other {# groups}}, {placed, number} placed on a function",
+      "window": "{start} to {end}",
+      "tests": "{count, plural, one {# test} other {# tests}}",
+      "testsCapped": "{count, number}+ tests",
+      "testsNone": "no tests found",
+      "testsUnknown": "tests unknown",
+      "showing": "Showing {shown, number} of {total, plural, one {# group} other {# groups}}.",
+      "showAll": "Show all {count, number}",
+      "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
+      "connect": "The code reports errors to {tracker}, and no production error is stored. Connected, each error group names the function it was raised in.",
+      "connectButton": "Copy prompt for your agent",
+      "reasons": {
+        "release_unknown": "release not set",
+        "release_unreadable": "release not in this clone",
+        "index_commit_unknown": "index has no commit",
+        "no_app_frame": "no repo frame on the stack",
+        "library": "library frame",
+        "outside_repo": "outside the repository",
+        "outside_root": "outside the repository",
+        "generated": "generated code",
+        "vendored": "vendored code",
+        "changed_since_release": "changed since this release",
+        "dirty_file": "file has uncommitted changes",
+        "no_function": "frame names no function",
+        "line_mismatch": "line does not match the index",
+        "not_indexed": "file not indexed",
+        "no_span": "no indexed function at that line",
+        "ambiguous": "several functions fit",
+        "unknown": "unknown"
+      }
     }
   },
   "commits": {
@@ -2712,7 +2759,7 @@
       "hotspots": "hotspots {score} ({delta})",
       "hotspotsSteady": "hotspots {score} (no change)",
       "firstWeek": "First week: changes show from next week.",
-      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
       "nothing": "Nothing changed this week."
     }
   },
@@ -3513,10 +3560,10 @@
         "title": "Performance evidence",
         "statusFound": "Found",
         "statusOn": "On",
-        "statusOff": "None found",
+        "statusOff": "Not connected",
         "detailFound": "Profiles or benchmark results are on disk. Connecting them lets Repowise rank slow paths by measured time, not only by code shape.",
         "detailOn": "Runtime evidence is stored, so slow paths are ranked by measured time.",
-        "detailNone": "No profiles or benchmark results found. With them, slow paths are ranked by measured time."
+        "detailNone": "No profile of a real run is stored. With one, slow paths are ranked by measured time and speed answers lead with it."
       },
       "depth": {
         "statusSuggested": "Suggested"

@@ -45,6 +45,7 @@ export * from "./related-work";
 export * from "./triage-view";
 export * from "./findings-view";
 export * from "./performance-view";
+export { ERRORS_COPY, type ErrorsCopy } from "./performance/errors";
 export * from "./coverage-formats";
 export * from "./coverage-view";
 export * from "./inferred-tests-view";

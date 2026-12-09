@@ -46,6 +46,7 @@ from repowise.core.analysis.health.fix_first.build import (
     judge_findings,
     symbol_key,
 )
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.queue.counts import NOT_IN_QUEUE, Judgement
 from repowise.core.analysis.health.queue.eligibility import DEFAULT_QUEUE_STATES, MIN_WORTH
 from repowise.core.analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
@@ -61,6 +62,7 @@ from repowise.core.analysis.health.scoring import history_biomarkers
 from repowise.core.ingestion.git_indexer.function_blame import _MIN_COMMITS_FOR_BLAME
 
 from ...batches import chunked
+from ...finding_status import overlay_stamp
 from ...models import (
     DeadCodeFinding,
     GitFunctionBlame,
@@ -392,7 +394,11 @@ async def _performance(session: AsyncSession, repo_id: str) -> list[Any]:
     p = PerformanceOpportunity
     # Details are decoded only for a cause the builder can make an item of.
     ready = and_(
-        p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+        or_(
+            p.actionability_state.in_(DEFAULT_QUEUE_STATES),
+            # ``queue.eligibility.measured_investigate``: listed, labelled investigate.
+            and_(p.actionability_state == "investigate", p.biomarker_type == MEASURED_HOTSPOT),
+        ),
         p.plan_state == "available",
         p.fix_strategy.is_not(None),
     )
@@ -632,8 +638,8 @@ _cache: OrderedDict[tuple[Any, ...], FixFirstQueue] = OrderedDict()
 async def _stamp(session: AsyncSession, repo_id: str) -> tuple[Any, ...]:
     """The newest write and the row count of every store the queue reads.
 
-    A rewrite, a triage change (``updated_at`` moves) or a deletion (the
-    count moves) changes it; git and graph rows are rewritten with the
+    A rewrite, a triage change (``updated_at`` moves, or a status overlay is
+    in force) or a deletion (the count moves) changes it; git and graph rows are rewritten with the
     health rows that read them. Function history is counted apart: an
     update writes it after the health rows.
     """
@@ -664,7 +670,8 @@ async def _stamp(session: AsyncSession, repo_id: str) -> tuple[Any, ...]:
             )
         ).one()
     )
-    return tuple(stamps)
+    # A host's finding statuses change the queue as a triage write would.
+    return (*stamps, *overlay_stamp())
 
 
 #: The stored production queue's ``read_snapshots.kind``.

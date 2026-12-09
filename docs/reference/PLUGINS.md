@@ -21,13 +21,14 @@ The plugin API is experimental. Read [Stability](#stability) before you publish.
 | Local embedding model | `embedder` | Embeds pages with a model that runs on your machines |
 | LDAP or Okta teams | `team-directory` | Reads team membership from your directory for declared ownership |
 | SSO for `repowise serve` | `authenticator` | Accepts your identity provider's tokens on the HTTP API |
-| Jira or Linear issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
+| Jira or another tracker's issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in, Linear is [`repowise-linear`](#plugins-from-this-repository)), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
 | Internal vulnerability feed | `advisory-source` | Reads advisories from your own feed for `repowise packages import` |
 | Compliance report section or format | `report-section`, `report-renderer` | Adds evidence your auditors ask for, or writes the report in their text format |
 | Internal API as an agent tool | `mcp-tool` | Gives agents a read-only tool that queries an internal service |
 | Team shortcut command | `cli-command` | Wraps a repowise workflow your team runs often in one command |
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
-| Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs |
+| Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, install [`repowise-postgres`](../../plugins/repowise-postgres/) |
+| Production errors | `evidence-source` | Reads an error tracker's issues on a schedule and stores them as production `error_event` runs, each placed on the function that raised it. For Sentry, install [`repowise-sentry`](../../plugins/repowise-sentry/) |
 | Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
 
 ## Quickstart
@@ -36,8 +37,8 @@ Let repowise write the package for you. It installs, loads and passes the
 contract checks before you change a line:
 
 ```bash
-repowise plugins new issue-source --name linear
-pip install -e repowise-linear
+repowise plugins new issue-source --name mytracker
+pip install -e repowise-mytracker
 repowise plugins check
 ```
 
@@ -55,7 +56,7 @@ registers and prints the rule that broke and how to fix it. See
 ## Install and configure a plugin
 
 Install the package into the environment repowise runs from, then see what
-loaded and what it still needs:
+loaded and what it still needs. Here it is the first-party Linear plugin:
 
 ```bash
 pip install repowise-linear
@@ -66,23 +67,27 @@ Each plugin shows its status, such as `loaded` or `failed` with the error. A
 plugin that needs settings lists the missing ones with the command that sets
 each, so you or an agent can finish setup from the listing. Plain settings go in
 `.repowise/config.yaml`. Secrets such as tokens come from the environment only
-and are never written down:
+and are never written down. So does a URL a token is sent to (a destination
+setting): only the variable you export counts, never the repository's config
+or `.repowise/.env`, which anyone can commit:
 
 ```bash
-repowise config set plugins.linear.team ENG
+repowise config set plugins.linear.teams '["ENG"]'
 export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
 ```
 
 A source that fetches from another system (an issue tracker, a metrics
 service) runs once its required settings have a value. Run it by hand, or let
-`repowise update` run it for you:
+`repowise update` run it for you. `repowise init` runs the issue sources before
+its first index, so with a source configured before init the first index counts
+linked bugs:
 
 ```bash
 repowise sources sync
 repowise sources sync --source linear
 ```
 
-A failing source prints one line and the update still succeeds. The web UI
+A failing source prints one line and the init or update carries on. The web UI
 shows the same listing on the repository's Settings > Plugins page, with a
 Sync now button for each configured source.
 
@@ -185,6 +190,17 @@ A commit linked to a `bug` or `incident` issue then counts as a fix in prior
 defects, change risk and health, once per issue per file. How commits are matched to issues, which
 labels count as bugs, and how to point it at a self-managed host are in
 [Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
+
+## Plugins from this repository
+
+Maintained here, under [`plugins/`](../../plugins/), released on PyPI on their
+own and tested against every change to repowise:
+
+| Plugin | Uses | What it does |
+|--------|------|--------------|
+| [repowise-linear](../../plugins/repowise-linear/) | `issue-source` | Links commits to Linear issues, by the identifier in the message or the pull request Linear's GitHub or GitLab integration attached, so a commit tied to a Linear bug counts as a fix in prior defects, change risk and health. Labels decide which issues are bugs ([README](../../plugins/repowise-linear/README.md)) |
+| [repowise-postgres](../../plugins/repowise-postgres/) | `evidence-source` | Reads `pg_stat_statements` through a read-only role and stores each window since the last sync as a production `statement_stats` run |
+| [repowise-sentry](../../plugins/repowise-sentry/) | `evidence-source`, `issue-source` | Reads a Sentry project's unresolved issues and each one's latest event, and stores each window since the last sync as a production `error_event` run: the function that raises each error, the route it breaks, the tests that cover it. With the same settings, a commit Sentry records as resolving an error counts as a fix in prior defects, change risk and health ([README](../../plugins/repowise-sentry/README.md)) |
 
 ## Community plugins
 

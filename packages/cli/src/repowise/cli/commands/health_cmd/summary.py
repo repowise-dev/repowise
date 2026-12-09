@@ -50,7 +50,7 @@ def _render_agent_hidden_line(hidden: int) -> None:
     if hidden:
         console.print(
             f"[dim]Fix first and the causes above count {hidden} measured hotspot"
-            f"{'s' if hidden != 1 else ''} with no next step yet (profile first); "
+            f"{'s' if hidden != 1 else ''} with no next step yet (investigate: profile first); "
             "get_health leaves those out.[/dim]"
         )
 
@@ -84,9 +84,12 @@ def _render_performance_section(report: Any, coverage: Any, causes: Any | None) 
 
     parts = []
     if causes is not None:
+        # Measured hotspots with no next step read as investigate, as Fix first labels them.
+        investigate = f" · {causes.investigate:,} to investigate" if causes.investigate else ""
         parts.append(
             f"[bold]{causes.now:,}[/bold] cause{'s' if causes.now != 1 else ''} worth "
-            f"fixing now · {causes.production:,} open in production code · {causes.all:,} overall"
+            f"fixing now{investigate} · {causes.production:,} open in production code · "
+            f"{causes.all:,} overall"
         )
         if causes.per_10k_loc is not None:
             parts.append(f"{causes.per_10k_loc}/10K covered LOC")
@@ -127,14 +130,18 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
     Each block opens with its basis and where the run's time went, so a ranked
     function is never read without its workload. Each row is the compact text
     form of ``evidence.action_row``: the next step first, then what drove it,
-    the measurement with owner and tests, and the one verify command. Silent
-    without ranked evidence.
+    the measurement with owner and tests, and the one verify command. Stored
+    evidence that ranks nothing prints why (:func:`_render_unranked`). Silent
+    without runtime evidence.
     """
     from rich.markup import escape
 
     from repowise.core.evidence.action_row import row_text
 
     if not view:
+        return
+    if "status" in view:
+        _render_unranked(view)
         return
     for key, title in _MEASURED_GROUPS:
         group = view.get(key)
@@ -147,7 +154,8 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
                 console.print(f"  [dim]{escape(line)}[/dim]")
             rows = [r for r in group["rows"] if r["run_id"] == run["run_id"]]
             for row in rows:
-                # An import row reads "<file> import time", not "<file>::<module>".
+                # An import row reads "<file> import time", not "<file>::<module>";
+                # a template line's "<file> template line 27".
                 name = row["symbol_id"]
                 if row.get("label"):
                     name = f"{row['file_path']} {row['label']}"
@@ -155,6 +163,20 @@ def _render_measured_costs(view: dict[str, Any] | None) -> None:
                 for line in row_text(row):
                     console.print(f"     [dim]{escape(line)}[/dim]")
     _render_benchmarks(view.get("benchmarks"))
+
+
+def _render_unranked(view: dict[str, Any]) -> None:
+    """Why stored runtime evidence ranks no function: the ``status`` token, the
+    newest run's ``note`` and the ``command`` that moves it on, as
+    ``get_health`` gives them."""
+    from rich.markup import escape
+
+    status = escape(view["status"])
+    console.print(f"\n[bold]Measured[/bold] [dim](ranks no function, status {status})[/dim]")
+    if view.get("note"):
+        console.print(f"  [dim]{escape(view['note'])}[/dim]")
+    if view.get("command"):
+        console.print(f"  [dim]next: {escape(view['command'])}[/dim]")
 
 
 def _render_benchmarks(group: dict[str, Any] | None) -> None:
@@ -204,8 +226,10 @@ def _benchmark_numbers(row: dict[str, Any]) -> str:
 
 
 def _run_notes(run: dict[str, Any]) -> list[str]:
-    """A run's ``note`` and the functions it measured whose code changed since."""
+    """A run's ``note``, the functions that hold its time through one shared
+    helper, and the functions it measured whose code changed since."""
     lines = [f"note: {run['note']}"] if run.get("note") else []
+    lines += [f"start at {c['symbol_id']}: {c['reason']}" for c in run.get("covering") or ()]
     changed = run.get("changed_since")
     if changed:
         names = ", ".join(f"{c['symbol_id']} ({c['share']:.0%})" for c in changed)

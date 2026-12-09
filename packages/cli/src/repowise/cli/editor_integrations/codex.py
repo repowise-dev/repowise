@@ -107,14 +107,14 @@ class CodexSetup:
             return
         from repowise.core.generation.editor_files import AgentsMdGenerator
 
-        # A refresh never creates AGENTS.md, but a section it wrote before is
-        # kept current: otherwise its "Last indexed" stamp freezes at that run.
-        maybe_generate_agents_md(
-            console_obj,
-            repo_path,
-            agents_md=options.project_file_overrides.get(self.project_file_id),
-            default=AgentsMdGenerator().has_managed_section(repo_path),
-        )
+        # A refresh keeps a section it wrote before current (otherwise its
+        # "Last indexed" stamp freezes at that run) and never creates one, even
+        # when config says ``agents_md: true``. Only this run's own
+        # ``--agents-md`` asks for a new AGENTS.md.
+        override = options.project_file_overrides.get(self.project_file_id)
+        if override is None and not AgentsMdGenerator().has_managed_section(repo_path):
+            return
+        maybe_generate_agents_md(console_obj, repo_path, agents_md=override)
 
 
 def maybe_generate_agents_md(

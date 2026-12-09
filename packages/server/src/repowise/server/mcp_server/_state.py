@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from repowise.core.persistence.crud.host_authority import DecisionAuthority
 
 # Deferred deliberately: this module is the one submodule the package imports
 # eagerly (every other module reads its globals), and pulling sqlalchemy in for
@@ -100,6 +102,17 @@ _request_context: ContextVar[Any] = ContextVar("repowise_mcp_request_context", d
 # event. Cleared by ``serving(ctx, telemetry=False)`` for a host that embeds
 # the tools and counts usage itself; the local savings ledger is unaffected.
 _request_telemetry: ContextVar[bool] = ContextVar("repowise_mcp_request_telemetry", default=True)
+# The LLM provider get_answer synthesises with in this request, set by a host
+# that brings its own (``serving(ctx, answer_provider=...)``). ``None`` resolves
+# the repo's configured provider as the stdio server does.
+_request_answer_provider: ContextVar[Any] = ContextVar(
+    "repowise_mcp_request_answer_provider", default=None
+)
+# Called with each synthesis call's token usage in place of the local cost
+# ledger write, for a host that bills the call itself. ``None`` writes the ledger.
+_request_on_usage: ContextVar[Callable[[dict[str, Any]], Any] | None] = ContextVar(
+    "repowise_mcp_request_on_usage", default=None
+)
 
 
 def request_context() -> Any:
@@ -108,21 +121,70 @@ def request_context() -> Any:
 
 
 @contextmanager
-def serving(ctx: Any, *, telemetry: bool | None = None) -> Iterator[Any]:
+def serving(
+    ctx: Any,
+    *,
+    telemetry: bool | None = None,
+    answer_provider: Any = None,
+    on_usage: Callable[[dict[str, Any]], Any] | None = None,
+    finding_status: Mapping[str, Mapping[str, str]] | None = None,
+    decision_authority: DecisionAuthority | None = None,
+) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
-    ``telemetry=False`` stops those calls sending the anonymous usage event;
-    ``None`` keeps whatever an enclosing ``serving`` block set.
+    ``telemetry=False`` stops those calls sending the anonymous usage event.
+    ``answer_provider`` is the LLM provider get_answer synthesises with, in
+    place of the one the repo's config resolves. ``on_usage``, sync or async,
+    receives ``{input_tokens, output_tokens, cached_tokens, model, provider}``
+    once per synthesis call that reported usage, and the local cost ledger is
+    not written. ``finding_status`` is the host's triage, ``{table: {key:
+    status}}``: every read in the block judges a finding by the host's status
+    where it names one, else the stored status
+    (``repowise.core.persistence.finding_status`` lists the tables and key
+    columns; ``current_overlay()`` reads it back). Needs a SQLite store, and
+    ``{}`` reads the stored statuses. ``decision_authority`` is the host's
+    decision log for the served repository (see
+    :class:`~repowise.core.persistence.crud.host_authority.DecisionAuthority`):
+    the calls read decision authority, pins and status from it instead of the
+    store's own log, so a nested block serving another repository passes its
+    own; its statuses reach the reads through the same overlay as
+    ``finding_status``. For each, ``None`` keeps whatever an enclosing
+    ``serving`` block set.
     """
     token = _request_context.set(ctx)
     telemetry_token = _request_telemetry.set(
         _request_telemetry.get() if telemetry is None else telemetry
     )
+    provider_token = _request_answer_provider.set(
+        _request_answer_provider.get() if answer_provider is None else answer_provider
+    )
+    usage_token = _request_on_usage.set(_request_on_usage.get() if on_usage is None else on_usage)
     try:
-        yield ctx
+        with ExitStack() as stack:
+            if finding_status is not None:
+                from repowise.core.persistence.finding_status import status_overlay
+
+                stack.enter_context(status_overlay(finding_status))
+            if decision_authority is not None:
+                from repowise.core.persistence.crud.host_authority import using_authority
+
+                stack.enter_context(using_authority(decision_authority))
+            yield ctx
     finally:
+        _request_on_usage.reset(usage_token)
+        _request_answer_provider.reset(provider_token)
         _request_telemetry.reset(telemetry_token)
         _request_context.reset(token)
+
+
+def answer_provider() -> Any:
+    """The provider a host injected for get_answer in this request, or ``None``."""
+    return _request_answer_provider.get()
+
+
+def usage_hook() -> Callable[[dict[str, Any]], Any] | None:
+    """The host's synthesis usage callback for this request, or ``None``."""
+    return _request_on_usage.get()
 
 
 def telemetry_allowed() -> bool:

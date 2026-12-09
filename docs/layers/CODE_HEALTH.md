@@ -98,7 +98,7 @@ gain, the effort and the tests to run.
 | Ranking | Value first (how far past size and complexity bars), then tier; a frequently changed function beats an equally complex quiet one and says how many commits changed it |
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
-| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar |
+| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar. A measured hotspot with no next step is labelled `investigate` (read the function first), ranked where its value tier puts it and never due; its one step is what its run says the time is, not a fix, and the performance headline counts it to investigate, not as fix now |
 | First step | A stored Extract Method plan that shrinks the function leads (title names the first lift; next call opens the plan) when it removes at least 10% of the function's CCN or 5 decisions, whichever is smaller. Otherwise "Break up" with the function's shape and what splitting buys, and no step |
 | Shown | A `now` or `next` item shows its first step and check command on the card and over MCP (the lead, and each `only=["fix_first"]` item); Extract Method shows the helper header and replacing call ([how](../architecture/code-health.md#fix-first-steps)) |
 | Verify | When no test reaches the code, add a characterization test first |

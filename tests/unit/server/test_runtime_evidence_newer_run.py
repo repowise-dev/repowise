@@ -149,3 +149,43 @@ async def test_nothing_ranked_and_the_newest_run_ahead_of_the_index_says_so(
     )
     got = (await ev_client.get(f"/api/repos/{repo_id}/evidence/status")).json()
     assert (got["status"], got["command"]) == (status, command)
+
+
+@pytest.mark.asyncio
+async def test_a_newer_run_outside_repo_code_says_why_beside_the_older_rows(
+    ev_client: AsyncClient, session_factory
+) -> None:
+    """The workload's newest run spent its time in libraries, so it ranks
+    nothing: the older run whose rows are listed names it with its note."""
+    repo_id = await _repo(ev_client, session_factory)
+    new = _run("new", HEAD, AT + timedelta(days=1))
+    new.repo_self_value, new.wait_value, new.library_value = 0.0, 0.0, 1000.0
+    await _seed(session_factory, repo_id, [_run("old", HEAD, AT), new], ranked=True)
+
+    measured = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured")).json()
+    (run,) = measured["measured"]["runs"]
+    assert (run["run_id"], run["newer_run"]["reason"]) == ("old", "not_ranked")
+    assert run["newer_run"]["note"].startswith(
+        "most time is outside repo code (repo code itself 0%, waits 0%, libraries 100%)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_stored_without_a_measurement_time_never_claims_its_ingest_time(
+    ev_client: AsyncClient, session_factory
+) -> None:
+    """A profile added weeks after it was recorded: the day it was added is not
+    the day it ran, so its date and age read as unknown, for the listed run and
+    for the newer run it names."""
+    repo_id = await _repo(ev_client, session_factory)
+    old = _run("old", HEAD, AT)
+    new = _run("new", NEWER, AT + timedelta(days=1))
+    for run in (old, new):
+        run.measured_at = None
+    await _seed(session_factory, repo_id, [old, new], ranked=True)
+
+    measured = (await ev_client.get(f"/api/repos/{repo_id}/evidence/measured")).json()
+    (run,) = measured["measured"]["runs"]
+    assert (run["run_id"], run["measured_at"], run["age_days"]) == ("old", None, None)
+    assert run["newer_run"]["measured_at"] is None
+    assert run["newer_run"]["reason"] == "ahead_of_index"

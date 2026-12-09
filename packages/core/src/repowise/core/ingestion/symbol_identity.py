@@ -142,6 +142,19 @@ def file_of_symbol(symbol_id: str) -> str:
     return symbol_id.partition(SYMBOL_SEP)[0]
 
 
+def constructed_class(symbol_id: str) -> str | None:
+    """``path::Foo`` for a Python constructor ``path::Foo::__init__``, else None."""
+    owner, sep, name = symbol_id.rpartition("::")
+    if not sep or name != "__init__" or "::" not in owner:
+        return None
+    return owner if file_of_symbol(symbol_id).endswith((".py", ".pyi")) else None
+
+
+def constructs_label(class_id: str) -> str:
+    """``constructs Foo``: how a caller reaching ``Foo.__init__`` through ``Foo(...)`` is labelled."""
+    return f"constructs {id_segment_name(class_id.rpartition('::')[2])}"
+
+
 def local_symbol_id(symbol_id: str) -> str:
     """The id after its file: ``m.py::C::m`` -> ``C::m``; a file id gives ``""``."""
     return symbol_id.partition(SYMBOL_SEP)[2]

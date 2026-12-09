@@ -19,11 +19,14 @@ CONNECT_EVIDENCE = (
     "printed, without changing their flags. If a step fails, read the error, fix the cause "
     "(a missing tool or dependency) and run the step again. When the steps are done, run "
     "`repowise evidence setup --format json` again and follow the new `next_call`. Stop "
-    "when `next_call` is null or repeats what you already did. A runtime target whose "
-    "`command` ends in `<args>` (`next_call.optional` names them) is yours to finish: "
+    "when `next_call` is null or repeats what you already did. A step or runtime target "
+    "with `<args>` in it (`next_call.optional` names the targets) is yours to finish: "
     "replace `<args>` with arguments that exercise real work, in the command and in its "
     "`ingest` line's workload (for a CLI `app`: `build --release`, and the workload "
-    "`app build`), then run both. Then tell me what `repowise "
+    "`app build`), then run both. If the program cannot run here, run the steps of "
+    "`next_call.fallback` instead, when it has one. A `next_call` whose `purpose` asks for "
+    "what only I have (a token, an account's names) waits for me: ask me once, never make a "
+    "value up, and skip it if I give none. Then tell me what `repowise "
     "evidence status` reports, and the `reason` setup gave or why you stopped."
 )
 

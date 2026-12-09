@@ -183,3 +183,26 @@ class TestUnindexedImporterClamp:
         assert finding.safe_to_delete is True
         assert finding.confidence == 0.9
         assert finding.evidence == []
+
+
+class TestUnindexedPathImport:
+    def test_a_file_imported_by_path_drops_below_the_floor(self, tmp_path: Path) -> None:
+        (tmp_path / "index.tsx").write_text(
+            'const load = () => import("@/registry/blocks/login/page")\n', encoding="utf-8"
+        )
+        finding = _finding(
+            symbol_name=None,
+            file_path="registry/blocks/login/page.tsx",
+            kind=DeadCodeKind.UNREACHABLE_FILE,
+        )
+        _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
+        assert finding.confidence < RISK_CAP_CONFIDENCE
+        assert any("imports 'registry/blocks/login/page'" in e for e in finding.evidence)
+
+    def test_an_import_by_path_does_not_vouch_for_each_export(self, tmp_path: Path) -> None:
+        (tmp_path / "index.tsx").write_text(
+            'import "@/registry/blocks/login/page"\n', encoding="utf-8"
+        )
+        finding = _finding(symbol_name="Orphan", file_path="registry/blocks/login/page.tsx")
+        _analyzer(tmp_path, [("index.tsx", "generated")])._clamp_for_unindexed_importers([finding])
+        assert finding.confidence == 0.9

@@ -149,7 +149,7 @@ Note this is the mirror image of Claude Code, where the commands come from the p
 
 ## AGENTS.md
 
-`repowise init --codex` generates a managed `AGENTS.md` by default. `repowise update` refreshes it when `editor_files.agents_md` is enabled, or when `--agents` is passed. The Repowise section is bounded by managed markers and user content outside the markers is preserved.
+`repowise init --codex` generates a managed `AGENTS.md` by default. `repowise update` refreshes an existing Repowise section in it and never creates the file unless `--agents` is passed. `editor_files.agents_md: false` turns the refresh off. The Repowise section is bounded by managed markers and user content outside the markers is preserved.
 
 `AGENTS.md` is a host-neutral convention rather than a Codex-only file: [OpenCode](OPENCODE.md) and [Hermes](HERMES.md) read the same path and manage the same section. All of them writing it is safe, because the section is idempotent. Removing one agent while another is still wired leaves the section in place and reports that it did, so the agent still using it does not silently lose its instructions.
 

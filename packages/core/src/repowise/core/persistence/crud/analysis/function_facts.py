@@ -66,6 +66,36 @@ def _row(repository_id: str, row: Mapping[str, Any], tests: Mapping[str, str]) -
     }
 
 
+def stored_fact_row(stored: Any) -> dict[str, Any]:
+    """A stored ``FunctionFact`` row back in the shape the health analyzer emits
+    (``FunctionComplexity.fact_row``), for a report read back from the store.
+
+    The inverse of what :func:`write_function_facts` stores: ``receiver_assigns``
+    is NULL for both "none assigned" and "unknown", and the known flag tells
+    them apart.
+    """
+    assigns = stored.receiver_assigns_json
+    eager = stored.eager_defaults_json
+    return {
+        "symbol_id": stored.symbol_id,
+        "awaits": stored.awaits,
+        "is_generator": stored.is_generator,
+        "uses_receiver": stored.uses_receiver,
+        "receiver_assigns": (
+            tuple(json.loads(assigns)) if assigns else (() if stored.receiver_assigns_known else None)
+        ),
+        "receiver_assigns_known": stored.receiver_assigns_known,
+        "early_exits": stored.early_exits,
+        "ccn": stored.ccn,
+        "nloc": stored.nloc,
+        "params": stored.params,
+        "max_nesting": stored.max_nesting,
+        "body_digest": stored.body_digest,
+        "body_tokens": stored.body_tokens,
+        "eager_defaults": tuple(tuple(d) for d in json.loads(eager)) if eager else (),
+    }
+
+
 def key_range(path: str) -> tuple[str, str]:
     """A file's rows as a half-open key range: every symbol id there is ``path::...``.
 
@@ -358,6 +388,7 @@ __all__ = [
     "get_function_facts",
     "key_range",
     "stored_bodies",
+    "stored_fact_row",
     "tests_for_functions",
     "tests_in_files",
     "write_function_facts",

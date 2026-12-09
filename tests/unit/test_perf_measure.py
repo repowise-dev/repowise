@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import random
+import sys
 from itertools import permutations
 from pathlib import Path
 
@@ -29,7 +31,9 @@ from repowise.core.perf_measure import (
     extend_rounds,
     load_baseline,
     machine_mismatch,
+    machine_probe,
     machine_scope,
+    placed_apart,
     round_orders,
     save_baseline,
     spawn_cost,
@@ -38,6 +42,7 @@ from repowise.core.perf_measure import (
     threshold,
     timings,
     too_cheap,
+    unpaired_band,
 )
 
 # Ten runs with about 1% spread around 1.0 s, no drift between halves.
@@ -85,6 +90,87 @@ def test_a_noisy_machine_widens_the_unpaired_threshold_into_noise() -> None:
     result = compare(Side(drifting), Side([v * 0.75 for v in drifting]))
     assert result.threshold == pytest.approx(0.4)
     assert result.verdict == "noise"
+
+
+def test_the_unpaired_band_adds_the_machine_drift_to_the_split_half_lean() -> None:
+    assert unpaired_band(1.0, [0.0, 0.01]) == BEFORE_AFTER_FLOOR
+    assert unpaired_band(1.12, [0.03, 0.01]) == pytest.approx(0.15)
+    assert unpaired_band(0.9, [0.02]) == pytest.approx(0.12)
+    # A steady probe never narrows the band below twice the split-half noise.
+    assert unpaired_band(1.0, [0.04]) == pytest.approx(0.08)
+
+
+def test_a_steady_probe_keeps_the_protection_against_drift_it_cannot_see() -> None:
+    # Head slowed 10% from something the probe does not share (a busy disk):
+    # twice the split-half reads noise here, and so must the probe's band.
+    base = _probed([1.0] * 5 + [1.04] * 5, 0.02)
+    result = compare(base, _probed([1.10] * 10, 0.02))
+    assert result.threshold == pytest.approx(0.08) and result.verdict == "noise"
+
+
+def _probed(samples: list[float], probe: float) -> Side:
+    return Side(samples, probe_samples=[probe] * len(samples))
+
+
+def test_a_machine_that_slowed_between_sessions_reads_noise_not_slower() -> None:
+    # Head ran 25% slower, and so did the probe: the machine moved, not the code.
+    result = compare(_probed(_STEADY, 0.020), _probed(_scaled(1.25), 0.025))
+    assert result.machine_drift == pytest.approx(1.25)
+    assert result.threshold == pytest.approx(0.25 + split_noise(_STEADY))
+    assert result.verdict == "noise"
+    doc = result.to_json()
+    assert doc["threshold_rule"] == "machine_drift"
+    assert doc["machine_drift"] == {
+        "base_probe_s": 0.020,
+        "head_probe_s": 0.025,
+        "ratio": pytest.approx(1.25),
+    }
+    # The same 25% with the probe steady is the code.
+    steady = compare(_probed(_STEADY, 0.020), _probed(_scaled(1.25), 0.020))
+    assert steady.threshold == BEFORE_AFTER_FLOOR and steady.verdict == "slower"
+
+
+def test_without_probe_samples_the_unpaired_band_falls_back_to_twice_the_split_half() -> None:
+    drifting = [1.0] * 5 + [1.04] * 5
+    for base in (Side(drifting), _probed(drifting, 0.02)):
+        result = compare(base, Side(_scaled(1.3, drifting)))
+        assert result.machine_drift is None
+        assert result.threshold == pytest.approx(2 * split_noise(drifting))
+        doc = result.to_json()
+        assert doc["threshold_rule"] == "split_noise" and doc["machine_drift"] is None
+
+
+def _unpaired_session(
+    rng: random.Random, factor: float, drift_sd: float, noise: float = 0.06
+) -> Side:
+    """One session: a machine state both the command and the probe see, then run noise."""
+    machine = rng.gauss(0, drift_sd)
+    samples = [factor * math.exp(machine + rng.gauss(0, noise)) for _ in range(10)]
+    probes = [0.02 * math.exp(machine + rng.gauss(0, 0.045)) for _ in range(10)]
+    return Side(samples, probe_samples=probes)
+
+
+def _unpaired_verdicts(factor: float, drift_sd: float) -> list[str]:
+    out = []
+    for seed in range(200):
+        rng = random.Random(90_000 + seed)
+        base = _unpaired_session(rng, 1.0, drift_sd)
+        out.append(compare(base, _unpaired_session(rng, factor, drift_sd)).verdict)
+    return out
+
+
+def test_unpaired_sessions_on_a_drifting_machine_give_almost_no_false_verdicts() -> None:
+    # 200 simulated --save/--against pairs, the machine moving 11% (sd) between
+    # sessions and 6% run noise: main's twice-the-split-half read about 1 in 4
+    # of these faster or slower.
+    unchanged = _unpaired_verdicts(1.0, 0.11)
+    assert unchanged.count("faster") + unchanged.count("slower") <= 2
+    # A 30% slowdown on a machine that drifts 3% between sessions.
+    assert _unpaired_verdicts(1.3, 0.03).count("slower") >= 180
+
+
+def test_machine_probe_times_a_fixed_loop() -> None:
+    assert 0 < machine_probe(1_000) < machine_probe(200_000)
 
 
 # --- paired rounds -----------------------------------------------------------
@@ -472,6 +558,21 @@ def test_a_baseline_saved_before_cpu_and_spawn_were_recorded_still_loads(tmp_pat
     assert loaded.side.cpu_samples is None and loaded.spawn_s is None
 
 
+def test_a_baseline_keeps_its_probe_samples_and_drops_unusable_ones(tmp_path: Path) -> None:
+    probed = Baseline(**{**_baseline().__dict__, "side": _probed(_STEADY, 0.02)})
+    path = save_baseline(tmp_path, probed)
+    assert load_baseline(tmp_path, "base").side.probe_samples == [0.02] * 10
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    # A baseline from before the probe, or one whose probes are not times, has no drift band.
+    for value in (None, [0.02] * 3, [0.0] * 10, [None] * 10, [True] * 10, "0.02"):
+        if value is None:
+            raw.pop("probe_samples", None)
+        else:
+            raw["probe_samples"] = value
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        assert load_baseline(tmp_path, "base").side.probe_samples is None
+
+
 @pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "x" * 65, "base\n"])
 def test_a_baseline_name_is_a_file_name_never_a_path(tmp_path: Path, name: str) -> None:
     with pytest.raises(BaselineError):
@@ -487,6 +588,8 @@ def test_a_missing_baseline_says_how_to_save_one(tmp_path: Path) -> None:
     "mutate",
     [
         lambda raw: raw.update(version=99),
+        # Version 1 run times ended at a sleep-poll's next wake on POSIX.
+        lambda raw: raw.update(version=1),
         lambda raw: raw.update(samples=[1.0, 0.0, 1.0, 1.0]),
         lambda raw: raw.update(samples=[1.0]),
         lambda raw: raw.pop("command"),
@@ -516,3 +619,90 @@ def test_a_baseline_name_for_any_function_is_one_perf_measure_accepts(
     name = baseline_name(label)
     assert name == expected
     assert baseline_path(tmp_path, name).name == f"{name}.json"
+
+
+def test_side_by_side_is_one_directory_apart_at_the_same_depth(tmp_path: Path) -> None:
+    for name in ("base", "head", "a/pkg", "b/pkg", "b/other", "deeper/base"):
+        (tmp_path / name).mkdir(parents=True)
+    assert placed_apart(tmp_path / "base", tmp_path / "head") is None
+    # Subdirectories of two sibling checkouts sit side by side too.
+    assert placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "pkg") is None
+    # Another depth, or more than one directory apart: module lookups walk another path.
+    deeper = placed_apart(tmp_path / "deeper" / "base", tmp_path / "head")
+    assert deeper is not None and "not beside the head" in deeper
+    two_apart = placed_apart(tmp_path / "a" / "pkg", tmp_path / "b" / "other")
+    assert two_apart is not None and "not beside the head" in two_apart
+
+
+def test_siblings_on_two_filesystems_are_placed_apart(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "base").mkdir()
+    (tmp_path / "head").mkdir()
+    devices = {str(tmp_path / "base"): 1, str(tmp_path / "head"): 2}
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda path: devices[str(path)])
+    reason = placed_apart(tmp_path / "base", tmp_path / "head")
+    assert reason is not None and "another filesystem" in reason
+
+
+def test_placed_apart_holds_any_verdict_at_noise_and_is_never_extended() -> None:
+    head = _scaled(0.80)
+    control = [
+        b if control_repeats(r) == "base" else h
+        for r, (b, h) in enumerate(zip(_STEADY, head, strict=True))
+    ]
+    assert _paired(_STEADY, control, head).verdict == "faster"
+    held = _paired(_STEADY, control, head, apart="the base runs in /usr/lib/x")
+    assert held.verdict == "noise" and not straddles(held)
+    assert held.to_json()["placed_apart"] == "the base runs in /usr/lib/x"
+    # Too cheap still comes first; a side-by-side document gains no key.
+    assert _paired(_STEADY, control, head, apart="x", spawn_s=0.9).verdict == "too_cheap"
+    assert "placed_apart" not in _paired(_STEADY, control, head).to_json()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("win"), reason="drive letters are Windows paths")
+def test_siblings_on_two_drives_are_placed_apart(monkeypatch) -> None:
+    monkeypatch.setattr("repowise.core.perf_measure._device", lambda _path: 0)
+    reason = placed_apart(Path("C:/w/main"), Path("D:/w/main"))
+    assert reason is not None and "another filesystem" in reason
+
+
+# Recorded on Modal (4 CPU, OpenClaw 2026.12.3, `node openclaw.mjs config get gateway.port`,
+# 40 paired rounds, seconds): base an install in the image layer (/usr/lib/node_modules),
+# head an identical, unpatched copy made at run time (/work).
+_PLACE_BASE = [2.295, 2.497, 2.291, 2.338, 2.294, 2.287, 2.448, 2.85, 2.344, 2.291, 2.291, 2.341,
+               2.289, 2.242, 2.289, 2.392, 2.288, 2.338, 2.395, 2.288, 2.439, 2.338, 2.241, 2.343,
+               2.341, 2.336, 2.293, 2.292, 2.34, 2.441, 2.44, 2.339, 2.395, 2.239, 2.24, 2.341,
+               2.752, 2.347, 2.338, 2.291]  # fmt: skip
+_PLACE_CONTROL = [2.391, 2.29, 2.285, 2.242, 2.337, 2.241, 2.541, 2.236, 2.29, 2.238, 2.244,
+                  2.292, 2.293, 2.243, 2.292, 2.242, 2.293, 2.288, 2.345, 2.242, 2.243, 2.288,
+                  2.294, 2.289, 2.294, 2.237, 2.29, 2.291, 2.291, 2.237, 2.296, 2.241, 2.389,
+                  2.291, 2.292, 2.341, 2.743, 2.242, 2.29, 2.243]  # fmt: skip
+_PLACE_HEAD = [2.241, 2.239, 2.285, 2.238, 2.339, 2.29, 2.397, 2.292, 2.291, 2.288, 2.243, 2.289,
+               2.244, 2.289, 2.24, 2.24, 2.289, 2.342, 2.293, 2.238, 2.243, 2.294, 2.287, 2.241,
+               2.289, 2.24, 2.24, 2.294, 2.295, 2.241, 2.335, 2.239, 2.34, 2.34, 2.287, 2.339,
+               2.243, 2.291, 2.244, 2.188]  # fmt: skip
+
+
+def test_recorded_identical_copies_apart_lean_where_the_control_cannot_see() -> None:
+    result = _paired(_PLACE_BASE, _PLACE_CONTROL, _PLACE_HEAD, planned_rounds=20)
+    # The same code, placed apart: the whole interval sits about 2% under 1, while the
+    # A/A control, which repeats each checkout in its own directory, reads 1.
+    assert result.interval.high < 0.99
+    assert result.control_median == pytest.approx(1.0, abs=0.002)
+    assert result.threshold == INTERLEAVED_FLOOR
+    held = _paired(
+        _PLACE_BASE, _PLACE_CONTROL, _PLACE_HEAD, planned_rounds=20, apart="/usr/lib vs /work"
+    )
+    assert held.verdict == "noise" and not straddles(held)
+
+
+def test_recorded_side_by_side_speedup_still_reads_faster() -> None:
+    # Recorded beside each other in /work: the base spins 40 ms first (`agents --help`).
+    base = [1.026, 1.076, 1.081, 1.075, 1.079, 1.079, 1.079, 1.08, 1.077, 1.082, 1.077, 1.081,
+            1.074, 1.08, 1.081, 1.08, 1.077, 1.081, 1.081, 1.078]  # fmt: skip
+    control = [1.077, 1.028, 1.08, 1.029, 1.079, 1.029, 1.079, 1.029, 1.074, 1.028, 1.081, 1.026,
+               1.079, 1.027, 1.083, 1.029, 1.081, 1.028, 1.079, 1.027]  # fmt: skip
+    head = [0.978, 1.033, 1.03, 1.028, 1.027, 1.028, 1.031, 1.029, 1.029, 1.029, 1.028, 1.03,
+            1.027, 1.029, 1.027, 1.028, 1.029, 1.031, 1.03, 1.029]  # fmt: skip
+    result = _paired(base, control, head, planned_rounds=20)
+    assert result.verdict == "faster" and result.interval.high < 0.96
+    assert "placed_apart" not in result.to_json()

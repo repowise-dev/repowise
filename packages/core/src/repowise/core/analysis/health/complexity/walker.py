@@ -236,10 +236,16 @@ def walk_file(
         params = _parameter_list(fn_node)
         typed, scalar = typed_param_counts(params, lmap)
         dispatch = dispatch_points(body, lmap)
+        # One memo of each statement's decision points for both guard passes.
+        guard_points: dict[int, int] = {}
         fc = FunctionComplexity(
             name=name,
             start_line=function_start_line(fn_node),
-            end_line=fn_node.end_point[0] + 1,
+            end_line=(
+                scan.lines.last_code_line(fn_node) or fn_node.end_point[0] + 1
+                if language == "fsharp"
+                else fn_node.end_point[0] + 1
+            ),
             ccn=ccn,
             max_nesting=max_nest,
             cognitive=cognitive,
@@ -268,8 +274,8 @@ def walk_file(
             bare_called_names=bare_called,
             dispatch_share=dispatch_share(dispatch.points, ccn),
             dispatch_arm=dispatch.arm,
-            exit_guards=exit_guard_repeats(body, lmap),
-            copy_guards=copy_guard_repeats(body, lmap),
+            exit_guards=exit_guard_repeats(body, lmap, guard_points),
+            copy_guards=copy_guard_repeats(body, lmap, guard_points),
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),

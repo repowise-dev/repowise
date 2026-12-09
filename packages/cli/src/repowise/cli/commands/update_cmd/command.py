@@ -49,6 +49,7 @@ from repowise.cli.helpers import (
     save_state,
     silence_logs_for_machine_output_until_close,
     try_acquire_update_lock,
+    warn,
     write_update_pending,
 )
 from repowise.cli.ui.mode_names import scope_line
@@ -66,7 +67,7 @@ from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.settings.model import flag
 
-from .config_changes import classify_config_changes
+from .config_changes import classify_config_changes, retain_stale_buckets
 from .decision_passes import _run_decision_evolution as _run_decision_evolution
 from .decision_passes import run_decision_passes
 from .incremental import (
@@ -83,7 +84,6 @@ from .incremental import (
 )
 from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
-from .page_generation import _generation_warning_handler as _generation_warning_handler
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
     _persist_index_only_update,
@@ -436,7 +436,7 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
     "--agents/--no-agents",
     "agents_md",
     default=None,
-    help="Generate managed AGENTS.md after update (default: config or enabled).",
+    help="Write AGENTS.md after update (default: refresh an existing one only).",
 )
 @click.option(
     "--verbose",
@@ -1321,11 +1321,43 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
             )
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
+        run_async(_reread_versioned_tables(repo_path))
         _finish_outcome(repo_path, opts.agents_md)
         # Current index: any pending marker is caught up.
         consume_update_pending(repo_path, head)
     finally:
         release_update_lock(repo_path)
+
+
+async def _reread_versioned_tables(repo_path: Path) -> None:
+    """Re-read the route table and statement sites when this version reads them
+    differently from the stored rows (their fingerprint), with no file changed:
+    the update that installs a new version is often one at the same commit."""
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_repository_by_path,
+        get_session,
+    )
+    from repowise.core.persistence.database import has_db_store
+    from repowise.core.pipeline.incremental import refresh_routes, refresh_sites
+
+    if not has_db_store(repo_path):
+        return
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return
+            # An empty diff reads on a fingerprint change alone.
+            await refresh_routes(session, repo.id, repo_path, [])
+            await refresh_sites(session, repo.id, repo_path, [])
+    except Exception as exc:  # a heal never turns a clean no-op into an error
+        log.warning("versioned_tables_not_reread", error=str(exc))
+    finally:
+        await engine.dispose()
 
 
 def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1923,6 +1955,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+    dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
         run.graph_builder,
@@ -1934,9 +1967,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         timings=run.timings,
-        dead_code=not _dead_code_unchanged(run),
+        dead_code=dead_code,
         base_ref=run.base_ref,
     )
+    run.dead_code_failed = dead_code and run.dead_code_report is None
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -2145,8 +2179,8 @@ def _render_template_page_set(
         prior_page_ids=prior_ids,
         full_scope=full_scope,
         stats_out=out.render_stats,
-        # Config persistence embeds the finalized pages and treats failure as
-        # fatal before stamping its fingerprint. Do not embed them twice.
+        # Config persistence embeds the finalized pages (_embed_config_pages),
+        # so a config run does not embed them twice here.
         embed_during_generation=not run.config.generation_changed,
     )
     structure_ids = set() if full_scope else structure_ids_to_render(run, prior_ids)
@@ -2166,6 +2200,9 @@ def _render_template_page_set(
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=prior_ids,
                 stats_out=out.render_stats,
+                # Same as above: a failed embed here would also land in
+                # ``degraded`` and abort a config run before anything is saved.
+                embed_during_generation=not run.config.generation_changed,
             )
         )
     return pages
@@ -2181,6 +2218,10 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         else persisted_paths(run.file_diffs, run.graph_builder)
     )
     config_vector_store = _config_vector_store(run, pages)
+    # Render-time embedding is off on a config run, so any count is the re-embed's.
+    config_embed_failed = bool(
+        config.generation_changed and pages.render_stats.get("embed_failed_pages")
+    )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
     _persist_index_only_update(
@@ -2210,6 +2251,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         unchecked_repair=run.unchecked_repair,
         content_snapshot=run.content_snapshot,
         content_docs_pending=pages.docs_mode == "llm" and not pages.docs_deferred,
+        dead_code_failed=run.dead_code_failed,
         # Only a history-window change invalidates mined decisions.
         history_window_changed=config.git_changed,
         reconcile_full_scope=config.traversal_changed,
@@ -2232,8 +2274,14 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         # work the config edit asked for; only the generation bucket stays
         # stale, so the next run re-renders pages without re-indexing (#5944).
         stale_config_buckets=(
-            ("generation",) if (pages.docs_deferred and config.generation_changed) else ()
+            ("generation",)
+            if config.generation_changed and (pages.docs_deferred or config_embed_failed)
+            else ()
         ),
+        # A config re-embed that failed keeps the stored fingerprints, so the
+        # vectors are not read as current and the next update embeds again,
+        # while this run's sync and other work are still saved.
+        retain_config_fingerprint=config_embed_failed,
         timings=run.timings,
     )
 
@@ -2252,7 +2300,13 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
-        _embed_config_pages(vector_store, pages.pages)
+        failed = _embed_config_pages(vector_store, pages.pages)
+        if failed:
+            # The render step embeds a subset of these pages (structure pages),
+            # so take the larger count rather than the sum. The run then exits through
+            # _fail_on_embed_failure once the index and state are saved.
+            stats = pages.render_stats
+            stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
     return vector_store
 
 
@@ -2268,7 +2322,14 @@ def _full_generation_page_ids(
     return None
 
 
-def _embed_config_pages(vector_store, pages: list) -> None:
+def _embed_config_pages(vector_store, pages: list) -> int:
+    """Re-embed every page a config change re-rendered; return how many failed.
+
+    A failure here is reported like any other failed embed rather than
+    aborting the run: the graph, pages and sync pointer still land, and
+    ``repowise reindex`` repairs the vectors. Aborting kept the sync pointer
+    behind, so a broken embedder failed every later update the same way.
+    """
     from repowise.core.persistence.vector_store import embed_item
 
     embed_items = [
@@ -2291,10 +2352,16 @@ def _embed_config_pages(vector_store, pages: list) -> None:
     try:
         run_async(vector_store.embed_batch(embed_items))
     except Exception as exc:
-        raise RuntimeError(
-            "Configuration-driven vector refresh failed; the previous "
-            "fingerprint was retained so the next update retries."
-        ) from exc
+        from rich.markup import escape
+
+        failed = len(getattr(exc, "failed_items", None) or embed_items)
+        warn(
+            f"Embedding failed for {failed} page(s) "
+            f"({escape(f'{type(exc).__name__}: {exc}')}). "
+            "Semantic search will miss them; run `repowise reindex` to repair."
+        )
+        return failed
+    return 0
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -2447,6 +2514,7 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
             provider=docs.provider,
             partial_health_report=run.partial_health_report,
             dead_code_report=run.dead_code_report,
+            dead_code_failed=run.dead_code_failed,
             graph_builder=run.graph_builder,
             knowledge_graph_result=run.knowledge_graph_result,
             degraded=run.degraded,
@@ -2539,8 +2607,20 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # The DB total; regeneration upserts existing pages.
     state["total_pages"] = docs.db_total_pages
     record_wiki_rebuilt(run, clean=not docs.failed_steps)
-    state["config_fingerprint"] = config_fingerprint(repo_path)
-    state["config_dependency_fingerprints"] = run.config.curr_dependency_fps
+    # A config run whose page embeds failed keeps the stored fingerprints, as
+    # the index-only path does: the vectors are not current, so the next update
+    # must still read the config as changed and embed again.
+    config_embed_failed = bool(
+        (run.config.traversal_changed or run.config.generation_changed)
+        and docs.full_stats.get("embed_failed_pages")
+    )
+    if not config_embed_failed:
+        state["config_fingerprint"] = config_fingerprint(repo_path)
+    state["config_dependency_fingerprints"] = retain_stale_buckets(
+        state.get("config_dependency_fingerprints"),
+        run.config.curr_dependency_fps,
+        ("generation",) if config_embed_failed else (),
+    )
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
@@ -2737,25 +2817,33 @@ def run_update(
         refresh_git=refresh_git,
     )
     _validate_update_options(opts)
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     run = _start_run(opts)
     target = _resolve_target(opts)
-    if target.is_workspace:
-        return _update_workspace_target(opts, run, target)
+    try:
+        if target.is_workspace:
+            return _update_workspace_target(opts, run, target)
 
-    # --- Single-repo path from here on. ---
-    repo_path = target.repo_path
-    assert repo_path is not None  # single mode always sets repo_path
-    refuse_user_config_root(repo_path)
-    run.repo_path = repo_path
-    from repowise.cli.commands.sources_cmd import sync_after_update
+        # --- Single-repo path from here on. ---
+        repo_path = target.repo_path
+        assert repo_path is not None  # single mode always sets repo_path
+        refuse_user_config_root(repo_path)
+        run.repo_path = repo_path
+        from repowise.cli.commands.sources_cmd import sync_after_update
 
-    if not opts.dry_run:
-        sync_after_update(run.repo_path, before=True)
-    outcome = _update_single_repo(opts, run)
-    if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
-        sync_after_update(run.repo_path)
-        _sync_workspace_entry(run.repo_path)
-    return outcome
+        if not opts.dry_run:
+            sync_after_update(run.repo_path, before=True)
+        outcome = _update_single_repo(opts, run)
+        if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
+            sync_after_update(run.repo_path)
+            _sync_workspace_entry(run.repo_path)
+        return outcome
+    finally:
+        if not opts.dry_run:
+            warn_truncated_embed_pages()
 
 
 def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:

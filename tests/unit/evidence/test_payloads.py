@@ -106,6 +106,21 @@ def test_next_step_from_the_row_and_the_file_language() -> None:
     assert function_payload(_hot("a.py::f", "ranked"))["next_step"] is None
 
 
+def test_an_entry_points_step_verifies_with_its_runs_command_and_lists_no_new_field() -> None:
+    row = _hot("lib/view.js::tryStat", "ranked")
+    row.workload_name, row.workload_class = "view build", "entry_point"
+    row.inside_json = '[{"name": "statSync", "kind": "library", "share": 0.99}]'
+    # A host row from before the column existed: the placeholder, as before.
+    assert "<command that runs view build>" in function_payload(row)["next_step"]["verify"]
+    row.workload_command = "node bin/view.js build"
+    out = function_payload(row)
+    assert out["next_step"]["verify"] == (
+        "repowise perf measure --save before -- node bin/view.js build\n"
+        "repowise perf measure --against before -- node bin/view.js build"
+    )
+    assert "workload_command" not in out
+
+
 def test_weighted_callers_lead_with_the_measured_caller_heaviest_first() -> None:
     drivers = json.dumps(
         [
@@ -139,3 +154,17 @@ def test_a_superseded_row_validates_and_never_carries_a_step() -> None:
     out = function_payload(row)
     assert (out["freshness"], out["rank"], out["next_step"]) == ("superseded", None, None)
     MeasuredFunction.model_validate(out)
+
+
+def test_a_measured_run_sends_its_command_only_when_stored() -> None:
+    from repowise.server.schemas.runtime_evidence import MeasuredRun
+
+    run = {
+        "run_id": "r1", "workload_class": "entry_point", "workload_name": "format", "commit": None,
+        "measured_at": None, "age_days": None, "samples": 10, "repo_self_share": None,
+        "wait_share": None, "library_share": None, "outside_production": None,
+        "value_kind": None, "ordering_only": False,
+    }
+    assert "workload_command" not in MeasuredRun.model_validate(run).model_dump()
+    told = MeasuredRun.model_validate({**run, "workload_command": "black src"}).model_dump()
+    assert told["workload_command"] == "black src"

@@ -671,7 +671,7 @@ async def test_unsupported_repo_all_get_context(workspace_mcp):
 
     result = await get_context(targets=["src/api/server.py"], repo="all")
     assert "error" in result
-    assert "not supported" in result["error"]
+    assert "not repo='all'" in result["error"]
 
 
 @pytest.mark.asyncio
@@ -689,7 +689,7 @@ async def test_unsupported_repo_all_returns_error_dict(workspace_mcp, tool_name,
     tool = getattr(mcp_server, tool_name)
     result = await tool(repo="all", **kwargs)
 
-    assert result["error"].startswith(f"repo='all' is not supported for {tool_name}.")
+    assert result["error"] == f"{tool_name} reads one repo at a time, not repo='all'."
 
 
 # ---------------------------------------------------------------------------

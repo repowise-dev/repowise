@@ -199,8 +199,17 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "candidate_files",
         ),
         expansion_argument="include",
-        # ``measured`` is three rows the protected ``answer`` names.
-        protected=("answer", "confidence", "citations", "next_action_hint", "degraded", "measured"),
+        # ``measured`` and ``errors`` are at most three rows or groups the
+        # protected ``answer`` names.
+        protected=(
+            "answer",
+            "confidence",
+            "citations",
+            "next_action_hint",
+            "degraded",
+            "measured",
+            "errors",
+        ),
         requested_projections=(
             (
                 "evidence",
@@ -350,6 +359,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "refactoring_summary",
             "performance_opportunities[]",
             "performance_summary",
+            # A run's covering function goes before any measured row it sits beside.
+            "performance_measured.runs[].covering",
             "performance_measured.routes[]",
             "performance_measured.statements[]",
             "performance_measured.rows[]",

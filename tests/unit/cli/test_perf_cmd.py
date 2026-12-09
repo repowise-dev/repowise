@@ -28,15 +28,17 @@ def _fake_runner(
     fail_at: int = 0,
     spawn: float = 0.001,
     failing_checks: Callable[[Path], bool | str] = lambda _cwd: False,
+    probe: float = 0.02,
 ):
     """Patch the runner: run *i* in *cwd* takes ``seconds_for(cwd, i)``.
 
     The start-up probe (the no-op command) takes *spawn* seconds and is not
-    recorded in the returned calls. A behaviour check (a command starting
-    ``check``) fails where *failing_checks* says, and is recorded in
-    ``calls.checks``.
+    recorded in the returned calls. The machine probe takes *probe* seconds.
+    A behaviour check (a command starting ``check``) fails where
+    *failing_checks* says, and is recorded in ``calls.checks``.
     """
     calls = _Calls()
+    monkeypatch.setattr(perf_cmd, "machine_probe", lambda: probe)
 
     def fake(command: str, *, cwd: Path, timeout: float, measure_cpu: bool) -> CommandRun:
         if command == NOOP_COMMAND:
@@ -94,7 +96,9 @@ def test_save_then_against_round_trip(repo: Path, monkeypatch) -> None:
     assert result.exit_code == 0, result.output
     doc = json.loads(result.stdout)
     assert doc["mode"] == "before_after" and doc["verdict"] == "faster"
-    assert doc["paired"] is False and doc["threshold_rule"] == "split_noise"
+    assert doc["paired"] is False and doc["threshold_rule"] == "machine_drift"
+    assert doc["machine_drift"] == {"base_probe_s": 0.02, "head_probe_s": 0.02, "ratio": 1.0}
+    assert doc["hint"] is None
     assert doc["baseline"] == "base" and doc["command"] == "pytest -x"
     assert set(doc["ratio"]) == {"estimate", "low", "high", "q1", "q3", "confidence", "method"}
     assert doc["ratio"]["high"] < 1 - doc["threshold"]
@@ -114,7 +118,9 @@ def test_a_slowdown_exits_one_and_prints_the_interval(repo: Path, monkeypatch) -
     result = _invoke("--against", "base", "--", "pytest")
     assert result.exit_code == 1
     lines = result.stdout.splitlines()
-    assert "Slower (before and after: unpaired, runs from two sessions)" in lines
+    assert (
+        "Slower (unpaired: runs from two different sessions, the baseline's and this one)" in lines
+    )
     assert "95% interval" in result.output
     assert any(line.startswith("  machine ") for line in lines)
 
@@ -126,6 +132,80 @@ def test_an_unclear_change_is_noise_and_exits_zero(repo: Path, monkeypatch) -> N
     result = _invoke("--against", "base", "--format", "json", "--", "pytest")
     assert result.exit_code == 0
     assert json.loads(result.stdout)["verdict"] == "noise"
+
+
+def test_a_machine_that_slowed_between_sessions_widens_the_band(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0), probe=0.020)
+    assert _invoke("--save", "base", "--", "pytest").exit_code == 0
+    # Head 25% slower, and the probe 25% slower with it: the machine moved.
+    _fake_runner(monkeypatch, _steady(1.25), probe=0.025)
+    doc = json.loads(_invoke("--against", "base", "--format", "json", "--", "pytest").stdout)
+    assert doc["verdict"] == "noise" and doc["threshold"] >= 0.25
+    assert doc["machine_drift"]["ratio"] == pytest.approx(1.25)
+    assert "--base-dir" in doc["hint"]
+    text = _invoke("--against", "base", "--", "pytest").stdout
+    assert "ran 25.0% slower than in the baseline's session" in text
+    assert "  hint    two sessions this far apart cannot call a change under" in text
+
+
+def test_save_stores_the_probes_of_the_timed_runs_not_the_warmup(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    count = iter(range(1, 100))
+    monkeypatch.setattr(perf_cmd, "machine_probe", lambda: next(count) / 100)
+    assert _invoke("--save", "base", "--warmup", "2", "--runs", "4", "--", "pytest").exit_code == 0
+    stored = json.loads((repo / ".repowise" / "perf" / "base.json").read_text(encoding="utf-8"))
+    assert stored["probe_samples"] == [0.03, 0.04, 0.05, 0.06]
+
+
+def test_a_steady_machine_reads_as_fast_as_the_baseline(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    _invoke("--save", "base", "--", "pytest")
+    text = _invoke("--against", "base", "--", "pytest").stdout
+    assert "ran as fast as in the baseline's session" in text
+
+
+def _strip_probe(repo: Path) -> None:
+    path = repo / ".repowise" / "perf" / "base.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("probe_samples")
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+def test_a_baseline_without_the_probe_falls_back_and_says_so(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    _invoke("--save", "base", "--", "pytest")
+    _strip_probe(repo)
+    doc = json.loads(_invoke("--against", "base", "--format", "json", "--", "pytest").stdout)
+    assert doc["threshold_rule"] == "split_noise" and doc["machine_drift"] is None
+    assert "saved without the machine probe" in doc["hint"]
+
+
+def test_a_baseline_from_another_python_falls_back_and_says_so(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, _steady(1.0))
+    _invoke("--save", "base", "--", "pytest")
+    path = repo / ".repowise" / "perf" / "base.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["environment"]["python"] = "2.7.18"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    doc = json.loads(_invoke("--against", "base", "--format", "json", "--", "pytest").stdout)
+    assert doc["threshold_rule"] == "split_noise"
+    assert "saved under Python 2.7.18" in doc["hint"]
+
+
+def test_save_warns_when_its_own_runs_spread_too_far(repo: Path, monkeypatch) -> None:
+    _fake_runner(monkeypatch, lambda _cwd, i: 1.0 if i <= 6 else 1.2)
+    result = _invoke("--save", "base", "--format", "json", "--", "pytest")
+    assert result.exit_code == 0
+    assert "moved 20% between their first and second half" in result.stderr
+    _fake_runner(monkeypatch, _steady(1.0))
+    assert "Warning" not in _invoke("--save", "quiet", "--format", "json", "--", "pytest").stderr
+
+
+def test_paired_json_has_no_unpaired_keys(repo: Path, monkeypatch, tmp_path_factory) -> None:
+    base = tmp_path_factory.mktemp("base")
+    _fake_runner(monkeypatch, _steady(1.0))
+    doc = json.loads(_invoke("--base-dir", str(base), "--format", "json", "--", "pytest").stdout)
+    assert "hint" not in doc and "machine_drift" not in doc
 
 
 def test_save_records_the_commit_and_dirty_state(repo: Path, monkeypatch) -> None:
@@ -211,8 +291,55 @@ def test_paired_text_names_the_control_and_the_aa_band(
     assert result.exit_code == 1
     lines = result.stdout.splitlines()
     assert "Slower (interleaved: 4 paired rounds with an A/A control)" in lines
-    assert any(line.startswith("  control ") for line in lines)
-    assert any("A/A band 2.0%" in line for line in lines)
+    # The control runs base and head in turn: its ratios are shown, never a median time of its own.
+    assert not any(line.startswith("  control ") for line in lines)
+    assert any("A/A band 2.0% (control ratios median" in line for line in lines)
+
+
+def test_a_base_placed_apart_from_the_head_reads_noise_and_says_where_to_put_it(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    # An install elsewhere (a deeper path, another parent): a 20% speedup still
+    # cannot be told from what the place does to a run.
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    calls = _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "noise" and doc["ratio"]["estimate"] == pytest.approx(0.8)
+    assert "not beside the head" in doc["placed_apart"]
+    assert "beside the head" in result.stderr
+    assert len(calls) == 2 + 4 * 3  # never extended: more rounds cannot move a placement
+    text = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "make").stdout
+    assert any(line.startswith("Noise (interleaved") for line in text.splitlines())
+    assert any(line.startswith("  placed  ") for line in text.splitlines())
+
+
+def test_a_base_placed_apart_never_reads_slower_and_too_cheap_still_comes_first(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = (tmp_path_factory.mktemp("lib") / "node_modules" / "tool").resolve()
+    base_dir.mkdir(parents=True)
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 1.023)
+    slower = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    assert slower.exit_code == 0 and json.loads(slower.stdout)["verdict"] == "noise"
+    _fake_runner(monkeypatch, lambda cwd, i: 0.03 if cwd == base_dir else 0.06, spawn=0.02)
+    cheap = _invoke("--base-dir", str(base_dir), "--runs", "4", "--", "true")
+    assert "Too cheap to time" in cheap.stdout
+    assert "no Faster or Slower verdict" in cheap.stdout
+    assert not any(line.startswith("  placed  ") for line in cheap.stdout.splitlines())
+
+
+def test_a_base_beside_the_head_keeps_its_document(
+    repo: Path, tmp_path_factory, monkeypatch
+) -> None:
+    base_dir = tmp_path_factory.mktemp("base").resolve()
+    _fake_runner(monkeypatch, lambda cwd, i: 1.0 if cwd == base_dir else 0.8)
+    result = _invoke("--base-dir", str(base_dir), "--runs", "4", "--format", "json", "--", "make")
+    doc = json.loads(result.stdout)
+    assert doc["verdict"] == "faster" and "placed_apart" not in doc
+    assert "beside" not in result.stderr
 
 
 def test_a_command_quicker_than_twice_an_empty_shell_gets_no_speed_verdict(
@@ -534,3 +661,25 @@ def test_a_workload_filtered_save_keeps_the_baselines_other_workloads(indexed) -
     saved = _check(root, "--save", "base", "--workload", "other", "--format", "json")
     assert saved.exit_code == 0, saved.output
     assert json.loads(saved.stdout)["benchmarks"] == {"go bench results ./strs": 3, "other": 3}
+
+
+def test_a_slower_verdict_is_a_check_result_not_an_error(repo: Path, monkeypatch, instrumented):
+    _fake_runner(monkeypatch, _steady(1.0))
+    assert _invoke("--save", "base", "--", "pytest").exit_code == 0
+    _fake_runner(monkeypatch, _steady(1.5))
+
+    result, event = instrumented(perf_cmd.perf_group, ["measure", "--against", "base", "--", "pytest"])
+
+    assert result.exit_code == 1 and "Slower" in result.stdout
+    assert event["status"] == "check_failed" and event["error_type"] is None
+    assert event["extra"] == {"failure_reason": "slower"}
+
+
+def test_two_modes_record_the_usage_refusal(repo: Path, instrumented) -> None:
+    result, event = instrumented(
+        perf_cmd.perf_group, ["measure", "--save", "a", "--against", "b", "--", "pytest"]
+    )
+
+    assert result.exit_code == 2
+    assert event["status"] == "error"
+    assert event["extra"] == {"failure_reason": "usage"}

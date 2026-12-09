@@ -213,6 +213,41 @@ async def test_unit_test_runs_alone_earn_no_speed_line(session, repo, tmp_path, 
     assert not (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
 
 
+async def test_a_program_run_that_ranks_nothing_and_says_why_earns_the_speed_line(
+    session, repo, tmp_path, monkeypatch
+):
+    # get_answer leads a speed question with the note of a run whose time is
+    # outside repo code, so the line points there too; without a note, or while
+    # another reason (stale, say) keeps rows out, it does not.
+    stored = {"reason": "not_ranked", "note": "w: most time is outside repo code"}
+    asked: list[dict] = []
+
+    async def nothing(_session, _repo_id, *, limit):
+        return None
+
+    async def reason(_session, _repo_id):
+        return stored["reason"]
+
+    async def note(_session, _repo_id, **kw):
+        asked.append(kw)
+        return stored["note"]
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", nothing)
+    monkeypatch.setattr(fetcher_mod.crud, "unranked_reason", reason)
+    monkeypatch.setattr(fetcher_mod.crud, "newest_unranked_note", note)
+
+    async def line() -> bool:
+        return (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+    assert await line()
+    # Only a run of a class that leads a speed answer speaks for the program.
+    assert asked == [{"lead_only": True}]
+    stored["note"] = None
+    assert not await line()
+    stored["reason"], stored["note"] = "stale", "w: most time is outside repo code"
+    assert not await line()
+
+
 async def test_fetch_reads_the_mcp_tool_setting(session, repo, tmp_path):
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / "config.yaml").write_text(

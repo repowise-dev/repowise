@@ -148,7 +148,8 @@ def test_show_unknown_id_exits_nonzero_in_both_formats(seeded: Path) -> None:
     payload = json.loads(as_json.stdout)
     assert payload["error"] == "decision_not_found"
     assert payload["message"] == "Decision not found: 9999"
-    assert payload["query"] == "9999" 
+    assert payload["query"] == "9999"
+    assert "repowise decision list" in payload["remedy"]
 
 
 # -- list ---------------------------------------------------------------------

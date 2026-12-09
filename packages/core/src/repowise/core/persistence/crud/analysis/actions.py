@@ -504,33 +504,45 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
 
 
 async def _runtime(session: AsyncSession, repo_id: str, head_sha: str | None) -> dict:
-    from .evidence import newest_evidence_run
+    from .evidence import newest_evidence_run, stores_lead_run
 
     runs, newest = await newest_evidence_run(session, repo_id, prefer_commit=head_sha)
+    leads = newest is not None and await stores_lead_run(session, repo_id)
+    # A repository with no run that may lead is asked what it could run, so
+    # the evidence step stays open while an entry point waits to be profiled.
+    targets = () if leads else await _runtime_targets(session, repo_id, head_sha)
     if newest is None:
-        from repowise.core.evidence.runtime_setup import stored_target_classes
-        from repowise.core.evidence.setup import load_runtime_offer, offered_classes
-
-        from .refactoring_recommendations import repository_checkout
-
-        # Only a repository with nothing stored is asked what it could run:
-        # what ``evidence setup`` offers for its checkout, else the index's guess.
-        checkout = await repository_checkout(session, repo_id)
-        try:
-            offer = await load_runtime_offer(session, repo_id, checkout, head_sha)
-        except Exception as exc:  # a checkout that cannot be read costs only the precision
-            logger.warning("actions: runtime offer unavailable: %s", exc)
-            offer = None
-        targets = (
-            offered_classes(offer)
-            if offer is not None
-            else await stored_target_classes(session, repo_id)
-        )
         return build_runtime({"runs": 0, "targets": targets}, head_sha)
     return build_runtime(
-        {"runs": runs, "commit_sha": newest.commit_sha, "ingested_at": newest.ingested_at},
+        {
+            "runs": runs,
+            "commit_sha": newest.commit_sha,
+            "ingested_at": newest.ingested_at,
+            "targets": targets,
+            "leads": leads,
+        },
         head_sha,
     )
+
+
+async def _runtime_targets(
+    session: AsyncSession, repo_id: str, head_sha: str | None
+) -> tuple[str, ...]:
+    """What ``evidence setup`` offers for the checkout, else the index's guess."""
+    from repowise.core.evidence.runtime_setup import stored_target_classes
+    from repowise.core.evidence.setup import load_runtime_offer, offered_classes
+
+    from .refactoring_recommendations import repository_checkout
+
+    checkout = await repository_checkout(session, repo_id)
+    try:
+        offer = await load_runtime_offer(session, repo_id, checkout, head_sha)
+    except Exception as exc:  # a checkout that cannot be read costs only the precision
+        logger.warning("actions: runtime offer unavailable: %s", exc)
+        offer = None
+    if offer is not None:
+        return offered_classes(offer)
+    return await stored_target_classes(session, repo_id)
 
 
 _Reader = Callable[[], Awaitable[dict[str, Any]]]

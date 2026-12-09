@@ -99,8 +99,10 @@ def read(data: bytes) -> ProfileRun:
     )
 
 
-# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``.
-_RETURN_RE = re.compile(r"\[*(?:L[^;()]*;|[BCDFIJSZV])")
+# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``,
+# or ``Ljava/lang/String|`` as async-profiler writes it (``|`` for the ``;`` that
+# would split its frames), which never runs into the next frame.
+_RETURN_RE = re.compile(r"\[*(?:L[^;()|]*[;|]|[BCDFIJSZV])")
 
 
 def _split_stack(stack: str) -> list[str]:

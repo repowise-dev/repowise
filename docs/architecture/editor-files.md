@@ -107,6 +107,10 @@ pattern = re.escape(MARKER_START) + r".*?" + re.escape(MARKER_END)
 re.sub(pattern, new_wrapped_content, existing, flags=re.DOTALL)
 ```
 
+The file is read and written without line-ending translation: a CRLF file
+keeps its CRLF lines byte for byte, and the Repowise section takes the file's
+own line endings (CRLF when most of its lines end that way, else LF).
+
 This is the entire preservation strategy. The only way to lose user content is
 to manually insert text *inside* the `REPOWISE:START` / `REPOWISE:END` block,
 which the placeholder comment warns against.
@@ -376,7 +380,11 @@ repowise generate-claude-md /path/to/repo --output /tmp/preview.md
 **Auto-generation during `init` and `update`:**
 
 `repowise init` generates CLAUDE.md after the persistence phase completes.
-`repowise update` regenerates it (best-effort) after each incremental sync.
+`repowise update` (and the post-commit auto-update) refreshes the Repowise
+section (best-effort) after each incremental sync. It only refreshes a file
+that already carries that section and never creates one, so a repository whose
+setup wrote no `CLAUDE.md` (Claude Code not chosen, or setup skipped) gets none
+from an update. The same holds for `AGENTS.md`, unless the run passes `--agents`.
 
 Both can be disabled:
 

@@ -478,10 +478,13 @@ def test_how_to_work_points_at_settings_in_one_line(gen, sections):
 
 
 # ---------------------------------------------------------------------------
-# Speed-work line: only where stored runtime evidence ranks a function
+# Speed-work line: only where get_answer leads a speed question with stored evidence
 # ---------------------------------------------------------------------------
 
-_SPEED = "stored runtime evidence ranks functions here. Ask `get_answer` what is slow and it leads with them."
+_SPEED = (
+    "runtime evidence is stored here. Ask `get_answer` what is slow and it leads with what "
+    "that evidence measured."
+)
 
 
 @pytest.mark.parametrize("sections", [None, frozenset({"how_to_work_full"})], ids=["lean", "full"])
@@ -500,3 +503,28 @@ def test_the_speed_line_needs_get_answer_listed():
         _full_data(decisions=[], measured_evidence=True, mcp_tools=["get_context", "get_why"])
     )
     assert _SPEED not in rendered
+
+
+# ---------------------------------------------------------------------------
+# Production-errors line: only where an error run is stored
+# ---------------------------------------------------------------------------
+
+_ERRORS = '`get_context(targets=["<file>"], include=["errors"])` lists the stored production error groups'
+
+
+@pytest.mark.parametrize("sections", [None, frozenset({"how_to_work_full"})], ids=["lean", "full"])
+def test_a_stored_error_run_adds_one_errors_line(gen, sections):
+    kw = {"sections": sections} if sections else {}
+    bare = gen.render(_full_data(decisions=[], **kw))
+    stored = gen.render(_full_data(decisions=[], error_evidence=True, **kw))
+    assert _ERRORS not in bare
+    added = [line for line in stored.splitlines() if line not in bare.splitlines()]
+    assert len(added) == 1 and _ERRORS in added[0], added
+    assert len(added[0]) <= _PIN_LINE_BUDGET_CHARS
+
+
+def test_the_errors_line_needs_get_context_listed():
+    rendered = AgentsMdGenerator().render(
+        _full_data(decisions=[], error_evidence=True, mcp_tools=["get_answer", "get_why"])
+    )
+    assert _ERRORS not in rendered

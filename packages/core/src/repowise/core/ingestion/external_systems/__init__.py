@@ -5,7 +5,7 @@ Public API:
 
 Each ecosystem-specific parser lives in its own submodule
 (:mod:`.npm`, :mod:`.pypi`, :mod:`.cargo`, :mod:`.go`, :mod:`.nuget`,
-:mod:`.maven`, :mod:`.gradle`, ...) and
+:mod:`.maven`, :mod:`.gradle`, :mod:`.vcpkg`, :mod:`.conan`, ...) and
 exposes ``filenames``, ``ecosystem``, and ``parse(manifest_path, repo_root)``.
 
 The extractor walks the repo (or accepts a pre-computed list of manifest
@@ -22,7 +22,7 @@ from pathlib import Path
 from types import ModuleType
 
 from ..workspace_members import first_party_package_names
-from . import bazel, cargo, cmake, go, gradle, maven, npm, nuget, pypi
+from . import bazel, cargo, cmake, conan, go, gradle, maven, npm, nuget, pypi, vcpkg
 from .base import ExternalSystemRecord, ManifestParser
 
 __all__ = [
@@ -31,9 +31,10 @@ __all__ = [
     "extract_external_systems",
     "is_manifest_path",
     "manifest_ecosystem",
+    "manifests_in",
 ]
 
-_PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel)
+_PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel, vcpkg, conan)
 
 # Map exact filename → parser module
 _FILENAME_PARSERS: dict[str, ModuleType] = {
@@ -69,6 +70,20 @@ def is_manifest_path(path: Path | str) -> bool:
     extractor actually parses. Only the basename matters.
     """
     return _parser_for(Path(path)) is not None
+
+
+def manifests_in(directory: Path, ecosystem: str) -> list[Path]:
+    """The files directly in *directory* that *ecosystem*'s parser reads, sorted.
+
+    The same dispatch extraction uses, for a caller that reads one folder's
+    manifests (a unit's root) rather than the repo's. Empty when the folder
+    cannot be listed.
+    """
+    try:
+        files = sorted(p for p in directory.iterdir() if p.is_file())
+    except OSError:
+        return []
+    return [p for p in files if manifest_ecosystem(p) == ecosystem]
 
 
 def manifest_ecosystem(path: Path | str) -> str | None:

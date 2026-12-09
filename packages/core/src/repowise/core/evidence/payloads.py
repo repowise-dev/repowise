@@ -81,6 +81,22 @@ def view_ranks(view: Mapping[str, Any] | None) -> bool:
 LEAD_ROW_GROUPS = ("measured", "routes", "statements")
 
 
+def newer_run_brief(newer: Mapping[str, Any]) -> dict[str, Any]:
+    """A ``measured_costs`` run's ``newer_run`` as the agent surfaces show it:
+    the commit (twelve characters), the day it was measured, why it ranks
+    nothing and, when one is known, its ``note`` (most of its time outside
+    repo code, or too few samples), so rows of the older run read as such."""
+    commit = newer.get("commit")
+    out: dict[str, Any] = {"commit": commit[:12] if commit else None}
+    measured_at = newer.get("measured_at")
+    if measured_at:
+        out["measured_on"] = str(measured_at)[:10]
+    out["reason"] = newer["reason"]
+    if newer.get("note"):
+        out["note"] = newer["note"]
+    return out
+
+
 def view_leads(view: Mapping[str, Any] | None) -> bool:
     """Whether a ``measured_costs`` *view* ranks a function a speed answer leads with."""
     return any(((view or {}).get(group) or {}).get("rows") for group in LEAD_ROW_GROUPS)
@@ -178,7 +194,9 @@ def function_payload(row: Any, findings: Sequence[Mapping[str, Any]] = ()) -> di
     if row.freshness == SUPERSEDED:
         payload["next_step"] = None
         return payload
-    step = next_step(payload, file_language(payload["file_path"]), findings)
+    # The run's command reaches the step's verify, not the route's fields.
+    facts = {**payload, "workload_command": getattr(row, "workload_command", None)}
+    step = next_step(facts, file_language(payload["file_path"]), findings)
     payload["next_step"] = step.as_dict() if step else None
     return payload
 
@@ -263,6 +281,7 @@ __all__ = [
     "functions_payload",
     "json_list",
     "measured_payload",
+    "newer_run_brief",
     "owner_history_payload",
     "runs_payload",
     "status_payload",

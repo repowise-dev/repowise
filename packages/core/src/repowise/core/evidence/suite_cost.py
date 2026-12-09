@@ -168,7 +168,7 @@ def _basis_runs(runs: Sequence[Any]) -> list[Any]:
     A complete run wins; a partly mapped one stands in for a workload with no
     other. *runs* are newest ingest first (``list_evidence_runs``).
     """
-    from .hotness import _age_key, newest_runs
+    from .hotness import newest_runs, run_age_key
 
     timed = [r for r in runs if r.kind == "test_timing"]
     complete = [r for r in timed if not r.mapping_partial]
@@ -179,10 +179,10 @@ def _basis_runs(runs: Sequence[Any]) -> list[Any]:
     best: dict[str, Any] = {}
     for run in timed:
         if run.id in newest and (
-            run.workload_name not in best or _age_key(run) > _age_key(best[run.workload_name])
+            run.workload_name not in best or run_age_key(run) > run_age_key(best[run.workload_name])
         ):
             best[run.workload_name] = run
-    return sorted(best.values(), key=_age_key, reverse=True)
+    return sorted(best.values(), key=run_age_key, reverse=True)
 
 
 async def _timings(session: AsyncSession, run_ids: list[str]) -> dict[str, Any]:

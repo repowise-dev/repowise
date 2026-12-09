@@ -31,6 +31,7 @@ cache with no observable effect on any return value.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -542,17 +543,17 @@ def snapshot_file_maps(
     metrics = scored_rows(metrics)
     per_file_scores = {m.file_path: round(float(m.score), 2) for m in metrics}
 
-    totals: dict[str, float] = {}
+    impacts: dict[str, list[float]] = {}
     for f in findings:
         path = getattr(f, "file_path", None)
         if not path:
             continue
-        totals[path] = totals.get(path, 0.0) + float(getattr(f, "health_impact", 0.0) or 0.0)
+        impacts.setdefault(path, []).append(float(getattr(f, "health_impact", 0.0) or 0.0))
 
     per_file_deductions = {
-        m.file_path: round(totals[m.file_path], 2)
+        m.file_path: round(math.fsum(impacts[m.file_path]), 2)
         for m in metrics
-        if float(m.score) <= SCORE_FLOOR and m.file_path in totals
+        if float(m.score) <= SCORE_FLOOR and m.file_path in impacts
     }
     return per_file_scores, per_file_deductions
 

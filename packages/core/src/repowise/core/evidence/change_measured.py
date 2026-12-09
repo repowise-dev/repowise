@@ -38,6 +38,8 @@ class Ranked(NamedTuple):
     workload_name: str | None
     workload_class: str | None
     rank: int
+    #: The command line stored with the run, which the rerun runs.
+    workload_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,7 @@ def measured_changes(
             row.workload_name if row else None,
             row.workload_class if row else None,
             tests.get(symbol_id),
+            row.workload_command if row else None,
         )
         if verify is not None and basis is not None:
             out.append(MeasuredChange(symbol_id, verify, basis, row))
@@ -135,7 +138,11 @@ def measured_block(found: list[MeasuredChange]) -> dict[str, Any] | None:
 
 def measured_line(row: Mapping[str, Any]) -> str:
     """One function of the block as a line: ``fn (what measured it): verify``."""
-    return f"{row['fn']} ({row['measured']}): {row['verify']}"
+    head, *rest = str(row["verify"]).splitlines()
+    first = f"{row['fn']} ({row['measured']}): {head}"
+    if not rest:
+        return first
+    return "\n".join([first, *(f"    {line}" for line in rest)])
 
 
 __all__ = [

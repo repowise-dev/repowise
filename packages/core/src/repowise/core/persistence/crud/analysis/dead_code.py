@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
@@ -13,8 +14,10 @@ from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_del
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
+    PRODUCTION_ORIGIN,
     CrossRepoLookup,
     ServedFinding,
+    finding_origins_from,
     is_safe,
     serve_findings,
     split_production,
@@ -22,8 +25,9 @@ from repowise.core.analysis.dead_code.serving import (
 )
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import field
+from repowise.core.code_origin import path_origin
 
-from ...models import DeadCodeFinding, HealthFileMetric, _new_uuid
+from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
 from .shown import gated_counts, shown, ungated
@@ -211,7 +215,7 @@ async def replace_dead_code_findings(
         batch = writable[i : i + _BATCH_SIZE]
         session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
         await session.flush()
-    await stamp_analysis_ran(session, repository_id, "dead_code")
+    await stamp_analysis_ran(session, repository_id, "dead_code", whole_repo=scope is None)
 
 
 async def _replace_open_rows(
@@ -317,20 +321,15 @@ async def update_dead_code_status(
 async def finding_origins(
     session: AsyncSession, repository_id: str, findings: Sequence[Any]
 ) -> dict[str, str]:
-    """The ``code_origin`` of each finding's path, for :func:`split_production`.
-
-    A file reads its stored origin, else its path's. A zombie package's path is
-    its folder, which has no row: it is production when any file stored under
-    it is, else the origin most of its files share (tokio's ``stress-test``
-    holds one docs example), else its path's.
-    """
-    from collections import Counter
-
-    from repowise.core.code_origin import path_origin
-    from repowise.core.evidence.ingest import load_origins
+    """The ``code_origin`` of each finding's path, for :func:`split_production`:
+    :func:`~repowise.core.analysis.dead_code.serving.finding_origins_from` over
+    the stored origins of the findings' files and of every file under a zombie
+    package's folder."""
+    from repowise.core.analysis.test_reach.db import stored_origins
 
     files = {field(f, "file_path") for f in findings if field(f, "kind") != "zombie_package"}
-    origins = await load_origins(session, repository_id, files) if files else {}
+    stored = await stored_origins(session, repository_id, list(files)) if files else {}
+    held: dict[str, list[str | None]] = {}
     # One read per zombie package; a repository has a handful at most.
     for folder in {field(f, "file_path") for f in findings} - files:
         rows = await session.execute(
@@ -339,12 +338,33 @@ async def finding_origins(
                 HealthFileMetric.file_path.startswith(folder.rstrip("/") + "/", autoescape=True),
             )
         )
-        held = Counter(origin for (origin,) in rows if origin)
-        if "production" in held or not held:
-            origins[folder] = "production" if held else path_origin(folder)
-        else:
-            origins[folder] = held.most_common(1)[0][0]
-    return origins
+        held[folder] = list(rows.scalars())
+    return finding_origins_from(findings, stored, held=held)
+
+
+async def production_languages(session: AsyncSession, repository_id: str) -> list[str]:
+    """The languages of the repository's production files, most files first,
+    for :func:`~repowise.core.analysis.dead_code.serving.coverage_line`: the
+    files every dead-code surface lists findings for. Empty when dead-code
+    analysis never stored a result, so no surface says what it judged."""
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.components.store import dead_code_ran
+
+    if not await dead_code_ran(session, repository_id):
+        return []
+
+    rows = await session.execute(
+        select(GraphNode.node_id, GraphNode.language).where(
+            GraphNode.repository_id == repository_id, GraphNode.node_type == "file"
+        )
+    )
+    stored = await stored_origins(session, repository_id, None)
+    counts = Counter(
+        language
+        for path, language in rows.tuples()
+        if language and (stored.get(path) or path_origin(path)) == PRODUCTION_ORIGIN
+    )
+    return [language for language, _ in counts.most_common()]
 
 
 def _shown_scope(repository_id: str, include_unverified: bool) -> tuple:

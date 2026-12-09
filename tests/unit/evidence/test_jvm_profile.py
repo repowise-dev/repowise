@@ -114,7 +114,7 @@ def test_every_fixture_frame_joins_by_line_to_the_method_that_ran_it() -> None:
         False,
     )
     # javac's bridge compare(Object, Object) sits on the anonymous class's line.
-    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "generated"
+    assert got[("calc.Calc$1.compare(Object, Object)", 81)] == "compiler_made"
     # A lambda folds into the method it is written in.
     assert got[("calc.Calc.lambda$mapAll$0(int)", 63)] == ("Calc::mapAll", True)
     # A field initializer runs in the constructor, on the field's line.
@@ -153,6 +153,11 @@ def test_the_fixture_converts_with_jdk_time_charged_to_the_repo_caller() -> None
         (
             "com/acme/Cache.get(Ljava/lang/Object;[ILjava/util/Map$Entry;)V",
             (("com", "acme"), "Cache", "get", ("Object", "int[]", "Entry"), 0),
+        ),
+        # async-profiler's collapsed output writes the descriptor's ``;`` as ``|``.
+        (
+            "com/acme/Cache.get(Ljava/lang/String|[ILjava/util/Map$Entry|)Ljava/lang/Object|",
+            (("com", "acme"), "Cache", "get", ("String", "int[]", "Entry"), 0),
         ),
         ("com/acme/Cache.get:42_[j]", (("com", "acme"), "Cache", "get", None, 42)),
         ("com.acme.Cache.get_[j]:42", (("com", "acme"), "Cache", "get", None, 42)),
@@ -193,6 +198,9 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
         "calc/Calc.main:123_[j];calc/Calc.sum:45_[j] 3",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(J)J 5",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sum(II)J 7",
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sum(J)J 1",
+        # async-profiler writes a descriptor's ``;`` as ``|``: each frame stays its own.
+        "calc/Calc.main([Ljava/lang/String|)V;calc/Calc.sorted(I)Ljava/util/List|;java/util/ArrayList.sort(Ljava/util/Comparator|)V 2",
         "calc/Calc.main([Ljava/lang/String;)V;calc/Calc.sorted(I)Ljava/util/List;;java/util/ArrayList.sort(Ljava/util/Comparator;)V 2",
     )
     frames, res = _joined(run)
@@ -203,6 +211,8 @@ def test_collapsed_with_lines_or_signatures_joins_each_overload() -> None:
     assert hits["calc/Calc.sum(II)J"] == "Calc::sum#2"
     assert hits["calc/Calc.sorted(I)Ljava/util/List;"] == "Calc::sorted"
     assert by[("java/util/ArrayList.sort(Ljava/util/Comparator;)V", 0)] == "outside_root"
+    assert hits["calc/Calc.sorted(I)Ljava/util/List|"] == "Calc::sorted"
+    assert by[("java/util/ArrayList.sort(Ljava/util/Comparator|)V", 0)] == "outside_root"
 
 
 def test_a_name_alone_never_picks_one_of_several_overloads() -> None:
@@ -265,7 +275,7 @@ def test_a_jvm_frame_without_a_line_or_a_unique_name_is_not_joined_by_line_rules
     assert set(res.reasons) == {"no_second_signal"}
 
 
-def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
+def test_synthetic_frames_are_compiler_made_and_static_init_is_the_file() -> None:
     rel = REL
     root = ROOT
     frames = [
@@ -278,10 +288,10 @@ def test_synthetic_frames_are_generated_and_static_init_is_the_file() -> None:
     ]
     res = resolve_frames(frames, root=root, symbols_by_file=_symbols())
     assert res.reasons == (
-        "generated",
+        "compiler_made",
         None,
-        "generated",
-        "generated",
+        "compiler_made",
+        "compiler_made",
         None,
         "second_signal_mismatch",
     )
@@ -437,7 +447,34 @@ def test_javacs_access_constructor_and_local_classes() -> None:
     ]
     res = resolve_frames(frames, root=ROOT, symbols_by_file=_symbols())
     # No overload takes three parameters: nothing to join, not a choice between two.
-    assert res.reasons == ("generated", "no_span")
+    assert res.reasons == ("compiler_made", "no_span")
+
+
+def test_bridge_frame_skips_as_compiler_made_and_charges_caller() -> None:
+    rel = REL
+    root = ROOT
+    symbols = _symbols()
+    frames = [
+        ProfileFrame(f"{root}/{rel}", 123, "java", "calc.Calc.main(String[])"),
+        ProfileFrame(f"{root}/{rel}", 96, "java", "calc.Calc$Box.compareTo(Object)"),
+        ProfileFrame(f"{root}/{rel}", 104, "java", "calc.Calc$Box.compareTo(Calc$Box)"),
+    ]
+    res = resolve_frames(frames, root=root, symbols_by_file=symbols)
+    assert res.reasons == (None, "compiler_made", None)
+
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+
+    run = ProfileRun(
+        frames=tuple(frames),
+        stacks=(Stack(frames=(0, 1, 2), weight=100.0, samples=100),),
+        unit="samples",
+        value_kind="cpu",
+        tool_name="jfr",
+    )
+    conv = convert_profile(run, root=root, symbols_by_file=symbols)
+    assert "compiler_made" in conv.document["skipped"]
+    assert "generated" not in conv.document["skipped"]
+    assert conv.document["repo_self"] == 100
 
 
 def test_a_frame_with_a_path_keeps_its_own_language() -> None:
@@ -660,3 +697,49 @@ def test_a_java_method_named_like_a_nested_kotlin_lambda_is_not_folded() -> None
     source = b"package com.acme;\n\nclass Runner {\n    void run$lambda$2$0(String s) {\n        s.length();\n    }\n}\n"
     frames = [ProfileFrame("", 5, "java", "com.acme.Runner.run$lambda$2$0(String)")]
     assert _join(rel, source, "java", frames) == {0: "Runner::run$lambda$2$0"}
+
+
+def test_jvm_frames_join_by_class_name_under_any_runtime_root() -> None:
+    # A JVM frame names its class, not a file: where the code ran changes nothing.
+    _, at_checkout = _joined(_run())
+    _, at_app = _joined(_run(), root="/app")
+    assert at_checkout.resolved
+    assert [(r.index, r.symbol.symbol_id) for r in at_app.resolved] == [
+        (r.index, r.symbol.symbol_id) for r in at_checkout.resolved
+    ]
+    assert at_app.reasons == at_checkout.reasons
+
+
+def test_an_error_frame_is_placed_by_the_file_its_frame_names() -> None:
+    files = [
+        "src/main/kotlin/dev/acme/pricing/Rules.kt",
+        "src/main/kotlin/dev/acme/other/Rules.kt",
+        "a/src/main/kotlin/dev/acme/twin/Models.kt",
+        "b/src/main/kotlin/dev/acme/twin/Models.kt",
+        "a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
+        "b/src/main/kotlin/dev/acme/tax/Rules.kt",
+    ]
+    frames = [
+        ProfileFrame("Rules.kt", 16, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
+        ProfileFrame("Models.kt", 4, "kotlin", "dev.acme.twin.Order.total"),
+        ProfileFrame("", 3, "kotlin", "dev.acme.pricing.TaxRules.rateFor"),
+        ProfileFrame("Rules.kt", 9, "kotlin", "dev.acme.billing.TaxRules.rateFor"),
+        # A class file of the class's own name never wins against the file the frame names.
+        ProfileFrame("Rules.kt", 5, "kotlin", "dev.acme.tax.TaxRules.rateFor"),
+    ]
+    placed = place_jvm_frames(frames, root="/app", files=files, by_file_name=True)
+    assert [f.path for f in placed] == [
+        "/app/src/main/kotlin/dev/acme/pricing/Rules.kt",
+        "Models.kt",  # two modules hold that file: neither
+        "",  # no file named: not found by its class
+        "Rules.kt",  # no Rules.kt in its package
+        "/app/b/src/main/kotlin/dev/acme/tax/Rules.kt",
+    ]
+    # Profiles place by the class's name only, as before.
+    assert [f.path for f in place_jvm_frames(frames, root="/app", files=files)] == [
+        "Rules.kt",
+        "Models.kt",
+        "",
+        "Rules.kt",
+        "/app/a/src/main/kotlin/dev/acme/tax/TaxRules.kt",
+    ]

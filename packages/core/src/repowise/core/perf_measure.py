@@ -21,13 +21,25 @@ comparison shows, so more rounds narrow what a verdict needs. The
 verdict is ``faster`` only when the whole interval sits below ``1 - band``,
 ``slower`` only when it sits above ``1 + band``, else ``noise``. Machine drift
 during the session lands on every run of a round alike, so the per-round
-ratios cancel it.
+ratios cancel it. The control repeats a checkout in its own directory, so it
+cannot see what the directory itself does to a run (another filesystem,
+another depth for module lookups): base and head must sit side by side
+(:func:`placed_apart`), or the verdict is ``noise`` whatever the interval says.
 
 Before and after (``--save`` then ``--against``, unpaired): the two sides run
-in separate sessions, so nothing pairs them. The speed is the ratio of the two
-medians with a bootstrap interval that resamples each side on its own, and the
-band is twice the larger split-half noise (each side's earlier half of runs
-against its later half), at least 5% as the machine drifts between sessions.
+in different sessions, so nothing pairs them. The speed is the ratio of the two
+medians with a bootstrap interval that resamples each side on its own. What
+the machine does between two sessions is invisible from inside either one, so
+each session also times a fixed pure-Python loop before every run
+(:func:`machine_probe`): the same code in both sessions, the unpaired mode's
+A/A control. The band is how far the probe's median moved between the
+sessions plus the larger split-half lean (each side's later half of runs
+against its earlier half), never narrower than twice that split-half noise
+and at least 5%. Ceiling: the probe sees CPU speed and load; a command slowed
+by something it does not share (disk, network) can still drift past the
+band, which ``--base-dir`` avoids. A side timed without
+the probe (a baseline from an older version) falls back to twice the larger
+split-half noise, at least 5%, and the result says the drift is unknown.
 
 Too cheap: when a base run takes under twice what an empty shell takes to
 start, the run is mostly process start-up and its noise, so no speed verdict
@@ -82,6 +94,11 @@ EXTEND_BUDGET_S = 300.0
 #: spends the usual 5%, so the second is held to 97.5% to keep what it adds
 #: small: about 1 false verdict in 200 sessions of unchanged code, simulated.
 EXTENDED_CONFIDENCE = 0.975
+#: Iterations of :func:`machine_probe`'s loop: about 20 ms on a recent laptop.
+PROBE_LOOPS = 400_000
+#: An unpaired band this wide cannot call a modest change: the output points
+#: to ``--base-dir``, and ``--save`` warns when its own runs already spread this far.
+WIDE_UNPAIRED_BAND = 0.10
 #: A base run under this many times an empty shell's start-up is too cheap to time.
 TOO_CHEAP_MULTIPLE = 2.0
 #: Runs of :data:`NOOP_COMMAND` whose median is the start-up cost.
@@ -96,7 +113,10 @@ HARDWARE_KEYS = ("os", "arch", "cpu_model", "logical_cpus")
 #: ``.repowise/perf/<name>.json``; the format version is bumped on a breaking
 #: change so an old baseline is refused rather than misread.
 BASELINE_DIR = "perf"
-BASELINE_VERSION = 1
+#: 2: run times end when the process is reaped; version 1 runs on POSIX ended at
+#: the next poll of a sleep-poll wait (up to 50 ms late), so they are not
+#: comparable with today's.
+BASELINE_VERSION = 2
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 #: What the verdict compares, in the words a plan's ``verify.measure`` uses.
@@ -226,11 +246,23 @@ def extend_rounds(
 def straddles(result: Comparison) -> bool:
     """A paired ``noise`` that looks like a change: the estimate sits past the
     band but the interval does not clear it. More rounds may decide it. A noise
-    whose estimate sits inside the band is a clean noise and is left alone."""
-    if not result.paired or result.verdict != "noise":
+    whose estimate sits inside the band is a clean noise and is left alone, and
+    so is one held by placement, which no number of rounds changes."""
+    if not result.paired or result.verdict != "noise" or result.apart:
         return False
     estimate, band = result.interval.estimate, result.threshold
     return estimate > 1.0 + band or estimate < 1.0 - band
+
+
+def machine_probe(loops: int = PROBE_LOOPS) -> float:
+    """Wall seconds for a fixed pure-Python loop in this process: how fast this
+    machine runs the same code right now. Timed before each unpaired run, it
+    is the A/A control two sessions share (:func:`compare`)."""
+    start = time.perf_counter()
+    total = 0
+    for i in range(loops):
+        total += i * i
+    return time.perf_counter() - start
 
 
 def spawn_cost(runner: Runner, cwd: Path, *, runs: int = SPAWN_PROBE_RUNS) -> float | None:
@@ -282,6 +314,23 @@ def threshold(mode: Mode, noises: Sequence[float]) -> float:
     return max(floor, NOISE_MULTIPLIER * max(noises, default=0.0))
 
 
+def unpaired_band(drift: float, noises: Sequence[float]) -> float:
+    """The band an unpaired interval must clear: how far the machine probe moved
+    between the two sessions (*drift*, head probe median over base) plus the
+    larger split-half lean, and never narrower than :func:`threshold`'s twice
+    the split-half noise (at least :data:`BEFORE_AFTER_FLOOR`).
+
+    The drift and the lean add: drift moves every run of one session, a lean
+    moves part of one side. The probe sees CPU speed and load only, so a steady
+    probe never narrows the band below the rule without it: a command slowed
+    by something the probe does not share keeps that protection. On simulated
+    sessions unchanged code read faster or slower in 0 of 200 wherever the
+    probe sees the drift, and never more often than without the probe.
+    """
+    lean = max(noises, default=0.0)
+    return max(threshold("before_after", noises), abs(drift - 1.0) + lean)
+
+
 def quartiles(values: Sequence[float]) -> tuple[float, float]:
     """Q1 and Q3 of *values* (nearest rank, so both are observed values)."""
     q1 = percentile(values, 0.25, method="nearest_rank")
@@ -304,6 +353,41 @@ def aa_band(control_ratios: Sequence[float]) -> float:
     return max(INTERLEAVED_FLOOR, abs(statistics.median(control_ratios) - 1.0))
 
 
+def placed_apart(base_cwd: Path, head_cwd: Path) -> str | None:
+    """Why base and head do not run side by side, or ``None`` when they do.
+
+    Side by side: two directories at the same depth that differ in one path
+    component (``/work/base`` and ``/work/head``, or ``/w/a/pkg`` and
+    ``/w/b/pkg``), on one filesystem. The A/A control repeats a checkout in its
+    own directory, so a cost that comes from where a checkout sits (another
+    filesystem or image layer, a deeper path that module lookups walk) is
+    invisible to it: an identical, unpatched copy in ``/work`` against an
+    install in an image layer under ``/usr/lib`` ran about 2% apart (interval
+    0.959 to 0.981) while the control read 1.000, and once read slower (1.023,
+    past the 2% band); side by side the same copies read noise. Ceiling: siblings on one filesystem are taken as equal;
+    a sibling copy that differs by how it was written (one in an image layer,
+    one copied at run time) is not detected.
+    """
+    base_parts = Path(os.path.normcase(base_cwd)).parts
+    head_parts = Path(os.path.normcase(head_cwd)).parts
+    if len(base_parts) != len(head_parts) or (
+        sum(a != b for a, b in zip(base_parts, head_parts, strict=True)) != 1
+    ):
+        return f"the base runs in {base_cwd}, not beside the head in {head_cwd}"
+    # The drive too: Windows reports no device before Python 3.12.
+    if base_cwd.drive.lower() != head_cwd.drive.lower() or _device(base_cwd) != _device(head_cwd):
+        return f"the base in {base_cwd} sits on another filesystem than the head in {head_cwd}"
+    return None
+
+
+def _device(path: Path) -> int | None:
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        # A directory that cannot be read fails its runs anyway; no reason here.
+        return None
+
+
 def verdict(interval: RatioInterval, limit: float) -> Verdict:
     """``faster`` or ``slower`` only when the whole interval clears ``1 -/+ limit``."""
     if interval.high < 1.0 - limit:
@@ -323,6 +407,8 @@ class Side:
     cwd: str | None = None
     #: CPU seconds per run, aligned with *samples*; ``None`` when unknown.
     cpu_samples: list[float] | None = None
+    #: :func:`machine_probe` seconds timed before each run (unpaired only).
+    probe_samples: list[float] | None = None
 
     @property
     def median(self) -> float:
@@ -331,6 +417,10 @@ class Side:
     @property
     def cpu_median(self) -> float | None:
         return statistics.median(self.cpu_samples) if self.cpu_samples else None
+
+    @property
+    def probe_median(self) -> float | None:
+        return statistics.median(self.probe_samples) if self.probe_samples else None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -351,7 +441,8 @@ class Comparison:
     base: Side
     head: Side
     interval: RatioInterval
-    #: The band the interval must clear: the A/A band paired, else split-half noise.
+    #: The band the interval must clear: the A/A band paired; unpaired, the
+    #: machine drift plus the split-half lean, or twice the split-half noise.
     threshold: float
     verdict: Verdict
     #: The A/A control's runs; set only for paired (interleaved) runs.
@@ -367,10 +458,37 @@ class Comparison:
     #: Rounds asked for (``--runs``); fewer than were run when a straddling
     #: result was extended (paired only).
     planned_rounds: int | None = None
+    #: Why base and head do not sit side by side (:func:`placed_apart`), which
+    #: holds the verdict at ``noise`` (paired only).
+    apart: str | None = None
 
     @property
     def paired(self) -> bool:
         return self.control is not None
+
+    @property
+    def machine_drift(self) -> float | None:
+        """Unpaired: head's probe median over base's; ``None`` when either has none."""
+        base, head = self.base.probe_median, self.head.probe_median
+        if self.paired or base is None or head is None:
+            return None
+        return head / base
+
+    @property
+    def threshold_rule(self) -> str:
+        if self.paired:
+            return "aa_band"
+        return "split_noise" if self.machine_drift is None else "machine_drift"
+
+    def drift_json(self) -> dict[str, float] | None:
+        drift = self.machine_drift
+        if drift is None or self.base.probe_median is None or self.head.probe_median is None:
+            return None
+        return {
+            "base_probe_s": self.base.probe_median,
+            "head_probe_s": self.head.probe_median,
+            "ratio": drift,
+        }
 
     def cpu_per_wall(self) -> float | None:
         """CPU seconds per wall second on the side that uses more: above 1 is parallel."""
@@ -396,6 +514,8 @@ class Comparison:
 
     def to_json(self) -> dict[str, Any]:
         q1, q3 = self.spread or (None, None)
+        # Unpaired only, so a paired document keeps exactly its keys.
+        unpaired = {} if self.paired else {"machine_drift": self.drift_json()}
         return {
             "mode": self.mode,
             "verdict": self.verdict,
@@ -432,22 +552,43 @@ class Comparison:
                 else None
             ),
             "threshold": self.threshold,
-            "threshold_rule": "aa_band" if self.paired else "split_noise",
+            "threshold_rule": self.threshold_rule,
+            **unpaired,
+            # Only when it holds the verdict, so a side-by-side document keeps its keys.
+            **({"placed_apart": self.apart} if self.apart else {}),
             "too_cheap": self.verdict == "too_cheap",
             "spawn_s": self.spawn_s,
             "cpu": self.cpu_json(),
         }
 
 
-def _decide(interval: RatioInterval, limit: float, base: Side, spawn_s: float | None) -> Verdict:
+def _decide(
+    interval: RatioInterval,
+    limit: float,
+    base: Side,
+    spawn_s: float | None,
+    apart: str | None = None,
+) -> Verdict:
     # Too cheap first: a run that is mostly start-up reads about 1 either way.
-    return "too_cheap" if too_cheap(base.median, spawn_s) else verdict(interval, limit)
+    if too_cheap(base.median, spawn_s):
+        return "too_cheap"
+    # Placed apart, a change and where the checkouts sit cannot be told apart.
+    return "noise" if apart else verdict(interval, limit)
 
 
 def compare(base: Side, head: Side, *, spawn_s: float | None = None) -> Comparison:
-    """Unpaired: runs from two sessions, a saved base and the head now."""
+    """Unpaired: runs from two sessions, a saved base and the head now.
+
+    With probe samples on both sides the band is :func:`unpaired_band`; without
+    (a side timed before the probe existed) it is twice the larger split-half
+    noise, which cannot see the machine change between the sessions.
+    """
     interval = bootstrap_median_ratio(head.samples, base.samples, confidence=CONFIDENCE)
-    limit = threshold("before_after", (split_noise(base.samples), split_noise(head.samples)))
+    noises = (split_noise(base.samples), split_noise(head.samples))
+    if base.probe_median is not None and head.probe_median is not None:
+        limit = unpaired_band(head.probe_median / base.probe_median, noises)
+    else:
+        limit = threshold("before_after", noises)
     return Comparison(
         "before_after",
         base,
@@ -466,12 +607,14 @@ def compare_paired(
     *,
     spawn_s: float | None = None,
     planned_rounds: int | None = None,
+    apart: str | None = None,
 ) -> Comparison:
     """Paired: run *i* of each side is round *i* of :func:`collect_rounds`.
 
     Rounds past *planned_rounds* mean the result was extended
     (:func:`extend_rounds`): the interval is then held to
-    :data:`EXTENDED_CONFIDENCE`.
+    :data:`EXTENDED_CONFIDENCE`. *apart* (:func:`placed_apart`) holds the
+    verdict at ``noise``.
     """
     extended = planned_rounds is not None and len(base.samples) > planned_rounds
     confidence = EXTENDED_CONFIDENCE if extended else CONFIDENCE
@@ -488,13 +631,14 @@ def compare_paired(
         head,
         interval,
         limit,
-        _decide(interval, limit, base, spawn_s),
+        _decide(interval, limit, base, spawn_s, apart),
         control=control,
         spread=quartiles(ratios),
         control_spread=quartiles(control_ratios),
         control_median=statistics.median(control_ratios),
         spawn_s=spawn_s,
         planned_rounds=planned_rounds,
+        apart=apart,
     )
 
 
@@ -629,6 +773,18 @@ def _optional_floats(value: Any, length: int) -> list[float] | None:
     return floats if len(floats) == length else None
 
 
+def _probe_samples(value: Any, length: int) -> list[float] | None:
+    """Stored probe times; ``None`` (no drift band) unless each is a positive
+    time. Probes are context for the band: a damaged list never refuses the
+    baseline's run times."""
+    if not isinstance(value, list) or len(value) != length:
+        return None
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in value):
+        return None
+    probes = [float(v) for v in value]
+    return probes if all(math.isfinite(v) and v > 0 for v in probes) else None
+
+
 def load_baseline(repowise_dir: Path, name: str) -> Baseline:
     path = baseline_path(repowise_dir, name)
     try:
@@ -655,6 +811,7 @@ def load_baseline(repowise_dir: Path, name: str) -> Baseline:
             raw.get("dirty"),
             raw.get("cwd"),
             _optional_floats(raw.get("cpu_samples"), len(samples)),
+            _probe_samples(raw.get("probe_samples"), len(samples)),
         )
         return Baseline(
             name=name,
@@ -678,8 +835,10 @@ __all__ = [
     "MIN_RUNS",
     "NOOP_COMMAND",
     "PARALLEL_CPU_SHARE",
+    "PROBE_LOOPS",
     "ROUND_SIDES",
     "TOO_CHEAP_MULTIPLE",
+    "WIDE_UNPAIRED_BAND",
     "Baseline",
     "BaselineError",
     "CommandFailedError",
@@ -695,7 +854,9 @@ __all__ = [
     "control_repeats",
     "load_baseline",
     "machine_mismatch",
+    "machine_probe",
     "machine_scope",
+    "placed_apart",
     "quartiles",
     "round_orders",
     "save_baseline",
@@ -704,6 +865,7 @@ __all__ = [
     "threshold",
     "timings",
     "too_cheap",
+    "unpaired_band",
     "verdict",
     "verify_measure",
 ]
