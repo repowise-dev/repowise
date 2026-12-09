@@ -964,8 +964,9 @@ them as unknown, never as zero. How evidence is collected and joined:
 
 Settings that installed plugins declare, one block per plugin. When
 `plugins.<plugin>.<name>` has no value in the file, repowise reads
-`REPOWISE_PLUGIN_<PLUGIN>_<NAME>`. Credentials are read from that variable
-only. `repowise config list --area plugins` shows what the installed plugins
+`REPOWISE_PLUGIN_<PLUGIN>_<NAME>`. A credential is read from that variable
+or from the repository's git-ignored `.repowise/.env`, where
+`repowise config set-secret <VAR>` saves it. `repowise config list --area plugins` shows what the installed plugins
 declare, and `repowise plugins` shows which required ones still need a value.
 See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
 
@@ -976,7 +977,8 @@ plugins:
 ```
 
 The built-in `forge` issue source is always listed. It reads GitHub or GitLab
-issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set (see
+issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set, for example
+with `gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN` (see
 [Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab)).
 
 <!-- BEGIN GENERATED settings:plugins (python scripts/gen_config_docs.py) -->

@@ -24,6 +24,7 @@ import yaml  # type: ignore[import-untyped]
 
 from repowise.core.settings import registry
 from repowise.core.settings.model import Resolved, Setting, SettingError, Source
+from repowise.core.settings.plugins import is_plugin_secret, set_secret_command
 from repowise.core.settings.resolve import MISSING, lookup, resolve, validate
 
 __all__ = [
@@ -158,6 +159,12 @@ def _refuse_unwritable(setting: Setting) -> None:
         raise ValueError(f"{setting.key} is a family: name one member in its place ({members})")
     if setting.scope != "env":
         return
+    if is_plugin_secret(setting):
+        raise EnvOnlyError(
+            f"{setting.key} is a secret, so config.yaml never holds it. Save it in this "
+            "repository's git-ignored .repowise/.env with "
+            f"`{set_secret_command(setting.key)}`, which asks for the value without showing it."
+        )
     raise EnvOnlyError(
         f"{setting.key} is read from the environment only; no file holds it. "
         f"Set it in the shell that starts repowise: `export {setting.key}=<value>` "

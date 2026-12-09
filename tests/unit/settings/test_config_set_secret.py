@@ -1,0 +1,149 @@
+"""``repowise config set-secret``: a plugin or provider secret saved in ``.repowise/.env``."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from repowise.cli.commands import config_cmd
+from repowise.cli.main import cli
+from repowise.core.repo_config import load_repo_env, save_repo_env_key
+from repowise.core.settings.writers import EnvOnlyError, set_value
+
+TOKEN = "REPOWISE_PLUGIN_FORGE_TOKEN"
+SECRET = "ghp-s3cr3t-sentinel-7d2a"
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / ".repowise").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for name in (TOKEN, "ANTHROPIC_API_KEY", "REPOWISE_PLUGIN_FORGE_API_URL"):
+        monkeypatch.delenv(name, raising=False)
+    return root
+
+
+def _run(repo: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
+    result = CliRunner().invoke(
+        cli, ["config", "set-secret", *args, "--path", str(repo)], input=stdin
+    )
+    return result.exit_code, result.output
+
+
+def _json(repo: Path, *args: str, stdin: str | None = None) -> dict:
+    code, out = _run(repo, *args, "--format", "json", stdin=stdin)
+    return {"_exit": code, **json.loads(out)}
+
+
+def _env(repo: Path) -> str:
+    return (repo / ".repowise" / ".env").read_text(encoding="utf-8")
+
+
+def test_piped_value_is_saved_git_ignored_and_never_printed(repo):
+    code, out = _run(repo, TOKEN, stdin=SECRET + "\n")
+    assert code == 0, out
+    assert f"Saved {TOKEN} to .repowise/.env." in out
+    assert SECRET not in out
+    assert load_repo_env(repo) == {TOKEN: SECRET}
+    assert ".env" in (repo / ".repowise" / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_a_terminal_gets_a_hidden_prompt(repo, monkeypatch):
+    monkeypatch.setattr(config_cmd, "_interactive", lambda: True)
+    code, out = _run(repo, TOKEN.lower(), stdin=SECRET + "\n")
+    assert code == 0, out
+    assert SECRET not in out
+    # The name is folded to upper case, as Windows stores variables.
+    assert load_repo_env(repo) == {TOKEN: SECRET}
+
+
+def test_a_provider_key_is_accepted_and_an_existing_value_replaced(repo):
+    (repo / ".repowise" / ".env").write_text(
+        "OTHER=keep\nexport ANTHROPIC_API_KEY = sk-old\n", encoding="utf-8"
+    )
+    code, out = _run(repo, "ANTHROPIC_API_KEY", stdin="sk-new")
+    assert code == 0, out
+    assert "replacing the previous value" in out
+    assert "sk-new" not in out and "sk-old" not in out
+    assert load_repo_env(repo) == {"OTHER": "keep", "ANTHROPIC_API_KEY": "sk-new"}
+    assert _env(repo).count("ANTHROPIC_API_KEY") == 1
+
+
+def test_json_reports_saved_without_the_value(repo, monkeypatch):
+    monkeypatch.setenv(TOKEN, "from-the-shell")
+    out = _json(repo, TOKEN, stdin=SECRET)
+    assert out == {
+        "_exit": 0,
+        "status": "saved",
+        "variable": TOKEN,
+        "file": str(repo / ".repowise" / ".env"),
+        "replaced": False,
+        "environment_wins": True,
+    }
+
+
+def test_the_environment_value_is_named_as_the_one_that_wins(repo, monkeypatch):
+    monkeypatch.setenv(TOKEN, "from-the-shell")
+    code, out = _run(repo, TOKEN, stdin=SECRET)
+    assert code == 0 and "wins over the file" in out
+
+
+def test_no_value_asks_for_a_person(repo):
+    out = _json(repo, TOKEN, stdin="")
+    assert out["_exit"] == 3
+    assert out["status"] == "needs_human"
+    assert out["command"] == f"repowise config set-secret {TOKEN}"
+    assert out["why"]
+    assert not (repo / ".repowise" / ".env").exists()
+    code, text = _run(repo, TOKEN, stdin="\n")
+    assert code == 1 and f"repowise config set-secret {TOKEN}" in text
+
+
+@pytest.mark.parametrize(
+    ("variable", "code", "says"),
+    [
+        ("REPOWISE_PLUGIN_FORGE_API_URL", "env_only", "export REPOWISE_PLUGIN_FORGE_API_URL"),
+        ("REPOWISE_GITHUB_WEBHOOK_SECRET", "not_a_repo_secret", TOKEN),
+        ("PATH", "not_a_repo_secret", "ANTHROPIC_API_KEY"),
+    ],
+)
+def test_anything_but_a_repo_secret_is_refused(repo, variable, code, says):
+    out = _json(repo, variable, stdin=SECRET)
+    assert out["_exit"] == 1 and out["error"] == code
+    assert says in out["message"] + out.get("remedy", "")
+    assert SECRET not in json.dumps(out)
+    assert not (repo / ".repowise" / ".env").exists()
+
+
+def test_a_value_the_file_would_cut_short_is_refused(repo):
+    out = _json(repo, TOKEN, stdin="abc #def")
+    assert out["_exit"] == 1 and out["error"] == "unreadable_value"
+    assert "abc" not in out["message"]
+    assert not (repo / ".repowise" / ".env").exists()
+
+
+def test_config_set_of_a_plugin_secret_names_set_secret(repo):
+    with pytest.raises(EnvOnlyError, match=f"repowise config set-secret {TOKEN}"):
+        set_value(repo, TOKEN, "x")
+    with pytest.raises(EnvOnlyError, match="export REPOWISE_PORT=<value>"):
+        set_value(repo, "REPOWISE_PORT", "9000")
+
+
+def test_explain_of_a_plugin_secret_names_set_secret(repo):
+    result = CliRunner().invoke(
+        cli, ["config", "explain", TOKEN, "--path", str(repo), "--format", "json"]
+    )
+    assert json.loads(result.output)["set_with"].startswith(f"repowise config set-secret {TOKEN}")
+
+
+def test_the_writer_updates_a_spaced_key_in_place(tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text("# keys\nKEY = old\n", encoding="utf-8")
+    save_repo_env_key(tmp_path, "KEY", "new")
+    assert (tmp_path / ".repowise" / ".env").read_text(encoding="utf-8") == "# keys\nKEY=new\n"

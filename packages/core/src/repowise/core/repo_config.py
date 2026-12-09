@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -538,7 +539,7 @@ def save_repo_env_key(
             bare = (
                 stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
             )
-            if bare.startswith(f"{env_var}="):
+            if "=" in bare and _same_env_key(bare.partition("=")[0].strip(), env_var):
                 found = True
                 if value is not None:
                     existing_lines.append(f"{env_var}={value}")
@@ -559,6 +560,11 @@ def save_repo_env_key(
         comment="repowise API keys (local)",
         ignore=ensure_gitignored and value is not None,
     )
+
+
+def _same_env_key(a: str, b: str) -> bool:
+    """One variable: the readers strip ``KEY = value``, and Windows folds names to upper case."""
+    return a.upper() == b.upper() if os.name == "nt" else a == b
 
 
 def write_private_file(
