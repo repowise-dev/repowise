@@ -2,19 +2,18 @@
 
 Fires before every shell command an AI agent runs and decides whether to
 rewrite it to ``repowise distill <command>`` so the agent sees a compact,
-errors-first rendering instead of the raw flood. The default permission
-posture is ``allow``: a rewritten command runs without an approval prompt,
-uniformly across the main agent and every subagent. This is safe because
-``classify`` only ever rewrites a closed set of recognized command families
-(test/lint/build/git/search/listing/log) that survive the bailouts below —
-no redirects, compound commands, substitution, or interactive commands,
-and the only pipe shape allowed is a single stage into a bare stdin filter
-(``head``/``tail``/``grep``/``rg``) with no quoting to break out of. The
-rewrite is therefore always ``repowise distill
-<one simple, recognized command>``, never an arbitrary command smuggled
-behind the wrapper, so auto-allowing it is not a permission escalation. Users who want
-to review every rewrite can set ``permission: ask`` in
-``.repowise/config.yaml``; a family set to ``off`` is never rewritten.
+errors-first rendering instead of the raw flood. Rewriting and approving
+are separate decisions. ``classify`` rewrites a closed set of recognized
+command families that survive the bailouts below, so the rewrite is always
+``repowise distill <recognized command or chain>``. Whether that rewrite may
+skip the approval prompt is :func:`auto_approvable`'s call: only a command
+whose every segment is read-only by construction (git status/log/diff,
+search, listing, logs, a single file read, ``tsc --noEmit``) may carry
+``allow``. Tests, lints, builds, installs and infra plans run project code or
+write, so they are rewritten under ``ask`` and the user approves them as they
+would the raw command. Users who want to review every rewrite can set
+``permission: ask`` in ``.repowise/config.yaml``; a family set to ``off`` is
+never rewritten.
 
 Hot-path discipline (this fires on EVERY Bash tool call):
 
@@ -188,7 +187,7 @@ FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("git_log", re.compile(r"^git log\b")),
     # `gh pr diff` emits a plain unified diff, so it distills as one. Only
     # this one gh subcommand is listed: `gh` at large includes mutations
-    # (pr merge, pr close), and a rewrite is auto-allowed.
+    # (pr merge, pr close), and a read-only rewrite is auto-allowed.
     ("git_diff", re.compile(r"^git (?:diff|show)\b(?!.*--stat)|^gh pr diff\b")),
     # The engine has had a git_diff_stat filter since the hunk filter started
     # skipping --stat; the hook had no pattern that could route to it, so a
@@ -295,7 +294,7 @@ _CHAIN_OPS = frozenset({"&&", "||", ";"})
 #     handed to the system shell by ``distill``, and
 #     ``command_runner.render_command`` caret-escapes what it gives cmd.exe but
 #     still has to refuse a couple of shapes outright (a ``%NAME%`` cmd would
-#     expand, an embedded newline). A rewrite is auto-allowed, so this side
+#     expand, an embedded newline). A rewrite can be auto-allowed, so this side
 #     stays conservative rather than depending on the far side getting every
 #     case right.
 #
@@ -372,12 +371,12 @@ def _chain_families(command: str) -> tuple[str, ...] | None:
         because ``sed -i`` and ``sort -o`` write),
       - a bare stdin filter on the right of a pipe (``SAFE_FINAL_TOOLS``),
 
-    and at least one segment is recognized. That rule is the whole safety
-    argument: a rewrite is auto-allowed, and wrapping a chain of things the
-    agent could already run approval-free grants it nothing new. One
-    unrecognized segment -- ``git status && ./deploy.sh`` -- and the whole
-    command passes through, because wrapping it would auto-allow the part
-    nobody vetted.
+    and at least one segment is recognized. One unrecognized segment --
+    ``git status && ./deploy.sh`` -- and the whole command passes through,
+    because the rewrite would hide the part nobody vetted behind the
+    wrapper. Admitting a chain here does not approve it: :func:`auto_approvable`
+    judges every segment again, and one that is not read-only
+    (``git status && pytest``) sends the whole rewrite to the prompt.
 
     A chain is POSIX shell syntax by construction, so callers check the
     dialect before asking and there is no host test here — the host never
@@ -510,7 +509,7 @@ _DASHED_TOOL_TOKENS = frozenset({"golangci-lint"})
 
 # `find`/`fd` sit in the listing family, but these flags turn a listing into
 # an arbitrary-command runner: `find . -name '*.tmp' -exec rm {} \;` is a
-# delete, not an `ls`. A rewrite is auto-allowed, so a command that merely
+# delete, not an `ls`. A rewrite can be auto-allowed, so a command that merely
 # *starts* like something recognized must not inherit that approval. Kept
 # per-tool because the spellings collide with unrelated flags elsewhere
 # (`-x` is fd's exec, and also `pytest -x`, which stays rewritable).
@@ -559,6 +558,215 @@ def _classify_head(head_command: str) -> str | None:
                 return None
             return family
     return None
+
+
+# ---------------------------------------------------------------------------
+# Which rewrites may skip the prompt. Rewriting and approving are separate
+# questions: a test run is worth distilling, but it executes repo code, so it
+# goes to the agent's own prompt like any other command.
+# ---------------------------------------------------------------------------
+
+#: Families that read and print and run nothing the repo controls. Each one is
+#: a closed set of tools, and the flags below that would make one write a file
+#: or run a program are checked per tool.
+#:
+#: - ``git_status``/``git_log``/``git_diff``/``git_diff_stat``: git reads the
+#:   object store and working tree. The programs git can run (fsmonitor, diff
+#:   and textconv drivers, pagers) come from git config, which a clone never
+#:   carries, except ``--ext-diff``, ``--output`` and ``git grep -O``, below.
+#:   ``gh pr diff`` only fetches a diff.
+#: - ``search_results``: grep/rg/git grep read files. ``rg --pre`` runs a
+#:   program per file, below.
+#: - ``file_listing``: ls/tree/find/fd list names. ``find -exec``/``-delete``
+#:   and ``fd -x`` never classify at all, ``find -fprint``/``-fls`` and
+#:   ``tree -o`` write a file, below.
+#: - ``logs``: tail/cat read, docker/kubectl logs read from a daemon, and
+#:   journalctl reads unless told to vacuum, rotate or flush, below.
+#: - ``file_read``: one ``cat`` of one indexed file.
+READ_ONLY_FAMILIES = frozenset(
+    {
+        "git_status",
+        "git_log",
+        "git_diff",
+        "git_diff_stat",
+        "search_results",
+        "file_listing",
+        "logs",
+        "file_read",
+    }
+)
+
+#: Families that run project code, write, or fetch and run someone else's:
+#: test runners import conftest/jest config, linters load config and plugins
+#: (eslint config is JavaScript, mypy and pylint load plugins, ``ruff check``
+#: applies fixes when the repo's config says ``fix = true``), builds run
+#: Makefiles, build scripts and proc macros, installs run package hooks, and
+#: ``terraform plan`` runs providers. Rewritten for the savings, never
+#: auto-approved. The one exception is ``tsc --noEmit``, see
+#: :func:`_tsc_checks_only`. ``test_rewrite_hook`` asserts every family in
+#: ``FAMILY_PATTERNS`` sits in exactly one of these two sets, so a new family
+#: cannot become auto-approved without somebody deciding it should.
+EXECUTING_FAMILIES = frozenset(
+    {"test_output", "lint_output", "build_output", "install_output", "infra_plan"}
+)
+
+#: Flags that make a read-only tool write a file or run a program. A one-letter
+#: flag also matches inside a bundle (``-nO``) and with its value attached; a
+#: long flag matches bare or as ``--flag=value``.
+_WRITE_OR_EXEC_FLAGS: dict[str, frozenset[str]] = {
+    "git": frozenset({"--output", "--ext-diff", "--open-files-in-pager", "-O"}),
+    "rg": frozenset({"--pre"}),
+    "find": frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"}),
+    "tree": frozenset({"-o"}),
+    "journalctl": frozenset(
+        {
+            "--vacuum-size",
+            "--vacuum-time",
+            "--vacuum-files",
+            "--rotate",
+            "--flush",
+            "--sync",
+            "--relinquish-var",
+            "--smart-relinquish-var",
+            "--setup-keys",
+            "--update-catalog",
+        }
+    ),
+}
+
+#: ``tsc`` flags that write or never return even under ``--noEmit``.
+_TSC_WRITE_FLAGS = frozenset(
+    {"--init", "-b", "--build", "-w", "--watch", "--generatetrace", "--generatecpuprofile"}
+)
+
+# An argument that names a path outside the repo: absolute (POSIX, UNC or a
+# drive letter), home-relative, or climbing out with a `..` component.
+_OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
+_PATH_SEP_RE = re.compile(r"[\\/]")
+
+
+def auto_approvable(command: str) -> bool:
+    """Whether a rewrite of *command* may carry ``allow``.
+
+    Only when every segment of it is read-only by construction: a recognized
+    read-only family (:data:`READ_ONLY_FAMILIES`) or ``tsc --noEmit``, an
+    inert builtin, a read-only ``cat``/``sed``/``wc``/``sort``, or a plain
+    stdin filter after a pipe. A chain is as approvable as its least safe
+    member, so ``git status && pytest`` and ``git status && cat ~/.ssh/id_rsa``
+    both come out False. So does any segment that names a path outside the
+    repo, runs a tool through an environment prefix, a path or a wrapper
+    (``FOO=1 git status``, ``/tmp/git status``, ``npx tsc``), or writes a file
+    through a redirect other than ``2>/dev/null``.
+
+    Deliberately separate from the per-repo posture: the final decision is
+    ``allow`` only when the posture says ``allow`` and this says True.
+    """
+    segments = _approval_segments(command)
+    return segments is not None and all(
+        _segment_approvable(words, piped) for words, piped in segments
+    )
+
+
+def _approval_segments(command: str) -> list[tuple[list[str], bool]] | None:
+    """*command* as (words, follows a pipe) per segment, or None if it writes.
+
+    None for anything but sequencing operators and plain pipes, and for any
+    redirect other than a stderr duplicate or ``2>/dev/null``.
+    """
+    segments: list[tuple[list[str], bool]] = [([], False)]
+    tokens = tokenize(_STDERR_MERGE_RE.sub("", command.strip()))
+    discard_next = False
+    for token in tokens:
+        if discard_next:
+            if token.kind != "arg" or token.text != "/dev/null":
+                return None
+            discard_next = False
+        elif token.kind == "arg":
+            segments[-1][0].append(token.text)
+        elif token.kind == "redirect":
+            descriptor, takes_target = parse_redirect(token.text)
+            if descriptor != "2":
+                return None
+            discard_next = takes_target
+        elif token.kind == "pipe" and token.text == "|":
+            segments.append(([], True))
+        elif token.kind == "op" and token.text in _CHAIN_OPS:
+            segments.append(([], False))
+        else:
+            return None
+    return None if discard_next else segments
+
+
+def _segment_approvable(words: list[str], piped: bool) -> bool:
+    """Whether one segment is read-only by construction (see :func:`auto_approvable`)."""
+    if not words:
+        return True
+    head = " ".join(words)
+    normalized = _normalize(head)
+    first = normalized.split(None, 1)[0] if normalized else ""
+    # Normalizing strips `VAR=` prefixes, executable paths and wrappers so the
+    # family table can match, but the rewrite keeps them: `/tmp/git status`
+    # runs that other git. Only a tool named bare is the tool we vetted.
+    if not first or first != words[0].lower():
+        return False
+    if any(_reaches_outside_repo(word) for word in words[1:]):
+        return False
+    if first in _INERT_SEGMENT_TOKENS:
+        return True
+    if first in READONLY_SEGMENT_TOOLS:
+        return is_read_only_segment(words)
+    if piped and is_plain_stdin_filter(words):
+        return True
+    family = _classify_head(head)
+    if family in READ_ONLY_FAMILIES:
+        return not _has_write_or_exec_flag(first, words[1:])
+    return family == "build_output" and first == "tsc" and _tsc_checks_only(words[1:])
+
+
+def _reaches_outside_repo(word: str) -> bool:
+    """Whether *word*, or the value of the flag it spells, is a path outside the repo.
+
+    Ceiling: a search pattern that starts with ``/`` (``rg "/api/v1"``) reads
+    as a path too, which costs that rewrite its approval and never more.
+    """
+    value = word.strip("\"'")
+    if value.startswith("--"):
+        value = value.partition("=")[2]
+    elif value.startswith("-"):
+        value = value[2:]  # a one-letter flag with its value attached: -I/usr
+    value = value.strip("\"'")
+    if not value:
+        return False
+    return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
+
+
+def _has_write_or_exec_flag(tool: str, args: list[str]) -> bool:
+    """Whether *args* carry a flag that makes *tool* write a file or run a program."""
+    flags = _WRITE_OR_EXEC_FLAGS.get(tool)
+    if not flags:
+        return False
+    letters = {flag[1] for flag in flags if len(flag) == 2}
+    for arg in args:
+        bare = arg.strip("\"'")
+        if bare.split("=", 1)[0] in flags:
+            return True
+        if bare.startswith("-") and not bare.startswith("--") and letters & set(bare[1:]):
+            return True
+    return False
+
+
+def _tsc_checks_only(args: list[str]) -> bool:
+    """Whether a ``tsc`` run only type-checks: ``--noEmit``, nothing that writes.
+
+    The compiler runs no project code (tsconfig is data, and its ``plugins``
+    load only in an editor's language service), so with emit off it reads and
+    reports. ``--noEmit false`` turns emit back on.
+    """
+    lowered = [arg.strip("\"'").lower() for arg in args]
+    if "--noemit" not in lowered or _TSC_WRITE_FLAGS.intersection(lowered):
+        return False
+    position = lowered.index("--noemit")
+    return lowered[position + 1 : position + 2] != ["false"]
 
 
 # ---------------------------------------------------------------------------
@@ -879,6 +1087,11 @@ def _decide(
     family_setting = families.get(family)
     if family_setting in _VALID_PERMISSIONS:
         permission = family_setting
+    # No setting can approve a command that runs or writes something: it is
+    # still rewritten, and the agent asks the user as it would for the raw
+    # command. Under Codex and Cursor, which cannot ask, it passes through.
+    if permission == "allow" and not auto_approvable(command):
+        permission = "ask"
     late_bail = _late_bail(family, command, cwd, repo_root, session_id)
     if late_bail is not None:
         return None, late_bail, repo_root

@@ -94,7 +94,8 @@ def _apply_default_verdict(
             "  [dim]Hooks now compact what your agent sees: noisy commands run "
             "through `repowise distill`, and whole-file Reads, many-file greps and "
             "unchanged re-reads come back shortened with a way to get the rest. "
-            "Run 'repowise hook rewrite uninstall' or re-run init with "
+            "Read-only rewrites (git, searches, listings) skip the approval "
+            "prompt; tests, builds and installs still ask. Run 'repowise hook rewrite uninstall' or re-run init with "
             "--no-distill-hook to turn them off.[/dim]"
         )
         return
@@ -114,9 +115,10 @@ def _ask_hooks_question(console_obj: Any, repo_count: int) -> bool | None:
     )
     scope = f"Applies to all {repo_count} selected repos. " if repo_count > 1 else ""
     console_obj.print(
-        f"  [dim]{scope}Rewrites run without a prompt and only ever wrap a "
-        "recognized command; set `permission: ask` in .repowise/config.yaml to "
-        "approve each one. Raw output stays recoverable via `repowise expand`.[/dim]"
+        f"  [dim]{scope}Read-only rewrites (git, searches, listings) run without a "
+        "prompt; tests, builds and installs still ask. Set `permission: ask` in "
+        ".repowise/config.yaml to approve every one. Raw output stays recoverable "
+        "via `repowise expand`.[/dim]"
     )
     # Named here because a yes turns them on. The question stays one
     # question: this is the same consent, and the thing being consented to

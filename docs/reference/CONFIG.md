@@ -269,7 +269,7 @@ distill:
   commands:
     enabled: true
     permission: allow
-    families: {test_output: allow, git_diff: deny}
+    families: {git_log: ask, git_diff: deny}
     disabled_filters: []          # e.g. [logs]
   omission_store: {ttl_days: 7, max_mb: 50}
 ```
@@ -286,10 +286,13 @@ distill:
 | `omission_store.max_mb` | `50` | > 0 | Size cap of the store of dropped output; oldest goes first. |
 <!-- END GENERATED settings:distill -->
 
-- `allow` auto-approves rewrites for the main agent and every subagent. It is
-  not an escalation: a rewrite is always `repowise distill <one recognized
-  command>` from a closed family set. `ask` shows each for approval; `off`
-  disables rewrites here.
+- `allow` auto-approves read-only rewrites for the main agent and every
+  subagent: `git_status`, `git_log`, `git_diff`, `git_diff_stat`,
+  `search_results`, `file_listing`, `logs`, `file_read`, and `tsc --noEmit`.
+  `test_output`, `lint_output`, `build_output`, `install_output` and
+  `infra_plan` run project code, so they are rewritten and asked even when set
+  to `allow`. A chain is approved only when every part is read-only. `ask` shows
+  each for approval; `off` disables rewrites here.
 - Filter names: `test_output`, `build_output`, `lint_output`, `install_output`,
   `infra_plan`, `git_status`, `git_log`, `git_diff`, `git_diff_stat`,
   `search_results`, `file_listing`, `file_read`, `logs`. `repowise doctor` checks them

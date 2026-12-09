@@ -526,7 +526,7 @@ class TestSafeTails:
         assert result.command == (
             "repowise distill --source hook-bash 'pytest tests/unit -q | head -50'"
         )
-        assert result.permission == "allow"
+        assert result.permission == "ask"  # a test run is never auto-approved
 
     def test_decide_quotes_grep_pipeline(self, repo) -> None:
         # The whole pipeline stays one token, so grep still filters distill's
@@ -569,12 +569,18 @@ def _write_config(repo, distill_block) -> None:
 
 
 class TestDecide:
-    def test_default_is_allow(self, repo) -> None:
+    def test_default_allows_a_read_only_command(self, repo) -> None:
+        result = decide("git status", str(repo))
+        assert result is not None
+        assert result.command == "repowise distill --source hook-bash git status"
+        assert result.permission == "allow"
+        assert "repowise expand" in result.reason
+
+    def test_default_asks_for_a_test_run(self, repo) -> None:
         result = decide("pytest -x", str(repo))
         assert result is not None
         assert result.command == "repowise distill --source hook-bash pytest -x"
-        assert result.permission == "allow"
-        assert "repowise expand" in result.reason
+        assert result.permission == "ask"
 
     def test_no_repowise_dir_passes_through(self, tmp_path) -> None:
         assert decide("pytest -x", str(tmp_path)) is None
@@ -624,7 +630,7 @@ class TestDecide:
         (repo / ".repowise" / "config.yaml").write_text(
             "distill: [not, a, mapping", encoding="utf-8"
         )
-        result = decide("pytest -x", str(repo))
+        result = decide("git status", str(repo))
         assert result is not None and result.permission == "allow"
 
 
@@ -662,7 +668,7 @@ class TestDecidePowerShell:
         result = decide(command, str(repo), shell="powershell")
         assert result is not None
         assert result.command == f"repowise distill --source hook-powershell {command}"
-        assert result.permission == "allow"
+        assert result.permission == ("allow" if command.startswith("git ") else "ask")
 
 
 # ---------------------------------------------------------------------------
@@ -701,7 +707,7 @@ class TestMain:
         response = json.loads(out)
         hso = response["hookSpecificOutput"]
         assert hso["hookEventName"] == "PreToolUse"
-        assert hso["permissionDecision"] == "allow"
+        assert hso["permissionDecision"] == "ask"
         assert hso["updatedInput"] == {"command": "repowise distill --source hook-bash pytest -x"}
         assert hso["permissionDecisionReason"]
 
@@ -751,18 +757,22 @@ class TestMainCodex:
 
     def test_default_allow_rewrites_for_codex(self, monkeypatch, repo) -> None:
         # The default `allow` posture is honorable by Codex, so a plain repo
-        # rewrites without any config.
-        out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
+        # rewrites a read-only command without any config.
+        out = _run_main(monkeypatch, _payload("git log -5", str(repo)), argv=["--agent", "codex"])
         hso = json.loads(out)["hookSpecificOutput"]
         assert hso["permissionDecision"] == "allow"
-        assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex pytest -x"}
+        assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex git log -5"}
 
-    def test_allow_family_rewrites(self, monkeypatch, repo) -> None:
+    def test_a_test_run_passes_through_for_codex(self, monkeypatch, repo) -> None:
+        # A test run is never approved and Codex cannot ask, so it runs raw
+        # under Codex's own approval rules.
+        out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
+        assert out == ""
+
+    def test_family_allow_cannot_approve_a_test_run(self, monkeypatch, repo) -> None:
         _write_config(repo, {"commands": {"families": {"test_output": "allow"}}})
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
-        hso = json.loads(out)["hookSpecificOutput"]
-        assert hso["permissionDecision"] == "allow"
-        assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex pytest -x"}
+        assert out == ""
 
     def test_agent_equals_form(self, monkeypatch, repo) -> None:
         _write_config(repo, {"commands": {"permission": "allow"}})
@@ -777,7 +787,7 @@ class TestMainCodex:
         assert _run_main(monkeypatch, payload, argv=["--agent", "codex"]) == ""
 
     def test_unknown_agent_falls_back_to_claude_code(self, monkeypatch, repo) -> None:
-        out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "weird"])
+        out = _run_main(monkeypatch, _payload("git status", str(repo)), argv=["--agent", "weird"])
         assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
@@ -856,3 +866,210 @@ class TestNonRepoRoots:
         found = rewrite_hook._find_repo_root(str(repo))
         assert found is not None
         assert os.path.realpath(found) == os.path.realpath(str(repo))
+
+
+# ---------------------------------------------------------------------------
+# Which rewrites may skip the prompt (#7021)
+# ---------------------------------------------------------------------------
+
+
+class TestAutoApproval:
+    """Only a command that is read-only by construction may carry ``allow``.
+
+    Rewriting is unchanged: a test run is still distilled. What changes is the
+    decision attached to it, which for anything that runs project code or
+    writes is ``ask``, whatever the repo config says.
+    """
+
+    def test_every_family_is_in_exactly_one_tier(self) -> None:
+        families = {family for family, _ in FAMILY_PATTERNS}
+        read_only = rewrite_hook.READ_ONLY_FAMILIES
+        executing = rewrite_hook.EXECUTING_FAMILIES
+        assert not read_only & executing
+        assert read_only | executing == families
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status",
+            "git status -sb",
+            "git log --oneline -20",
+            "git log -p -3",
+            "git log main..feature",
+            "git diff HEAD~1",
+            "git diff --stat",
+            "git show HEAD",
+            "gh pr diff 12",
+            "rg -n TODO src",
+            "rg --pretty auth",
+            "grep -rn auth .",
+            "git grep -n auth",
+            "ls -la src",
+            "tree src",
+            "find . -name '*.py'",
+            "fd conftest",
+            "git ls-files",
+            "tail -n 50 app.log",
+            "cat app.log",
+            "docker logs web",
+            "kubectl logs pod/web",
+            "journalctl -u nginx -n 50",
+            "cat src/a.py",
+            "tsc --noEmit",
+            "tsc --noEmit -p tsconfig.json",
+            # chains and pipes whose every segment is read-only
+            "git status && git diff",
+            "git status; echo done",
+            "cd src && cat a.py",
+            "ls src && git diff a.ts",
+            "git log --oneline | head -5",
+            "git log -p | grep fix",
+            "git log --oneline | sed -n 1,5p",
+            "git diff | wc -l",
+            "git log 2>&1",
+            "git log 2>/dev/null",
+        ],
+    )
+    def test_read_only_commands_are_approvable(self, command) -> None:
+        assert rewrite_hook.auto_approvable(command) is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # families that run project code, write or install
+            "pytest -x",
+            "npm test",
+            "cargo test",
+            "ruff check .",
+            "eslint src",
+            "mypy packages",
+            "make",
+            "npm run build",
+            "cargo check",
+            "go vet ./...",
+            "tsc",
+            "tsc --noEmit false",
+            "tsc --noEmit --watch",
+            "tsc --noEmit --init",
+            "tsc -b --noEmit",
+            "pip install flask",
+            "npm ci",
+            "terraform plan",
+            "helm upgrade prod ./chart --dry-run",
+            # a chain is only as approvable as its least safe member
+            "pytest && pip install x",
+            "git status && pytest",
+            "pytest && git status",
+            "git status; make",
+            "git log | head -5 && npm test",
+            # a read-only tool aimed outside the repo
+            "git status && cat ~/.ssh/id_rsa",
+            "cat ~/notes.log",
+            "tail /var/log/syslog",
+            "tail ~/.ssh/id_rsa",
+            "grep -r password ~/",
+            "grep -rn key ../../other",
+            "find / -name id_rsa",
+            "ls ~/.ssh",
+            "cd .. && ls",
+            "cd /etc && cat passwd",
+            r"ls C:\Users",
+            "ls C:/Users",
+            r"cat \\server\share\x.log",
+            "rg --ignore-file=/etc/x foo",
+            "git diff --no-index /etc/passwd a.txt",
+            # a tool run through something other than its bare name
+            "FOO=1 git status",
+            "GIT_EXTERNAL_DIFF=./x.sh git diff",
+            "LD_PRELOAD=./x.so git log",
+            "/tmp/git status",
+            "./bin/rg foo",
+            "npx tsc --noEmit",
+            "uv run git status",
+            # flags that make a read-only tool write or run something
+            "git diff --ext-diff",
+            "git log --output=out.txt",
+            "git diff --output out.txt",
+            "git grep -O foo",
+            "git grep -nO foo",
+            "git grep --open-files-in-pager=vim foo",
+            "rg --pre ./decode.sh foo",
+            "rg --pre=./decode.sh foo",
+            "find . -fprint out.txt",
+            "find . -fls out.txt",
+            "tree -o out.txt",
+            "journalctl --vacuum-size=1G",
+            "journalctl --rotate",
+            # redirects to files, substitution, subshells
+            "git log > out.txt",
+            "git log >> out.txt",
+            "git diff 2>err.txt",
+            "git diff 2> err.txt",
+            "git log >&2",
+            "git status $(id)",
+            "git status `id`",
+            "(git status)",
+            "(cd src && pytest)",
+            "git status &",
+            "git status |& head",
+        ],
+    )
+    def test_anything_else_is_not(self, command) -> None:
+        assert rewrite_hook.auto_approvable(command) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status && cat ~/.ssh/id_rsa",
+            "pytest && pip install x",
+            "git status && pytest",
+            "pytest && git status",
+            "pytest 2>&1 | grep FAIL",
+            "git log 2>err.txt && git status",
+        ],
+    )
+    def test_a_chain_is_rewritten_but_asked(self, repo, command) -> None:
+        result = decide(command, str(repo))
+        assert result is not None
+        assert result.permission == "ask"
+
+    def test_repo_config_cannot_approve_what_runs_code(self, repo) -> None:
+        _write_config(
+            repo,
+            {
+                "commands": {
+                    "permission": "allow",
+                    "families": {"test_output": "allow", "install_output": "allow"},
+                }
+            },
+        )
+        assert decide("pytest -x", str(repo)).permission == "ask"
+        assert decide("pip install x", str(repo)).permission == "ask"
+        assert decide("pytest && git status", str(repo)).permission == "ask"
+        assert decide("git status", str(repo)).permission == "allow"
+
+    def test_an_ask_posture_stays_ask_for_read_only(self, repo) -> None:
+        _write_config(repo, {"commands": {"permission": "ask"}})
+        assert decide("git status", str(repo)).permission == "ask"
+
+    @pytest.mark.parametrize(
+        "command",
+        ["git status $(id)", "git status `id`", "(git status && pytest)", "git log > out.txt"],
+    )
+    def test_shapes_the_wrapper_cannot_keep_are_not_rewritten(self, repo, command) -> None:
+        assert decide(command, str(repo)) is None
+
+    def test_powershell_paths_outside_the_repo_ask(self, repo) -> None:
+        result = decide(r"git diff --no-index C:\Users\me\.ssh\id_rsa a.txt", str(repo), "powershell")
+        assert result is not None and result.permission == "ask"
+
+    def test_a_subagent_gets_the_same_decision(self, monkeypatch, repo) -> None:
+        payload = _payload("git status && pytest", str(repo), agent_id="sub-1", agent_type="Explore")
+        hso = json.loads(_run_main(monkeypatch, payload))["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "ask"
+        assert hso["updatedInput"] == {
+            "command": "repowise distill --source hook-bash 'git status && pytest'"
+        }
+        payload = _payload("git status", str(repo), agent_id="sub-1", agent_type="Explore")
+        hso = json.loads(_run_main(monkeypatch, payload))["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "allow"

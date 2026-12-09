@@ -127,7 +127,10 @@ The main hooks the plugin registers to run `repowise-augment`:
 
 A `PreToolUse` hook on `Bash|PowerShell` runs `repowise-rewrite`, which wraps a
 recognized noisy command (tests, builds, git, searches) in `repowise distill`
-so the agent sees errors first and a short summary. A repo turns it off with
+so the agent sees errors first and a short summary. Read-only rewrites (git
+status/log/diff, searches, listings) run without an approval prompt. Tests,
+builds and installs run project code, so Claude Code still asks before running
+them. A repo turns it off with
 `repowise hook rewrite uninstall` or `distill.commands.enabled: false` in
 `.repowise/config.yaml`.
 

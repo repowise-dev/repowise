@@ -123,11 +123,18 @@ def _run_main(monkeypatch, payload: dict) -> str:
 class TestMain:
     def test_default_allow_rewrites(self, monkeypatch, tmp_path) -> None:
         (tmp_path / ".repowise").mkdir()
-        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        payload = _payload(tool_input={"command": "git log -5", "working_directory": str(tmp_path)})
         out = json.loads(_run_main(monkeypatch, payload))
         assert out["permission"] == "allow"
-        assert out["updated_input"]["command"] == "repowise distill --source hook-cursor pytest -x"
+        assert out["updated_input"]["command"] == "repowise distill --source hook-cursor git log -5"
         assert out["updated_input"]["working_directory"] == str(tmp_path)
+
+    def test_a_test_run_passes_through(self, monkeypatch, tmp_path) -> None:
+        # A test run executes repo code, so it is never approved, and Cursor
+        # cannot ask: the command runs unrewritten under Cursor's own rules.
+        (tmp_path / ".repowise").mkdir()
+        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        assert _run_main(monkeypatch, payload) == ""
 
     def test_passes_through_when_repowise_is_not_on_path(self, monkeypatch, tmp_path) -> None:
         (tmp_path / ".repowise").mkdir()

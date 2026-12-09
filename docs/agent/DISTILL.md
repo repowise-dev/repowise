@@ -104,10 +104,11 @@ MCP clients without a shell resolve the same refs with
 ### 3. The command-rewrite hook (Claude Code + Codex)
 
 A PreToolUse hook rewrites noisy agent commands: `pytest -x` becomes
-`repowise distill pytest -x`. Rewrites run without a prompt by default
-(`permission: allow`). That is a bounded substitution, never a new command (see
-[Safety model](#safety-model-in-one-place)). Set `permission: ask` in
-`.repowise/config.yaml` to approve each rewrite. `repowise init` installs the
+`repowise distill pytest -x`. A rewrite skips the approval prompt only when the
+command is read-only (see [What runs without a prompt](#what-runs-without-a-prompt)).
+Tests, lints, builds, installs and infra plans are still rewritten, and the agent
+asks you before running them, as it would for the raw command. Set
+`permission: ask` in `.repowise/config.yaml` to approve every rewrite. `repowise init` installs the
 Claude Code hook by default: an interactive run asks (default: yes), and `--yes`
 or a run with no terminal installs it and prints how to turn it off.
 `--no-distill-hook` and `--no-editor-setup` leave it off, and a repo that opted
@@ -130,8 +131,8 @@ limits its hook protocol imposes:
   builds the hook entry is skipped. `repowise hook rewrite status` reports what
   your build can do.
 - Codex cannot show a rewritten command for approval. Under Codex, rewrites fire
-  only for families resolving to `permission: allow` (the default); a family set
-  to `ask` passes through unchanged.
+  only for read-only commands resolving to `permission: allow` (the default).
+  Everything else passes through unchanged, under Codex's own approval rules.
 
 The Codex entry lands in `~/.codex/hooks.json`, so one install covers every
 repo. Codex asks you to review new hooks: run `/hooks` inside Codex to trust it.
@@ -144,15 +145,43 @@ works on every Codex version. `uninstall` removes the section and restores your
 **Cursor.** When `~/.cursor` exists, `install` also adds a `preToolUse` entry
 (matcher `Shell`) to `~/.cursor/hooks.json`, beside any hooks you already have.
 Cursor's `preToolUse` honours `allow` and `deny` only, so as under Codex, rewrites
-fire only for families resolving to `permission: allow`. `repowise agents add
+fire only for read-only commands resolving to `permission: allow`. `repowise agents add
 --target=cursor --scope=user` writes the same entry.
+
+#### What runs without a prompt
+
+Rewriting and approving are separate. Under the default `allow` posture, a
+rewrite skips the prompt only when every command in it is read-only:
+
+- `git status`, `git log`, `git diff`, `git show`, `gh pr diff`
+- `grep`, `rg`, `git grep`, and `ls`, `tree`, `find`, `fd`, `git ls-files`
+- `tail`, `cat` of a log, `docker logs`, `kubectl logs`, `journalctl`, and a
+  single-file `cat`
+- `tsc --noEmit`
+
+Everything else the hook recognizes runs project code or writes: test runners
+load conftest and jest config, linters load config and plugins, builds run
+Makefiles and build scripts, installs run package hooks, and `terraform plan`
+runs providers. Those are rewritten and asked, and no setting in
+`.repowise/config.yaml` can approve them. A read-only command is asked too when
+it names a path outside the repo (absolute, `~` or `..`), runs through an
+environment prefix, a path or a wrapper (`FOO=1 git log`, `/tmp/git status`,
+`npx tsc`), redirects output to a file, or carries a flag that writes or runs a
+program (`git diff --ext-diff`, `git log --output`, `rg --pre`,
+`find -fprint`, `tree -o`). A chain is approved only when every part of it is,
+so `git status && pytest` and `git status && cat ~/.ssh/id_rsa` are asked.
+
+#### What is never rewritten
 
 The hook is conservative. It never rewrites:
 
-- redirections and compound commands (`>`, `&&`, `;`, backticks, `$()`), and
-  almost all pipes. Two shapes are allowed: a trailing `2>&1` (distill merges
-  stderr anyway), and on macOS/Linux a single pipe into `head`, `tail`, `grep`,
-  `egrep`, `fgrep` or `rg`, which runs unchanged inside distill's own shell
+- redirections to files, background `&`, backticks and `$()`. On macOS/Linux a
+  chain (`&&`, `||`, `;`) or pipeline is rewritten as one quoted command when
+  every part of it is recognized, inert (`cd`, `echo`), a read-only
+  `cat`/`sed`/`wc`/`sort`, or a stdin filter after a pipe; one unrecognized
+  part and the whole command passes through. A trailing `2>&1` is kept (distill
+  merges stderr anyway), and a single pipe into `head`, `tail`, `grep`,
+  `egrep`, `fgrep` or `rg` runs unchanged inside distill's own shell
   (`pytest -q | head -50` becomes `repowise distill "pytest -q | head -50"`). The
   `grep`/`rg` pattern-file forms (`-f`, `--file`) are excluded.
 - watch and follow modes (`--watch`, `tail -f`)
@@ -398,7 +427,7 @@ distill:
     enabled: true                # the command path (CLI + hook rewrites)
     permission: allow            # ask | allow | off: hook posture (default allow)
     families:                    # per-filter overrides: ask | allow | off | deny
-      test_output: allow         # auto-allow rewrites for test runs
+      git_log: ask               # approve each git log rewrite here
       git_diff: deny             # never rewrite git diff here
     disabled_filters: []         # filters to skip entirely, e.g. [logs]
   omission_store:
@@ -418,9 +447,9 @@ hook is installed. Full key reference: [CONFIG.md](../reference/CONFIG.md#the-di
 | Risk | Mitigation |
 |---|---|
 | A filter eats a critical line | errors-first invariant, fixture tests, `expand` recovery, fallback to raw |
-| Silent permission escalation | a rewrite is always `repowise distill <one recognized command>` from a closed family set, never an arbitrary command behind the wrapper. Set `permission: ask` to approve each one. Codex has no ask primitive, so only families resolving to `allow` rewrite there |
+| Silent permission escalation | only a read-only command skips the prompt: tests, lints, builds, installs and infra plans are rewritten but asked, whatever the repo config says, and a chain is approved only when every part is read-only. Set `permission: ask` to approve every rewrite. Codex and Cursor cannot ask, so only read-only commands resolving to `allow` rewrite there |
 | Marker with nothing behind it | content is stored before the marker prints; a store failure prints raw output |
-| Compound-command semantics | compound commands, substitution and redirects are never rewritten. The one pipe shape that is (macOS/Linux only) is passed as one quoted token and runs verbatim in distill's shell; anything that could break out of that quoting bails |
+| Compound-command semantics | substitution and file redirects are never rewritten. A chain or pipeline (macOS/Linux only) is passed as one quoted token and runs verbatim in distill's shell; anything that could break out of that quoting bails |
 | Unindexed or stale repo | filters work without an index; the index only improves ranking |
 | Store growth | age and size caps, pruned on write; `repowise doctor` reports size |
 
