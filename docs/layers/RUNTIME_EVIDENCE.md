@@ -286,6 +286,21 @@ curl -s http://localhost:8080/actuator/prometheus > routes.prom
 repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 ```
 
+A service instrumented with OpenTelemetry reads the same way: its Prometheus
+exporter (or the Collector's `prometheus` exporter) writes the HTTP server
+duration histogram, `http_server_request_duration_seconds` by `http_route`
+(or `http_server_duration` from instrumentation before semantic conventions
+1.21). Scrape it as it is:
+
+```bash
+curl -s http://localhost:9464/metrics > routes.prom
+repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
+```
+
+Only the `http_route` label names a route, never the URL requested. A scrape
+that holds several services (a Collector serving many) is refused: scrape one
+service's endpoint.
+
 Scrape right after the load, or from a fresh process, since the counters run
 since the service started. Any other stack writes the same rows as a
 [`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document)
