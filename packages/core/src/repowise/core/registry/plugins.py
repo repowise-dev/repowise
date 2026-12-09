@@ -39,7 +39,7 @@ import re
 import sys
 import threading
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 ENTRY_POINT_GROUP = "repowise.plugins"
 ENV_VAR = "REPOWISE_PLUGINS"
@@ -103,6 +103,25 @@ def _discover() -> list[PluginRecord]:
         spec = spec.strip()
         if spec:
             found.append(PluginRecord(spec, "env", spec))
+    return found
+
+
+def plugin_distributions() -> dict[str, Any]:
+    """The installed distribution behind each ``repowise.plugins`` entry point, by
+    entry point name, read from metadata without loading any plugin.
+
+    Empty when the metadata cannot be read: a listing still works without it.
+    """
+    from importlib.metadata import entry_points
+
+    found: dict[str, Any] = {}
+    try:
+        for ep in entry_points(group=ENTRY_POINT_GROUP):
+            dist = getattr(ep, "dist", None)
+            if dist is not None:
+                found.setdefault(ep.name, dist)
+    except Exception:  # corrupt metadata
+        return {}
     return found
 
 

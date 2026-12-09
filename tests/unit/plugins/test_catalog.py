@@ -98,13 +98,10 @@ def _states(tmp_path: Path, signals=None, **kwargs) -> dict[str, tuple[str, str 
     return {r.entry.id: (r.state, r.next_command) for r in rows}
 
 
-def test_a_plugin_not_installed_says_the_install_line_for_this_environment(
-    tmp_path, registered
-) -> None:
+def test_a_plugin_not_installed_says_the_command_that_adds_it(tmp_path, registered) -> None:
     states = _states(tmp_path)
     for name in ("sentry", "postgres", "linear"):
-        state, command = states[name]
-        assert state == "not_installed" and command.endswith(f" repowise-{name}")
+        assert states[name] == ("not_installed", f"repowise plugins add {name}")
     # Built in with no source: the step is its own command.
     assert states["opentelemetry"] == ("not_synced", "repowise evidence add traces.json")
 

@@ -333,7 +333,7 @@ install the [`repowise-postgres`](../../plugins/repowise-postgres/) plugin and
 give it a read-only role's URL:
 
 ```bash
-pip install repowise-postgres
+repowise plugins add postgres
 repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
@@ -592,8 +592,8 @@ run is stored, `repowise evidence setup` prints how to connect it (under
 `errors` in `--format json`), and `repowise next` lists it as the
 "Connect production errors from Sentry" setup step (rule `plugin_suggested`,
 `plugin: "sentry"`), whether or not profiles are on disk. Both start at the
-first step left: the install line for how repowise was installed (not a bare
-`pip install`), the settings still missing, or the first sync. The offer leaves
+first step left: `repowise plugins add sentry`, the settings still missing, or
+the first sync. The offer leaves
 once an error run is stored. A manifest counts only when its folder holds production
 code, so a test fixture's or an example's does not, and neither does a dev
 dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
@@ -606,7 +606,7 @@ they send nothing by themselves.
 Sentry, through the `repowise-sentry` plugin:
 
 ```bash
-uv pip install --python <repowise's python> repowise-sentry   # as `repowise next` prints it for your install
+repowise plugins add sentry
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
 repowise config set plugins.sentry.runtime_root /app

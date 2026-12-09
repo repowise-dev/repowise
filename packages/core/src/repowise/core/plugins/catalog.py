@@ -393,8 +393,9 @@ def _step(purpose: str, command: str | None, *, secret: bool = False) -> dict[st
 
 
 def _install_command(item: CatalogEntry) -> str:
-    """The line that installs *item*'s package where this repowise runs, by install method."""
-    from repowise.core.extras import plan_packages
+    """The command that installs *item*'s package where this repowise runs.
 
-    package = item.package or item.id
-    return plan_packages(package, (package,)).command
+    ``repowise plugins add`` picks the installer by how repowise was installed,
+    asks before running it, and ends with the steps still left.
+    """
+    return f"repowise plugins add {item.id}"

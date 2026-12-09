@@ -2907,10 +2907,19 @@ List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded
 implementation per seam. Plugin commands load only for an unknown command name or a command listing. Each plugin
 also says whether it is configured and, for each required setting it declares that has no value, the command that
 sets it (`configured` and `missing` in JSON). The JSON also lists each plugin's declared `settings` (set or not, never
-the value), its `next_command` and `version`, and every fetching source under `sources` with its `last_sync`.
+the value), its `next_command`, `version` and package `description`, and every fetching source under `sources` with
+its `last_sync`.
+
+An Available section follows: each plugin in the catalog of first-party plugins and built-in sources (Sentry,
+OpenTelemetry, Postgres, Linear, GitHub or GitLab issues), the ones this repository gives a reason for first with that
+reason ("sentry-sdk in requirements.txt", "remote on github.com"), what connecting it gives, how far it got and the
+next command. The JSON carries it as `available` (fields in the
+[plugin reference](PLUGINS_REFERENCE.md#check-it-loaded)). Reasons come from the index, so a folder with none
+suggests nothing.
 
 ```bash
 repowise plugins --format json
+repowise plugins add <id> [--yes] [--format json]   # install a catalog plugin where repowise runs
 repowise plugins check [--format json]   # each plugin's implementations against their seam contracts
 repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write a starter plugin package
 ```
@@ -2929,6 +2938,38 @@ steps to finish, install, verify and configure it. `AGENTS.md` holds the seam's 
 defines it, and for a source it ends with `repowise update` and the command that shows the result. The command ends
 with the next three commands to run; `--format json` lists the files written and those commands. An unknown seam is
 refused with the supported list.
+
+#### `repowise plugins add <id>`
+
+Installs a catalog plugin into the environment repowise runs from, then lists what is left to connect it.
+
+```bash
+repowise plugins add sentry          # asks first, in a terminal
+repowise plugins add sentry --yes    # installs without asking
+repowise plugins add sentry --format json   # the plan only: method and command, nothing installed
+```
+
+- The installer follows how repowise was installed. A virtualenv, conda, pipx or a writable system Python:
+  `<python> -m pip install repowise-<id>` with repowise's own interpreter (`uv pip install --python <python>` when
+  the environment has no pip, `pipx inject` when a pipx venv has neither), so `pipx upgrade` keeps it. uv tool:
+  `uv pip install --python <python> repowise-<id>`, added in place, plus the `uv tool install ... --with
+  repowise-<id>` line that keeps it across `uv tool upgrade`. That line is rebuilt from the tool's own receipt with
+  every `--with` and every plugin added in place before, since it replaces the tool's list.
+- Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
+  and no uv), it prints the command for a person to run and exits 3; `--format json` prints
+  `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.
+- `--format json` without `--yes` prints `{"status": "plan", "plugin", "package", "method", "command",
+  "next_command"}` (plus `keep_command` for a uv tool) and installs nothing. Text output with no terminal prints the
+  same plan.
+- After installing, it checks the plugin's `repowise.plugins` entry point is there, then prints the settings still
+  missing (each with its command, `repowise config set-secret VAR` for a token), the verify command
+  (`repowise sources sync --source <id>`) and "Restart your agent's MCP server so it loads the plugin." The JSON is
+  `{"status": "installed", "plugin", "package", "version", "unlocks", "state", "missing", "next_command",
+  "verify", "docs", "restart_mcp": true, "method", "command"}`.
+- An installed plugin answers `already_installed` with the same steps. A source built into repowise (`forge`,
+  `opentelemetry`) answers `built_in`: nothing to install, its steps and docs link. An id outside the catalog is
+  refused as `unknown_plugin` with the catalog ids, and a failed install as `install_failed` with the installer's
+  last lines; both exit 1. `repowise-<id>` is taken as `<id>`.
 
 ### `repowise attribution`
 
