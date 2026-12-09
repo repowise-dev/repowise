@@ -277,6 +277,30 @@ async def test_an_error_tracker_production_code_reports_to_is_read_until_an_erro
         ("sentry", "requirements.txt"),
         ("sentry", "svc/pom.xml"),
     )
-    assert facts.error_reporters == reporters and inputs == reporters
-    assert stored.error_reporters == () and stored_inputs == ()
-    assert "errors" not in facts.unavailable
+    assert inputs == reporters and stored_inputs == ()
+    # The setup step reads the same production dependencies as catalog signals.
+    assert set(facts.plugin_signals) >= {"sentry", "opentelemetry"}
+    assert facts.plugin_signals["sentry"].detector == "error_reporter:sentry"
+    assert facts.errors_stored is False and stored.errors_stored is True
+    assert "sentry" in {r.entry.id for r in facts.plugins}
+    assert "plugins" not in facts.unavailable
+
+
+async def test_a_token_saved_only_in_the_repo_env_yields_the_sync_row(indexed, monkeypatch) -> None:
+    """Setup facts read plugin settings as the CLI does, ``.repowise/.env`` included."""
+    from repowise.core import repo_env
+    from repowise.core.settings.areas.plugins import FORGE_TOKEN
+
+    root, factory, repo_id = indexed
+    var = FORGE_TOKEN.env.name
+    monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
+    (root / ".repowise" / ".env").write_text(var + "=tok\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "repowise.core.issues.forge.ForgeIssues.not_applicable", lambda self, root: None
+    )
+    async with get_session(factory) as session:
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+    assert "forge" in facts.unsynced_sources
+    (forge,) = [r for r in facts.plugins if r.entry.id == "forge"]
+    assert forge.state == "not_synced"

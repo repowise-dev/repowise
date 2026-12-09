@@ -32,6 +32,8 @@ __all__ = [
     "catalog_rows",
     "entry",
     "load_signals",
+    "missing_settings",
+    "row_steps",
 ]
 
 _DOCS = "https://docs.repowise.dev"
@@ -273,9 +275,9 @@ def catalog_rows(
     """One row per catalog entry: suggested ones (a signal in *signals*) first,
     then catalog order.
 
-    *environ* is what plugin settings resolve from: a command passes
-    ``repo_environ(root)`` so ``.repowise/.env`` counts, and None reads the
-    process environment, as :func:`~repowise.core.source_sync.plan_sources` does.
+    *environ* is what plugin settings resolve from; None reads what a command
+    run in *root* sees, ``.repowise/.env`` included, as
+    :func:`~repowise.core.source_sync.plan_sources` does.
     *errors_stored* says the index holds an ``error_event`` run: OpenTelemetry
     has no source of its own, so it reads as synced once any production error
     run is stored. Raises
@@ -338,6 +340,56 @@ def _unregistered(item: CatalogEntry, signal: Signal | None, *, stored: bool) ->
     if any(r.name == item.id and r.status != "loaded" for r in load_plugins()):
         return CatalogRow(item, "not_loaded", signal, next_command="repowise plugins")
     return CatalogRow(item, "not_installed", signal, next_command=_install_command(item))
+
+
+def missing_settings(row: CatalogRow) -> list[dict[str, Any]]:
+    """The settings *row* still needs, each ``{"key", "fix", "secret"}``: before
+    install the keys the catalog says the plugin asks for, after it the plugin's
+    own answer. ``secret`` marks one read from the environment alone, keyed by
+    its variable, which only the person has."""
+    from repowise.core.settings.plugins import set_secret_command
+    from repowise.core.settings.views import set_command
+
+    if row.state == "not_installed":
+        fixes = [
+            {
+                "key": k,
+                "fix": set_command(k, "<value>")
+                if k.startswith("plugins.")
+                else set_secret_command(k),
+            }
+            for k in row.entry.settings
+        ]
+    else:
+        fixes = [{"key": m["key"], "fix": m["fix"]} for m in row.missing]
+    return [{**m, "secret": not m["key"].startswith("plugins.")} for m in fixes]
+
+
+def row_steps(row: CatalogRow) -> list[dict[str, Any]]:
+    """The steps *row* has left, in order, each ``{"purpose", "command", "secret"}``:
+    install, the settings (a secret, which only the person can give, after the
+    rest), then the first sync. Empty once synced or where it does not apply."""
+    item = row.entry
+    if row.state in ("synced", "not_applicable"):
+        return []
+    if row.state == "not_loaded":
+        return [_step("Why the installed plugin did not load", row.next_command)]
+    steps = []
+    if row.state == "not_installed":
+        steps.append(_step(f"Install {item.package} where repowise runs", row.next_command))
+    for m in sorted(missing_settings(row), key=lambda m: m["secret"]):
+        purpose = (
+            f"Only the person has {m['key']}, so they run this in their own terminal"
+            if m["secret"]
+            else f"Set {m['key']}, asking the person for its value once"
+        )
+        steps.append(_step(purpose, m["fix"], secret=m["secret"]))
+    steps.append(_step("The first sync, which says what it stored", item.verify))
+    return steps
+
+
+def _step(purpose: str, command: str | None, *, secret: bool = False) -> dict[str, Any]:
+    return {"purpose": purpose, "command": command, "secret": secret}
 
 
 def _install_command(item: CatalogEntry) -> str:

@@ -92,8 +92,6 @@ def classify(name: str) -> str:
 #: send nothing by themselves, Sentry's build tooling (CLI, source-map upload
 #: plugins), which uploads files and reports no error, BOMs and test helpers, and
 #: OpenTelemetry's metrics-only packages (:data:`_METRICS_ONLY`), which carry no exception.
-#: Ruby and PHP have no manifest parser, so a Gemfile or composer.json declares
-#: nothing here.
 _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "pypi": (
         ("sentry", re.compile(r"sentry-sdk")),
@@ -137,6 +135,25 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ),
     ),
     "cargo": (("sentry", re.compile(r"sentry(-(?!types$).+)?")),),
+    # sentry-ruby and its Rails, Sidekiq and Resque integrations.
+    "gem": (
+        ("sentry", re.compile(r"sentry-(?!test-helpers?$).+")),
+        (
+            "opentelemetry",
+            re.compile(
+                r"opentelemetry-(?!api$|semantic_conventions$|common$|registry$"
+                r"|test-helpers$|helpers-.+$).+"
+            ),
+        ),
+    ),
+    # sentry/sentry and its Laravel and Symfony bundles; the sentry/sdk metapackage.
+    "composer": (
+        ("sentry", re.compile(r"sentry/(sentry|sdk)(-.+)?")),
+        (
+            "opentelemetry",
+            re.compile(r"open-telemetry/(?!api$|sem-conv$|context$|gen-otlp-protobuf$).+"),
+        ),
+    ),
     # ``find_package(sentry)``: sentry-native, the C and C++ SDK.
     "cmake": (("sentry", re.compile(r"sentry")),),
     "vcpkg": (("sentry", re.compile(r"sentry-native")),),

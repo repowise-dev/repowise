@@ -71,6 +71,11 @@ class NextAction(BaseModel):
         description="The web view a setup step's payoff shows on (e.g. repo.tests); "
         "None when no one view shows it.",
     )
+    plugin: str | None = Field(
+        default=None,
+        description="The plugin catalog entry a setup step connects, by id (sentry, postgres, "
+        "forge); None for any other step.",
+    )
 
 
 class ActionHorizon(BaseModel):

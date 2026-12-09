@@ -353,6 +353,9 @@ def _checkout_key(root: Path, known: dict[str, Any]) -> tuple[Any, ...]:
         known.get("coverage_ingested"),
         known.get("runtime_stored"),
         (known.get("synced_commits") or 0) >= SYNCED_COMMITS_UNLOCK,
+        # The plugin rows: which entries the index gives a reason for, and errors stored.
+        known.get("errors_stored"),
+        tuple(sorted((known.get("plugin_signals") or {}).items())),
         tuple(files),
         read_head_commit(str(root)),
     )

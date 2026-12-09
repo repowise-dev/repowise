@@ -246,8 +246,9 @@ def test_a_plugin_cannot_take_a_builtin_name_even_after_help(monkeypatch, make_m
 
 def test_dotenv_never_sets_plugin_or_seam_selection(tmp_path, monkeypatch, capsys):
     from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", False)
+    monkeypatch.setattr(repo_env, "_warned_plugin_keys", False)
     monkeypatch.delenv("REPOWISE_SEAM_AUTHENTICATOR", raising=False)
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(

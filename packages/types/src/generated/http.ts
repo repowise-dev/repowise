@@ -3706,6 +3706,8 @@ export interface NextAction {
   rung?: number | null;
   /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
   view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
+  plugin?: string | null;
 }
 
 export interface NodeSearchResult {
