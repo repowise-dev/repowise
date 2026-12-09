@@ -156,7 +156,21 @@ class TestIntraCrateDeadCode:
         assert "src/transport/state.rs" not in unused
 
     def test_dead_struct_in_the_crate_root_is_still_flagged(self, tmp_path: Path) -> None:
-        assert "src/lib.rs::DeadRoot" in self._unused(_build(tmp_path, self._SOURCES))
+        graph = _build(tmp_path, self._SOURCES)
+        assert "src/lib.rs" in self._unused(graph)
+        report = DeadCodeAnalyzer(graph, git_meta_map={}).analyze(
+            {
+                "detect_zombie_packages": False,
+                "detect_unused_internals": False,
+                "min_confidence": 0.0,
+            }
+        )
+        [root_finding] = [
+            f
+            for f in report.findings
+            if f.kind is DeadCodeKind.UNREACHABLE_FILE and f.file_path == "src/lib.rs"
+        ]
+        assert any("DeadRoot" in line for line in root_finding.evidence)
 
     def test_inline_test_glob_adds_no_edge_to_the_parent_module(self, tmp_path: Path) -> None:
         graph = _build(tmp_path, self._SOURCES)

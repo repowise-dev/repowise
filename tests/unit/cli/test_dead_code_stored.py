@@ -103,7 +103,7 @@ def test_default_flags_read_the_store_without_parsing(indexed_repo, monkeypatch)
 
 
 def test_a_floor_below_the_stored_one_runs_live(indexed_repo):
-    findings = _json(indexed_repo, "--min-confidence", "0.0")
+    findings = _json(indexed_repo, "--min-confidence", "0.0", "--no-unreachable")
 
     assert _STORED_ONLY["file_path"] not in {f["file_path"] for f in findings}
 
@@ -161,7 +161,7 @@ def test_json_marks_an_export_its_own_file_uses_as_export_only(indexed_repo):
     _git(indexed_repo, "add", "links.ts")
     _git(indexed_repo, "commit", "-q", "-m", "links")
 
-    findings = _json(indexed_repo, "--min-confidence", "0.0")
+    findings = _json(indexed_repo, "--min-confidence", "0.0", "--no-unreachable")
 
     assert all(isinstance(f["export_only"], bool) for f in findings)
     (site,) = [f for f in findings if f["symbol_name"] == "SITE_URL"]
@@ -285,4 +285,4 @@ def test_a_pass_the_last_index_did_not_finish_runs_live_and_says_so(indexed_repo
     assert "'repowise init'" in result.output
     # Live: the row only the store holds is gone, the tree's own finding is there.
     assert "stored_symbol" not in result.output
-    assert "`unused`" in result.output
+    assert "`a.py`" in result.output

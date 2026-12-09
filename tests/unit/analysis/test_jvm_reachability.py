@@ -470,7 +470,7 @@ class TestJvmEndToEnd:
             },
         )
         analyzer = DeadCodeAnalyzer(graph)
-        report = analyzer.analyze({"min_confidence": 0.0})
+        report = analyzer.analyze({"min_confidence": 0.0, "detect_unreachable_files": False})
         findings = [f for f in report.findings if f.symbol_name == "plus"]
         assert len(findings) == 1
         finding = findings[0]
@@ -516,7 +516,7 @@ class TestJvmEndToEnd:
             },
         )
         analyzer = DeadCodeAnalyzer(graph)
-        report = analyzer.analyze({"min_confidence": 0.0})
+        report = analyzer.analyze({"min_confidence": 0.0, "detect_unreachable_files": False})
         findings = [f for f in report.findings if f.symbol_name == "concat"]
         assert len(findings) == 1
         assert findings[0].kind == DeadCodeKind.UNUSED_EXPORT

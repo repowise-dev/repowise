@@ -13,7 +13,7 @@ from ._helpers import _build_graph
 
 
 def _unused_export_symbols(graph) -> set[str]:
-    report = DeadCodeAnalyzer(graph).analyze()
+    report = DeadCodeAnalyzer(graph).analyze({"detect_unreachable_files": False})
     return {f.symbol_name for f in report.findings if f.kind == "unused_export"}
 
 

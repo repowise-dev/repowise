@@ -371,7 +371,7 @@ def test_analyzer_drops_only_the_unnamed_export(tmp_path: Path) -> None:
         source_map=repo.source_map,
         repo_root=tmp_path,
         dotnet_index=build_index(tmp_path),
-    ).analyze({"min_confidence": 0.0})
+    ).analyze({"min_confidence": 0.0, "detect_unreachable_files": False})
     exports = {f.symbol_name for f in report.findings if f.kind.value == "unused_export"}
     assert "Unused" in exports
     assert "Used" not in exports
@@ -394,13 +394,13 @@ def test_an_export_used_only_in_its_own_file_is_demoted_not_dropped(tmp_path: Pa
         source_map=repo.source_map,
         repo_root=tmp_path,
         dotnet_index=build_index(tmp_path),
-    ).analyze({"min_confidence": 0.0})
+    ).analyze({"min_confidence": 0.0, "detect_unreachable_files": False})
     (finding,) = [f for f in report.findings if f.symbol_name == "CreateRequest"]
     assert finding.confidence < 0.4
     assert "Used in its own file at App/Create.cs:2" in finding.evidence[-1]
 
 
-def _extension_block_findings(tmp_path: Path, main_body: str) -> set[tuple[str, str | None]]:
+def _extension_block_findings(tmp_path: Path, main_body: str) -> list[object]:
     """Dead-code findings for a C# 14 extension-block holder, parsed end to end."""
     from repowise.core.pipeline.incremental import build_repo_graph
 
@@ -437,20 +437,17 @@ def _extension_block_findings(tmp_path: Path, main_body: str) -> set[tuple[str, 
         source_map=sources,
         repo_root=tmp_path,
     ).analyze({"min_confidence": 0.0})
-    return {
-        (f.kind.value, f.symbol_name)
-        for f in report.findings
-        if f.file_path == "App/Extensions/StringExtensions.cs"
-    }
+    return [f for f in report.findings if f.file_path == "App/Extensions/StringExtensions.cs"]
 
 
 def test_a_called_extension_block_keeps_its_holder(tmp_path: Path) -> None:
-    assert _extension_block_findings(tmp_path, "Console.WriteLine(name.IsBlank());") == set()
+    assert _extension_block_findings(tmp_path, "Console.WriteLine(name.IsBlank());") == []
 
 
 def test_an_extension_block_nobody_calls_is_still_reported(tmp_path: Path) -> None:
     findings = _extension_block_findings(tmp_path, "Console.WriteLine(name);")
-    assert ("unused_export", "StringExtensions") in findings
+    assert [(f.kind.value, f.symbol_name) for f in findings] == [("unreachable_file", None)]
+    assert any("StringExtensions" in line for line in findings[0].evidence)
 
 
 def _main_findings(tmp_path: Path, modifiers: str) -> set[tuple[str, str | None]]:

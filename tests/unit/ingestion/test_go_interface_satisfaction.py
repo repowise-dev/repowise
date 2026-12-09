@@ -138,7 +138,7 @@ class TestInterfaceSatisfactionDeadCode:
     def _findings(self, repo: Path):
         graph = _build_graph(repo)
         analyzer = DeadCodeAnalyzer(graph)
-        return analyzer.analyze().findings
+        return analyzer.analyze({"detect_unreachable_files": False}).findings
 
     def _unused_exports(self, repo: Path) -> set[str]:
         return {

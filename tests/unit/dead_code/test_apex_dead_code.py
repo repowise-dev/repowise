@@ -103,9 +103,10 @@ def test_a_class_nothing_names_is_unreachable() -> None:
     graph, sources = _service_graph()
     report = _analyze(graph, sources)
     assert _dead_files(report) == {f"{_CLASSES}/OrderService.cls"}
-    export = next(f for f in report.findings if f.kind is DeadCodeKind.UNUSED_EXPORT)
-    assert export.symbol_name == "OrderService"
-    assert not export.safe_to_delete
+    assert not any(f.kind is DeadCodeKind.UNUSED_EXPORT for f in report.findings)
+    [finding] = [f for f in report.findings if f.kind is DeadCodeKind.UNREACHABLE_FILE]
+    assert not finding.safe_to_delete
+    assert any("OrderService" in line for line in finding.evidence)
 
 
 def test_a_name_written_in_another_case_is_a_use() -> None:

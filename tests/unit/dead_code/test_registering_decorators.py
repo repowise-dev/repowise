@@ -143,7 +143,9 @@ def _build(root: Path) -> tuple[nx.DiGraph, dict[str, bytes]]:
 
 def _unused_internals(root: Path) -> set[str]:
     graph, source_map = _build(root)
-    report = DeadCodeAnalyzer(graph, source_map=source_map).analyze({"min_confidence": 0.0})
+    report = DeadCodeAnalyzer(graph, source_map=source_map).analyze(
+        {"min_confidence": 0.0, "detect_unreachable_files": False}
+    )
     return {f.symbol_name for f in report.findings if f.kind is DeadCodeKind.UNUSED_INTERNAL}
 
 
