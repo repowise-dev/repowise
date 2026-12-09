@@ -6,10 +6,11 @@ import { useFormatter, useTranslations } from "next-intl";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { Button } from "@repowise-dev/ui/ui/button";
 import { RowPromptAction } from "@repowise-dev/ui/health/row-prompt-action";
-import { CopyLine, SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
+import { SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
 import { hostedLink } from "@/lib/hosted";
 import type { RepoResponse } from "@/lib/api/types";
 import { SETTINGS_LINK, SettingsBlock, repoSettingsHref } from "@/components/settings/settings-groups";
+import { McpToolsSummary } from "@/components/settings/mcp-tools-section";
 import { AttentionPrompt, StatusDot, useSetupText } from "./setup-row";
 import { agentListRows, type SetupRow } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
@@ -167,18 +168,21 @@ export function HostedAgentsRow() {
 
 /**
  * Indexed repositories, each with a link into its own settings: global
- * settings lists them where an option is set per repository.
+ * settings lists them where an option is set per repository. `detail` is one
+ * line under the name on what the repository has set now.
  */
 function RepoLinkRows({
   repos,
   hrefFor,
   linkLabel,
   linkAria,
+  detail,
 }: {
   repos: RepoResponse[];
   hrefFor: (repoId: string) => string;
   linkLabel: string;
   linkAria: (repo: string) => string;
+  detail?: (repo: RepoResponse) => ReactNode;
 }) {
   const t = useTranslations("setup.settings");
   const indexed = repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
@@ -192,7 +196,10 @@ function RepoLinkRows({
           key={repo.id}
           className="flex items-center justify-between gap-3 border-b border-[var(--color-border-default)] py-2.5 last:border-b-0"
         >
-          <span className="min-w-0 truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
+            {detail?.(repo)}
+          </span>
           <Link href={hrefFor(repo.id)} className={SETTINGS_LINK} aria-label={linkAria(repo.name)}>
             {linkLabel}
           </Link>
@@ -215,7 +222,7 @@ export function SetupRepoLinks({ repos }: { repos: RepoResponse[] }) {
   );
 }
 
-/** Global Agents: MCP tools are chosen in each repository's Agents settings. */
+/** Global Agents: MCP tools are chosen in each repository's Agents settings; each row says what is on now. */
 export function McpToolsRepoLinks({ repos }: { repos: RepoResponse[] }) {
   const t = useTranslations("settings.mcpTools");
   return (
@@ -224,24 +231,8 @@ export function McpToolsRepoLinks({ repos }: { repos: RepoResponse[] }) {
       hrefFor={(id) => repoSettingsHref(id, "agents")}
       linkLabel={t("chooseTools")}
       linkAria={(repo) => t("chooseToolsFor", { repo })}
+      // A missing checkout has no config to read: the server would answer with defaults.
+      detail={(repo) => (repo.workspace_status === "missing_dir" ? null : <McpToolsSummary repoId={repo.id} />)}
     />
-  );
-}
-
-/**
- * Privacy holds the telemetry status. The dashboard has no switch for it, so
- * it says how to check and change it from the terminal.
- */
-export function TelemetryRows() {
-  const t = useTranslations("setup.settings");
-  return (
-    <SettingsRows>
-      <SettingsRow label={t("telemetryCheckLabel")}>
-        <CopyLine value="repowise telemetry status" copyLabel={t("telemetryCheckLabel")} />
-      </SettingsRow>
-      <SettingsRow label={t("telemetryOffLabel")} hint={t("telemetryOffHint")}>
-        <CopyLine value="repowise telemetry disable" copyLabel={t("telemetryOffLabel")} />
-      </SettingsRow>
-    </SettingsRows>
   );
 }

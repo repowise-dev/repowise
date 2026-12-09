@@ -8,6 +8,7 @@ from repowise.core.ingestion.external_systems.classifier import (
     classify,
     display_name_for,
     error_reporter,
+    postgres_driver,
 )
 
 
@@ -97,3 +98,34 @@ def test_display_name_strips_scope_and_normalises():
 )
 def test_error_reporters_are_named_per_ecosystem(name, ecosystem, source):
     assert error_reporter(name, ecosystem) == source
+
+
+@pytest.mark.parametrize(
+    ("name", "ecosystem", "found"),
+    [
+        ("psycopg", "pypi", True),
+        ("psycopg2_binary", "pypi", True),
+        ("asyncpg", "pypi", True),
+        ("pg", "npm", True),
+        ("postgres", "npm", True),
+        ("github.com/jackc/pgx/v5", "go", True),
+        ("github.com/lib/pq", "go", True),
+        ("org.postgresql:postgresql", "maven", True),
+        ("io.r2dbc:r2dbc-postgresql", "maven", True),
+        ("pg", "gem", True),
+        ("tokio-postgres", "cargo", True),
+        ("Npgsql", "nuget", True),
+        ("Npgsql.EntityFrameworkCore.PostgreSQL", "nuget", True),
+        ("gorm.io/driver/postgres", "go", True),
+        ("deadpool-postgres", "cargo", True),
+        ("@neondatabase/serverless", "npm", True),
+        # An ORM names no database, and a name means another package elsewhere.
+        ("sqlalchemy", "pypi", False),
+        ("@prisma/client", "npm", False),
+        ("pg", "pypi", False),
+        ("pg-mem", "npm", False),
+        ("mysql2", "npm", False),
+    ],
+)
+def test_postgres_drivers_are_named_per_ecosystem(name, ecosystem, found):
+    assert postgres_driver(name, ecosystem) == ("postgres" if found else None)

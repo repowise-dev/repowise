@@ -7,24 +7,31 @@ change without an index write. So their facts are gathered on every read
 run after the stored snapshot, in the same ``improve_signal`` tier and the
 same ranking.
 
-The finish-setup pass is offered from the first agent call until no
-``improve_signal`` action is left or the person dismisses it
-(``repowise next --dismiss setup``), at most once per repository: once the
-steps first reach zero it never comes back, and rows unlocked later by usage
-appear quietly in the lists only. Surfaces that cannot afford the read
-(the SessionStart hook, the MCP handshake) read the last answer from
-``.repowise/setup.json`` (:mod:`repowise.core.setup_state`), which every
-full read rewrites.
+Every row belongs to a rung of the setup ladder (``model.RULE_RUNG``), and
+setup completes per rung: a rung is done once a read that saw every fact
+shows no open and no snoozed row on it (the running system also needs an
+evidence run or a synced source stored), and stays done
+(``.repowise/setup.json`` ``rungs_done``). The finish-setup pass is offered
+from the first agent call while a rung not done yet has a row, until the
+person dismisses it (``repowise next --dismiss setup``), which holds for
+good. A row that appears later on a done rung (a depth row usage unlocked)
+shows quietly in the lists only; one on a rung not done yet (a plugin for
+the running system) offers the pass once more. Surfaces that cannot afford
+the read (the SessionStart hook, the MCP handshake) read the last answer
+from ``.repowise/setup.json`` (:mod:`repowise.core.setup_state`), which
+every full read rewrites.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from repowise.core.setup_state import FINISH_SETUP_OFFER
+
+from .model import RULE_RUNG, RUNGS
 
 #: Usage that unlocks the depth rows, never a calendar: Claude Code calls to
 #: this index (always-load, distill), and commits the index synced after it
@@ -67,6 +74,8 @@ class SetupFacts:
     error_reporters: tuple[tuple[str, str], ...] = ()
     #: Plugin sources whose settings are all set but that never synced, by name.
     unsynced_sources: tuple[str, ...] | None = None
+    #: A configured plugin source has stored a sync.
+    source_synced: bool | None = None
     background_records: int | None = None
     #: Settings ``config list --suggested`` names, by key; read once unlocked.
     suggested_settings: tuple[str, ...] | None = None
@@ -87,9 +96,12 @@ class SetupFacts:
     #: The repo's config turns distill off (``distill.commands.enabled: false``,
     #: which ``init`` writes when the person declines the rewrite hook).
     distill_declined: bool = False
-    #: Setup reached zero steps once (``.repowise/setup.json``): the pass is
-    #: never offered again, and rows unlocked later appear quietly.
-    completed: bool = False
+    #: Rungs done so far (``.repowise/setup.json``, see :func:`stored_rungs_done`):
+    #: a row that appears later on one of them shows quietly, without the pass.
+    rungs_done: frozenset[int] = frozenset()
+    #: Agents whose config names the repowise server, by name; read only while
+    #: none has called (the probe reads every agent's config). ``None``: not read.
+    configured_agents: tuple[str, ...] | None = None
     #: What a step saw when its command last ran (``setup_state.steps_ran``).
     ran: Mapping[str, Any] = field(default_factory=dict)
     unavailable: Mapping[str, str] = field(default_factory=dict)
@@ -117,24 +129,92 @@ class SetupFacts:
         }
 
 
+#: What a ``setup.json`` written before per-rung completion counts as done when
+#: it says ``completed``: every rung but the running system, so a person who
+#: finished setup then is offered the pass once more when a row appears there.
+LEGACY_RUNGS_DONE = frozenset(RUNGS.values()) - {RUNGS["running_system"]}
+
+#: The rungs that have rows: every one of them done is the whole ladder.
+RUNGS_WITH_ROWS = frozenset(RULE_RUNG.values())
+
+
+def stored_rungs_done(state: Mapping[str, Any]) -> frozenset[int]:
+    """The rungs a ``.repowise/setup.json`` answer counts done (see :data:`LEGACY_RUNGS_DONE`)."""
+    done = state.get("rungs_done")
+    if isinstance(done, list):
+        return frozenset(r for r in done if isinstance(r, int))
+    return LEGACY_RUNGS_DONE if state.get("completed") else frozenset()
+
+
+def agent_usage(root: str | Path) -> dict[str, Any]:
+    """Calls to the index at *root* from every agent and from Claude Code, and the first.
+
+    The one definition of a connected agent: one that has called (the savings
+    ledger records every MCP call). No ledger yet is no calls yet; an
+    unreadable one the service already folds into none as well.
+    """
+    from repowise.core.agents.identity import CLAUDE_CODE
+    from repowise.core.savings.service import load_agent_usage
+
+    usage = load_agent_usage(root)
+    if usage is None:
+        return {"agent_calls": 0, "claude_code_calls": 0, "first_call_at": None}
+    claude = usage.get(CLAUDE_CODE.slug)
+    return {
+        "agent_calls": sum(u.calls for u in usage.values()),
+        "claude_code_calls": claude.calls if claude else 0,
+        "first_call_at": min((u.first for u in usage.values()), default=None),
+    }
+
+
+def agent_fact(setup: SetupFacts) -> dict[str, Any]:
+    """Whether an agent reaches the index: ``called`` (the ledger has a call),
+    ``configured`` (an agent's config names the server, no call yet) or ``none``."""
+    configured = list(setup.configured_agents or ())
+    state = "called" if setup.agent_calls else "configured" if configured else "none"
+    return {"state": state, "first_call_at": setup.first_call_at, "configured": configured}
+
+
 def setup_block(
-    horizons: Mapping[str, Any], setup: SetupFacts, dismissed: bool, *, snoozed: int = 0
+    horizons: Mapping[str, Any],
+    setup: SetupFacts,
+    dismissed: bool,
+    *,
+    pending_rungs: Collection[int] = (),
+    unread_rungs: Collection[int] = (),
 ) -> dict[str, Any]:
-    """The view's ``setup``: steps left, and whether the agent pass is offered.
+    """The view's ``setup``: steps left, rungs done, and whether the agent pass is offered.
 
     A step is any visible ``improve_signal`` action, stored or live: the pass
-    works through exactly those. *snoozed* counts the steps hidden only by a
-    snooze: they come back, so they keep setup from counting as complete.
+    works through exactly those. *pending_rungs* are the rungs with a visible
+    step or one hidden only by a snooze (it comes back): no other rung is
+    left, so a read that saw every fact adds them to the done ones, less
+    *unread_rungs*, where a rule could not tell this time, and less the
+    running system until an evidence run or a synced source is stored. Setup is complete
+    while every pending rung is done; a step on a rung not done yet opens it
+    again. ``rungs_open`` names the pending rungs, so a stale answer written
+    after a newer one cannot reopen a rung that answer closed
+    (``setup_state.record_setup``).
     """
     week = horizons.get("week") or {}
     left = int((week.get("by_tier") or {}).get("improve_signal", 0))
-    completed = setup.completed or (left == 0 and snoozed == 0 and setup.readable)
+    done = set(setup.rungs_done)
+    if setup.readable:
+        done |= set(RUNGS.values()) - set(pending_rungs) - set(unread_rungs)
+        if not (setup.runtime_stored or setup.source_synced):
+            # The running system is done when it is connected, not when no row
+            # asks yet: a plugin step that shows up later offers the pass once.
+            done -= {RUNGS["running_system"]} - set(setup.rungs_done)
+    completed = bool(done) and set(pending_rungs) <= done
     offered = left > 0 and not dismissed and not completed and (setup.agent_calls or 0) > 0
     return {
         "open": left,
         "offer": FINISH_SETUP_OFFER if offered else None,
         "dismissed": dismissed,
         "completed": completed,
+        "rungs_done": sorted(done),
+        "rungs_open": sorted(pending_rungs),
+        "agent": agent_fact(setup),
         "agent_calls": setup.agent_calls,
         "claude_code_calls": setup.claude_code_calls,
         "first_call_at": setup.first_call_at,
@@ -147,11 +227,12 @@ def setup_block(
 class OnboardingStep:
     """The one step a person takes next, in the order the layers open.
 
-    The setup ladder is index, agent, sync, docs, coverage, settings. This
-    step covers connecting the agent and the docs a person decides on; sync
-    and the rungs after docs are ranked rows (``model.ACTION_RULES`` holds
-    their order). ``init``'s finish panel and ``repowise next`` both lead
-    with it.
+    The setup ladder (``model.RUNGS``) is the map (index and sync), the
+    agent, written answers, coverage, the running system, team, then depth.
+    This step covers connecting the agent and the docs a person decides on;
+    sync and the rungs after docs are ranked rows (``model.ACTION_RULES``
+    holds their order). ``init``'s finish panel and ``repowise next`` both
+    lead with it.
     """
 
     #: ``connect_agent``, ``build_docs``, ``write_docs`` or ``explore``.
@@ -239,30 +320,80 @@ def onboarding_step_at(root: str | Path) -> OnboardingStep:
     """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
     from repowise.core.git_hooks import sync_hook_installed
     from repowise.core.index_scope import load_index_scope
-    from repowise.core.savings.service import load_agent_usage
     from repowise.core.setup_state import docs_priced
 
-    usage = load_agent_usage(root) or {}
-    calls = sum(u.calls for u in usage.values())
     return onboarding_step(
         load_index_scope(root),
-        calls,
+        agent_usage(root)["agent_calls"],
         docs_priced=docs_priced(root),
         sync_missing=sync_hook_installed(Path(root)) is False,
     )
 
 
+#: The rung each onboarding stage stands on.
+STAGE_RUNG = {
+    "connect_agent": RUNGS["agent"],
+    "build_docs": RUNGS["answers"],
+    "write_docs": RUNGS["answers"],
+}
+
+
+def view_onboarding(view: Mapping[str, Any], root: str | Path) -> dict[str, Any] | None:
+    """The onboarding step for an actions *view* of the checkout at *root*; ``None`` once past it.
+
+    What ``repowise next --format json`` carries as ``onboarding`` and the
+    Setup payload as ``onboarding_step``, so a person, the page and an agent
+    read the same first step. The agents a config names come from the view's
+    ``setup.agent`` fact, read only while none has called.
+    """
+    from repowise.core.index_scope import load_index_scope
+    from repowise.core.setup_state import docs_priced
+
+    setup = view.get("setup") or {}
+    calls = setup.get("agent_calls")
+    connected = () if calls else tuple((setup.get("agent") or {}).get("configured") or ())
+    # Sync comes before docs on the ladder: while its row is listed, the list leads.
+    sync_missing = any(
+        a["rule"] == "sync_hook_missing"
+        for h in (view.get("horizons") or {}).values()
+        for a in h.get("actions") or ()
+    )
+    step = onboarding_step(
+        load_index_scope(root),
+        calls,
+        docs_priced=docs_priced(root),
+        connected=connected,
+        sync_missing=sync_missing,
+    )
+    if step.stage == "explore":
+        return None
+    return {
+        "stage": step.stage,
+        "rung": STAGE_RUNG[step.stage],
+        "title": step.title,
+        "impact": step.impact,
+        "command": step.command or None,
+    }
+
+
 __all__ = [
     "AGENT_CALLS_UNLOCK",
     "CONNECT_COMMAND",
+    "LEGACY_RUNGS_DONE",
     "NAMED_FILES",
+    "RUNGS_WITH_ROWS",
     "SETUP_STATE_ID",
+    "STAGE_RUNG",
     "SYNCED_COMMITS_UNLOCK",
     "WRITE_DOCS_COMMAND",
     "FoundFile",
     "OnboardingStep",
     "SetupFacts",
+    "agent_fact",
+    "agent_usage",
     "onboarding_step",
     "onboarding_step_at",
     "setup_block",
+    "stored_rungs_done",
+    "view_onboarding",
 ]

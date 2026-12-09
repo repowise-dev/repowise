@@ -107,6 +107,9 @@ nothing: the generated `CLAUDE.md` already carries the indexed commit.
 - **Index behind**: indexed commit vs `HEAD` with a changed-file count, and the
   trust rule (a `stale_warning` fires only when a file a response served has
   changed).
+- **Setup unfinished**: while the finish-setup pass is offered, one line with
+  the steps left and `repowise next --prompt setup`, read from
+  `.repowise/setup.json`. Silent once setup is done or the pass is dismissed.
 
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
@@ -273,16 +276,23 @@ repowise hook rewrite status
 repowise hook rewrite uninstall
 ```
 
-- Rewrites run without a prompt by default (`permission: allow`). This is not a
-  permission escalation: a rewrite is always `repowise distill <one recognized
-  command>`. Set `permission: ask` under `distill.commands` in
-  `.repowise/config.yaml` to approve each one.
-- Compound commands, redirections and watch modes are never rewritten. On
-  macOS/Linux, a single pipe into `head`, `tail`, `grep` or `rg` is rewritten as
-  one quoted command.
-- With `permission: ask`, a rewritten string no longer matches allow rules such
-  as `Bash(git diff:*)`. `repowise hook rewrite install --allow-rule` adds
-  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` to cover that.
+- A rewrite is always `repowise distill <one recognized command>`, and it
+  follows your Claude Code rules for the command as written, since Claude Code
+  matches rules against the rewritten text. A command your deny or ask rules
+  match is never rewritten, and one your allow rules cover is rewritten and
+  allowed. With no rule, a read-only command (git status/log/diff, searches,
+  listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
+  the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  A chain is allowed when every part is either read-only or allowed. Allow a test or build command
+  (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
+  full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).
+- A repo's `.repowise/config.yaml` can ask or turn rewriting off, never allow.
+- Substitution, file redirects and watch modes are never rewritten. On
+  macOS/Linux, a chain or pipeline whose every part is recognized or inert is
+  rewritten as one quoted command.
+- `repowise hook rewrite install --allow-rule` adds
+  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` for the agent's
+  own `repowise distill` calls.
 
 Codex support, the safety model and the per-repo config are in
 [DISTILL.md](DISTILL.md#3-the-command-rewrite-hook-claude-code--codex).
@@ -295,7 +305,8 @@ Codex support, the safety model and the per-repo config are in
 `~/.codex/config.toml` is untouched):
 
 - **SessionStart**: a short note reminding Codex to use the repowise MCP tools,
-  plus the same relevance-ranked decisions Claude Code receives when
+  the same setup line Claude Code receives while the finish-setup pass is
+  offered, plus the same relevance-ranked decisions when
   `decisions.session_start` is on.
 - **PostToolUse** (the shell tool, and `apply_patch` / `Edit` / `Write`): after
   a successful `git commit`, `merge`, `rebase`, `cherry-pick` or `pull`, compares

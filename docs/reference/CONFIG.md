@@ -268,8 +268,8 @@ distill:
   enabled: true
   commands:
     enabled: true
-    permission: allow
-    families: {test_output: allow, git_diff: deny}
+    permission: ask
+    families: {test_output: ask, git_diff: deny}
     disabled_filters: []          # e.g. [logs]
   omission_store: {ttl_days: 7, max_mb: 50}
 ```
@@ -279,17 +279,25 @@ distill:
 |-----|---------|--------|--------------|
 | `enabled` | `true` |  | Master switch for distill in this repo. |
 | `commands.enabled` | `true` |  | Let the agent hook rewrite noisy shell commands through repowise distill. |
-| `commands.permission` | `allow` | `ask`, `allow`, `off` | How a rewrite is approved: allow, ask each time, or off. |
+| `commands.permission` | unset | `ask`, `allow`, `off` | How a rewrite is approved: unset follows your Claude Code rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this file arrives with every clone. |
 | `commands.families` | `{}` |  | Per output family: allow, ask, off or deny. |
 | `commands.disabled_filters` | `[]` |  | Filters never applied, by name (for example logs). |
 | `omission_store.ttl_days` | `7` | > 0 | Days a dropped piece of output stays recoverable. |
 | `omission_store.max_mb` | `50` | > 0 | Size cap of the store of dropped output; oldest goes first. |
 <!-- END GENERATED settings:distill -->
 
-- `allow` auto-approves rewrites for the main agent and every subagent. It is
-  not an escalation: a rewrite is always `repowise distill <one recognized
-  command>` from a closed family set. `ask` shows each for approval; `off`
-  disables rewrites here.
+- Unset, a rewrite follows your Claude Code rules for the command as written:
+  a command your deny or ask rules match is not rewritten, and one your allow
+  rules cover runs distilled without a prompt. With no rule, a read-only
+  command (`git_status`, `git_log`, `git_diff`, `git_diff_stat`,
+  `search_results`, `file_listing`, `logs`, `file_read`, and `tsc --noEmit`)
+  runs without a prompt, and `test_output`, `lint_output`, `build_output`,
+  `install_output` and `infra_plan` ask, because they run project code. A chain
+  runs without a prompt only when every part does. `ask`, globally or per
+  family, asks even for an allowed command; `off` disables rewrites.
+- `allow` is ignored here, because this file arrives with every clone;
+  `repowise doctor` warns when it finds one. To keep a command distilled
+  without a prompt, allow it in Claude Code (for example `Bash(pytest:*)`).
 - Filter names: `test_output`, `build_output`, `lint_output`, `install_output`,
   `infra_plan`, `git_status`, `git_log`, `git_diff`, `git_diff_stat`,
   `search_results`, `file_listing`, `file_read`, `logs`. `repowise doctor` checks them
@@ -956,8 +964,9 @@ them as unknown, never as zero. How evidence is collected and joined:
 
 Settings that installed plugins declare, one block per plugin. When
 `plugins.<plugin>.<name>` has no value in the file, repowise reads
-`REPOWISE_PLUGIN_<PLUGIN>_<NAME>`. Credentials are read from that variable
-only. `repowise config list --area plugins` shows what the installed plugins
+`REPOWISE_PLUGIN_<PLUGIN>_<NAME>`. A credential is read from that variable
+or from the repository's git-ignored `.repowise/.env`, where
+`repowise config set-secret <VAR>` saves it. `repowise config list --area plugins` shows what the installed plugins
 declare, and `repowise plugins` shows which required ones still need a value.
 See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
 
@@ -968,7 +977,8 @@ plugins:
 ```
 
 The built-in `forge` issue source is always listed. It reads GitHub or GitLab
-issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set (see
+issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set, for example
+with `gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN` (see
 [Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab)).
 
 <!-- BEGIN GENERATED settings:plugins (python scripts/gen_config_docs.py) -->
@@ -1737,8 +1747,9 @@ as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `plugins.forge.bug_labels` (the file wins) |
 <!-- END GENERATED settings:env-plugins -->
 
-The token is read from the environment only. Set it where `repowise update`
-runs, as a masked variable in CI.
+The token is read from the environment or from the repository's git-ignored
+`.repowise/.env`, where `repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN`
+saves it. In CI, set it as a masked variable where `repowise update` runs.
 
 ### BLAS thread pool
 

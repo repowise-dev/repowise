@@ -29,7 +29,7 @@ You get the same answers in a dashboard: what calls this, what breaks, what to f
 
 <p align="center"><sub>
 Graph, risk, health, tests and dead code make <strong>zero LLM calls</strong> · no API key to index ·
-30 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
+31 languages · Claude Code, Codex, Cursor and any MCP host · free and open source
 </sub></p>
 
 <p align="center">
@@ -133,7 +133,7 @@ understand the code, to change it safely, and to keep improving it.
 <td width="50%" valign="top">
 <img src=".github/assets/readme/graph.webp" alt="Architecture map: every file grouped into communities, with a band for each strong link between them" width="100%" />
 <h3>See how it fits together</h3>
-A call graph across 30 languages, an architecture map you can explore, C4 views,
+A call graph across 31 languages, an architecture map you can explore, C4 views,
 and a generated wiki for every module and file.<br />
 <a href="docs/layers/GRAPH.md">The graph</a> · <a href="docs/layers/WIKI.md">Docs</a>
 </td>
@@ -187,7 +187,7 @@ the code it governs, plus docs checked against the code.<br />
 | You ask | Repowise gives you |
 |---|---|
 | *How does checkout work in this repo?* | A cited answer built from the call graph and the generated docs, in one call. [Search and answers](docs/layers/WIKI.md) |
-| *What calls this function, and what does it call?* | A call graph across 30 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
+| *What calls this function, and what does it call?* | A call graph across 31 parsed languages, every edge stamped with how it was resolved and how far to trust it, plus traced execution flows from each entry point. [The graph](docs/layers/GRAPH.md) |
 | *Can I get docs for this codebase?* | A wiki for every module and file, rendered from the code's structure with no key, or written by a model when you choose. It updates incrementally after each commit. [Docs](docs/layers/WIKI.md) |
 | *Which of our docs are wrong?* | Markdown checked against the tree: every reference to a file or symbol the code no longer has, with the line to edit. [Doc drift](docs/layers/DOC_DRIFT.md) |
 | *Why is it built this way?* | Decisions mined from ADRs, `# WHY:` comments, commit and PR history and your agent sessions, each tied to the code it governs and flagged when it goes stale. [Decisions](docs/layers/DECISIONS.md) |
@@ -501,7 +501,7 @@ side-by-side comparisons: **[repowise.dev/compare →](https://www.repowise.dev/
 
 ## Supported languages
 
-**30 languages parsed to an AST, 44 on a five-rung ladder, framework-aware where an
+**31 languages parsed to an AST, 45 on a five-rung ladder, framework-aware where an
 ecosystem handler exists.** Every language ships in the open-source distribution.
 
 <p>
@@ -512,6 +512,7 @@ ecosystem handler exists.** Every language ships in the open-source distribution
   <img src="https://img.shields.io/badge/Svelte-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte" />
   <img src="https://img.shields.io/badge/Vue-42B883?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue" />
   <img src="https://img.shields.io/badge/Astro-BC52EE?style=flat-square&logo=astro&logoColor=white" alt="Astro" />
+  <img src="https://img.shields.io/badge/ArkTS-0A59F7?style=flat-square&logoColor=white" alt="ArkTS" />
   <img src="https://img.shields.io/badge/Java-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java" />
   <img src="https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
@@ -547,7 +548,7 @@ ecosystem handler exists.** Every language ships in the open-source distribution
 
 | Rung | Languages | What you get |
 |---|---|---|
-| **Full** (15) | Python · TypeScript · JavaScript · Svelte · Vue · Astro · Java · Kotlin · Go · Rust · C++ · C# · Scala · Ruby · Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
+| **Full** (16) | Python · TypeScript · JavaScript · Svelte · Vue · Astro · ArkTS · Java · Kotlin · Go · Rust · C++ · C# · Scala · Ruby · Apex (Salesforce) | The whole pipeline: AST symbols, import resolution, a resolved call graph, heritage, docstrings, framework edges and code-health markers |
 | **Good** (13) | C · Swift · PHP · Dart · Object Pascal · COBOL · GDScript · VB.NET · Elixir · F# · Objective-C · Perl · Tcl | All of the above except the full health suite, within the language-specific ceilings in the full matrix |
 | **Partial** (2) | Luau / Roblox · Razor / Blazor | Luau: AST symbols and `require()` resolution, Rojo and `.luaurc` aware. Razor: component symbols, `@code` and component-tag call edges, C# health markers; no import resolution yet |
 | **Lightweight** (6) | Clojure · Haskell · Lean 4 · Erlang · HTML · QML | A real file-to-file import graph, and no symbol-level claims |
@@ -777,7 +778,7 @@ directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab i
 are built in, and Linear issues are one install away:
 
 ```bash
-pip install repowise-linear      # then export REPOWISE_PLUGIN_LINEAR_TOKEN and run repowise sources sync
+pip install repowise-linear      # then repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN and repowise sources sync
 ```
 
 For anything else, start from a package that already works:

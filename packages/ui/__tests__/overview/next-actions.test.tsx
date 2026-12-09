@@ -330,6 +330,16 @@ describe("actionHref", () => {
       actionHref(action({ surface: "performance", evidence_ids: ["perf2_x"] }), "/repos/r"),
     ).toBe("/repos/r/code-health?tab=performance&opportunity=perf2_x");
     expect(
+      actionHref(action({ surface: "performance", evidence_ids: ["perf2_x"] }), "/repos/r", {
+        performancePath: "production",
+      }),
+    ).toBe("/repos/r/production?opportunity=perf2_x");
+    expect(
+      actionHref(action({ surface: "performance", evidence_ids: [] }), "/repos/r", {
+        performancePath: "production",
+      }),
+    ).toBe("/repos/r/production");
+    expect(
       actionHref(
         action({ surface: "decisions", target: { kind: "decision", path: "d1", symbol: null } }),
         "/repos/r",

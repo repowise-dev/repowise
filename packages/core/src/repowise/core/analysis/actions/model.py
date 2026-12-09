@@ -33,13 +33,12 @@ ActionRule = Literal[
     "knowledge_loss",
     "broken_doc_refs",
     "dead_code_batch",
-    # The ``improve_signal`` tier, in setup ladder order: every row there has
-    # the same priority, so this order is the order ``repowise next``, Do next,
-    # the Setup page and the agent's setup pass list them in (index and agent
-    # come first, as ``setup.onboarding_step``). Sync, docs with a model,
-    # coverage (a found report ahead of "add a report"), runtime evidence,
-    # settings, then the rest. Live setup steps (``rules.setup``) and the
-    # stored signal rules interleave by rung.
+    # The ``improve_signal`` tier, in setup ladder order (:data:`RULE_RUNG`,
+    # a test holds it): every row there has the same priority, so this order
+    # is the order ``repowise next``, Do next, the Setup page and the agent's
+    # setup pass list them in. The map (sync), written answers, coverage (a
+    # found report ahead of "add a report"), the running system, then depth.
+    # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
     "docs_model_ready",
     "provider_missing",
@@ -49,13 +48,65 @@ ActionRule = Literal[
     "evidence_found",
     "runtime_missing",
     "runtime_stale",
+    "sources_unsynced",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",
     "decisions_unchecked",
-    "sources_unsynced",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
+
+#: The setup ladder, by key: what each rung gives the person and their agent.
+#: Team has no OSS rows; the agent rung is the onboarding step, not a row.
+RUNGS: dict[str, int] = {
+    "map": 1,
+    "agent": 2,
+    "answers": 3,
+    "coverage": 4,
+    "running_system": 5,
+    "team": 6,
+    "depth": 7,
+}
+
+#: The rung each ``improve_signal`` rule's rows belong to. Setup completes per
+#: rung (``.repowise/setup.json`` ``rungs_done``), so a row on a rung not done
+#: yet offers the finish-setup pass again.
+RULE_RUNG: dict[str, int] = {
+    "sync_hook_missing": RUNGS["map"],
+    "docs_model_ready": RUNGS["answers"],
+    "provider_missing": RUNGS["answers"],
+    "coverage_found": RUNGS["coverage"],
+    "coverage_missing": RUNGS["coverage"],
+    "coverage_stale": RUNGS["coverage"],
+    "evidence_found": RUNGS["running_system"],
+    "runtime_missing": RUNGS["running_system"],
+    "runtime_stale": RUNGS["running_system"],
+    "sources_unsynced": RUNGS["running_system"],
+    "settings_suggested": RUNGS["depth"],
+    "always_load_suggested": RUNGS["depth"],
+    "distill_suggested": RUNGS["depth"],
+    "decisions_unchecked": RUNGS["depth"],
+}
+
+#: The web view each ``improve_signal`` rule's payoff shows on, by view id
+#: (the telemetry ``properties.view`` vocabulary); ``None`` when no one view
+#: shows it. Every rule in :data:`RULE_RUNG` has an entry (a test holds it).
+RULE_VIEW: dict[str, str | None] = {
+    "sync_hook_missing": None,
+    "docs_model_ready": "repo.docs",
+    "provider_missing": "repo.chat",
+    "coverage_found": "repo.tests",
+    "coverage_missing": "repo.tests",
+    "coverage_stale": "repo.tests",
+    "evidence_found": "repo.production",
+    "runtime_missing": "repo.production",
+    "runtime_stale": "repo.production",
+    "sources_unsynced": "repo.production",
+    "settings_suggested": "repo.settings",
+    "always_load_suggested": None,
+    "distill_suggested": None,
+    "decisions_unchecked": "repo.decisions",
+}
 
 Horizon = Literal["week", "quarter"]
 HORIZONS: tuple[str, ...] = get_args(Horizon)

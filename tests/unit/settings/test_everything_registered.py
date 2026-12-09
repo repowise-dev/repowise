@@ -33,6 +33,10 @@ NOT_ENV_VARS: dict[str, str] = {
     # Printed in the evidence setup offer, never read by core: the repowise-sentry
     # plugin declares and reads it.
     "REPOWISE_PLUGIN_SENTRY_TOKEN": "the repowise-sentry plugin's token, named in setup text",
+    # Named by the plugin catalog as what a plugin asks for before install;
+    # tests/unit/plugins/test_catalog.py holds each to the plugin's own declaration.
+    "REPOWISE_PLUGIN_POSTGRES_URL": "the repowise-postgres plugin's URL, named in the catalog",
+    "REPOWISE_PLUGIN_LINEAR_TOKEN": "the repowise-linear plugin's token, named in the catalog",
 }
 
 

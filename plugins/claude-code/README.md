@@ -127,7 +127,12 @@ The main hooks the plugin registers to run `repowise-augment`:
 
 A `PreToolUse` hook on `Bash|PowerShell` runs `repowise-rewrite`, which wraps a
 recognized noisy command (tests, builds, git, searches) in `repowise distill`
-so the agent sees errors first and a short summary. A repo turns it off with
+so the agent sees errors first and a short summary. It follows your Claude Code
+rules for the command as written: a command your deny or ask rules match is
+left alone, and one your allow rules cover runs without a prompt. With no rule,
+read-only commands (git status/log/diff, searches, listings) run without a
+prompt and the rest ask. Allow a test or build command (for example
+`Bash(pytest:*)`) to keep it distilled without a prompt. A repo turns it off with
 `repowise hook rewrite uninstall` or `distill.commands.enabled: false` in
 `.repowise/config.yaml`.
 

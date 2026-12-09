@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..build_units.model import BuildUnitIndex
+from ..settings.plugins import set_secret_command
 from ..test_runners.packages import quote_arg
 from ..test_runners.stacks import Stack, detect_repo_stacks
 from .ci_snippet import ci_snippet
@@ -66,8 +67,9 @@ _SENTRY_PURPOSE = (
     "Connect production errors from Sentry, so each error group names the function it was "
     "raised in. Ask the person once for the Sentry organization and project slugs (<org>, "
     "<project>) and to create a Sentry internal-integration token (scopes org:read, "
-    f"project:read, event:read) and save it themselves as {SENTRY_TOKEN_ENV}=<token> in "
-    ".repowise/.env, so later syncs have it. Never ask for the token in the chat and never "
+    "project:read, event:read) and save it themselves with "
+    f"`{set_secret_command(SENTRY_TOKEN_ENV)}` in their terminal, so later syncs have it. "
+    "Never pipe it in yourself. Never ask for the token in the chat and never "
     "make one up; once it is saved, run the sync without setting it. Replace <path> with the "
     "directory the deployed app's code lives in (a container's /app; leave that step out when "
     "the app runs from this checkout). A group names a function only when its sample's "
