@@ -201,6 +201,59 @@ def test_a_setup_row_carries_its_command_and_other_rows_cost_what_they_did():
     assert "command" not in full[2]
 
 
+def _rung_rows(*rungs: int | None) -> list[dict]:
+    target = {"kind": "repo", "path": "", "symbol": None}
+    work = {"id": "act_w", "tier": "plan", "title": "Work", "impact": "x", "done_when": "d",
+            "target": target}  # fmt: skip
+    setup = [
+        {**work, "id": f"act_{i}", "tier": "improve_signal", "title": f"Step {i}", "rung": rung}
+        for i, rung in enumerate(rungs)
+    ]
+    return [work, *setup]
+
+
+def _ids(view: dict, *, full: bool) -> list[str]:
+    return [a["id"] for a in compact_actions_view(view, full=full)["week"]["actions"]]
+
+
+def _view(rows: list[dict]) -> dict:
+    return {"horizons": {"week": {"actions": rows, "total": len(rows), "by_tier": {}},
+                         "quarter": {"actions": rows, "total": len(rows), "by_tier": {}}}}  # fmt: skip
+
+
+def test_the_default_setup_slots_go_to_one_row_per_open_rung():
+    # Written answers has two rows, the running system two plugins: a plain
+    # cut spent both setup slots on rung 3 and no plugin reached the agent.
+    view = _view(_rung_rows(3, 3, 5, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_2"]
+    # Same number of rows as before: the second rung-3 row gave its place.
+    assert len(_ids(view, full=False)) == 3
+
+
+def test_with_more_open_rungs_than_slots_the_lowest_rungs_keep_them():
+    view = _view(_rung_rows(1, 3, 4, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_1"]
+
+
+def test_a_depth_row_never_takes_a_slot_from_a_ladder_rung():
+    view = _view(_rung_rows(3, 7, 5))
+
+    assert _ids(view, full=False) == ["act_w", "act_0", "act_2"]
+
+
+def test_include_actions_lists_every_setup_row_in_the_lead_horizon_only():
+    view = _view(_rung_rows(1, 3, 4, 5, 5, 7))
+
+    block = compact_actions_view(view, full=True)
+
+    assert [a["id"] for a in block["week"]["actions"]] == [
+        "act_w", "act_0", "act_1", "act_2", "act_3", "act_4", "act_5"
+    ]
+    assert [a["id"] for a in block["quarter"]["actions"]] == ["act_w", "act_0", "act_1"]
+
+
 def test_a_suggested_plugin_row_names_its_plugin_and_other_rows_do_not():
     target = {"kind": "repo", "path": "", "symbol": None}
     suggested = {"id": "act_0", "tier": "improve_signal", "title": "Connect Sentry",

@@ -23,7 +23,7 @@ import { EyeOff, RefreshCw, X } from "lucide-react";
 import type { NextAction } from "@repowise-dev/types/generated/http";
 import { cn } from "../lib/cn";
 import { AiPromptButton } from "../health/ai-prompt-button";
-import { CommandLine } from "../shared/command-line";
+import { CommandLine, FillCommand, hasPlaceholder } from "../shared/command-line";
 
 export type StepState = "open" | "stale";
 
@@ -39,6 +39,9 @@ export interface StepRow {
   payoff: string;
   /** What the person or their agent runs. */
   command: string | null;
+  /** Core's whole ordered step list (`commands[].cli`), e.g. a plugin's
+   *  install, settings, secret and first sync; empty when it serves one. */
+  commands?: readonly string[];
   view: string | null;
   rung: number | null;
   /** `stale` for a `*_stale` rule (coverage_stale, runtime_stale). */
@@ -55,6 +58,7 @@ export function stepsForView(actions: readonly NextAction[] | undefined, view: s
       impact: a.impact,
       payoff: a.payoff ?? `${a.title.replace(/`/g, "")}.`,
       command: a.command ?? null,
+      commands: (a.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c)),
       view: a.view ?? null,
       rung: a.rung ?? null,
       state: a.rule.endsWith("_stale") ? "stale" : "open",
@@ -73,6 +77,8 @@ export interface StepLabels {
   restore: (title: string) => string;
   /** The stale band's action label, when the host can refresh it itself. */
   refresh: string;
+  /** Beside a command with a placeholder such as `<value>`: the person fills it in. */
+  fillNote?: string | undefined;
 }
 
 const STORAGE_PREFIX = "repowise.step.";
@@ -283,6 +289,9 @@ function OpenBand({
           <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
             {step.impact}
           </p>
+          {labels.fillNote && hasPlaceholder(step.command) && (
+            <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{labels.fillNote}</p>
+          )}
           <CommandLine command={step.command} />
         </div>
       )}
@@ -430,6 +439,21 @@ export function StepEmpty({
 }
 
 /**
+ * The step's command; one with a placeholder waits behind "Show command", so
+ * the card leads with the prompt and never with a command that runs wrong as
+ * printed.
+ */
+function StepCommand({ command, labels }: { command: string; labels: StepLabels }) {
+  if (!hasPlaceholder(command)) return <CommandLine command={command} />;
+  return (
+    <FillCommand
+      commands={[command]}
+      labels={{ show: labels.showCommand, hide: labels.hideCommand, note: labels.fillNote }}
+    />
+  );
+}
+
+/**
  * One step: title (with its mark), its payoff and why it is offered, the
  * agent prompt, the command, the verify line. The full account rides in the
  * prompt.
@@ -466,7 +490,7 @@ function StepCard({
             {...(named ? { ariaLabel: `${labels.copyPrompt}: ${step.title}` } : {})}
           />
         </div>
-        {step.command && <CommandLine command={step.command} />}
+        {step.command && <StepCommand command={step.command} labels={labels} />}
         {verifyCommand && labels.verify && (
           <p className="mt-3 text-xs text-[var(--color-text-tertiary)]">
             {labels.verify}{" "}

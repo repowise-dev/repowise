@@ -216,7 +216,8 @@ def test_the_view_ranks_setup_steps_in_their_tier_and_carries_the_offer() -> Non
         "decisions_unchecked",
     ]
     setup = view["setup"]
-    assert setup["open"] == week["by_tier"]["improve_signal"] == 4
+    # Four rows on three rungs (sync, coverage, the running system) and a depth row.
+    assert week["by_tier"]["improve_signal"] == 4 and setup["open"] == 3
     assert setup["offer"] == "finish_setup"
     assert setup["first_call_at"] == "2026-11-19T10:42:07Z"
     assert "setup" not in rank_actions(ruled, {}, now=NOW)
@@ -229,7 +230,7 @@ def test_the_offer_waits_for_an_agent_call_and_stops_when_dismissed() -> None:
 
     declined = {SETUP_STATE_ID: ActionStateRecord("dismissed", "")}
     setup = rank_actions(ruled, declined, now=NOW, setup=FRESH)["setup"]
-    assert setup["dismissed"] is True and setup["offer"] is None and setup["open"] == 4
+    assert setup["dismissed"] is True and setup["offer"] is None and setup["open"] == 3
 
     done = replace(
         FRESH, sync_hook=True, coverage_ingested=True, runtime_stored=True, background_records=0
@@ -346,7 +347,8 @@ def test_once_completed_later_rows_appear_quietly_without_the_offer() -> None:
     view = rank_actions(ruled, {}, now=NOW, setup=later)
     rows = {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert {"always_load_suggested", "distill_suggested"} <= rows
-    assert view["setup"]["open"] == 2 and view["setup"]["offer"] is None
+    # Depth rows are tuning, not setup: they show, and count no step.
+    assert view["setup"]["open"] == 0 and view["setup"]["offer"] is None
 
 
 @pytest.mark.parametrize(
@@ -677,7 +679,7 @@ def test_rungs_done_are_sticky_and_a_step_on_a_done_rung_stays_quiet() -> None:
         DONE, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(RUNGS.values())
     )
     block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
-    assert block["open"] == 2 and block["completed"] is True and block["offer"] is None
+    assert block["open"] == 0 and block["completed"] is True and block["offer"] is None
 
 
 def test_a_finished_setup_from_before_rungs_is_offered_again_for_the_running_system() -> None:
@@ -839,6 +841,15 @@ def test_a_plugin_row_names_each_missing_setting_once(missing, says) -> None:
     assert says in impact
     for m in missing:
         assert impact.count(m["key"]) == 1
+
+
+def test_the_setup_count_is_rungs_with_a_row_and_the_agent_until_it_calls() -> None:
+    from repowise.core.analysis.actions.setup import ladder_left
+
+    # Rows on rungs 1, 5 and 5, a depth row, no call: four rows, three rungs.
+    assert ladder_left({1, 5, 7}, agent_called=False) == [1, 2, 5]
+    assert ladder_left({1, 5, 7}, agent_called=True) == [1, 5]
+    assert ladder_left(set(), agent_called=True) == []
 
 
 def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:

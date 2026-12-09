@@ -342,6 +342,78 @@ describe("rows a setup rule raises", () => {
     expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
   });
 
+  it("orders a plugin's steps install, settings, secret, sync, with placeholders behind Show command", async () => {
+    renderPage(
+      setupFixture({
+        setup: stepsFixture([
+          stepFixture("plugin_suggested", {
+            plugin: "sentry",
+            title: "Connect production errors from Sentry",
+            command: "repowise config set plugins.sentry.org '<value>'",
+            commands: [
+              { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+              { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+              { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
+            ],
+          }),
+        ]),
+      }),
+    );
+    const el = (await screen.findByText("Connect production errors from Sentry")).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    expect(row.queryByText("repowise config set plugins.sentry.org '<value>'")).toBeNull();
+    const text = el.textContent!;
+    expect(text.indexOf("Show command")).toBeLessThan(text.indexOf("set-secret"));
+    expect(text.indexOf("set-secret")).toBeLessThan(text.indexOf("sources sync"));
+    fireEvent.click(row.getByRole("button", { name: "Show command" }));
+    expect(row.getByText(/Replace <value> with your own/)).toBeTruthy();
+    expect(row.getByText("repowise config set plugins.sentry.org '<value>'")).toBeTruthy();
+  });
+
+  it("keeps the same hooks in dark across loading, a full ladder, a done one and a failed read", async () => {
+    // The dogfood pass saw React error #310 (a hook count change) once in dark; React's dev build names it.
+    document.documentElement.classList.add("dark");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const busy = setupFixture({
+      setup: stepsFixture([
+        stepFixture("plugin_suggested", {
+          plugin: "postgres",
+          commands: [
+            { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL" },
+            { purpose: "First sync", mcp: null, cli: "repowise sources sync --source postgres" },
+          ],
+        }),
+        stepFixture("sources_unsynced", { title: "Sync the sentry source" }),
+        stepFixture("always_load_suggested", { title: "Load the read tools up front" }),
+      ]),
+    });
+    const payloads: Record<string, SetupResponse | Error> = {
+      busy,
+      done: doneFixture({ setup: stepsFixture([], { rungs_done: [1, 2, 3, 4, 5] }) }),
+      failed: new Error("down"),
+    };
+    mocks.getRepoSetup.mockImplementation(async (id: string) => {
+      const p = payloads[id]!;
+      if (p instanceof Error) throw p;
+      return p;
+    });
+    const page = (id: string) => (
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <SetupPage repoId={id} repoName="orbit-api" />
+      </SWRConfig>
+    );
+    const { rerender } = render(page("busy"));
+    expect(await screen.findByText("Sync the sentry source")).toBeTruthy();
+    rerender(page("done"));
+    await waitFor(() => expect(screen.queryByText("Sync the sentry source")).toBeNull());
+    rerender(page("failed"));
+    rerender(page("busy"));
+    expect(await screen.findByText("Sync the sentry source")).toBeTruthy();
+    const hookErrors = errors.mock.calls.flat().map(String).filter((m) => /hooks|#310/i.test(m));
+    expect(hookErrors).toEqual([]);
+    document.documentElement.classList.remove("dark");
+  });
+
   it("lists rows usage unlocked under Tune", async () => {
     renderPage(
       setupFixture({

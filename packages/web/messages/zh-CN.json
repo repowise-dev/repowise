@@ -1448,6 +1448,9 @@
       "setupGuide": "设置指南",
       "secretNote": "它的密钥特意在你的终端里设置，这样密钥值不会经过此页面或你的智能体。",
       "verifyWith": "然后检查是否生效",
+      "showCommand": "显示命令",
+      "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
       "buildTitle": "编写你自己的插件",
       "buildBody": "插件为 repowise 补充 git 之外的信息，比如其他问题跟踪器、生产环境数据或团队目录。",
       "guide": "阅读插件指南",
@@ -1590,10 +1593,7 @@
         "readerLevel": "阅读深度"
       },
       "modelAsk": "添加模型，为这些页面写出原理和原因。",
-      "modelReady": "已有可用的模型。{source}。",
-      "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。",
-      "copyPrompt": "复制提示词",
-      "copied": "已复制"
+      "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。"
     },
     "tree": {
       "searchPlaceholder": "搜索文档...",
@@ -2408,9 +2408,9 @@
   "overview": {
     "ask": {
       "placeholder": "问问某段代码如何工作、在哪里，或改动会影响什么",
-      "suggestion1": "认证是怎么工作的？",
-      "suggestion2": "重试逻辑在哪里？",
-      "suggestion3": "这个模块为什么这样组织？",
+      "tour": "{repo} 是做什么的？我应该从哪里开始读？",
+      "risky": "{repo} 里哪些文件改动风险最高？为什么？",
+      "unused": "{repo} 里有哪些代码已经没有任何地方调用？",
       "label": "就这个代码库提问",
       "submit": "提问",
       "hotspotOwners": "谁最熟悉 {path}？它为什么改动这么频繁？",
@@ -3501,6 +3501,7 @@
       "copied": "已复制",
       "showCommand": "显示命令",
       "hideCommand": "隐藏命令",
+      "fillNote": "把 {placeholder} 换成你自己的值。你的智能体会向你询问。",
       "dismiss": "隐藏此步骤",
       "refresh": "刷新",
       "hidden": {
@@ -3511,7 +3512,7 @@
       },
       "hosted": {
         "docs": "或使用 repowise.dev，已含模型",
-        "plugins": "托管版 repowise.dev 提供现成的集成。"
+        "plugins": "或使用 repowise.dev，在卡片上连接，这里无需任何令牌"
       }
     },
     "maintenance": "索引维护",

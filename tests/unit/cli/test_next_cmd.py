@@ -217,8 +217,11 @@ def test_no_index_is_a_message_not_a_crash(tmp_path: Path) -> None:
 
 def test_status_carries_a_next_block_and_json_counts() -> None:
     view = _view(
-        [_action(1, "improve_signal", "Add a report")],
-        [_action(2, "plan", "Split `src/big.py`"), _action(3, "improve_signal", "Add a report")],
+        [_action(1, "improve_signal", "Add a report", rung=4)],
+        [
+            _action(2, "plan", "Split `src/big.py`"),
+            _action(3, "improve_signal", "Add a report", rung=4),
+        ],
     )
 
     lines = status_cmd._next_actions_lines(view)
@@ -471,7 +474,9 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     setup = view["setup"]
     assert setup["agent"]["state"] in ("none", "configured")
     assert 1 not in setup["rungs_done"]
-    assert setup["open"] == view["horizons"]["week"]["by_tier"]["improve_signal"]
+    # The count is rungs, not rows: each rung with a row, and the agent until it calls.
+    rungs = {a["rung"] for a in week if a["tier"] == "improve_signal" and a["rung"] in range(1, 6)}
+    assert setup["open"] == len(rungs | {2})
     # No agent has called this index yet, so the pass is not offered.
     assert setup["offer"] is None and setup["dismissed"] is False
     stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))
@@ -709,10 +714,10 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
         ],
         default_repo="api",
     ).save(tmp_path)
-    for name, open_steps in (("api", 0), ("web", 3)):
+    for name, open_steps, rungs in (("api", 0, []), ("web", 3, [1, 4, 7])):
         (tmp_path / name / ".repowise").mkdir(parents=True)
         (tmp_path / name / ".repowise" / "setup.json").write_text(
-            json.dumps({"open": open_steps}), encoding="utf-8"
+            json.dumps({"open": open_steps, "rungs_open": rungs}), encoding="utf-8"
         )
         (tmp_path / name / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
     (tmp_path / "docs" / ".repowise").mkdir(parents=True)  # a config, no index
@@ -733,9 +738,11 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
     assert out == render_finish_setup_workspace([str(tmp_path / "web")]) + "\n"
     monkeypatch.chdir(tmp_path)
     # Every member says zero steps left: one line, not a pass over finished repos.
-    (tmp_path / "web" / ".repowise" / "setup.json").write_text('{"open": 0}', encoding="utf-8")
-    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
-    assert out == "Setup has no step left in any indexed repository of this workspace.\n"
+    # Only the agent rung (no row to work) or only depth rows left: not listed either.
+    for answer in ('{"open": 0}', '{"open": 1, "rungs_open": []}', '{"open": 0, "rungs_open": [7]}'):
+        (tmp_path / "web" / ".repowise" / "setup.json").write_text(answer, encoding="utf-8")
+        out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False)
+        assert out.output == "Setup has no step left in any indexed repository of this workspace.\n"
 
 
 def test_a_depth_row_never_leads_it_folds(canned, tmp_path: Path) -> None:
@@ -765,3 +772,22 @@ def test_the_list_reads_setup_steps_past_the_stored_cap_json_does_not(
     _run(str(tmp_path))
     _run(str(tmp_path), "--format", "json")
     assert asked == [True, False]
+
+
+def test_init_stores_the_first_setup_answer_for_the_first_call_to_mark(tmp_path: Path) -> None:
+    """With no answer stored, an agent's first call has nothing to mark called."""
+    from repowise.cli.commands.init_cmd._finish import _record_setup_answer
+    from repowise.core.setup_state import read_setup_state, record_agent_call
+
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+    assert read_setup_state(repo_path) == {}
+
+    _record_setup_answer(repo_path)
+
+    stored = read_setup_state(repo_path)
+    assert stored["agent"]["state"] in ("none", "configured") and stored["open"] >= 1
+    record_agent_call(repo_path, "2026-12-09T10:00:00.000000Z")
+    assert read_setup_state(repo_path)["offer"] == "finish_setup"
+

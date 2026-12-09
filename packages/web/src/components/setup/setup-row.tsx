@@ -6,7 +6,7 @@ import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import { cn } from "@/lib/utils/cn";
-import type { SetupMsg, SetupRow, SetupTone } from "./setup-rows";
+import type { PluginStep, SetupMsg, SetupRow, SetupTone } from "./setup-rows";
 
 /**
  * Status dots from the palette's fixed jobs: green done, amber attention,
@@ -92,10 +92,13 @@ export function SetupRowView({ row, action, children }: Props) {
           <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{text(row.note)}</p>
         )}
         {children}
-        <div className="mt-1.5">
-          <SetupCommand command={row.command} />
-        </div>
-        {row.secret && <SecretLine secret={row.secret} />}
+        {row.steps ? (
+          <PluginSteps steps={row.steps} />
+        ) : (
+          <div className="mt-1.5">
+            <SetupCommand command={row.command} />
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         {!attention && action}
@@ -105,8 +108,61 @@ export function SetupRowView({ row, action, children }: Props) {
   );
 }
 
+type Grouped = PluginStep | { kind: "fills"; commands: string[] };
+
+/** Runs of settings with a placeholder, folded into one group. */
+function groupFills(steps: readonly PluginStep[]): Grouped[] {
+  const out: Grouped[] = [];
+  for (const step of steps) {
+    const last = out[out.length - 1];
+    if (step.kind !== "fill") out.push(step);
+    else if (last?.kind === "fills") last.commands.push(step.command);
+    else out.push({ kind: "fills", commands: [step.command] });
+  }
+  return out;
+}
+
+/**
+ * A plugin's steps in the order they are taken: install, settings, the
+ * secret, the first sync. Settings with a placeholder wait behind "Show
+ * command" with a note that the person fills them in, so the row never leads
+ * with a command that runs wrong as printed; the prompt leads instead.
+ */
+function PluginSteps({ steps }: { steps: readonly PluginStep[] }) {
+  return groupFills(steps).map((step) => {
+    if (step.kind === "fills") return <FillLine key={step.commands.join(" ")} commands={step.commands} />;
+    if (step.kind === "secret") return <SecretLine key={step.command} secret={step} />;
+    return (
+      <div key={step.command} className="mt-1.5">
+        <SetupCommand command={step.command} />
+      </div>
+    );
+  });
+}
+
+/** Settings the person fills in, behind a toggle, with who fills them. */
+function FillLine({ commands }: { commands: string[] }) {
+  const t = useTranslations("setup.step");
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1.5 flex flex-col items-start gap-1">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={TOGGLE}>
+        {open ? t("hideCommand") : t("showCommand")}
+      </button>
+      {open && (
+        <>
+          <p className="text-xs text-[var(--color-text-tertiary)]">{t("fillNote", { placeholder: "<value>" })}</p>
+          {commands.map((command) => (
+            <SetupCommand key={command} command={command} />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** A secret the person sets in their own terminal, said to be on purpose. */
-function SecretLine({ secret }: { secret: NonNullable<SetupRow["secret"]> }) {
+function SecretLine({ secret }: { secret: { key: string; command: string } }) {
   const t = useTranslations("setup.row.plugin");
   return (
     <div className="mt-1.5 flex flex-col items-start gap-1">

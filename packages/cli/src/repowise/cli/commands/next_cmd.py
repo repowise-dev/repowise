@@ -156,7 +156,10 @@ def sentence(view: dict[str, Any], horizon: str) -> str:
     from repowise.core.analysis.actions.summary import summarize
 
     anchor = view.get("anchor")
-    return summarize(view["horizons"], datetime.fromisoformat(anchor) if anchor else None)[horizon]
+    when = datetime.fromisoformat(anchor) if anchor else None
+    # The setup count the view carries, when it read the setup facts.
+    steps = (view.get("setup") or {}).get("open")
+    return summarize(view["horizons"], when, steps if isinstance(steps, int) else None)[horizon]
 
 
 def render_title(title: str) -> str:
@@ -414,11 +417,14 @@ def _setup_prompt(target: Any) -> str:
 
 def _members_with_steps(ws_root: Path, target: Any) -> list[str] | str:
     """Indexed members whose stored setup answer has steps left, or the line saying none has."""
-    from repowise.core.setup_state import read_setup_state
+    from repowise.core.setup_state import has_setup_rows, read_setup_state
 
     state = Path(".repowise") / "state.json"
     indexed = [r.path for r in target.ws_config.repos if (ws_root / r.path / state).is_file()]
-    waiting = [p for p in indexed if read_setup_state(ws_root / p).get("open") != 0]
+    # A member with no answer yet is listed; one whose only open rung is its
+    # agent is not, as the pass has no row to work there.
+    answers = {p: read_setup_state(ws_root / p) for p in indexed}
+    waiting = [p for p in indexed if not answers[p] or has_setup_rows(answers[p])]
     if waiting:
         return waiting
     if indexed:

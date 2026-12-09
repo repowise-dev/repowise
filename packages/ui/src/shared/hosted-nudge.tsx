@@ -24,7 +24,7 @@ export interface HostedNudgeProps {
   href: string;
   /** The free next step, rendered before "See how". */
   action?: React.ReactNode;
-  /** `neutral` for a quiet line where the page's one point of attention is elsewhere. */
+  /** `neutral` for a quiet line where the page's one point of attention is elsewhere: rule, icon and link all neutral. */
   tone?: NoticeTone | undefined;
   className?: string;
 }
@@ -71,7 +71,11 @@ export function HostedNudge({ id, text, href, action, tone = "info", className }
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className={
+              tone === "neutral"
+                ? "text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)]"
+                : "text-[var(--color-accent-primary)] hover:underline"
+            }
           >
             See how
           </a>

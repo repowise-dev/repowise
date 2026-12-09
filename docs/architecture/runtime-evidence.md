@@ -523,12 +523,12 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
-| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, or a v1 document |
+| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, any other tracker's `errors-export`, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
 `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
@@ -863,6 +863,7 @@ repowise evidence add traces.jsonl --runtime-root /app                          
 |---|---|---|
 | `sentry-event` | One Sentry event's JSON (the event page's JSON link, or `GET /api/0/organizations/{org}/issues/{id}/events/latest/`), an array of them, or JSON Lines; detected by `event_id` (or `eventID`) and a field every event has, or by the `exception.values` interface an SDK's own payload writes first | One group per event (an event id seen twice is read once; grouped by fingerprint at conversion); the type and `mechanism.handled` of the exception reported, `level`, `release`, `environment`, `transaction` and the request method |
 | `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
+| `errors-export` | A plugin for any other error tracker: one tracker scope, environment and window, each issue with its window counts and one sample; detected by its `"repowise_errors_export": 1` marker. Spec below | The issue as one group (`<provider>:<instance>/<scope>:<id>`, the workload `<provider>:<instance>/<scope>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, `type`, `handled`, and the sample's frames (structured, or a printed stack read as `otlp-json` reads one), release, commit, method and route |
 | `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object; also Grafana Tempo's trace-by-id responses, one per line: `/api/traces/<id>` (`{"batches": [...]}`, base64 ids, enums by name) and `/api/v2/traces/<id>` (`{"trace": {"resourceSpans": [...]}, "status": ...}`; a body with no trace adds nothing, and a `PARTIAL` one is counted as `partial_trace`); ids read as hex whichever way they are written, so a span in both counts once | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
 
 A reader only reads the file; the conversion (`evidence/error_convert.py`)
@@ -923,13 +924,92 @@ joins it, the same way for every format:
   is a path template whose dynamic segments are all parameters (`/users/{id}`,
   `GET /users/:id`, `/users/<int:id>`) and a stored route has that template, or
   is exactly a stored route with no parameter, as stored; a view name, a URL,
-  or a static path in another case is no route.
+  or a static path in another case is no route. An `errors-export` sample's
+  `route` is held to the same rule.
 - **Never read**: exception messages, URLs, query strings, users, request
   bodies, locals, breadcrumbs, log bodies.
 - **Caps**: 100,000 events (or issues) and 256 raw frames per sample are
   read; then the caps above apply before the join. Every cut is counted in
   the run's `skipped` (`events_dropped`, `frames_dropped`, `groups_truncated`,
   `duplicate_event`).
+
+#### Any other error tracker: the `errors-export` format
+
+`errors-export` is the contract a plugin for an error tracker other than
+Sentry or OpenTelemetry writes (Datadog Error Tracking, Rollbar, New Relic,
+Honeybadger, Bugsnag, Application Insights, Google Cloud Error Reporting).
+The plugin fetches the tracker's grouped errors for a window and maps fields
+onto this document. It never resolves paths, parses stack text or joins
+anything: paths stay as the runtime wrote them, a printed stack stays text,
+and core reads and places both as it does for Sentry and OpenTelemetry. A
+plugin's `EvidenceSource` returns it as
+`SourceBatch(kind="error_event", data=<the JSON bytes>, format="errors-export")`;
+the same file works offline with `repowise evidence add errors.json --runtime-root /srv/app`.
+
+```json
+{
+  "repowise_errors_export": 1,
+  "provider": "rollbar",
+  "instance": "api.rollbar.com",
+  "scope": "acme-api",
+  "environment": "production",
+  "window": {"start": "2026-12-05T00:00:00Z", "end": "2026-12-06T00:00:00Z"},
+  "issues": [
+    {
+      "id": "4211", "type": "KeyError", "handled": false, "level": "error", "status": "active",
+      "count": 812, "users": 97,
+      "first_seen": "2026-12-05T01:00:00Z", "last_seen": "2026-12-05T11:00:00Z", "seen_scope": "window",
+      "sample": {
+        "event": "occ-9001", "at": "2026-12-05T11:00:00Z",
+        "release": "2.4.0", "commit": "<full commit sha>",
+        "method": "GET", "route": "/api/users/{id}", "platform": "python",
+        "frames_order": "caller_first",
+        "frames": [
+          {"filename": "/srv/app/app/users.py", "function": "get_user", "lineno": 5},
+          {"filename": "/srv/app/app/db.py", "function": "load", "lineno": 2}
+        ]
+      }
+    }
+  ]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `repowise_errors_export` | yes, the first key | The integer `1`. Another value is refused, not misread. Only a document that opens with it is read as this format |
+| `provider` | yes | The tracker, lowercase letters, digits, `-` and `_` (`datadog`, `rollbar`, `newrelic`). Names the workload, the group key and the run's tool. `sentry`, `otel` and `opentelemetry` are refused: those trackers have their own formats |
+| `instance` | yes | The tracker's host or account, one segment of letters, digits and `._~-` (a port allowed): `api.rollbar.com`, `datadoghq.eu`. Lowercased |
+| `scope` | yes | The project, service or app the issues belong to, one or two `/`-separated segments of letters, digits and `._~-` |
+| `environment` | no | The environment every issue was filtered to; the run's environment |
+| `window.start`, `window.end` | yes | ISO 8601 with a UTC offset; the window the counts cover |
+| `issues` | yes | A list, `[]` for a window with no errors (stored as an empty run) |
+| `issues[].id` | yes | The tracker's group id, a string or integer of letters, digits and `._:~-`, up to 128. Unique in the file |
+| `issues[].type` | yes | The exception class (`KeyError`, `java.lang.IllegalStateException`), one token with no space or `@` |
+| `issues[].count` | yes | The group's events in the window, a whole number up to 2^53 |
+| `issues[].users` | no | Users affected in the window; `null` when the tracker does not say |
+| `issues[].handled`, `level`, `status` | no | As the tracker reports them |
+| `issues[].first_seen`, `last_seen` | no | ISO 8601 with a UTC offset; when either is given, `seen_scope` says whether they are the `window`'s or the group's `lifetime` |
+| `issues[].sample` | no | One event of the group: its stack, release and route. `null` when none was fetched |
+| `sample.event`, `sample.at` | no | The event's id (letters, digits and `-`, up to 64; any other is not kept) and time |
+| `sample.release`, `sample.commit` | no | The release as the SDK set it and an explicit commit; a frame joins only when one of them is a full commit SHA |
+| `sample.method`, `sample.route` | no | The request's method and the route it matched, as a path (`/users/{id}`, `GET /users/:id`). A route holding anything but path characters and parameter brackets (a query, a space, an `@`) is not kept, and the rest are held to the Sentry transaction rule above: kept only when it is a parameter template a stored route has, or exactly a stored parameterless route |
+| `sample.platform` | with `stacktrace` | The runtime: `python`, `node`, `javascript`, `java`, `csharp`, `go`, ... |
+| `sample.frames` | one of these two | Structured frames in Sentry's frame shape: `filename`, `abs_path`, `module`, `function`, `lineno`, `colno`, `in_app`, and `chain` (0 for the exception reported, 1 its cause, ...; default 0, below 64). A frame's own `platform` overrides the sample's |
+| `sample.frames_order` | with `frames` | `leaf_first` or `caller_first`: which end of the list raised. No default, so a reversed stack is never read |
+| `sample.stacktrace` | one of these two | The stack as the runtime printed it (a Python traceback, a JVM or .NET trace with `Caused by:`, a Node or Go trace), read by `stack_trace.parse_frames` as an OpenTelemetry `exception.stacktrace` is |
+
+- **Refused, with what to fix**: a missing or malformed required field, an
+  issue id repeated, `frames` with no `frames_order` (or an unknown one), a
+  `stacktrace` with no `platform`, a sample with both `frames` and `stacktrace`. A file is stored
+  whole or not at all.
+- **Ignored**: every other field, so a newer plugin's field never breaks an
+  older repowise. A window with no issue still stores an empty run under the
+  document's workload and environment. Messages, user ids and emails, request data, URLs, tags and
+  locals are never read, even when the file holds them.
+- **Placement** is the rule above for every reader: frames through
+  `frame_resolver` under `--runtime-root` (the plugin's `runtime_root`
+  setting), a provider's `in_app: false` is a library, a frame with no flag is
+  judged by where it is, and a sample with no full commit SHA joins no frame.
 
 #### Route latency from a Prometheus scrape
 

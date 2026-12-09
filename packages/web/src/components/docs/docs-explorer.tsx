@@ -32,7 +32,6 @@ import { BulkGenerateDialogs, BulkWriteButton, NoProseNotice } from "./bulk-gene
 import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
 import { useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
-import { useModelReady } from "@/components/setup/use-setup-actions";
 import { usePageStepBand } from "@/components/setup/page-step";
 import type { StepAction } from "@repowise-dev/ui/setup/step-states";
 import { isStubPage, isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
@@ -106,28 +105,31 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     [pages],
   );
   const hasStubs = stubCount > 0;
-  const modelAskShown = useMemo(
+  const modelAskApplies = useMemo(
     () => showsModelAsk(selectedPage, hasStubs, pages),
     [selectedPage, hasStubs, pages],
   );
-  const stepSkip = modelAskShown ? MODEL_ASK_RULES : NO_RULES;
-  // Read only where the model ask shows: the landing page, with stubs left.
-  const modelReady = useModelReady(selectedPage?.page_type === "repo_overview" && hasStubs ? repoId : null);
   const bulk = useBulkGenerate(repoId);
   // The open docs step, in the reading column; it also carries the page's one
   // hosted tip while pages are still rendered from structure.
   const docsStep = usePageStepBand({
     repoId,
     view: "repo.docs",
-    skip: stepSkip,
     nudges: [hasStubs && "docs"],
     // The write button is the same action as the model step: it moves into
     // the band while the band is up, and the toolbar drops its copy.
     actions: modelStepActions(stubCount, t("bulk.button", { count: stubCount }), bulk),
+    // With no model step served (no model found here), the landing page's
+    // NoProseNotice asks in its own words and carries the hosted tip.
+    ownAsk: modelAskApplies,
     className: "mb-5",
   });
-  // While the docs model step's band is up, it is the write action's one ask.
+  // One ask for the write action: the band while the model step is up, else
+  // the landing page's notice, else the toolbar button.
   const modelStep = docsStep.shown && docsStep.step?.rule === "docs_model_ready";
+  // While the payload is read on the landing page, the button waits too, so it
+  // never shows for a moment before the notice or the band takes over.
+  const writeAsked = modelStep || docsStep.ownAskUp || (modelAskApplies && !docsStep.settled);
   const treeCopy = useDocsTreeCopy();
 
   // Keep the selected page in sync with the ?page= URL param. This fires on
@@ -403,7 +405,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           )}
           {selectedPage && <PageAsk page={selectedPage} />}
           <BulkWriteButton
-            count={modelStep ? 0 : stubCount}
+            count={writeAsked ? 0 : stubCount}
             running={bulk.jobId != null}
             onClick={bulk.open}
           />
@@ -436,13 +438,13 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
       >
         <BulkGenerateDialogs flow={bulk} repoId={repoId} onGenerated={handleGenerated} />
 
-        {selectedPage?.page_type === "repo_overview" && (
+        {docsStep.ownAskUp && (
           <NoProseNotice
             pages={pages}
             count={stubCount}
             running={bulk.jobId != null}
             onClick={bulk.open}
-            ready={modelReady}
+            link={docsStep.tipLink}
             className="mx-3 mt-3 sm:mx-6"
           />
         )}
@@ -481,11 +483,7 @@ function modelStepActions(
   return { docs_model_ready: { label, onClick: bulk.open, disabled: bulk.jobId != null } };
 }
 
-/** The step the landing page's NoProseNotice asks for in its own words. */
-const MODEL_ASK_RULES: readonly string[] = ["docs_model_ready"];
-const NO_RULES: readonly string[] = [];
-
-/** The landing page's NoProseNotice is up: while it shows, it is the docs model step. */
+/** The landing page's NoProseNotice applies: no page carries model prose yet. */
 function showsModelAsk(
   page: { page_type?: string } | null,
   hasStubs: boolean,
