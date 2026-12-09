@@ -1,9 +1,8 @@
 "use client";
 
 import { forwardRef, useLayoutEffect, useState } from "react";
-import { PanelLeft, PanelLeftClose } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { cn } from "@/lib/utils/cn";
+import { TreeToggle as SharedTreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 
 /** Where the pages tree becomes a column beside the reader: lg, the same
  *  breakpoint as the app sidebar's full width and every other side panel. */
@@ -69,32 +68,14 @@ export const TreeToggle = forwardRef<
   { open: boolean | null; onToggle: () => void }
 >(function TreeToggle({ open, onToggle }, ref) {
   const t = useTranslations("docs");
-  const label = open === false ? t("explorer.showTree") : t("explorer.hideTree");
   return (
-    <button
+    <SharedTreeToggle
       ref={ref}
-      type="button"
-      onClick={onToggle}
-      aria-label={label}
-      aria-expanded={open ?? undefined}
-      aria-controls="docs-pages-tree"
-      title={label}
-      className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-        open && "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
-      )}
-    >
-      {open === null ? (
-        <>
-          <PanelLeft className="h-3.5 w-3.5 lg:hidden" />
-          <PanelLeftClose className="hidden h-3.5 w-3.5 lg:block" />
-        </>
-      ) : open ? (
-        <PanelLeftClose className="h-3.5 w-3.5" />
-      ) : (
-        <PanelLeft className="h-3.5 w-3.5" />
-      )}
-      <span className={cn(open !== false && "lg:hidden")}>{t("explorer.pagesToggle")}</span>
-    </button>
+      open={open}
+      onToggle={onToggle}
+      showLabel={t("explorer.showTree")}
+      hideLabel={t("explorer.hideTree")}
+      pagesLabel={t("explorer.pagesToggle")}
+    />
   );
 });
