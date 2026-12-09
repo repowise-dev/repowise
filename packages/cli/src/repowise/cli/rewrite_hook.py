@@ -645,7 +645,7 @@ _OUTSIDE_REPO_RE = re.compile(r"^(?:[~/\\]|[A-Za-z]:)")
 _PATH_SEP_RE = re.compile(r"[\\/]")
 
 
-def auto_approvable(command: str) -> bool:
+def auto_approvable(command: str, cwd: str = "", repo_root: str = "") -> bool:
     """Whether a rewrite of *command* may carry ``allow``.
 
     Only when every segment of it is read-only by construction: a recognized
@@ -658,13 +658,27 @@ def auto_approvable(command: str) -> bool:
     (``FOO=1 git status``, ``/tmp/git status``, ``npx tsc``), or writes a file
     through a redirect other than ``2>/dev/null``.
 
+    Given *cwd*, every relative path is also resolved, following symlinks and
+    any ``cd`` earlier in the chain, and must land inside *repo_root* (or
+    *cwd*, for a worktree that borrows another checkout's index): a committed
+    symlink to ``~`` is a path outside the repo too.
+
     Deliberately separate from the per-repo posture: the final decision is
     ``allow`` only when the posture says ``allow`` and this says True.
     """
     segments = _approval_segments(command)
-    return segments is not None and all(
-        _segment_approvable(words, piped) for words, piped in segments
-    )
+    if segments is None:
+        return False
+    boundary = repo_root if cwd and _is_within(cwd, repo_root) else cwd
+    base = cwd
+    for words, piped in segments:
+        if not _segment_approvable(words, piped):
+            return False
+        if cwd and not all(_resolves_within(word, base, boundary) for word in words[1:]):
+            return False
+        if words and words[0] == "cd":
+            base = os.path.join(base, words[1].strip("\"'"))
+    return True
 
 
 def _approval_segments(command: str) -> list[tuple[list[str], bool]] | None:
@@ -719,6 +733,10 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
     first = _bare_tool(words, head)
     if first is None:
         return False
+    if first == "cd":
+        # A bare `cd` goes home and `cd -` goes back, so the relative paths
+        # after either would be judged against the wrong directory.
+        return len(words) == 2 and not words[1].strip("\"'").startswith("-")
     if first in _INERT_SEGMENT_TOKENS:
         return True
     if first in READONLY_SEGMENT_TOOLS:
@@ -747,21 +765,48 @@ def _bare_tool(words: list[str], head: str) -> str | None:
     return first
 
 
+def _arg_value(word: str) -> str:
+    """*word* unquoted, or the value of the flag it spells (``--x=v``, ``-Iv``)."""
+    value = word.strip("\"'")
+    if value.startswith("--"):
+        value = value.partition("=")[2]
+    elif value.startswith("-"):
+        value = value[2:]  # a one-letter flag with its value attached: -I/usr
+    return value.strip("\"'")
+
+
 def _reaches_outside_repo(word: str) -> bool:
     """Whether *word*, or the value of the flag it spells, is a path outside the repo.
 
     Ceiling: a search pattern that starts with ``/`` (``rg "/api/v1"``) reads
     as a path too, which costs that rewrite its approval and never more.
     """
-    value = word.strip("\"'")
-    if value.startswith("--"):
-        value = value.partition("=")[2]
-    elif value.startswith("-"):
-        value = value[2:]  # a one-letter flag with its value attached: -I/usr
-    value = value.strip("\"'")
+    value = _arg_value(word)
     if not value:
         return False
     return bool(_OUTSIDE_REPO_RE.match(value)) or ".." in _PATH_SEP_RE.split(value)
+
+
+def _resolves_within(word: str, base: str, boundary: str) -> bool:
+    """Whether *word*, read as a path from *base*, stays inside *boundary* after symlinks.
+
+    Words that are not paths (patterns, revisions) resolve to a name that does
+    not exist under *base*, which is inside, so they cost nothing.
+    """
+    value = _arg_value(word)
+    return not value or _is_within(os.path.join(base, value), boundary)
+
+
+def _is_within(path: str, root: str) -> bool:
+    if not root:
+        return False
+    try:
+        real, top = os.path.realpath(path), os.path.realpath(root)
+        return os.path.commonpath([os.path.normcase(real), os.path.normcase(top)]) == (
+            os.path.normcase(top)
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _has_write_or_exec_flag(tool: str, args: list[str]) -> bool:
@@ -1114,7 +1159,7 @@ def _decide(
     # No setting can approve a command that runs or writes something: it is
     # still rewritten, and the agent asks the user as it would for the raw
     # command. Under Codex and Cursor, which cannot ask, it passes through.
-    if permission == "allow" and not auto_approvable(command):
+    if permission == "allow" and not auto_approvable(command, cwd, repo_root):
         permission = "ask"
     late_bail = _late_bail(family, command, cwd, repo_root, session_id)
     if late_bail is not None:

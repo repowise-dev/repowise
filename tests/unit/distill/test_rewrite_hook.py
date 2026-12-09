@@ -973,6 +973,10 @@ class TestAutoApproval:
             "ls ~/.ssh",
             "cd .. && ls",
             "cd /etc && cat passwd",
+            "cd && cat .ssh/id_rsa",
+            "cd; ls",
+            "cd - && ls",
+            "cd -P src && ls",
             r"ls C:\Users",
             "ls C:/Users",
             r"cat \\server\share\x.log",
@@ -1073,3 +1077,24 @@ class TestAutoApproval:
         payload = _payload("git status", str(repo), agent_id="sub-1", agent_type="Explore")
         hso = json.loads(_run_main(monkeypatch, payload))["hookSpecificOutput"]
         assert hso["permissionDecision"] == "allow"
+
+    def test_a_bare_cd_chain_is_asked(self, repo) -> None:
+        # `cd` alone goes home, so `.ssh/id_rsa` after it is not a repo path.
+        result = decide("cd && ls && cat .ssh/id_rsa", str(repo))
+        assert result is not None and result.permission == "ask"
+
+    def test_cd_into_the_repo_moves_the_base(self, repo) -> None:
+        (repo / "src").mkdir()
+        assert rewrite_hook.auto_approvable("cd src && cat a.py", str(repo), str(repo))
+
+    def test_a_symlink_out_of_the_repo_is_outside(self, repo, tmp_path_factory) -> None:
+        outside = tmp_path_factory.mktemp("home")
+        (outside / "id_rsa").write_text("secret", encoding="utf-8")
+        try:
+            (repo / "link").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks need privileges on this platform")
+        assert not rewrite_hook.auto_approvable("cat link/id_rsa", str(repo), str(repo))
+        assert not rewrite_hook.auto_approvable("cd link && cat id_rsa", str(repo), str(repo))
+        assert not rewrite_hook.auto_approvable("grep -r key link", str(repo), str(repo))
+        assert rewrite_hook.auto_approvable("grep -r key src", str(repo), str(repo))
