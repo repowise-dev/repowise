@@ -665,7 +665,11 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   }
   // A stored run counts once the `runtime_missing` step is gone: while it is open, only
   // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
-  const stored = Boolean(o.evidenceStatus) && o.evidenceStatus !== "no_runtime_data";
+  // Connected when runs are stored, or when the server counts the running
+  // system done (a synced source such as an error tracker ranks no profile).
+  const facts = ladderFacts(s);
+  const stored =
+    (Boolean(o.evidenceStatus) && o.evidenceStatus !== "no_runtime_data") || (facts !== null && rungDone(facts, 5) === true);
   if (stored && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
@@ -690,7 +694,12 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
     const found = whyValue(step, "found");
     const steps = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
     const secret = steps.map((c) => SET_SECRET.exec(c)).find((m) => m !== null);
-    const command = step.command ?? steps[0] ?? "repowise plugins";
+    // The secret is the person's to set: the agent runs the other steps and waits for it.
+    const agentSteps = steps.filter((c) => !SET_SECRET.test(c));
+    const command = agentSteps[0] ?? step.command ?? "repowise plugins";
+    const waitLine = secret
+      ? ` I set ${secret[1]} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
+      : "";
     return [
       {
         id: `plugin-${step.plugin}`,
@@ -706,10 +715,10 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
         prompt: {
           repoName: o.repoName,
           title: plainTitle(step.title),
-          state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have: ask me once, and never make one up.`,
+          state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
           command,
           verify: "status",
-          items: steps,
+          items: agentSteps,
         },
       } satisfies SetupRow,
     ];
@@ -835,7 +844,9 @@ export function ladderFacts(s: SetupResponse): LadderFacts | null {
     indexUpToDate: s.index.state === "up_to_date",
     agentCalled: !s.calls_available && !s.agents_available && !s.setup.agent ? null : agentDone(s),
     rungsDone: s.setup.rungs_done ?? [],
-    rungsOpen: s.setup.rungs_open ?? [],
+    // The onboarding step (connect an agent, build the docs) is not a ranked
+    // row, so its rung is open while core leads with it.
+    rungsOpen: [...(s.setup.rungs_open ?? []), ...(s.setup.onboarding_step ? [s.setup.onboarding_step.rung] : [])],
   };
 }
 

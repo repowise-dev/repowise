@@ -429,11 +429,24 @@ describe("setup steps on the rows", () => {
       action: { kind: "prompt" },
       secret: { key: "REPOWISE_PLUGIN_SENTRY_TOKEN", command: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
     });
-    expect(r.prompt.items).toEqual([
-      "repowise plugins add sentry",
-      "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN",
-      "repowise sources sync --source sentry",
-    ]);
+    // The secret is the person's: the agent's steps leave it out and wait for it.
+    expect(r.prompt.items).toEqual(["repowise plugins add sentry", "repowise sources sync --source sentry"]);
+    expect(r.prompt.state).toContain("I set REPOWISE_PLUGIN_SENTRY_TOKEN myself");
+  });
+
+  it("never hands the agent the secret as its first step", () => {
+    const step = stepFixture("plugin_suggested", {
+      plugin: "postgres",
+      command: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL",
+      commands: [
+        { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL" },
+        { purpose: "First sync", mcp: null, cli: "repowise sources sync --source postgres" },
+      ],
+    });
+    const r = row(deriveSetup(setupFixture({ setup: stepsFixture([step]) }), OPTS), "plugin-postgres");
+    expect(r.command).toBe("repowise sources sync --source postgres");
+    expect(r.prompt.command).toBe("repowise sources sync --source postgres");
+    expect(r.secret?.command).toBe("repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL");
   });
 
   it("falls back to core's words for a plugin the payload carries no catalog entry for", () => {
@@ -483,6 +496,12 @@ describe("ladder count", () => {
     expect(configured.agentCalled).toBe(false);
     const called = ladderFacts(setupFixture({ setup: steps([], { agent: { state: "called", first_call_at: "2026-10-25T11:00:00Z" } }) }))!;
     expect(called.agentCalled).toBe(true);
+  });
+
+  it("keeps the onboarding step's rung open while core leads with it", () => {
+    const docs = { stage: "build_docs" as const, rung: 3, title: "Build the docs", impact: "", command: "repowise update --full" };
+    const facts = ladderFacts(doneFixture({ setup: steps([], { rungs_done: [1, 2, 3, 4, 5], onboarding_step: docs }) }))!;
+    expect(ladderProgress(facts)).toEqual({ done: 4, total: 5 });
   });
 
   it("has no count while the steps could not be read", () => {

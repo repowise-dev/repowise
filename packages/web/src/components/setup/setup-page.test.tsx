@@ -336,7 +336,8 @@ describe("rows a setup rule raises", () => {
     expect(row.getByText("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN")).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: /^Copy prompt for your agent/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
-    expect(writeText.mock.calls[0]![0]).toContain("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN");
+    expect(writeText.mock.calls[0]![0]).toContain("I set REPOWISE_PLUGIN_SENTRY_TOKEN myself");
+    expect(writeText.mock.calls[0]![0]).not.toContain("`repowise config set-secret");
     expect(document.getElementById("plugin-sentry")?.getAttribute("data-row")).toBe("plugin-sentry");
     expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
   });
