@@ -294,7 +294,7 @@ def _is_present(setup: Any, agent_id: str) -> bool:
     return present is None or agent_id in present
 
 
-def _connected_names(setup: Any) -> list[str]:
+def connected_names(setup: Any) -> list[str]:
     """The wired agents this machine has. Config written for an absent one is not a connection."""
     connected = [
         s["name"] for s in getattr(setup, "tool_surfaces", ()) if _is_present(setup, s["id"])
@@ -323,7 +323,7 @@ def connected_lines(setup: Any) -> list[RenderableType]:
             )
         ]
 
-    connected = _connected_names(setup)
+    connected = connected_names(setup)
     lines: list[RenderableType] = []
     restart = [
         h["name"] for h in getattr(setup, "restart_hosts", ()) if _is_present(setup, h["id"])
@@ -419,7 +419,7 @@ def _agent_wired(setup: Any) -> bool:
     """This run left at least one agent able to reach the index."""
     if setup is None or getattr(setup, "editor_setup_disabled", False):
         return False
-    return bool(_connected_names(setup))
+    return bool(connected_names(setup))
 
 
 def _connect_action(setup: Any, prompt: str) -> str:

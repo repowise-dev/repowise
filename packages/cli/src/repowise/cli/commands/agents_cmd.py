@@ -469,16 +469,19 @@ _WROTE = frozenset({"created", "updated"})
 def _note_hand_off(payload: dict, repo_path: Path) -> None:
     """``restart_hosts`` and ``first_prompt``, the fields ``init --progress json`` carries.
 
-    An agent restarts when this run wrote its config (an instruction file
-    alone needs none, as in ``init``); the question is there once any agent
-    is wired, freshly or already.
+    An agent restarts when its config loads the server and this run wrote that
+    config (an instruction file alone needs none, as in ``init``); the
+    question is there once any agent chosen here loads it, freshly or already.
     """
+    from repowise.cli.commands.next_cmd import _connected_agents
     from repowise.core.agent_prompts import first_prompt
 
     def files(agent: dict) -> list[dict]:
         return [f for write in agent["writes"].values() for f in write["files"]]
 
-    wired = [a for a in payload["agents"] if any(f["action"] in (*_WROTE, "unchanged") for f in files(a))]
+    # Wired = its config now loads the repowise server (a hook alone is not a connection).
+    loads = set(_connected_agents(repo_path))
+    wired = [a for a in payload["agents"] if a["display_name"] in loads]
     payload["restart_hosts"] = [
         {"id": a["id"], "name": a["display_name"]}
         for a in wired

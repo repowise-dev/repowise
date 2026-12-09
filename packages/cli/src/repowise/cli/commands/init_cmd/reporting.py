@@ -195,10 +195,15 @@ def show_completion(
 
     if verbose:
         _show_generation_checks(result)
+    from repowise.cli.ui.finish_panel import connected_names
     from repowise.core.analysis.actions.setup import onboarding_step, step_fields
 
-    # The step the panel led with, its own fallback included.
-    onboarding = step_fields(facts.next_step or onboarding_step(scope, 0))
+    # The step the panel led with, its own fallback included. At the connect
+    # step an agent this run wired is "ask it", as the panel says, not "connect one".
+    step = facts.next_step or onboarding_step(scope, 0)
+    if step.stage == "connect_agent" and connected_names(setup):
+        step = onboarding_step(scope, 0, connected=connected_names(setup))
+    onboarding = step_fields(step)
     return Completion(steps, stood_out, facts.first_prompt, onboarding)
 
 
