@@ -1453,7 +1453,7 @@
     },
     "provider": {
       "title": "Default model",
-      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page.",
+      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page. Keys and models save when you press Save.",
       "embedderLabel": "Embedder",
       "embedderHint": "What semantic search is built from. The mock embedder disables it.",
       "embedderOffNote": "Semantic search is off. Set <code>REPOWISE_EMBEDDER</code> on the server for real retrieval.",
@@ -1620,7 +1620,7 @@
     },
     "delete": {
       "button": "Delete Repository",
-      "toastDeleted": "Deleted {name} — {pages} pages removed",
+      "toastDeleted": "Deleted {name} and its {pages} pages",
       "toastFailed": "Failed to delete: {error}",
       "title": "Delete repository",
       "aria": "Delete {name}",

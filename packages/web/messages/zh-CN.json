@@ -1267,7 +1267,7 @@
     },
     "provider": {
       "title": "默认模型",
-      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。",
+      "description": "没有单独设置模型的代码仓库都使用它。要为某个代码仓库设置模型，请打开该仓库的设置页面。密钥和模型在你点击“保存”后保存。",
       "embedderLabel": "嵌入模型",
       "embedderHint": "语义搜索基于它构建。mock 嵌入模型会禁用语义搜索。",
       "embedderOffNote": "语义搜索已关闭。请在服务端设置 <code>REPOWISE_EMBEDDER</code> 以启用真实检索。",
@@ -1433,7 +1433,7 @@
     },
     "delete": {
       "button": "删除代码仓库",
-      "toastDeleted": "已删除 {name} —— 移除 {pages} 个页面",
+      "toastDeleted": "已删除 {name} 及其 {pages} 个页面",
       "toastFailed": "删除失败：{error}",
       "title": "删除代码仓库",
       "aria": "删除 {name}",
