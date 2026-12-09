@@ -674,27 +674,41 @@ def _approval_segments(command: str) -> list[tuple[list[str], bool]] | None:
     redirect other than a stderr duplicate or ``2>/dev/null``.
     """
     segments: list[tuple[list[str], bool]] = [([], False)]
-    tokens = tokenize(_STDERR_MERGE_RE.sub("", command.strip()))
     discard_next = False
-    for token in tokens:
+    for token in tokenize(_STDERR_MERGE_RE.sub("", command.strip())):
         if discard_next:
             if token.kind != "arg" or token.text != "/dev/null":
                 return None
             discard_next = False
-        elif token.kind == "arg":
-            segments[-1][0].append(token.text)
-        elif token.kind == "redirect":
-            descriptor, takes_target = parse_redirect(token.text)
-            if descriptor != "2":
-                return None
-            discard_next = takes_target
-        elif token.kind == "pipe" and token.text == "|":
-            segments.append(([], True))
-        elif token.kind == "op" and token.text in _CHAIN_OPS:
-            segments.append(([], False))
-        else:
+            continue
+        step = _approval_step(token)
+        if step is None:
             return None
+        if step == "arg":
+            segments[-1][0].append(token.text)
+        elif step == "target":
+            discard_next = True
+        elif step in ("pipe", "op"):
+            segments.append(([], step == "pipe"))
     return None if discard_next else segments
+
+
+def _approval_step(token) -> str | None:
+    """What one token does to a segment list, or None when it writes or substitutes.
+
+    ``"target"`` is a stderr redirect whose target is the next word, and
+    ``"keep"`` one that carries its target (``2>&1``, ``2>&-``).
+    """
+    if token.kind == "arg":
+        return "arg"
+    if token.kind == "redirect":
+        descriptor, takes_target = parse_redirect(token.text)
+        if descriptor != "2":
+            return None
+        return "target" if takes_target else "keep"
+    if token.kind == "pipe":
+        return "pipe" if token.text == "|" else None
+    return "op" if token.kind == "op" and token.text in _CHAIN_OPS else None
 
 
 def _segment_approvable(words: list[str], piped: bool) -> bool:
@@ -702,14 +716,8 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
     if not words:
         return True
     head = " ".join(words)
-    normalized = _normalize(head)
-    first = normalized.split(None, 1)[0] if normalized else ""
-    # Normalizing strips `VAR=` prefixes, executable paths and wrappers so the
-    # family table can match, but the rewrite keeps them: `/tmp/git status`
-    # runs that other git. Only a tool named bare is the tool we vetted.
-    if not first or first != words[0].lower():
-        return False
-    if any(_reaches_outside_repo(word) for word in words[1:]):
+    first = _bare_tool(words, head)
+    if first is None:
         return False
     if first in _INERT_SEGMENT_TOKENS:
         return True
@@ -721,6 +729,22 @@ def _segment_approvable(words: list[str], piped: bool) -> bool:
     if family in READ_ONLY_FAMILIES:
         return not _has_write_or_exec_flag(first, words[1:])
     return family == "build_output" and first == "tsc" and _tsc_checks_only(words[1:])
+
+
+def _bare_tool(words: list[str], head: str) -> str | None:
+    """The segment's tool when it is named bare and every argument stays in the repo.
+
+    Normalizing strips ``VAR=`` prefixes, executable paths and wrappers so the
+    family table can match, but the rewrite keeps them: ``/tmp/git status``
+    runs that other git. Only a tool named bare is the tool that was vetted.
+    """
+    normalized = _normalize(head)
+    first = normalized.split(None, 1)[0] if normalized else ""
+    if not first or first != words[0].lower():
+        return None
+    if any(_reaches_outside_repo(word) for word in words[1:]):
+        return None
+    return first
 
 
 def _reaches_outside_repo(word: str) -> bool:
