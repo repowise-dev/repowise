@@ -175,6 +175,46 @@ def test_repetition_aggregates_fill_fields_without_duplicate_series() -> None:
     assert "cv" not in sort
 
 
+def test_a_plain_run_carries_its_one_timing_as_the_median() -> None:
+    # The readers take time per operation from ``median`` (the benchmark list,
+    # evidence compare), so a plain run's one timing fills it as go test -bench
+    # does; without it a plain run showed no numbers and never compared.
+    by_name = {e["name"]: e for e in _parse(PLAIN).entries}
+    assert (by_name["BM_Sort/1024"]["mean"], by_name["BM_Sort/1024"]["median"]) == (210.5, 210.5)
+    assert (by_name["BM_Copy"]["mean"], by_name["BM_Copy"]["median"]) == (5.75, 5.75)
+
+
+def test_a_benchmark_that_did_not_run_is_counted_not_stored_as_zero() -> None:
+    # ``SkipWithError`` and ``SkipWithMessage`` write a row with a zero time
+    # (Google Benchmark 1.9.5 output); repeated rows of one benchmark count once.
+    errored = {
+        "name": "BM_Broken",
+        "run_type": "iteration",
+        "repetitions": 2,
+        "threads": 1,
+        "error_occurred": True,
+        "error_message": "fixture missing",
+        "iterations": 1,
+        "real_time": 0.0,
+        "cpu_time": 0.0,
+        "time_unit": "ns",
+    }
+    skipped = {
+        "name": "BM_Gpu",
+        "run_type": "iteration",
+        "skipped": True,
+        "skip_message": "no device",
+        "iterations": 0,
+        "real_time": 0.0,
+        "cpu_time": 0.0,
+        "time_unit": "ns",
+    }
+    payload = {**PLAIN, "benchmarks": [*PLAIN["benchmarks"], errored, errored, skipped]}
+    doc = _parse(payload)
+    assert [e["name"] for e in doc.entries] == ["BM_Sort/1024", "BM_Copy"]
+    assert doc.skipped == {"failed": 1, "skipped": 1}
+
+
 def test_a_file_without_a_benchmarks_list_is_refused() -> None:
     with pytest.raises(EvidenceFormatError):
         _convert({"context": {"num_cpus": 8}})
