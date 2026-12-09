@@ -1,12 +1,13 @@
 "use client";
 
 /**
- * Installed plugins and the sources they fetch from, for one repository: the
- * same facts `repowise plugins --format json` prints. Each plugin shows its
- * state, the settings it declares (secrets as set or not set, never a value)
- * and the command that finishes its setup; each fetching source shows its last
- * sync and a Sync now button. Plain settings link to the host's settings
- * editor, so this panel never edits a value itself.
+ * The plugins of one repository, as `repowise plugins --format json` prints
+ * them. First the catalog cards (suggested, then the rest, then connected),
+ * then the sources with their last sync and a Sync now button, then each
+ * installed plugin's state, settings (secrets as set or not set, never a
+ * value) and the command that finishes its setup, and last how to build your
+ * own. Plain settings link to the host's settings editor, so this panel never
+ * edits a value itself.
  */
 
 import * as React from "react";
@@ -18,9 +19,9 @@ import type {
 import { CommandLine } from "../shared/command-line";
 import { RelativeTime } from "../shared/relative-time";
 import { Button } from "../ui/button";
-import { cn } from "../lib/cn";
 import { SETTINGS_MICRO_LABEL, SettingsRow, SettingsRows } from "./settings-primitives";
 import { DEFAULT_PLUGINS_PANEL_LABELS, type PluginsPanelLabels } from "./plugins-panel-labels";
+import { PluginCatalog, StateMark, type Tone } from "./plugin-catalog";
 
 /** In `syncing`: a sync of every configured source is running. */
 export const ALL_SOURCES = "*";
@@ -31,40 +32,18 @@ export interface PluginsPanelProps {
   onSync?: (source: string) => Promise<void>;
   /** Where a plain setting is edited, or null to show it unlinked. */
   settingHref?: (key: string) => string | null;
-  /** The plugin guide, linked from the empty state. */
+  /** The plugin guide, linked from "Build your own plugin". */
   guideHref: string;
-  /** Shown under the empty state, e.g. a hosted tip. */
-  emptyExtra?: React.ReactNode;
+  /** One quiet line under the catalog cards, e.g. a hosted tip. Never above them. */
+  catalogExtra?: React.ReactNode;
   labels?: Partial<PluginsPanelLabels>;
-}
-
-type Tone = "ok" | "warn" | "error";
-
-const TONE_TEXT: Record<Tone, string> = {
-  ok: "text-[var(--color-text-secondary)]",
-  warn: "text-[var(--color-warning)]",
-  error: "text-[var(--color-error)]",
-};
-const TONE_DOT: Record<Tone, string> = {
-  ok: "bg-[var(--color-success)]",
-  warn: "bg-[var(--color-warning)]",
-  error: "bg-[var(--color-error)]",
-};
-
-/** A dot and a word: the plugin or sync state. */
-function StateMark({ tone, children }: { tone: Tone; children: React.ReactNode }) {
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs", TONE_TEXT[tone])}>
-      <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />
-      {children}
-    </span>
-  );
 }
 
 function pluginState(row: PluginRow, labels: PluginsPanelLabels): { tone: Tone; word: string } {
   if (row.status === "failed") return { tone: "error", word: labels.failed };
   if (row.status !== "loaded") return { tone: "warn", word: labels.status(row.status) };
-  if (row.configured === false) return { tone: "warn", word: labels.notConfigured };
+  // A setting not given yet is a step left, not a warning.
+  if (row.configured === false) return { tone: "neutral", word: labels.notConfigured };
   return { tone: "ok", word: labels.ready };
 }
 
@@ -92,7 +71,14 @@ function PluginItem({
           )}
         </span>
       }
-      hint={seams.length > 0 ? <span className="font-mono">{seams.join(", ")}</span> : undefined}
+      hint={
+        row.description || seams.length > 0 ? (
+          <span className="flex flex-col gap-0.5">
+            {row.description && <span>{row.description}</span>}
+            {seams.length > 0 && <span className="font-mono">{seams.join(", ")}</span>}
+          </span>
+        ) : undefined
+      }
     >
       <div className="flex flex-col gap-2">
         <StateMark tone={state.tone}>{state.word}</StateMark>
@@ -204,7 +190,7 @@ function SourceItem({
           </div>
         ) : (
           <>
-            <StateMark tone="warn">{labels.notConfigured}</StateMark>
+            <StateMark tone="neutral">{labels.notConfigured}</StateMark>
             {source.message && (
               <p className="text-xs text-[var(--color-text-secondary)]">{source.message}</p>
             )}
@@ -218,20 +204,15 @@ function SourceItem({
   );
 }
 
-function EmptyPlugins({
-  guideHref,
-  extra,
-  labels,
-}: {
-  guideHref: string;
-  extra: React.ReactNode;
-  labels: PluginsPanelLabels;
-}) {
+function BuildYourOwn({ guideHref, labels }: { guideHref: string; labels: PluginsPanelLabels }) {
   return (
-    <div className="flex flex-col gap-2 border-t border-[var(--color-border-default)] pt-4">
-      <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{labels.emptyTitle}</h3>
+    <section
+      aria-label={labels.buildTitle}
+      className="flex flex-col gap-2 border-t border-[var(--color-border-default)] pt-4"
+    >
+      <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{labels.buildTitle}</h3>
       <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
-        {labels.emptyBody}{" "}
+        {labels.buildBody}{" "}
         <a
           href={guideHref}
           target="_blank"
@@ -241,10 +222,9 @@ function EmptyPlugins({
           {labels.guide}
         </a>
       </p>
-      <p className="text-xs text-[var(--color-text-tertiary)]">{labels.emptyBuild}</p>
+      <p className="text-xs text-[var(--color-text-tertiary)]">{labels.buildStart}</p>
       <CommandLine command="repowise plugins new <seam>" />
-      {extra}
-    </div>
+    </section>
   );
 }
 
@@ -269,12 +249,13 @@ export function PluginsPanel({
   onSync,
   settingHref,
   guideHref,
-  emptyExtra,
+  catalogExtra,
   labels: overrides,
 }: PluginsPanelProps) {
   const labels = { ...DEFAULT_PLUGINS_PANEL_LABELS, ...overrides };
   const plugins = data.plugins ?? [];
   const sources = data.sources ?? [];
+  const catalog = data.available ?? [];
   const syncing = new Set(data.syncing ?? []);
   const anySync = syncing.size > 0;
   const { sync, starting, error } = useSyncAction(onSync, labels.syncFailed);
@@ -286,6 +267,8 @@ export function PluginsPanel({
           {error ?? data.sync_error}
         </p>
       )}
+      <PluginCatalog rows={catalog} labels={labels} />
+      {catalogExtra}
       {sources.length > 0 && (
         <section aria-label={labels.sourcesTitle} className="flex flex-col gap-1">
           <h3 className={SETTINGS_MICRO_LABEL}>{labels.sourcesTitle}</h3>
@@ -303,7 +286,7 @@ export function PluginsPanel({
           </SettingsRows>
         </section>
       )}
-      {plugins.length > 0 ? (
+      {plugins.length > 0 && (
         <section aria-label={labels.pluginsTitle} className="flex flex-col gap-1">
           <h3 className={SETTINGS_MICRO_LABEL}>{labels.pluginsTitle}</h3>
           <SettingsRows>
@@ -312,9 +295,8 @@ export function PluginsPanel({
             ))}
           </SettingsRows>
         </section>
-      ) : (
-        <EmptyPlugins guideHref={guideHref} extra={emptyExtra} labels={labels} />
       )}
+      <BuildYourOwn guideHref={guideHref} labels={labels} />
     </div>
   );
 }

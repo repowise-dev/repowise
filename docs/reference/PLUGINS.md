@@ -96,9 +96,10 @@ repowise sources sync
 repowise sources sync --source linear
 ```
 
-A failing source prints one line and the init or update carries on. The web UI
-shows the same listing on the repository's Settings > Plugins page, with a
-Sync now button for each configured source.
+A failing source prints one line and the init or update carries on. The
+repository's Settings > Plugins page in the web UI leads with the catalog,
+suggested plugins first, each with an agent prompt and its commands. Below it
+comes the same listing, with a Sync now button for each configured source.
 
 More detail: [settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin),
 [the listing and its JSON](PLUGINS_REFERENCE.md#check-it-loaded), and

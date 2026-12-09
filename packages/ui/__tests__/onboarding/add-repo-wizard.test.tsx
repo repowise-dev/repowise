@@ -34,7 +34,7 @@ function makeAdapter(overrides?: Partial<AddRepoWizardAdapter>): AddRepoWizardAd
 
 async function fillAndSubmitDetails() {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "demo" } });
-  fireEvent.change(screen.getByLabelText("Local Path"), {
+  fireEvent.change(screen.getByLabelText("Local path"), {
     target: { value: "C:\\repos\\demo" },
   });
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
@@ -191,6 +191,28 @@ describe("AddRepoWizard", () => {
     expect(await screen.findByText(/not a git repository/)).toBeTruthy();
     expect(adapter.preflight).not.toHaveBeenCalled();
     // Still on the details step, ready to correct the path.
-    expect(screen.getByLabelText("Local Path")).toBeTruthy();
+    expect(screen.getByLabelText("Local path")).toBeTruthy();
+  });
+
+  it("says what happens next and names documentation, not a wiki", () => {
+    render(<AddRepoWizard adapter={makeAdapter()} open onOpenChange={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription(/needs no API key\. Then connect your agent/);
+    expect(screen.getByLabelText("Documentation style")).toBeTruthy();
+    expect(screen.queryByText(/wiki/i)).toBeNull();
+  });
+
+  it("takes the host's translations for the details step", () => {
+    render(
+      <AddRepoWizard
+        adapter={makeAdapter()}
+        open
+        onOpenChange={vi.fn()}
+        labels={{ title: "添加代码仓库", docStyle: "文档风格", submit: "继续" }}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "添加代码仓库" })).toBeTruthy();
+    expect(screen.getByLabelText("文档风格")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
   });
 });

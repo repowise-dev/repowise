@@ -29,7 +29,8 @@ vi.mock("@/lib/api/code-health", () => ({ getHealthCoverage: async () => Promise
 vi.mock("@/lib/api/stats", () => ({ getStatsHighlights: async () => Promise.reject(new Error("x")) }));
 // The dialog itself is covered in welcome-dialog.test.tsx.
 vi.mock("./welcome-dialog", () => ({
-  WelcomeDialog: ({ open }: { open: boolean }) => (open ? <div role="dialog">welcome</div> : null),
+  WelcomeDialog: ({ open, startAt }: { open: boolean; startAt: string }) =>
+    open ? <div role="dialog">welcome from {startAt}</div> : null,
 }));
 
 const FIGURES = { health: null, decisionsToReview: null, docPages: 10, coveragePct: null };
@@ -86,6 +87,12 @@ describe("WelcomeMoment", () => {
     expect(mocks.updateOnboardingState).not.toHaveBeenCalled();
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBe("0.58.0");
     expect(sessionMomentTaken()).toBe(false);
+  });
+
+  it("opens on the agent step with ?tour=agent", async () => {
+    mocks.search = "tour=agent";
+    renderMoment();
+    expect((await screen.findByRole("dialog")).textContent).toBe("welcome from agent");
   });
 
   it("leaves a workspace member to the workspace's own welcome, but still replays on request", async () => {

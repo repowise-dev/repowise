@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { DismissibleNotice } from "./dismissible-notice";
+import { DismissibleNotice, type NoticeTone } from "./dismissible-notice";
 
 const STORAGE_PREFIX = "repowise:hosted-nudge-dismissed:";
 
@@ -24,6 +24,8 @@ export interface HostedNudgeProps {
   href: string;
   /** The free next step, rendered before "See how". */
   action?: React.ReactNode;
+  /** `neutral` for a quiet line where the page's one point of attention is elsewhere. */
+  tone?: NoticeTone | undefined;
   className?: string;
 }
 
@@ -32,7 +34,7 @@ export interface HostedNudgeProps {
  * when storage is unavailable the tip still renders and a dismissal lasts
  * until the page reloads.
  */
-export function HostedNudge({ id, text, href, action, className }: HostedNudgeProps) {
+export function HostedNudge({ id, text, href, action, tone = "info", className }: HostedNudgeProps) {
   // Hidden until the mount effect reads storage, so SSR and the first client
   // render agree and a dismissed tip never flashes.
   const [dismissed, setDismissed] = React.useState(true);
@@ -58,7 +60,7 @@ export function HostedNudge({ id, text, href, action, className }: HostedNudgePr
 
   return (
     <DismissibleNotice
-      tone="info"
+      tone={tone}
       onDismiss={dismiss}
       dismissLabel="Dismiss this repowise.dev tip"
       {...(className ? { className } : {})}
