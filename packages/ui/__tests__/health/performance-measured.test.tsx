@@ -27,6 +27,32 @@ beforeAll(async () => {
 const table = () => screen.findByRole("list", { name: "Measured in cli build" });
 
 describe("PerformanceView runtime evidence", () => {
+  it("shows capped test counts without overstating test coverage", async () => {
+    const getMeasured = vi.fn(async (opts: { runId?: string; limit?: number } = {}) => {
+      const res = await measured(opts);
+      const testLists = [
+        ["test_a", "test_b", "test_c"],
+        ["test_a", "test_b"],
+        ["test_a"],
+        [],
+        null,
+      ];
+      const rows = res.measured?.rows.map((row, i) => ({
+        ...row,
+        tests: i < testLists.length ? testLists[i]! : row.tests,
+      }));
+      return { ...res, measured: res.measured && { ...res.measured, rows: rows! } };
+    });
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasured })} />);
+    const rows = within(await table()).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    expect(within(rows[1]!).getByText("2 tests")).toBeTruthy();
+    expect(within(rows[2]!).getByText("1 test")).toBeTruthy();
+    expect(within(rows[3]!).getByText("no tests found")).toBeTruthy();
+    expect(within(rows[4]!).getByText("tests unknown")).toBeTruthy();
+    expect(within(rows[0]!).getByText("3+ tests")).toBeTruthy();
+  });
+
   it("shows the run's strip, its split in the lede and its ranked functions", async () => {
     render(<PerformanceView adapter={adapter(evidenceAdapter())} />);
     const rows = within(await table()).getAllByRole("listitem");
