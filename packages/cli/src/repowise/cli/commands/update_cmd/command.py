@@ -1424,7 +1424,7 @@ def _recover_decision_vectors(repo_path: Path) -> None:
     try:
         run_async(recover_pending_decision_vectors(repo_path))
     except DecisionVectorRecoveryError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
 
 
 def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
