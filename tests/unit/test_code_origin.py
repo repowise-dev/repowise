@@ -315,10 +315,7 @@ def test_generated_banner_in_the_header() -> None:
             "/**\n * Copyright (c) Meta\n *\n * @generated SignedSource<<abc>>\n */\n"
             "export const q = 1;\n",
         ),
-        (
-            "pkg/x.py",
-            "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n",
-        ),
+        ("pkg/x.py", "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n"),
         (
             "src/api.ts",
             "/* eslint-disable */\n/**\n * Petstore API\n"
@@ -1530,16 +1527,10 @@ def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
         "\t'object' == typeof exports && 'object' == typeof module\n"
         "\t\t? (module.exports = o())\n"
     )
-    assert (
-        code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head)
-        == "generated"
-    )
+    assert code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head) == "generated"
     # Only as the file's opening comment: code that mentions it, or another note, stays ours.
     assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
-    assert (
-        code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n")
-        == "production"
-    )
+    assert code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n") == "production"
     # Only a script or stylesheet: a C file under the same comment is not a bundle.
     banner = "/*! For license information please see app.js.LICENSE.txt */\n"
     assert code_origin("src/main.c", banner + "int main(void) { return 0; }\n") == "production"

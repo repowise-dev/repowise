@@ -911,7 +911,9 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # run the system (tooling below). Unlike ``support_paths`` these count only as
 # the first segment or under a docs root: ``src/pkg/examples/`` is as often
 # shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
+_EXAMPLE_TOKENS = (
+    EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}
+) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1074,7 +1076,9 @@ def _is_content_bank(folder: str) -> bool:
                 code += 1
                 languages.add(EXTENSION_TO_LANGUAGE.get(suffix, suffix))
     return (
-        code > 0 and code <= files * _DATA_MAX_CODE_SHARE and len(languages) >= _DATA_MIN_LANGUAGES
+        code > 0
+        and code <= files * _DATA_MAX_CODE_SHARE
+        and len(languages) >= _DATA_MIN_LANGUAGES
     )
 
 
@@ -1120,7 +1124,9 @@ _MIGRATION_DIR = "migrations"
 # (``src/django_test_migrations/``).
 _MIGRATION_DB_DIR = "db"
 _MIGRATION_DB_SUBDIR_SUFFIX = "_migrations"
-_MIGRATION_DIR_PAIRS = frozenset({("db", "migrate"), ("db", "migration"), ("alembic", "versions")})
+_MIGRATION_DIR_PAIRS = frozenset(
+    {("db", "migrate"), ("db", "migration"), ("alembic", "versions")}
+)
 # A singular ``migration/`` directory holds migrations when its entries are
 # numbered: TypeORM's ``src/migration/1700000000000-Init.ts``, a data
 # migration's ``migration/20240101_add_x/migration.ts``. A bare ``migration/``
