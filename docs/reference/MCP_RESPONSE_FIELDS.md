@@ -497,6 +497,7 @@ In workspace mode the directive adds `will_break_consumers` (structural reach on
 |-------|---------|
 | `directive` | `status` (`review_required`, `review_recommended`, `clear_in_analyzed_scope`, `unknown`): the verdict. Plus headline, reasons, next actions |
 | `health_delta` | What the change newly made worse; see [health_delta](#health_delta) |
+| `new_duplication` | Only when the change introduces clones of code that exists elsewhere in the repo. Lists up to 5 `pairs` (`new_file`, `new_lines`, `existing_file`, `existing_lines`, `shared_lines`) matched against the whole clone index, with `pairs_total`. It never changes the verdict or `health_delta`. `coverage` appears when the clone index is partial |
 | `risk_percentile` | Diff size and spread against recent commits. Size, not a verdict |
 | `diff_shape` | One sentence on size and spread. The rank is a diff-size statistic: it barely beats churn alone and cannot rank danger |
 | `is_fix` | Only when the change is a bug fix. A range carries `contains_fix` instead, when any commit in it is a fix |

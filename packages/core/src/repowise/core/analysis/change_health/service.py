@@ -48,6 +48,7 @@ from .models import (
     ScopeCounts,
 )
 from .moves import bodies_for, build_move_map
+from .new_duplication import find_new_duplication
 from .perf_delta import PerfOpportunityView, index_by_finding, opportunities_for
 from .sources import (
     FileChange,
@@ -352,6 +353,15 @@ class ChangeHealthDeltaService:
                 sides.base_run.symbols,
                 moves,
             ),
+        )
+        # Apart from the scored findings: the clones the change introduces,
+        # matched against the whole index. It never feeds the score or verdict.
+        delta.new_duplication = find_new_duplication(
+            parsed_files=[pf for pf in sides.head_run.parsed_files if pf.file_info.path in subject],
+            head_sources=sides.head_sources,
+            changes=eligible,
+            changed_symbols=delta.changed_symbols,
+            index_dir=_clone_index_dir(self.repo_path),
         )
         delta.timing_ms = (time.perf_counter() - started) * 1000
         return delta
@@ -738,6 +748,13 @@ def _dependents_digest(dependents: Mapping[str, int] | None) -> str:
     for path, count in sorted(dependents.items()):
         digest.update(f"{path}\t{count}\n".encode())
     return digest.hexdigest()
+
+
+def _clone_index_dir(repo_path: str | None) -> Path | None:
+    """The checkout's ``.repowise``, whose clone pair state the index holds."""
+    if repo_path is None:
+        return None
+    return Path(repo_path) / ".repowise"
 
 
 def _hunks(changes: list[FileChange]) -> dict[str, list[tuple[int, int, int, int]]]:
