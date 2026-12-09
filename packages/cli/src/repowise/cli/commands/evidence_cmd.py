@@ -312,7 +312,13 @@ def evidence_add(
     except EvidenceRefusedError as exc:
         _refuse(exc, fmt, unset)
     if payload["stored"]:
+        from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+
         _refresh_agent_files(repo_path, notices)
+        payload["next"] = next_pointer(repo_path)
+        line = pointer_line(payload["next"])
+        if line and fmt != "json":
+            notices.print(line)
     if fmt == "json":
         emit_json(payload)
     if not payload["stored"]:

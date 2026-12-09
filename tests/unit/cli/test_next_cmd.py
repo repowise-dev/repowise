@@ -292,6 +292,24 @@ def test_reads_a_real_index(tmp_path: Path) -> None:
     assert "unused" in out
 
 
+def test_the_next_pointer_is_the_onboarding_step_then_the_list(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.analysis.actions import setup
+
+    pointer = next_cmd.next_pointer(tmp_path)
+    assert pointer == {"title": "Connect your coding agent", "command": "repowise agents add"}
+    assert next_cmd.pointer_line(pointer) == (
+        "Next: Connect your coding agent: [cyan]repowise agents add[/cyan]"
+    )
+    monkeypatch.setattr(setup, "agent_usage", lambda _root: {"agent_calls": 3})
+    monkeypatch.setattr("repowise.core.git_hooks.sync_hook_installed", lambda _root: True)
+    monkeypatch.setattr("repowise.core.index_scope.load_index_scope", lambda _root: None)
+    assert next_cmd.next_pointer(tmp_path) == {
+        "title": "See what is worth doing",
+        "command": "repowise next",
+    }
+    assert next_cmd.pointer_line(None) is None
+
+
 def test_status_says_no_agent_has_called_with_the_connect_command(tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     none = _view([], [], setup={"agent_calls": 0, "agent": {"state": "none", "configured": []}})

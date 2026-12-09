@@ -85,6 +85,32 @@ async def _dismiss_setup(root: Path) -> bool:
     return True
 
 
+def next_pointer(root: Path) -> dict[str, str] | None:
+    """``{"title", "command"}``: where a finished setup command points next; ``None`` unread.
+
+    The onboarding step, which ``repowise next`` leads with, and once past it
+    ``repowise next`` itself, whose list names the first open row. Deliberate
+    ceiling: the first open row needs the full read (seconds on a large repo:
+    every setup fact, the agent CLI probe), too slow for one closing line.
+    """
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    try:
+        step = onboarding_step_at(root)
+    except Exception:
+        return None
+    return {"title": step.title, "command": step.command or "repowise next"}
+
+
+def pointer_line(pointer: dict[str, str] | None) -> str | None:
+    """The one ``Next: <title>: <command>`` line for :func:`next_pointer`."""
+    if pointer is None:
+        return None
+    from rich.markup import escape
+
+    return f"Next: {escape(pointer['title'])}: [cyan]{escape(pointer['command'])}[/cyan]"
+
+
 def load_view(root: Path) -> dict[str, Any] | None:
     """:func:`_read_view`, and ``None`` on any failure.
 

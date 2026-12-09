@@ -1313,6 +1313,9 @@ repowise coverage add .coverage                  # per-test map
 - `PATH`: report path or quoted glob, relative to cwd, as in `check --report`; read as `PATH=PREFIX` (like `path_prefix`
   in `coverage.paths`) only when it matches nothing. No match exits 2. Success syncs the opt-in hook
   `hooks.coverage_reingest`.
+- `add` ends with one `Next: <title>: <command>` line: the step `repowise next` leads with (connect your agent,
+  the docs), else `repowise next` for the list. `evidence add` and `sources sync` end the same way, and their
+  JSON carries it as `next` (`title`, `command`).
 - Over half unmapped: stores nothing, exits `1`, suggests a `coverage.strip_prefix` or `coverage.path_prefix`. `init` /
   `update` keep nothing from it, so their re-read clears an `--allow-partial` fragment.
 - Formats: LCOV, Cobertura, Clover, JaCoCo XML, Go coverprofile (`go test -coverprofile`), DelphiCodeCoverage XML, Salesforce Apex JSON. With no path, discovers
@@ -1650,7 +1653,7 @@ repowise sources sync --source postgres-statements --format json
 
 - JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
   `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
-  that sets it).
+  that sets it). Top level `next` (`title`, `command`) is where setup goes next, as the closing `Next:` line says.
 - `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
   `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
   `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.

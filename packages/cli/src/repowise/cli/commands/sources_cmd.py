@@ -261,14 +261,20 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
         return
     from repowise.cli.platform.telemetry import record_source_synced
 
+    from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+
     for r in results:
         record_source_synced(r["source"], r["state"])
-    if fmt == "json":
-        emit_json({"repo": str(repo_path), "sources": results})
-    else:
+    if fmt != "json":
         for r in results:
             console.print(_line(r))
     _refresh_agent_files(repo_path, results, notice_console(fmt))
+    # The next rung, once this sync's lines and any agent-file refresh are out.
+    pointer = next_pointer(repo_path)
+    if fmt == "json":
+        emit_json({"repo": str(repo_path), "sources": results, "next": pointer})
+    elif line := pointer_line(pointer):
+        console.print(line)
     if only is not None and any(r["state"] not in _FINE for r in results):
         raise click.exceptions.Exit(1)
 
