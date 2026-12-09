@@ -186,7 +186,8 @@ function RungAside({ repoId, group }: { repoId: string; group: RungGroup }) {
     ) : null;
   return (
     <span className="flex items-baseline gap-3">
-      {group.done && <span className={MICRO}>{t("rungDone")}</span>}
+      {/* A row on the rung that needs a look outranks "Done". */}
+      {group.done && !group.rows.some((r) => r.tone === "attention") && <span className={MICRO}>{t("rungDone")}</span>}
       {link}
     </span>
   );
