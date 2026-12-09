@@ -418,3 +418,25 @@ async def test_a_refresh_that_ends_the_offer_settles_the_checkout(indexed, monke
     await _settle()
     assert read_setup_state(root)["offer"] != FINISH_SETUP_OFFER
     assert str(root) in _setup_refresh._settled
+
+
+async def test_a_default_repo_elsewhere_settles_an_offering_root(
+    indexed, monkeypatch, tmp_path
+) -> None:
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server import _helpers
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    async def elsewhere(_repo: Any) -> Any:
+        return SimpleNamespace(path=tmp_path / "other", session_factory=factory, alias=None)
+
+    monkeypatch.setattr(_helpers, "_resolve_repo_context", elsewhere)
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert str(root) in _setup_refresh._settled
+    assert read_setup_state(root)["open"] == 2

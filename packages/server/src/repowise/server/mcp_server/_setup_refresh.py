@@ -109,14 +109,14 @@ def schedule_setup_refresh(result: Any) -> None:
 async def _refresh(root: str) -> None:
     """Gather the setup facts and the actions view, and store the answer.
 
-    A write from every fact, or a confirmed no-op (another checkout, or a
-    dismissal that changed meanwhile), is a success: it clears the failure
-    count, and settles *root* unless the answer still offers the pass. A
-    failure, or setup facts read only in part, leaves it to a later session's
-    attempt.
+    A write from every fact, or a dismissal that changed meanwhile, is a
+    success: it clears the failure count, and settles *root* unless the answer
+    still offers the pass. A default repo elsewhere than *root* settles it: no
+    refresh here writes its setup.json. A failure, or setup facts read only in
+    part, leaves it to a later session's attempt.
     """
     try:
-        done = await _read_and_record(_key(root))
+        done = await _read_and_record(root)
     except Exception:  # best-effort: the handshake keeps the last answer
         logger.debug("setup refresh failed", exc_info=True)
         return
@@ -127,7 +127,7 @@ async def _refresh(root: str) -> None:
         _settled.add(root)
 
 
-async def _read_and_record(key: str) -> bool:
+async def _read_and_record(root: str) -> bool:
     from repowise.core.analysis.actions.setup import SETUP_STATE_ID
     from repowise.core.persistence.crud.analysis.actions import (
         get_action_states,
@@ -145,7 +145,8 @@ async def _read_and_record(key: str) -> bool:
     ctx = await _resolve_repo_context(None)
     # In a workspace the default repo may live elsewhere than the served
     # root, whose setup.json is the one the handshake reads.
-    if ctx.path is None or _key(str(ctx.path)) != key:
+    if ctx.path is None or _key(str(ctx.path)) != _key(root):
+        _settled.add(root)
         return True
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)

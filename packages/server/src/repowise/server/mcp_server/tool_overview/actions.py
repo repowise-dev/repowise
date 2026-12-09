@@ -54,8 +54,9 @@ def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any
     (``crud.agent_hidden``): their only step is "profile it", so they stay
     on the people's surfaces, as ``get_health``'s Fix first leaves them out.
     A measured cause that leads with a step and a verify command is work an
-    agent can do and stays here. The head refills: a horizon holds ``KEEP_PER_HORIZON`` ranked actions and
-    the overview shows the first ``_PER_HORIZON`` left. Ceiling: the Fix-first
+    agent can do and stays here. The head refills: a horizon holds
+    ``KEEP_PER_HORIZON`` ranked actions and the overview shows the first
+    ``_PER_HORIZON`` left. Ceiling: the Fix-first
     rule stores actions for its top ``FIX_FIRST_ACTIONS`` items only, so a
     hidden one there is not replaced by the next Fix-first item; another
     rule's action takes the place. Keeping a spare would grow the stored view
