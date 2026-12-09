@@ -112,22 +112,26 @@ def for_member(command: str, path: str | None) -> str:
     its own, and so does a member at the root itself (``.``).
     """
     words = command.split()
-    if not path or path == "." or len(words) < 2 or words[0] != "repowise":
-        return command
-    if "--path" in words or "--repo" in words:
-        return command
-    keys = (" ".join(words[1:3]), words[1])
-    key = next((k for k in keys if k in _PATH_OPTION or k in _PATH_ARGUMENT), None)
+    key = _repo_key(words) if path and path != "." else None
     if key is None:
         return command
     from repowise.core.test_runners.packages import quote_arg
 
     if key in _PATH_ARGUMENT:
         return f"{command} {quote_arg(path)}"
-    if keys[0] in _FILE_ARGS:
+    if " ".join(words[1:3]) in _FILE_ARGS:
         command = " ".join([*words[:3], *(_under(w, path) for w in words[3:])])
     head, sep, tail = command.partition(" -- ")
     return f"{head} --path {quote_arg(path)}{sep}{tail}"
+
+
+def _repo_key(words: list[str]) -> str | None:
+    """The table entry a ``repowise`` command's *words* match, or ``None`` for
+    another program, an unlisted command or one that names its repository."""
+    if len(words) < 2 or words[0] != "repowise" or "--path" in words or "--repo" in words:
+        return None
+    keys = (" ".join(words[1:3]), words[1])
+    return next((k for k in keys if k in _PATH_OPTION or k in _PATH_ARGUMENT), None)
 
 
 def _under(word: str, path: str) -> str:
