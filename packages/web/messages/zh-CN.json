@@ -663,7 +663,16 @@
     },
     "production": {
       "title": "生产环境",
-      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。"
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。",
+      "moment": {
+        "knowsHeading": "Repowise 现在已知的内容",
+        "addsHeading": "接入之后能看到什么",
+        "verify": "验证命令",
+        "symbols": "个符号已在图谱中，分布于 {files, number} 个文件，每个都标出了调用方。",
+        "commits": "次提交已从历史中读取，其中 {fixes, number} 次是修复，因此每次改动都有负责人和风险。",
+        "causes": "个性能问题仅凭代码结构在生产代码中找到。接入真实运行后，会按实测耗时排序。",
+        "entryPoints": "个入口点可作为真实运行剖析的起点。"
+      }
     },
     "refactoring": {
       "title": "重构",
@@ -3461,10 +3470,12 @@
       "refresh": "刷新",
       "hidden": {
         "tests": "覆盖率步骤已隐藏，点击显示",
-        "docs": "文档步骤已隐藏，点击显示"
+        "docs": "文档步骤已隐藏，点击显示",
+        "production": "生产环境步骤已隐藏，点击显示"
       },
       "hosted": {
-        "docs": "或使用 repowise.dev，已含模型"
+        "docs": "或使用 repowise.dev，已含模型",
+        "plugins": "托管版 repowise.dev 提供现成的集成。"
       }
     },
     "maintenance": "索引维护",

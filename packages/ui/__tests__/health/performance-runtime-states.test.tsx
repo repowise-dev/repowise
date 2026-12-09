@@ -200,6 +200,20 @@ describe("Runtime evidence notices", () => {
     expect(screen.getByText("repowise evidence setup")).toBeTruthy();
   });
 
+  it("leaves the stale notice to the host while the host asks for the refresh itself", async () => {
+    const getMeasured = vi.fn(async () => unranked("stale", "repowise evidence setup"));
+    render(
+      <PerformanceView
+        adapter={adapter({ getMeasured, listEvidenceRuns: async () => ({ ...RUNS, runs: [] }) })}
+        stepAsks={{ stale: true }}
+      />,
+    );
+    await waitFor(() => expect(getMeasured).toHaveBeenCalled());
+    expect(await screen.findByRole("region", { name: "Performance causes" })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Measured at another commit.")).toBeNull();
+  });
+
   it("says the per-function view waits on an update", async () => {
     render(
       <PerformanceView

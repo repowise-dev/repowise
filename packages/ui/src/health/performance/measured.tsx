@@ -47,7 +47,8 @@ import {
   useMeasuredRows,
   type RuntimeEvidenceView,
 } from "./runtime";
-import { RuntimeEvidenceNotices, runtimeNotices } from "./runtime-states";
+import { RuntimeEvidenceNotices, noticesFor } from "./runtime-states";
+import type { StepAsks } from "./states";
 import {
   overviewRun,
   RunOverview,
@@ -1179,6 +1180,7 @@ export function RuntimeEvidenceSection({
   lowSignalPrompt,
   errorsCopy,
   errorsTracker,
+  stepAsks,
 }: {
   view: RuntimeEvidenceView;
   adapter: PerformanceViewAdapter;
@@ -1194,9 +1196,11 @@ export function RuntimeEvidenceSection({
   errorsCopy?: ErrorsCopy | undefined;
   /** The error tracker the code reports to while no error run is stored; omitted, silent. */
   errorsTracker?: string | null | undefined;
+  /** Steps the host asks for itself, so no notice says them again. */
+  stepAsks?: StepAsks | undefined;
 }) {
   const onOpenCause = canOpenCause ? openCause : undefined;
-  const notices = runtimeNotices(view);
+  const notices = noticesFor(view, stepAsks);
   const unranked = view.run ? null : overviewRun(view.runs, null, view.referenceCommit);
   // The tracker line only once the read says none is stored: never while loading or failed.
   const tracker = view.noErrorRuns ? (errorsTracker ?? null) : null;
@@ -1204,7 +1208,11 @@ export function RuntimeEvidenceSection({
   const rows = { view, adapter, onOpenCause, onPrompt };
   return (
     <section aria-label="Runtime evidence" className="space-y-10">
-      <RuntimeEvidenceNotices notices={notices} connectPrompt={connectPrompt} />
+      <RuntimeEvidenceNotices
+        notices={notices}
+        connectPrompt={connectPrompt}
+        askedByHost={stepAsks?.connect}
+      />
       {unranked && view.runs ? (
         <RunOverview
           heading

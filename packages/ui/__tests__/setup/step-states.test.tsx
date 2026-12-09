@@ -222,6 +222,30 @@ describe("StepEmpty", () => {
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
     expect(screen.getByText("repowise status")).toBeInTheDocument();
   });
+
+  it("lists further steps under the first, each with its own prompt, and the footer once", () => {
+    const sentry: StepRow = { ...open, rule: "plugin_suggested", title: "Connect Sentry", command: "repowise plugins add sentry" };
+    const postgres: StepRow = { ...open, rule: "plugin_suggested", title: "Connect PostgreSQL", command: "repowise plugins add postgres" };
+    render(
+      <StepEmpty
+        step={sentry}
+        prompt={() => "sentry"}
+        mark={<span>S</span>}
+        verifyCommand="repowise sources sync --source sentry"
+        more={[{ step: postgres, prompt: () => "postgres", mark: <span>P</span> }]}
+        labels={{ ...LABELS, previewHeading: "Known now", stepHeading: "What connecting adds", verify: "Check with" }}
+        preview={<p>Figures</p>}
+        footer={<p>One tip</p>}
+      />,
+    );
+    expect(screen.getByRole("region", { name: "What connecting adds" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect Sentry" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" })).toBeInTheDocument();
+    expect(screen.getByText("repowise plugins add postgres")).toBeInTheDocument();
+    expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
+    expect(screen.getAllByText("One tip")).toHaveLength(1);
+  });
 });
 
 describe("useStepDismissal", () => {
