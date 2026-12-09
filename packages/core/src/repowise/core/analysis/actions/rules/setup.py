@@ -272,7 +272,8 @@ def _suggested(facts: SetupFacts) -> list[Any] | None:
     rows = [r for r in facts.plugins if r.state not in ("synced", "not_applicable")]
     if facts.errors_stored:
         rows = [r for r in rows if ERROR_KIND not in r.entry.kinds]
-    if any(r.entry.id == "sentry" for r in rows):
+    # Sentry's signal, whatever its state: one tracker is offered, never the other.
+    if any(r.entry.id == "sentry" for r in facts.plugins):
         rows = [r for r in rows if r.entry.id != "opentelemetry"]
     return rows
 

@@ -582,7 +582,9 @@ def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, 
     if source == "sentry":
         # No secret step: the person saves the token in .repowise/.env, which
         # the plugin reads, and a placeholder set here would win over it.
+        # Synced, yet no error is stored: the sync is the step that stores one.
         steps = [_step(root, "", s["command"]) for s in _sentry_steps(root) if not s["secret"]]
+        steps = steps or [_step(root, "", "repowise sources sync --source sentry")]
         return {
             "source": source,
             "declared_in": declared,

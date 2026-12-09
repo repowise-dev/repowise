@@ -97,13 +97,28 @@ def render_setup_step(
     lines = [
         f"Repowise suggests this setup step{repo_suffix(repo_name)}: {action['title']}. "
         f"{action['impact']}" + (f" ({found}.)" if found else ""),
-        f"From the repository root, run `{action['command']}`. If it prints a `next_call`, "
-        "follow it as printed. If the step needs a model or would spend money, ask me "
-        "first and skip it if I say no.",
+        _run_line(action),
         f"Done when: {action['done_when']} Then run `repowise next --format json` and "
         "tell me whether the step has left the list.",
     ]
     return "\n\n".join([ROLE[flavor], *lines])
+
+
+def _run_line(action: Mapping[str, Any]) -> str:
+    """What to run: the command, or for a plugin row every step it has left."""
+    if action["rule"] == "plugin_suggested" and action.get("commands"):
+        steps = "\n".join(f"- {c['purpose']}: `{c['cli']}`" for c in action["commands"])
+        return (
+            "From the repository root, run these steps in order:\n"
+            f"{steps}\n"
+            "A step with `<value>` needs what only I have: ask me once for every value, and "
+            "never make one up. I save a secret in .repowise/.env myself."
+        )
+    return (
+        f"From the repository root, run `{action['command']}`. If it prints a `next_call`, "
+        "follow it as printed. If the step needs a model or would spend money, ask me "
+        "first and skip it if I say no."
+    )
 
 
 __all__ = [

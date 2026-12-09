@@ -711,3 +711,19 @@ def test_a_rung_whose_rule_could_not_tell_is_not_marked_done() -> None:
     assert unread_hook.readable
     block = rank_actions(ruled, {}, now=NOW, setup=unread_hook)["setup"]
     assert 1 not in block["rungs_done"] and block["rungs_open"] == []
+
+
+def test_a_synced_sentry_still_keeps_opentelemetry_off_the_list() -> None:
+    synced = _plugin("sentry", "synced", "sentry-sdk in requirements.txt")
+    facts = replace(FRESH, plugins=(synced, _OTEL))
+    assert rules.plugin_suggested(facts).actions == ()
+
+
+def test_a_plugin_rows_prompt_lists_every_step_and_asks_for_values() -> None:
+    from repowise.core.agent_prompts.setup import render_setup_step
+
+    row = rules.plugin_suggested(replace(FRESH, plugins=(_SENTRY,))).actions[0]
+    prompt = render_setup_step(row.as_dict())
+    assert "- Install repowise-sentry where repowise runs: `uv pip install x`" in prompt
+    assert "`repowise sources sync --source sentry`" in prompt
+    assert "never make one up" in prompt
