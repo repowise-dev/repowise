@@ -55,8 +55,12 @@ def test_the_prompt_runs_the_next_loop_and_asks_at_most_once(flavor: str) -> Non
 
 def test_the_pass_covers_the_running_system_and_the_free_docs_step() -> None:
     # The free docs build runs; spending steps wait for the one question.
-    assert "`stage` `build_docs`, run that `command` first" in FINISH_SETUP
-    assert "needs no key and spends nothing" in FINISH_SETUP
+    assert "`stage` `build_docs` and no model is set up here" in FINISH_SETUP
+    assert "run that `command` first. It then builds the pages from code and spends" in FINISH_SETUP
+    # With a model set up the same command writes with it: a spend, asked first.
+    assert "With a model set up it writes them with that model, a spend to ask me about" in (
+        FINISH_SETUP
+    )
     # Plugins install after a yes; a secret is the person's to run, never asked for in chat.
     assert "`repowise plugins add <id>` installs the plugin once I agree" in FINISH_SETUP
     assert (

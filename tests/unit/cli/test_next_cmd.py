@@ -697,7 +697,8 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
         (tmp_path / name / ".repowise" / "setup.json").write_text(
             json.dumps({"open": open_steps}), encoding="utf-8"
         )
-    (tmp_path / "docs").mkdir()  # not indexed
+        (tmp_path / name / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "docs" / ".repowise").mkdir(parents=True)  # a config, no index
     monkeypatch.chdir(tmp_path)
 
     out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
@@ -707,7 +708,25 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
         next_command, ["--prompt", "setup", "--repo", "api"], catch_exceptions=False
     ).output
     assert out == render_finish_setup_workspace(["api"]) + "\n"
+    # Run from elsewhere, members are named in full.
+    monkeypatch.chdir(tmp_path / "docs")
+    out = CliRunner().invoke(
+        next_command, [str(tmp_path), "--prompt", "setup"], catch_exceptions=False
+    ).output
+    assert out == render_finish_setup_workspace([str(tmp_path / "web")]) + "\n"
+    monkeypatch.chdir(tmp_path)
     # Every member says zero steps left: one line, not a pass over finished repos.
     (tmp_path / "web" / ".repowise" / "setup.json").write_text('{"open": 0}', encoding="utf-8")
     out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
     assert out == "Setup has no step left in any indexed repository of this workspace.\n"
+
+
+def test_a_depth_row_never_leads_it_folds(canned, tmp_path: Path) -> None:
+    """Tuning is not finishing setup: with only depth rows left, nothing leads."""
+    work = [_action(1, "plan", "Task number 1")]
+    tune = [_setup_row(2, "settings_suggested", 7, "Apply suggested settings")]
+    canned(_view(work + tune, work + tune))
+    out = _run(str(tmp_path)).output
+    assert not out.startswith("Finish setup first")
+    assert "Apply suggested settings" not in out
+    assert "Tune · 1 way to tune it: repowise next --all" in out

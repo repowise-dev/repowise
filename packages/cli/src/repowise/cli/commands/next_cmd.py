@@ -205,12 +205,22 @@ def lead_step(
     The onboarding layer not reached yet (*step*, see
     :func:`repowise.core.analysis.actions.setup.view_onboarding`)
     comes first, the same step ``init`` ends on. Past those, the first setup
-    row of the ranked list.
+    row of the ranked list, short of the depth rows: tuning is not finishing
+    setup, so those fold into the list's one tune line instead.
     """
+    from repowise.core.analysis.actions.model import RUNGS
+
     if step is not None:
         return step
     actions = view["horizons"][horizon]["actions"]
-    return next((a for a in actions if a["tier"] == "improve_signal"), None)
+    return next(
+        (
+            a
+            for a in actions
+            if a["tier"] == "improve_signal" and a.get("rung") != RUNGS["depth"]
+        ),
+        None,
+    )
 
 
 def render(
@@ -384,31 +394,44 @@ def _setup_prompt(target: Any) -> str:
 
     From the workspace root the workspace form names the indexed members
     whose last stored setup answer (``.repowise/setup.json``) does not say
-    zero steps left, so no member is read in full here (when every
-    member says zero, one line says so); with ``--repo`` it names that member
-    alone, so the agent still goes into its directory.
+    zero steps left, so no member is read in full here (when every member
+    says zero, one line says so); with ``--repo`` it names that member
+    alone, so the agent still goes into its directory. Members are named
+    relative to the workspace root when run from it, else in full, so the
+    agent never goes into a same-named directory beside it.
     """
     from repowise.core.agent_prompts import render_finish_setup, render_finish_setup_workspace
-    from repowise.core.setup_state import read_setup_state
 
     if not target.is_workspace or target.ws_root is None or target.ws_config is None:
         return render_finish_setup()
     ws_root: Path = target.ws_root
     picked = target.ws_config.get_repo(target.repo_filter) if target.repo_filter else None
-    if picked is not None:
-        return render_finish_setup_workspace([picked.path])
-    indexed = [r.path for r in target.ws_config.repos if (ws_root / r.path / ".repowise").is_dir()]
+    members = [picked.path] if picked is not None else _members_with_steps(ws_root, target)
+    if isinstance(members, str):
+        return members
+    here = Path.cwd().resolve() == ws_root.resolve()
+    return render_finish_setup_workspace([p if here else str(ws_root / p) for p in members])
+
+
+def _members_with_steps(ws_root: Path, target: Any) -> list[str] | str:
+    """Indexed members whose stored setup answer has steps left, or the line saying none has."""
+    from repowise.core.setup_state import read_setup_state
+
+    state = Path(".repowise") / "state.json"
+    indexed = [r.path for r in target.ws_config.repos if (ws_root / r.path / state).is_file()]
     waiting = [p for p in indexed if read_setup_state(ws_root / p).get("open") != 0]
     if waiting:
-        return render_finish_setup_workspace(waiting)
+        return waiting
     if indexed:
         return "Setup has no step left in any indexed repository of this workspace."
-    return render_finish_setup()
+    return "No repository of this workspace is indexed yet. Run 'repowise init' first."
 
 
 def _answer_pass(root: Path, *, dismissed: bool, fmt: str) -> None:
     """``--dismiss setup`` and ``--undismiss setup``: record or take back the declined pass."""
     done = run_async(_dismiss_setup(root, dismissed))
+    if done and not dismissed:
+        load_view(root)  # a full read stores the offer again for the hook and the handshake
     if fmt == "json":
         if dismissed or done:
             emit_json({"repo": str(root), "setup": {"dismissed": dismissed and done}})

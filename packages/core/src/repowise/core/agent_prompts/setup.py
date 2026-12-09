@@ -20,8 +20,10 @@ from .sections import repo_suffix
 
 FINISH_SETUP = (
     "Finish setting up Repowise for this repository. From the repository root, run "
-    "`repowise next --format json`. If its `onboarding` has the `stage` `build_docs`, run "
-    "that `command` first. It builds the pages from code, needs no key and spends nothing. "
+    "`repowise next --format json`. If its `onboarding` has the `stage` `build_docs` and "
+    "no model is set up here (no configured provider and no provider API key in the "
+    "environment), run that `command` first. It then builds the pages from code and spends "
+    "nothing. With a model set up it writes them with that model, a spend to ask me about. "
     "Then work through the actions whose tier is `improve_signal`, in the order printed. "
     "Each one has a `command`, or a `next_call` with the directory (`cwd`) it runs in. Run "
     "it as printed, keeping its flags. When an action's `commands` has a `cli` ending in "

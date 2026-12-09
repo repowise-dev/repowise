@@ -652,7 +652,7 @@ repowise next --horizon quarter --all
 | `--all` | Up to 20 rows instead of 5, every setup row listed. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root, the workspace form: the indexed members whose last setup answer has steps left, one after another (with `--repo`, that member). | |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root, the workspace form: the indexed members whose last setup answer has steps left, one after another (with `--repo`, that member; named in full when run from elsewhere). | |
 | `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
 | `--undismiss setup` | Offer the setup pass here again after `--dismiss setup`. | |
 | `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
@@ -690,9 +690,9 @@ repowise next --horizon quarter --all
   Setup rows sit under their rung in plain words (Map the code, Written answers, Test coverage, Connect the running
   system, Tune). The default list keeps the top 5 rows as ranked and adds the first row of every other rung with a
   step left, so a running-system step never hides behind other work. Depth rows fold into one line
-  (`N ways to tune it: repowise next --all`); `--all` lists them.
+  (`N ways to tune it: repowise next --all`) and never lead the list; `--all` lists them.
 - `--prompt setup` hands the agent the `--format json` loop: it builds the pages from code first when that step
-  is open (no key, no spend), then works the setup rows in order. It asks you once before anything that spends,
+  is open and no model is set up (no spend), then works the setup rows in order. It asks you once before anything that spends,
   sends code to a model or installs a plugin, fills a `<value>` only with what you give it, and hands you each
   `repowise config set-secret` command to run in your own terminal, never asking for the token in chat.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
