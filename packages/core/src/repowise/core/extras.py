@@ -47,6 +47,7 @@ __all__ = [
     "is_installed",
     "missing_message",
     "plan_install",
+    "plan_packages",
     "require",
 ]
 
@@ -99,8 +100,9 @@ EDITABLE = "editable"
 
 @dataclass(frozen=True, slots=True)
 class InstallPlan:
-    """How to add one extra to the running environment."""
+    """How to add one extra (or a package, :func:`plan_packages`) to the running environment."""
 
+    #: The extra's name, or the package's.
     extra: str
     method: str
     argv: tuple[str, ...]
@@ -225,13 +227,41 @@ def plan_install(
     The keyword arguments exist for tests; callers pass only *extra*.
     """
     _get(extra)
+    return plan_packages(
+        extra,
+        requirements(extra),
+        method=method,
+        python=python,
+        which=which,
+        has_pip=has_pip,
+        writable=writable,
+        externally_managed=externally_managed,
+    )
+
+
+def plan_packages(
+    name: str,
+    reqs: tuple[str, ...],
+    *,
+    method: str | None = None,
+    python: str | None = None,
+    which=shutil.which,
+    has_pip: bool | None = None,
+    writable: bool | None = None,
+    externally_managed: bool | None = None,
+) -> InstallPlan:
+    """The command that adds the requirement strings *reqs* here, named *name* in the plan.
+
+    :func:`plan_install` for an extra. A package of its own (a first-party
+    plugin such as ``repowise-sentry``) goes into this environment the same way.
+    """
     method = method or detect_install_method()
     python = python or sys.executable or "python"
     pip_ok = _has_pip() if has_pip is None else has_pip
-    argv, blocker = _command(method, python, requirements(extra), which, pip_ok)
+    argv, blocker = _command(method, python, reqs, which, pip_ok)
     if blocker is None and method != UV_TOOL and argv[0] != "pipx":
         blocker = _environment_blocker(method, writable, externally_managed)
-    return InstallPlan(extra, method, argv, blocker is None, blocker or "")
+    return InstallPlan(name, method, argv, blocker is None, blocker or "")
 
 
 def _command(
