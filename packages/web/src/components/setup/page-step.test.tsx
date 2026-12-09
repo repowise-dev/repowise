@@ -111,6 +111,27 @@ describe("PageStepBand", () => {
     expect(screen.queryByText(/Want AI-written docs/)).toBeNull();
   });
 
+  it("copies a plugin step's whole ordered list, leaving the secret to the person", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const postgres = stepFixture("plugin_suggested", {
+      plugin: "postgres",
+      title: "Connect Postgres",
+      view: "repo.production",
+      command: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL",
+      commands: [
+        { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL" },
+        { purpose: "First sync", mcp: null, cli: "repowise sources sync --source postgres" },
+      ],
+    } as never);
+    withSetup(<PageStepBand repoId="r1" view="repo.production" />, [postgres]);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy prompt for your agent" }));
+    const prompt = writeText.mock.calls[0]![0] as string;
+    expect(prompt).toContain("repowise sources sync --source postgres");
+    expect(prompt).toContain("I set REPOWISE_PLUGIN_POSTGRES_URL myself");
+    expect(prompt).not.toContain("`repowise config set-secret");
+  });
+
   it("puts the page's own action for the step into the band", async () => {
     const write = vi.fn();
     const model = stepFixture("docs_model_ready", { title: "Write the docs with a model", view: "repo.docs" } as never);

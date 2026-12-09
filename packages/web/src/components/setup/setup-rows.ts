@@ -706,6 +706,40 @@ function pluginSteps(commands: readonly string[]): PluginStep[] {
 }
 
 /**
+ * A plugin step's prompt, from core's ordered steps: the agent runs every step
+ * but the secret, in order, asks once for a `<value>`, and waits for the
+ * person to set the secret in their own terminal. The Setup row and the page
+ * band (Production, Commits) both copy this, so the agent sees the whole list.
+ */
+export function pluginPrompt(
+  repoName: string,
+  step: { title: string; impact: string; command?: string | null },
+  clis: readonly string[],
+): { steps: PluginStep[]; command: string; prompt: SetupPromptRow } {
+  // A server that sends only the lead command still gets the same treatment.
+  const steps = pluginSteps(clis.length > 0 ? clis : step.command ? [step.command] : []);
+  const secret = steps.find((s): s is Extract<PluginStep, { kind: "secret" }> => s.kind === "secret");
+  // The secret is the person's to set: the agent runs the other steps and waits for it.
+  const agentSteps = steps.filter((s) => s.kind !== "secret").map((s) => s.command);
+  const command = agentSteps[0] ?? step.command ?? "repowise plugins";
+  const waitLine = secret
+    ? ` I set ${secret.key} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
+    : "";
+  return {
+    steps,
+    command,
+    prompt: {
+      repoName,
+      title: plainTitle(step.title),
+      state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
+      command,
+      verify: "status",
+      items: agentSteps,
+    },
+  };
+}
+
+/**
  * One row per plugin the repo gives a reason for (`plugin_suggested`), by
  * its structured `plugin` id: the catalog's title, payoff and mark from the
  * Setup payload, the reason it was suggested, and every step it has left in
@@ -719,15 +753,7 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
     const title = item?.title ?? plainTitle(step.title);
     const found = whyValue(step, "found");
     const clis = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
-    // A server that sends only the lead command still gets the same treatment.
-    const steps = pluginSteps(clis.length > 0 ? clis : step.command ? [step.command] : []);
-    const secret = steps.find((s): s is Extract<PluginStep, { kind: "secret" }> => s.kind === "secret");
-    // The secret is the person's to set: the agent runs the other steps and waits for it.
-    const agentSteps = steps.filter((s) => s.kind !== "secret").map((s) => s.command);
-    const command = agentSteps[0] ?? step.command ?? "repowise plugins";
-    const waitLine = secret
-      ? ` I set ${secret.key} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
-      : "";
+    const { steps, command, prompt } = pluginPrompt(o.repoName, step, clis);
     return [
       {
         id: `plugin-${step.plugin}`,
@@ -741,14 +767,7 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
         command,
         ...(item ? { mark: item.mark } : {}),
         ...(steps.length > 0 ? { steps } : {}),
-        prompt: {
-          repoName: o.repoName,
-          title: plainTitle(step.title),
-          state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
-          command,
-          verify: "status",
-          items: agentSteps,
-        },
+        prompt,
       } satisfies SetupRow,
     ];
   });

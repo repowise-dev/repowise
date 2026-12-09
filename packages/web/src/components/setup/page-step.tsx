@@ -17,6 +17,7 @@ import { useRepo } from "@/lib/hooks/use-repo";
 import { NUDGES, hostedLink, placeNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { HostedNudgeSlot, useNudgeId } from "@/components/hosted/hosted-nudge-slot";
 import { useSetupData } from "./use-setup";
+import { pluginPrompt } from "./setup-rows";
 
 /** The pages that show a setup step, by view id, and their hidden-chip message. */
 const HIDDEN_KEY = {
@@ -151,9 +152,14 @@ export function usePageStepBand({
 
 /**
  * The prompt the Setup page builds for a served step: core's title and full
- * account (with any cost or ask-first warning), and its command.
+ * account (with any cost or ask-first warning), and its command. A plugin
+ * step carries its whole ordered step list, the secret left to the person,
+ * word for word the Setup row's prompt.
  */
 export function stepPrompt(repoName: string, step: StepRow): string {
+  if (step.rule === "plugin_suggested" && step.commands?.length) {
+    return buildSetupAiPrompt(pluginPrompt(repoName, step, step.commands).prompt);
+  }
   return buildSetupAiPrompt({
     repoName,
     title: step.title,

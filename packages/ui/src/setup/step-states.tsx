@@ -39,6 +39,9 @@ export interface StepRow {
   payoff: string;
   /** What the person or their agent runs. */
   command: string | null;
+  /** Core's whole ordered step list (`commands[].cli`), e.g. a plugin's
+   *  install, settings, secret and first sync; empty when it serves one. */
+  commands?: readonly string[];
   view: string | null;
   rung: number | null;
   /** `stale` for a `*_stale` rule (coverage_stale, runtime_stale). */
@@ -55,6 +58,7 @@ export function stepsForView(actions: readonly NextAction[] | undefined, view: s
       impact: a.impact,
       payoff: a.payoff ?? `${a.title.replace(/`/g, "")}.`,
       command: a.command ?? null,
+      commands: (a.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c)),
       view: a.view ?? null,
       rung: a.rung ?? null,
       state: a.rule.endsWith("_stale") ? "stale" : "open",
