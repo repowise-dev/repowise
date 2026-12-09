@@ -1,3 +1,7 @@
+/** The strip a route trail sits in, shared with the global settings trail. */
+export const ROUTE_BAR =
+  "px-4 sm:px-6 py-2 border-b border-[var(--color-border-default)] bg-[var(--color-bg-surface)]";
+
 /** The docs reader. Every wiki page lives at this one URL, keyed by `?page=`. */
 const DOCS_READER = /^\/repos\/[^/]+\/docs\/?$/;
 

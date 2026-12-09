@@ -147,6 +147,16 @@ export function isNavItemActive(item: NavItem, pathname: string): boolean {
 }
 
 /**
+ * Whether a sidebar row shows as the current page. The Setup entry opens a
+ * Setup page that is also a Settings tab, so while it is open the Settings
+ * row above it (global, or the repository's) stays quiet: one row is marked.
+ */
+export function isSidebarItemActive(item: NavItem, pathname: string, setupHref: string): boolean {
+  if (item.labelKey === "settings" && pathname === setupHref) return false;
+  return isNavItemActive(item, pathname);
+}
+
+/**
  * The anonymous view id for *pathname*: the nav entry it sits under, scoped by
  * the list it belongs to (`global.settings`, `workspace.contracts`,
  * `repo.codeHealth`). `null` off the nav. Never carries the repo id or a path.
