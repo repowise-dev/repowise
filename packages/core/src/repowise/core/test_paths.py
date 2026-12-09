@@ -1073,10 +1073,13 @@ _JS_TEST_TAILS = (
     ".test.ts",
     ".test.tsx",
     ".test.js",
+    ".test.jsx",
     ".test.mts",
     ".test.cts",
     ".spec.ts",
+    ".spec.tsx",
     ".spec.js",
+    ".spec.jsx",
     ".spec.mts",
     ".spec.cts",
 )
