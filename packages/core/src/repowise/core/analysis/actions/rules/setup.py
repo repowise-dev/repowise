@@ -60,25 +60,19 @@ def _step(
     details: tuple[ActionDetail, ...] = (),
     commands: tuple[ActionCommand, ...] = (),
 ) -> RuleOutcome:
-    return RuleOutcome(
-        rule,  # type: ignore[arg-type]
-        "evaluated",
-        "",
-        (
-            _row(
-                rule,
-                title=title,
-                impact=impact,
-                why=why,
-                surface=surface,
-                done_when=done_when,
-                command=command,
-                marks=marks,
-                details=details,
-                commands=commands,
-            ),
-        ),
+    action = _row(
+        rule,
+        title=title,
+        impact=impact,
+        why=why,
+        surface=surface,
+        done_when=done_when,
+        command=command,
+        marks=marks,
+        details=details,
+        commands=commands,
     )
+    return RuleOutcome(action.rule, "evaluated", "", (action,))
 
 
 def _row(
