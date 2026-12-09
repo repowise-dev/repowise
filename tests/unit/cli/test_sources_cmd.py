@@ -160,6 +160,23 @@ def test_an_unknown_source_is_refused(installed, root) -> None:
     assert (out["error"], out["next_command"]) == ("unknown_source", "repowise plugins")
 
 
+def test_a_catalog_plugin_not_installed_is_refused_with_the_command_that_adds_it(
+    installed, root
+) -> None:
+    code, out = _sync(root, "--source", "sentry")
+    assert code == 1
+    assert (out["error"], out["next_command"], out["plugin"]) == (
+        "unknown_source",
+        "repowise plugins add sentry",
+        "sentry",
+    )
+    assert out["message"] == (
+        "No source named sentry is registered. "
+        "Install the Sentry plugin: repowise plugins add sentry"
+    )
+    assert out["remedy"].startswith("Each production error names the function")
+
+
 def test_with_no_source_installed_sync_says_so(no_plugins, root) -> None:
     assert _sync(root) == (
         0,

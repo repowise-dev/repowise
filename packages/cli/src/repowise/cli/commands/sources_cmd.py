@@ -180,6 +180,27 @@ def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
         return planned
     planned = [p for p in planned if p.name == only]
     if not planned:
+        _refuse_unknown_source(repo_path, only, fmt)
+    return planned
+
+
+#: What a refusal of a catalog id says, by the catalog row's state.
+_CATALOG_REFUSALS = {
+    "not_installed": "No source named {id} is registered. Install the {title} plugin: {next}",
+    "not_loaded": "No source named {id} is registered. {package} is installed but did not load: "
+    "`repowise plugins` says why.",
+}
+
+
+def _refuse_unknown_source(repo_path: Path, only: str, fmt: str) -> None:
+    """Refuse *only*; a catalog id's refusal names the command that adds it."""
+    from repowise.cli.ui import repo_environ
+    from repowise.core.plugins.catalog import catalog_rows, entry
+
+    item = entry(only)
+    rows = catalog_rows(repo_path, signals={}, environ=repo_environ(repo_path)) if item else []
+    row = next((r for r in rows if r.entry is item), None)
+    if row is None or row.next_command in (None, f"repowise sources sync --source {only}"):
         emit_refusal(
             "unknown_source",
             f"No source named {only} is registered.",
@@ -187,7 +208,16 @@ def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
             remedy="`repowise plugins` lists each source under its seam.",
             next_command="repowise plugins",
         )
-    return planned
+        return
+    template = _CATALOG_REFUSALS.get(row.state, "{title} has no source to sync here. Next: {next}")
+    emit_refusal(
+        "unknown_source",
+        template.format(id=only, title=item.title, package=item.package, next=row.next_command),
+        fmt,
+        remedy=item.unlocks,
+        next_command=row.next_command,
+        plugin=item.id,
+    )
 
 
 def _say_none_installed(repo_path: Path, fmt: str) -> None:

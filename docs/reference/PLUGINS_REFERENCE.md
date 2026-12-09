@@ -97,12 +97,24 @@ Each plugin row also says whether the plugin is `configured`. `missing` lists
 each required [setting](#settings-for-a-plugin) that has no value, with the
 command that sets it, so you or an agent can finish setup from the listing.
 `settings` lists every setting the plugin declares with `set` true or false
-(never the value), `next_command` is the one command to run next, and
-`version` is the installed package version. A top-level `sources` list holds
+(never the value), `next_command` is the one command to run next,
+`version` is the installed package version and `description` is the package's
+own one-line summary. A top-level `sources` list holds
 each source on a fetching seam with its `plugin` (`null` for one built into
 repowise), whether it is `configured`, and `last_sync` (`at`, `state`,
 `stored_at`, `batches`, `message`) from its last
 [sync](#syncing-a-source).
+
+A top-level `available` list holds each plugin in the catalog of first-party
+plugins and built-in sources, the ones this repository gives a reason for
+first: `id`, `title`, `package` (`null` for one built in), `unlocks` (what
+connecting it gives), `state` (`not_installed`, `not_loaded`,
+`needs_settings`, `not_applicable`, `not_synced` or `synced`), `signal` (the
+`detector` and `evidence` that suggest it, such as
+`"sentry-sdk in requirements.txt"`, or `null`), `missing` (as above),
+`next_command`, `verify`, `docs` and `mark` (a brand icon slug). A
+`not_installed` entry's `next_command` is
+[`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
 
 The web UI shows the same listing on the repository's Settings > Plugins page,
 with a Sync now button for each configured source. The page reads

@@ -55,13 +55,20 @@ registers and prints the rule that broke and how to fix it. See
 
 ## Install and configure a plugin
 
-Install the package into the environment repowise runs from, then see what
-loaded and what it still needs. Here it is the first-party Linear plugin:
+`repowise plugins` lists the first-party plugins under Available, the ones
+this repository gives a reason for first. `repowise plugins add` installs one
+into the environment repowise runs from (uv tool, pipx, a virtualenv or
+conda), then lists the settings it still needs and the command that verifies
+it. Here it is the first-party Linear plugin:
 
 ```bash
-pip install repowise-linear
+repowise plugins add linear
 repowise plugins
 ```
+
+Restart your agent's MCP server afterwards, since it reads plugins when it
+starts. Installing by hand works too, as long as it lands where repowise runs
+(`pip install repowise-linear` in repowise's own environment).
 
 Each plugin shows its status, such as `loaded` or `failed` with the error. A
 plugin that needs settings lists the missing ones with the command that sets
@@ -197,7 +204,7 @@ labels count as bugs, and how to point it at a self-managed host are in
 
 Maintained here, under [`plugins/`](../../plugins/), each on its own version
 line and tested against every change to repowise. Install one with
-`pip install repowise-<name>`. repowise-postgres and repowise-sentry need
+`repowise plugins add <name>`. repowise-postgres and repowise-sentry need
 repowise 0.64 or later.
 
 | Plugin | Uses | What it does |

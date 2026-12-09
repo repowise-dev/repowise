@@ -18,7 +18,7 @@ resolving an error counts as a fix in repowise's bug history
 ## Get started
 
 ```bash
-pip install repowise-sentry
+repowise plugins add sentry   # installs it where repowise runs
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
 repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for the token, saves it git-ignored

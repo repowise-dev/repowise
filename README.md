@@ -778,7 +778,7 @@ directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab i
 are built in, and Linear issues are one install away:
 
 ```bash
-pip install repowise-linear      # then repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN and repowise sources sync
+repowise plugins add linear      # then repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN and repowise sources sync
 ```
 
 For anything else, start from a package that already works:
