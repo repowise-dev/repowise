@@ -22,12 +22,11 @@ from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
 from repowise.core.persistence import crud
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
 from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
-from repowise.core.persistence.crud.analysis.shown import ungated
 from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GitMetadata,
     GraphNode,
@@ -106,15 +105,11 @@ async def stat_strip(session: AsyncSession, repo_id: str) -> dict:
         ),
     )
     docs = await docs_split(session, repo_id)
-    dead_export_count = await _count(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
+    dead_export_count = len(unused_exports)
     # The hotspot list's own count, so "All N hotspots" opens N rows.
     hotspot_count = await count_hotspots(session, repo_id)
     return {
