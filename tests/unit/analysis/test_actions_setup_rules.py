@@ -38,6 +38,7 @@ FRESH = SetupFacts(
     runtime_stored=False,
     evidence_files=(FoundFile(".benchmarks/Linux/0001_x.json", 1, "pytest-benchmark"),),
     background_records=24,
+    unsynced_sources=(),
     agent_calls=1,
     claude_code_calls=1,
     first_call_at="2026-11-19T10:42:07Z",
@@ -603,3 +604,12 @@ def test_the_onboarding_step_reads_the_views_agent_fact(tmp_path) -> None:
     assert step["command"] is None and "Connected: Cursor." in step["impact"]
     view["setup"]["agent"]["configured"] = []
     assert view_onboarding(view, tmp_path)["command"] == "repowise agents add"
+
+
+def test_a_rung_whose_rule_could_not_tell_is_not_marked_done() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # The hook could not be read, though every fact readable() checks was.
+    unread_hook = replace(DONE, sync_hook=None)
+    assert unread_hook.readable
+    block = rank_actions(ruled, {}, now=NOW, setup=unread_hook)["setup"]
+    assert 1 not in block["rungs_done"] and block["rungs_open"] == []

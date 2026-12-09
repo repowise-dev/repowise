@@ -288,7 +288,10 @@ async def setup_facts(session: AsyncSession, repo: Repository) -> Any | None:
         root,
         rewrite_hook=_cached_rewrite_hook(repo.id),
         checkout=checkout,
-        configured_agents=None if probe is None else lambda: _configured_agents(probe),
+        # A probe whose agent listing failed knows nothing: the stored answer stands.
+        configured_agents=None
+        if probe is None or probe.agents is None
+        else lambda: _configured_agents(probe),
     )
 
 

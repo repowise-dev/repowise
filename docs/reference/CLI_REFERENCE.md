@@ -671,7 +671,8 @@ repowise next --horizon quarter --all
   That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
   `impact`, `command`; `null` once past it), and each row its `rung` (`null` off the ladder).
 - Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
-  with every fact); a rung once done stays done, and `setup.completed` holds while every rung with a row is done.
+  with every fact); a rung once done stays done, `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is done.
   A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
   it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
   recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
