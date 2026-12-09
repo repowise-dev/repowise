@@ -649,3 +649,17 @@ class TestWrapperDetectionGates:
 
         content = "apiRequest(opts, function () { track(`${base}/users`) })"
         assert list(wrapper_calls(content, frozenset())) == []
+
+    def test_the_outer_call_is_found_past_balanced_sibling_calls(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "request (a(b(1)), c(), withQuery( '/x'), { method: 'PUT' })"
+        (row,) = wrapper_calls(content, frozenset())
+        assert (row.callee, row.url, row.method) == ("request", "'/x'", "PUT")
+
+    def test_a_method_key_only_before_the_call_names_no_verb(self):
+        from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
+
+        content = "const opts = { method: 'POST' };\napiCall('/x', opts)"
+        (row,) = wrapper_calls(content, frozenset())
+        assert (row.callee, row.method) == ("apiCall", None)
