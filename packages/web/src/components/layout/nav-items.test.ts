@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { WORKSPACE_NAV, repoNavGroups, repoNavItems, viewIdFor } from "./nav-items";
+import {
+  GLOBAL_NAV,
+  WORKSPACE_NAV,
+  isSidebarItemActive,
+  repoNavGroups,
+  repoNavItems,
+  viewIdFor,
+} from "./nav-items";
 import en from "../../../messages/en.json";
 import zh from "../../../messages/zh-CN.json";
 
@@ -54,6 +61,23 @@ describe("viewIdFor", () => {
     expect(viewIdFor("/repos/r1")).toBeNull();
     expect(viewIdFor("/repos/r1/zoom")).toBeNull();
     expect(viewIdFor("/nowhere")).toBeNull();
+  });
+});
+
+describe("isSidebarItemActive", () => {
+  const globalSettings = GLOBAL_NAV.find((i) => i.labelKey === "settings")!;
+  const repoSettings = repoNavItems("r1").find((i) => i.labelKey === "settings")!;
+
+  it("leaves Settings unmarked while the Setup entry's page is open", () => {
+    expect(isSidebarItemActive(globalSettings, "/settings/setup", "/settings/setup")).toBe(false);
+    expect(isSidebarItemActive(repoSettings, "/repos/r1/settings/setup", "/repos/r1/settings/setup")).toBe(false);
+  });
+
+  it("marks Settings on every other settings page", () => {
+    expect(isSidebarItemActive(globalSettings, "/settings/agents", "/settings/setup")).toBe(true);
+    expect(isSidebarItemActive(repoSettings, "/repos/r1/settings/general", "/repos/r1/settings/setup")).toBe(true);
+    // A Setup tab the entry does not point at is an ordinary settings page.
+    expect(isSidebarItemActive(repoSettings, "/repos/r1/settings/setup", "/settings/setup")).toBe(true);
   });
 });
 

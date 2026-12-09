@@ -451,20 +451,119 @@ async def test_health_lists_groups_only_when_asked(setup_mcp, session, monkeypat
     assert symptom.at == datetime(2026, 12, 5, 1, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
-async def test_the_empty_state_says_how_to_connect_a_declared_tracker(setup_mcp, monkeypatch):
+def _declare(monkeypatch, *pairs: tuple[str, str]) -> None:
+    """The production code declares each ``(tracker, manifest)`` in *pairs*."""
     import repowise.core.evidence.runtime_setup as runtime_setup
-    from repowise.server.mcp_server import get_health
 
     async def declared(session, repo_id):
-        return (("opentelemetry", "svc/go.mod"), ("sentry", "api/pyproject.toml"))
+        return tuple(pairs)
 
     monkeypatch.setattr(runtime_setup, "error_reporters", declared)
+
+
+def _rows(monkeypatch, state: str, next_command: str | None, entry_id: str = "sentry") -> list:
+    """The catalog reads *entry_id*'s row in *state*; returns ``(root, environ)`` per call."""
+    import repowise.core.plugins.catalog as catalog
+
+    calls: list = []
+
+    def rows(root, *, signals, environ=None, errors_stored=False):
+        calls.append((root, environ))
+        return [catalog.CatalogRow(catalog.entry(entry_id), state, next_command=next_command)]
+
+    monkeypatch.setattr(catalog, "catalog_rows", rows)
+    return calls
+
+
+_PLAN = "repowise evidence setup --format json"
+
+
+@pytest.mark.asyncio
+async def test_the_empty_state_names_the_plugin_and_its_first_step(
+    setup_mcp, monkeypatch, tmp_path
+):
+    from repowise.core.plugins.catalog import entry
+    from repowise.server.mcp_server import get_health
+
+    # Sentry wins over OpenTelemetry: its plugin syncs every window.
+    _declare(monkeypatch, ("opentelemetry", "svc/go.mod"), ("sentry", "api/pyproject.toml"))
+    calls = _rows(monkeypatch, "not_installed", "uv tool install repowise --with repowise-sentry")
     block = (await get_health(include=["errors"]))["errors"]
     assert block == {
         "status": "no_error_runs",
-        "connect": {"source": "sentry", "command": "repowise evidence setup --format json"},
+        "connect": {
+            "plugin": "sentry",
+            "unlocks": entry("sentry").unlocks,
+            "command": "uv tool install repowise --with repowise-sentry",
+        },
     }
+    assert [root for root, _ in calls] == [tmp_path]
+
+
+@pytest.mark.asyncio
+async def test_an_opentelemetry_tracker_names_its_own_step(setup_mcp, monkeypatch):
+    from repowise.core.plugins.catalog import entry
+    from repowise.server.mcp_server import get_health
+
+    _declare(monkeypatch, ("opentelemetry", "svc/go.mod"))
+    _rows(monkeypatch, "not_synced", entry("opentelemetry").verify, entry_id="opentelemetry")
+    block = (await get_health(include=["errors"]))["errors"]
+    assert block["connect"] == {
+        "plugin": "opentelemetry",
+        "unlocks": entry("opentelemetry").unlocks,
+        "command": "repowise evidence add traces.json",
+    }
+
+
+@pytest.mark.asyncio
+async def test_settings_resolve_from_the_served_checkouts_own_env(setup_mcp, monkeypatch, tmp_path):
+    from repowise.server.mcp_server import get_health
+
+    (tmp_path / ".repowise").mkdir(exist_ok=True)
+    (tmp_path / ".repowise" / ".env").write_text(
+        "REPOWISE_PLUGIN_SENTRY_TOKEN=from-this-checkout\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("REPOWISE_PLUGIN_SENTRY_TOKEN", raising=False)
+    _declare(monkeypatch, ("sentry", "api/pyproject.toml"))
+    calls = _rows(monkeypatch, "not_synced", "repowise sources sync --source sentry")
+    await get_health(include=["errors"])
+    [(_, environ)] = calls
+    assert environ["REPOWISE_PLUGIN_SENTRY_TOKEN"] == "from-this-checkout"
+
+
+@pytest.mark.asyncio
+async def test_a_synced_tracker_falls_back_to_the_evidence_plan(setup_mcp, monkeypatch):
+    from repowise.server.mcp_server import get_health
+
+    _declare(monkeypatch, ("sentry", "api/pyproject.toml"))
+    _rows(monkeypatch, "synced", None)
+    block = (await get_health(include=["errors"]))["errors"]
+    assert block["connect"] == {"plugin": "sentry", "command": _PLAN}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_catalog_read_falls_back_to_the_evidence_plan(setup_mcp, monkeypatch):
+    import repowise.core.plugins.catalog as catalog
+    from repowise.core.repo_config import RepoConfigError
+    from repowise.server.mcp_server import get_health
+
+    def unreadable(root, **kw):
+        raise RepoConfigError("config.yaml is not valid YAML")
+
+    _declare(monkeypatch, ("sentry", "api/pyproject.toml"))
+    monkeypatch.setattr(catalog, "catalog_rows", unreadable)
+    block = (await get_health(include=["errors"]))["errors"]
+    assert block["connect"] == {"plugin": "sentry", "command": _PLAN}
+
+
+@pytest.mark.asyncio
+async def test_no_declared_tracker_keeps_the_bare_empty_state(setup_mcp, monkeypatch):
+    from repowise.server.mcp_server import get_health
+
+    _declare(monkeypatch)
+    calls = _rows(monkeypatch, "not_installed", "never read")
+    assert (await get_health(include=["errors"]))["errors"] == {"status": "no_error_runs"}
+    assert calls == []
 
 
 @pytest.mark.asyncio

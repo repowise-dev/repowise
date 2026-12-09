@@ -101,28 +101,31 @@ export function SetupRing({
   );
 }
 
+/** A count beside a nav label, set like a tab's count: mono figure, no ground. */
+const NAV_COUNT = "font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]";
+
 /**
  * What trails the expanded Setup row: "2/3" and the ring while an essential
- * is open, "5 more" once only the optional pass is left, a quiet check after.
+ * is open, the bare count ("5") once only the optional pass is left, a quiet
+ * check after. The words ride in the tooltip and the screen-reader text.
  * Progress, not an alert: no colour, no motion.
  */
 export function SetupProgressMark({ progress }: { progress: SetupProgress | null }) {
-  const t = useTranslations("setup.pill");
   const text = useSetupProgressText(progress);
   if (!progress) return null;
   return (
     <span className="ml-auto inline-flex shrink-0 items-center gap-1.5" title={text}>
       {progress.state === "essentials" && (
         <>
-          <span className="font-mono text-[10px] tabular-nums text-[var(--color-text-tertiary)]" aria-hidden>
+          <span className={NAV_COUNT} aria-hidden>
             {progress.done}/{progress.total}
           </span>
           <SetupRing done={progress.done} total={progress.total} />
         </>
       )}
       {progress.state === "more" && (
-        <span className="font-mono text-[10px] tabular-nums text-[var(--color-text-tertiary)]" aria-hidden>
-          {t("more", { count: progress.count })}
+        <span className={NAV_COUNT} aria-hidden>
+          {progress.count}
         </span>
       )}
       {progress.state === "done" && (
