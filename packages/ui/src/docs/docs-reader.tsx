@@ -314,6 +314,8 @@ export function DocsReader({
     const requested = missingPageId ? describePageId(missingPageId) : null;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
+        {/* The host's step band stays in reach when no page is open. */}
+        <div className="w-full max-w-[720px] text-left">{topSlot}</div>
         <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
           <FileText className="h-8 w-8 text-[var(--color-text-tertiary)]" />
         </div>

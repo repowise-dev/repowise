@@ -91,6 +91,21 @@ describe("PageStepBand", () => {
     expect(screen.queryByText(/Want AI-written docs/)).toBeNull();
   });
 
+  it("puts the page's own action for the step into the band", async () => {
+    const write = vi.fn();
+    const model = stepFixture("docs_model_ready", { title: "Write the docs with a model", view: "repo.docs" } as never);
+    withSetup(
+      <PageStepBand
+        repoId="r1"
+        view="repo.docs"
+        actions={{ docs_model_ready: { label: "Write 3 pages with AI", onClick: write } }}
+      />,
+      [model],
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Write 3 pages with AI" }));
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it("keeps the tip's own banner when no step band shows", async () => {
     mocks.identity = { signed_in: false, hints_enabled: true };
     withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />);
@@ -105,6 +120,15 @@ describe("PageStepBand", () => {
     withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />, [model]);
     expect(await screen.findByRole("region", { name: "Write the docs with a model" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Or use repowise.dev, model included" })).toBeNull();
+  });
+
+  it("gives the tip its banner back once the band is hidden to its chip", async () => {
+    mocks.identity = { signed_in: false, hints_enabled: true };
+    const model = stepFixture("docs_model_ready", { title: "Write the docs with a model", view: "repo.docs" } as never);
+    withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />, [model]);
+    fireEvent.click(await screen.findByRole("button", { name: "Hide this step" }));
+    expect(await screen.findByText(/Want AI-written docs/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Documentation step hidden. Show" })).toBeTruthy();
   });
 
   it("shows nothing on a page no open step is for", async () => {
@@ -124,6 +148,16 @@ describe("page wiring", () => {
     await vi.waitFor(() =>
       expect(mocks.coverageProps).toHaveBeenLastCalledWith(expect.objectContaining({ setupStepShown: true })),
     );
+    // Hidden to its chip, the band no longer asks, so the view does again.
+    fireEvent.click(screen.getByRole("button", { name: "Hide this step" }));
+    expect(mocks.coverageProps).toHaveBeenLastCalledWith(expect.objectContaining({ setupStepShown: false }));
+  });
+
+  it("lets the Tests view ask for a report when no coverage step is open", async () => {
+    withSetup(<TestsView repoId="r1" />, []);
+    await vi.waitFor(() =>
+      expect(mocks.coverageProps).toHaveBeenLastCalledWith(expect.objectContaining({ setupStepShown: false })),
+    );
   });
 
   it("mounts the docs step in the reading column, carrying the page's tip", () => {
@@ -131,8 +165,13 @@ describe("page wiring", () => {
       path.resolve(__dirname, "../docs/docs-explorer.tsx"),
       "utf8",
     );
-    expect(source).toMatch(/topSlot=\{\s*<PageStepBand\s+repoId=\{repoId\}\s+view="repo\.docs"/);
-    expect(source).toContain('nudges={[hasStubs && "docs"]}');
+    expect(source).toMatch(/usePageStepBand\(\{\s*repoId,\s*view: "repo\.docs"/);
+    expect(source).toContain('nudges: [hasStubs && "docs"]');
+    expect(source).toContain("topSlot={docsStep.element}");
+    // The toolbar's write button steps aside only while the band is up.
+    expect(source).toContain('docsStep.shown && docsStep.step?.rule === "docs_model_ready"');
+    expect(source).toContain("count={modelStep ? 0 : stubCount}");
+    expect(source).toContain("actions: modelStepActions(");
     expect(source).not.toContain("<HostedNudgeSlot");
   });
 });

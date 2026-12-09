@@ -53,7 +53,7 @@ export function stepsForView(actions: readonly NextAction[] | undefined, view: s
       rule: a.rule,
       title: a.title.replace(/`/g, ""),
       impact: a.impact,
-      payoff: a.payoff ?? a.title.replace(/`/g, ""),
+      payoff: a.payoff ?? `${a.title.replace(/`/g, "")}.`,
       command: a.command ?? null,
       view: a.view ?? null,
       rung: a.rung ?? null,
@@ -131,9 +131,19 @@ export interface StepBandProps {
   onRefresh?: (() => void) | undefined;
   /** Runs when the prompt is copied (a telemetry hook). */
   onCopyPrompt?: (() => void) | undefined;
+  /** The host's own way to take the step in place (e.g. the page's write
+   *  button), so the band and the page offer it once. */
+  action?: StepAction | undefined;
   /** A quiet link at the end of the band, e.g. the page's one hosted tip folded in. */
   secondary?: StepSecondary | undefined;
   className?: string | undefined;
+}
+
+/** An in-place action the host moves into the band. */
+export interface StepAction {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean | undefined;
 }
 
 /** A quiet outbound link the host folds into the band. */
@@ -210,6 +220,7 @@ function OpenBand({
   onDismiss,
   onRefresh,
   onCopyPrompt,
+  action,
   secondary,
   className,
 }: OpenBandProps) {
@@ -229,7 +240,7 @@ function OpenBand({
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <StepPayoff step={step} />
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {stale && onRefresh && (
             <button type="button" onClick={onRefresh} className={QUIET_BUTTON}>
               <RefreshCw aria-hidden className="h-3.5 w-3.5" />
@@ -252,7 +263,7 @@ function OpenBand({
               {showCommand ? labels.hideCommand : labels.showCommand}
             </button>
           )}
-          {secondary && <SecondaryLink link={secondary} />}
+          <BandExtras action={action} secondary={secondary} />
           <button
             type="button"
             onClick={onDismiss}
@@ -272,6 +283,25 @@ function OpenBand({
         </div>
       )}
     </section>
+  );
+}
+
+/** The host's in-place action and quiet outbound link, when it passes them. */
+function BandExtras({ action, secondary }: { action?: StepAction | undefined; secondary?: StepSecondary | undefined }) {
+  return (
+    <>
+      {action && (
+        <button
+          type="button"
+          onClick={action.onClick}
+          disabled={action.disabled}
+          className={cn(QUIET_BUTTON, "disabled:opacity-60")}
+        >
+          {action.label}
+        </button>
+      )}
+      {secondary && <SecondaryLink link={secondary} />}
+    </>
   );
 }
 

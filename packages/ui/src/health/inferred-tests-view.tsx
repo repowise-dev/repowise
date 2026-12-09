@@ -71,7 +71,7 @@ function ReachLine({ map }: { map: InferredTestMap }) {
         {formatNumber(map.files_reached)} of {formatNumber(map.files_total)} files
       </strong>
       {left > 0
-        ? `, and ${formatNumber(left)} generated or vendored ${left === 1 ? "file is" : "files are"} left out.`
+        ? `, and ${formatNumber(left)} ${left === 1 ? "file that owes no test is" : "files that owe no test are"} left out.`
         : "."}
     </p>
   );

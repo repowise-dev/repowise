@@ -180,7 +180,7 @@ export function CoverageView({
           addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState coverageCommand={coverageCommand} />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly

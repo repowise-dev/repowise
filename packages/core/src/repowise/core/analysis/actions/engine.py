@@ -14,8 +14,8 @@ from .context import RepoContext, build_context
 from .facts import RepoFacts
 from .model import (
     HORIZONS,
-    RULE_RANK,
     RULE_PAYOFF,
+    RULE_RANK,
     RULE_RUNG,
     RULE_VIEW,
     TIER_RANK,

@@ -249,7 +249,7 @@ describe("InferredTestsView", () => {
 
     expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("src/api_pb2.py")).toHaveLength(0);
-    expect(screen.getByText(/1 generated or vendored file is left out/)).toBeInTheDocument();
+    expect(screen.getByText(/1 file that owes no test is left out/)).toBeInTheDocument();
   });
 
   it("says the ranking was trimmed rather than letting it read as the repo", () => {

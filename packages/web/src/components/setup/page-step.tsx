@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { hostedNudgeDismissed } from "@repowise-dev/ui/shared/hosted-nudge";
@@ -9,6 +9,7 @@ import {
   stepsForView,
   useStepDismissal,
   type StepLabels,
+  type StepAction,
   type StepRow,
   type StepSecondary,
 } from "@repowise-dev/ui/setup/step-states";
@@ -31,18 +32,20 @@ const NO_NUDGES: readonly NudgeId[] = [];
 /**
  * The first open setup step whose payoff lands on this page, from the Setup
  * payload (the rows `repowise next` and the Setup page list); null once done.
- * `skip` names rules the page already asks for in its own words.
+ * `skip` names rules the page already asks for in its own words. `settled` is
+ * false until the payload is read (or failed).
  */
-export function usePageStep(
+function usePageStep(
   repoId: string,
   view: StepView,
   skip: readonly string[] = NO_SKIP,
-): StepRow | null {
-  const { data } = useSetupData(repoId);
-  return useMemo(
+): { step: StepRow | null; settled: boolean } {
+  const { data, error } = useSetupData(repoId);
+  const step = useMemo(
     () => stepsForView(data?.setup?.actions, view).find((s) => !skip.includes(s.rule)) ?? null,
     [data, view, skip],
   );
+  return { step, settled: data !== undefined || error !== undefined };
 }
 
 /** The band's quiet hosted link, unless this browser dismissed that tip. */
@@ -60,38 +63,59 @@ function useBandNudge(id: NudgeId | null): StepSecondary | undefined {
   };
 }
 
-/**
- * The page's setup step as a band under its header. A page with a hosted tip
- * passes its candidates here: the band is then the page's one tip, so the tip
- * folds into it as a quiet link (`placeNudge`) and stands as its own banner
- * only while no band shows.
- */
-export function PageStepBand({
-  repoId,
-  view,
-  skip,
-  nudges = NO_NUDGES,
-  className,
-}: {
+export interface PageStepOptions {
   repoId: string;
   view: StepView;
   /** Rules this page already asks for in its own words, so the band leaves them out. */
   skip?: readonly string[];
   /** The page's hosted tip candidates, most specific first (`pickNudge`). */
   nudges?: readonly (NudgeId | false | null | undefined)[];
+  /** The page's own way to take a step in place, by rule: it moves into the
+   *  band, and the page hides its own control while the band is up. */
+  actions?: Partial<Record<string, StepAction>>;
   className?: string;
-}) {
+}
+
+export interface PageStep {
+  /** The open step, shown or hidden to its chip; null when none is open. */
+  step: StepRow | null;
+  /** The band itself is up (a step is open and not hidden): the page then
+   *  leaves out its own ask for the same step. */
+  shown: boolean;
+  /** The Setup payload is read, so `shown` is final. */
+  settled: boolean;
+  /** The band (or its chip), plus the page's hosted tip as its own banner
+   *  while no band is up. */
+  element: ReactNode;
+}
+
+/**
+ * The page's setup step as a band under its header, and whether it is up, so
+ * the page says each thing once. A page with a hosted tip passes its
+ * candidates here: the band is then the page's one tip, so the tip folds into
+ * it as a quiet link (`placeNudge`) and stands as its own banner only while no
+ * band is up.
+ */
+export function usePageStepBand({
+  repoId,
+  view,
+  skip,
+  nudges = NO_NUDGES,
+  actions,
+  className,
+}: PageStepOptions): PageStep {
   const t = useTranslations("setup.step");
   const { repo } = useRepo(repoId);
-  const step = usePageStep(repoId, view, skip);
+  const { step, settled } = usePageStep(repoId, view, skip);
   const { dismissed, dismiss, restore } = useStepDismissal(repoId, step?.rule ?? "");
-  const placed = placeNudge(useNudgeId(nudges), step !== null && !dismissed);
+  const shown = step !== null && !dismissed;
+  const placed = placeNudge(useNudgeId(nudges), shown);
   const secondary = useBandNudge(placed?.place === "band" ? placed.id : null);
   const banner =
     placed?.place === "banner" ? (
       <HostedNudgeSlot candidates={[placed.id]} repoId={repoId} className={className} />
     ) : null;
-  if (!step) return banner;
+  if (!step) return { step, shown, settled, element: banner };
 
   const labels: StepLabels = {
     copyPrompt: t("copyPrompt"),
@@ -113,7 +137,7 @@ export function PageStepBand({
       verify: "status",
     });
 
-  return (
+  const element = (
     <>
       <StepBand
         step={step}
@@ -122,10 +146,17 @@ export function PageStepBand({
         dismissed={dismissed}
         onDismiss={dismiss}
         onRestore={restore}
+        action={actions?.[step.rule]}
         secondary={secondary}
         className={className}
       />
       {banner}
     </>
   );
+  return { step, shown, settled, element };
+}
+
+/** {@link usePageStepBand}'s element, for a page that needs nothing else from it. */
+export function PageStepBand(props: PageStepOptions) {
+  return usePageStepBand(props).element;
 }

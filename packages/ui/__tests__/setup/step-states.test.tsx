@@ -60,7 +60,7 @@ describe("stepsForView", () => {
 
   it("falls back to the title when a server serves no payoff", () => {
     const [row] = stepsForView([action({ payoff: null, title: "Add `lcov.info`" })], "repo.tests");
-    expect(row!.payoff).toBe("Add lcov.info");
+    expect(row!.payoff).toBe("Add lcov.info.");
   });
 
   it("is empty without rows or for a row no page carries", () => {
@@ -167,6 +167,18 @@ describe("StepBand", () => {
     expect(screen.queryByText("repowise coverage setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onRefresh).toHaveBeenCalledOnce();
+  });
+});
+
+describe("StepBand action", () => {
+  it("carries the host's in-place action, disabled while it runs", () => {
+    const onClick = vi.fn();
+    const props = { step: open, prompt: () => "", labels: LABELS, dismissed: false, onDismiss: () => {}, onRestore: () => {} };
+    const { rerender } = render(<StepBand {...props} action={{ label: "Write 12 pages with AI", onClick }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Write 12 pages with AI" }));
+    expect(onClick).toHaveBeenCalledOnce();
+    rerender(<StepBand {...props} action={{ label: "Write 12 pages with AI", onClick, disabled: true }} />);
+    expect(screen.getByRole("button", { name: "Write 12 pages with AI" })).toBeDisabled();
   });
 });
 
