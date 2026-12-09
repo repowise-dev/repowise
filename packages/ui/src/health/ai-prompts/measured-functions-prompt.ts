@@ -69,12 +69,21 @@ function callersText(row: MeasuredRow): string {
     .join(", ");
 }
 
-/** Where a closure row's time runs. The symbol id names the defining function; the time is in the closure's body. */
+/**
+ * Where a closure row's time runs. The symbol id names the defining function;
+ * the location is the closure's own line when `rowLocation` could place it;
+ * the time is in the closure's body.
+ */
 function closureLine(row: MeasuredRow): string | null {
   const closure = closureText(row);
   if (!closure) return null;
-  const body = row.closure?.several ? "those closures' bodies" : "that closure's body";
-  return `   - Closure: ${closure}. The symbol id and location name the function that defines it; the time is in ${body}.`;
+  const several = Boolean(row.closure?.several);
+  const body = several ? "those closures' bodies" : "that closure's body";
+  const names =
+    !several && row.closure?.line != null
+      ? "The symbol id names the function that defines it and the location is the closure's line"
+      : "The symbol id and location name the function that defines it";
+  return `   - Closure: ${closure}. ${names}; the time is in ${body}.`;
 }
 
 function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
@@ -110,7 +119,12 @@ function entry(row: MeasuredRow, index: number, orderingOnly: boolean): string {
   }
   if (row.verify && row.verify_basis === "workload") {
     // A workload check: a rerun for an entry point or load test, the next window for production.
-    lines.push(`   - How to check a fix: ${row.verify}`);
+    const commands = row.verify.split("\n").filter(Boolean);
+    if (commands.length > 1) {
+      lines.push(`   - How to check a fix: ${commands.map((c) => `\`${c}\``).join(" then ")}`);
+    } else {
+      lines.push(`   - How to check a fix: ${row.verify}`);
+    }
   } else if (row.verify) {
     lines.push(`   - Benchmark to run before and after: \`${row.verify}\``);
   }

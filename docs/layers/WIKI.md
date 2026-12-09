@@ -79,7 +79,12 @@ Layers are grouping rows in the docs tree, built from provenance stamped on
 their members, not pages of their own. The repository overview carries the
 system map, a tiered diagram of who uses the system, the ways in, the server,
 the engine and the data store. Structure picks its boxes and arrows; a
-configured model only names them.
+configured model only names them. The same map is stored as data in the
+overview page's `metadata.system_map` (boxes with their directories and wiki
+pages, arrows, tier titles and the caption, labelled as drawn), so a reader of
+`GET /api/pages/{page_id}` gets the structure without parsing the diagram. An
+overview written by an earlier version has no such key until it is generated
+again.
 
 ### Which pages exist
 

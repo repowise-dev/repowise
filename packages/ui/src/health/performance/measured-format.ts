@@ -100,10 +100,17 @@ export function verdictText(row: Pick<MeasuredRow, "verdict" | "next_step">): st
   return text ? `${VERDICT_LEAD[verdict.kind] ?? verdict.kind}: ${text}` : null;
 }
 
-/** `path:line`, the line where the function starts when the index still holds it. */
-export function rowLocation(row: Pick<MeasuredRow, "file_path" | "lines">): string {
-  const start = row.lines?.[0];
-  return start != null ? `${row.file_path}:${start}` : row.file_path;
+/**
+ * `path:line`: the closure's own line when the row's time ran in one closure
+ * the server placed (the line its title names), else the line where the
+ * function starts when the index still holds it.
+ */
+export function rowLocation(
+  row: Pick<MeasuredRow, "file_path" | "lines"> & Partial<Pick<MeasuredRow, "closure">>,
+): string {
+  const closureLine = row.closure && !row.closure.several ? row.closure.line : null;
+  const line = closureLine ?? row.lines?.[0];
+  return line != null ? `${row.file_path}:${line}` : row.file_path;
 }
 
 /** 1234.5 reads "1,234.5", 0.00012 reads "0.00012": enough figures to compare. */
@@ -130,8 +137,16 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatNumber(n)} ${n === 1 ? one : many}`;
 }
 
+/**
+ * Tests a function lists at most (core's `_MEASURED_TESTS`).
+ * A list this long may have more, so it reads "3+".
+ * Ceiling: a mirrored constant; the upgrade is the server sending a flag.
+ */
+export const ROW_TESTS_CAP = 3;
+
 /** Null when the function was never mapped to tests: unknown, not none. */
 export function testsText(tests: readonly string[] | null): string {
   if (tests == null) return "tests unknown";
+  if (tests.length >= ROW_TESTS_CAP) return `${formatNumber(tests.length)}+ tests`;
   return tests.length === 0 ? "no tests found" : plural(tests.length, "test");
 }

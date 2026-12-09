@@ -45,6 +45,7 @@ from .call_cpp_class_scope import CppClassScopeMixin
 from .call_cpp_constructions import CppConstructionMixin
 from .call_cpp_overloads import CppOverloadTypesMixin
 from .call_external import ExternalCallsMixin
+from .call_go_build_variants import GoBuildVariantsMixin
 from .call_inheritance import (  # noqa: F401
     _EXTERNAL_PREFIX,
     _MAX_ANCESTOR_EXPAND_DEPTH,
@@ -421,6 +422,7 @@ def including_units(
 class CallResolver(
     CobolCallsMixin,
     LanguageStrategiesMixin,
+    GoBuildVariantsMixin,
     ReceiverTypingMixin,
     OverloadSelectionMixin,
     CppOverloadTypesMixin,
@@ -1294,7 +1296,7 @@ class CallResolver(
 
                 results.extend(
                     replace(resolved, callee_id=variant)
-                    for variant in self._build_variants(resolved)
+                    for variant in self._build_variants(resolved, call)
                 )
 
         return results
@@ -2819,12 +2821,13 @@ class CallResolver(
     def _bodiless_callee_named(self, file_path: str, method_name: str) -> bool:
         """Whether a bodiless method ``_global_symbols`` leaves out can be the callee.
 
-        A Go interface method spec and a C++ pure virtual are what an
-        interface-typed receiver binds to. A C++ declaration nothing defines
-        is not, so only pure virtual names are admitted there.
+        A Go interface method spec, a Rust trait's required method and a C++
+        pure virtual are what an interface-typed receiver (``x: &dyn Trait``)
+        binds to. A C++ declaration nothing defines is not, so only pure
+        virtual names are admitted there.
         """
         language = self._language_of(file_path)
-        if language == "go":
+        if language in ("go", "rust"):
             return method_name in self._method_names()
         return language == "cpp" and method_name in self._pure_virtual_names()
 
@@ -3285,9 +3288,11 @@ class CallResolver(
         # An Apex type is one its project reaches (a strategy answers that), never repo-wide.
         if self._language_of(file_path) == "apex":
             return None
-        return self._repo_wide_method(key, spelled or key[0])
+        return self._repo_wide_method(key, spelled or key[0], file_path)
 
-    def _repo_wide_method(self, key: tuple[str, str], spelled: str) -> tuple[str, str] | None:
+    def _repo_wide_method(
+        self, key: tuple[str, str], spelled: str, caller_file: str | None = None
+    ) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
         Nothing at this scope tells two same-named types apart, so it answers
@@ -3314,6 +3319,10 @@ class CallResolver(
                 if len(owners.get(path, ())) != 1 or owners[path] <= meant
             ]
         )
+        if len(candidates) > 1 and caller_file is not None:
+            # Copies of one Go method across build-variant files are one method.
+            chosen = self._go_variant_choice(caller_file, candidates)
+            candidates = {chosen} if chosen else candidates
         if len(candidates) != 1:
             return None
         return next(iter(candidates)), "global"

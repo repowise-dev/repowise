@@ -360,6 +360,7 @@ repowise evidence add parent.json worker-1.json worker-2.json --workload "build"
 | `--class` | The workload class (below). Required, except for a test report (JUnit XML, `go test -json`), which is `unit_test` unless named, and a production file. |
 | `--commit` | The full 40- or 64-character SHA measured. Required for a converted file. For a v1 file it defaults to `commit_sha`, must agree with it, and is required when the file has none. |
 | `--checkout-root` | The checkout the run used. Default: the repository root. |
+| `--runtime-root` | The directory a profile's code ran from, as the runtime saw it, when not the checkout: a container's `/app`, a deploy's `/srv/api`. An absolute path, never read. Frames are read under it and placed on the checkout's files. Default: the checkout. Part of the run's identity (the converted document carries `runtime_root`), so the same profile under another root is another run. A file that names its files already (v1, benchmark results, a test report) refuses it. |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes. Default: the file's `dirty`, else the working tree when `--commit` is HEAD. |
 | `--environment` | Where it ran, one word of up to 32 characters. Default: the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`). |
 | `--input-format` | Read the file as this format instead of detecting it from the content. |
@@ -522,19 +523,17 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
+| `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, or a v1 document |
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
 `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
-`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, or one a plugin registers).
+`junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
 its entry validator, the join it needs, the table its rows go to, its
-retention and the workload classes it takes. Two more names are reserved,
-with a shape and no reader yet, so a document of either kind is refused:
-`error_event` (production errors: per error group its stack `frames` as
-locations leaf first, `count`, `users`, `first_seen` and `last_seen` in
-ISO 8601, and the `release` or `commit_sha` it was first seen in) and
+retention and the workload classes it takes. One more name is reserved,
+with a shape and no reader yet, so a document of that kind is refused:
 `executed_set` (production coverage: the `symbols` or `files` executed at
 least once over the run's `window`). A plugin kind stores into one of the
 built-in row tables; a kind with a table of its own waits for a core
@@ -636,9 +635,14 @@ migration.
   awaited or constructed call, and a binding inside a function (which folds
   into that function) are left as before.
 - **Go `-trimpath`.** A binary built with `-trimpath` names its files by import
-  path, under no checkout, so its profile is refused. Profile a build without
-  it. A build made in another directory (CI, a container) joins with that
-  directory as `--checkout-root`.
+  path (`example.com/api/users/handler.go`). A file of a module a `go.mod` of
+  the checkout declares (or a local `replace` binds) is placed in that
+  module's directory, the longest module path deciding; a module path two
+  directories declare places nothing; the standard library, dependencies and this module at
+  a released version (`example.com/api@v1.2.0/...`) stay outside. A profile
+  with no Go file of the repository's modules is refused. A build made in
+  another directory (CI, a container) joins with that directory as
+  `--runtime-root`.
 
 ### Benchmark results as the runner wrote them
 
@@ -753,6 +757,174 @@ deployed commit unknown" (`evidence status`, the REST `status`, `runs` and
 `measured` routes, and `get_health`'s measured `runs`). A run of any other
 class has no `window` key.
 
+#### Production errors
+
+`error_event` is a production kind too. One run is one workload (a Sentry
+project, an OpenTelemetry service), one environment and one window, never one
+per release, so the newest run of a workload holds every release the window
+saw. An entry is one error group: `count` and `users` are its totals over the
+window, and its stack, release and route come from one sample event. Only that
+sample's frames are joined, and only at that sample's commit
+(`evidence/error_groups.py`, the `stack` join):
+
+- **Each sample is checked at its own commit**, once per distinct commit
+  (`_code_state`, as a clean run of that commit). A sample with no commit
+  joins no frame (`release_unknown`), nor one git cannot read here
+  (`release_unreadable`), nor any sample against an index with no commit
+  (`index_commit_unknown`), nor a SHA that names a tree or blob instead of a
+  commit. A file that differs between the sample's commit and the indexed
+  commit joins nothing (`changed_since_release`), nor a file the index read
+  with uncommitted edits (`dirty_file`). The run's own `commit_sha`
+  is never read for the join, so no "deployed commit unknown" warning is
+  given. An `error_release_unchecked` warning counts the groups that placed no
+  frame for their release. What each sample's check found is part of the run
+  key, so the same file added again after a commit is fetched, or a file is
+  edited or restored, joins afresh.
+- **A host with the index and no clone** (hosted Repowise) passes the indexed
+  commit's first-parent chain instead (`evidence/commit_chain.py`:
+  `read_commit_chain(root, head)` where the clone is, `CommitChain` as
+  `history=` to `ingest_evidence`, `ingest_batch` or `store_evidence`). The
+  files between two commits on it are the union of the files each commit
+  between them changed against its first parent: never fewer than
+  `git diff --name-only` names, sometimes more (a change undone), so a frame
+  that joins through the chain joins through git too. A commit off the chain
+  or past its end (1,000 commits, 100,000 file names) reads
+  `release_unreadable`, as does every sample of an error file stored with
+  neither a checkout nor a chain. A profile's commit is checked through the
+  chain the same way, and frames in a changed file are skipped whole
+  (`changed_since_profile`).
+- **Source for such a host.** With no checkout, frames that need source
+  (JavaScript, a Python decorator line, a collapsed C++ stack placed by name)
+  join only when the host also passes `read_text=`: a callable from a
+  repo-relative `/`-separated path to that file's text as git holds it at
+  the indexed commit (looked up by its exact name), None for no such file.
+  A profile goes through `store_evidence`; with no checkout,
+  `ingest_evidence` and `ingest_batch` take error files only. Each path is
+  put under the repository root before the callable sees it: an absolute
+  path, a drive, a NUL or a `..` that climbs out reads as no file and is
+  never asked for. It is read only for a run whose code reads the same as
+  the indexed code: at the indexed commit, or at a commit no file differs
+  from. A file changed or deleted since, read as indexed or as missing,
+  could decide where an unchanged file's frames land (which definitions a
+  name has, which of two copies a source map names), so a release or
+  profile with any changed file, uncommitted edits, or a commit that was not
+  compared reads nothing and its frames that need source do not join. A
+  profile that does not say it was dirty is read as clean. Left out, the
+  checkout's files are read as before.
+- **Frames** join by the exact lookup every location kind uses, by `path`,
+  `function` and `start_line`, and a `start_line` that names another function
+  than the one the name joins reads `line_mismatch`. A library frame (`in_app`
+  false) never joins.
+- **Raised in** is the innermost frame of the exception reported (`chain` 0)
+  that is under the root and not library, vendored or generated code. When
+  that frame does not join, `raised_symbol_id` is empty with the frame's
+  reason (counted under `unlinked`). The frame above it is never named
+  instead. A group whose reported exception has no such frame reads
+  `no_app_frame`.
+- **Route**: the sample's `method` and `route` join their handler exactly as a
+  `route_latency` row does, only for a sample whose commit was checked and
+  whose handler's file did not change since. When the stored routes name
+  services (several in one repository), the handler's service must hold one
+  of the sample's joined frames: two services may serve one template, and the
+  one the index read need not be the one that failed. The route table's
+  fingerprint is part of the run key.
+- **Caps before the join**: 30 frames per sample (cut frames are counted in
+  the add result's `frames_truncated`), 500 groups per run, most users then
+  most events first (unknown users last, the rest counted as truncated), and
+  `evidence.errors.max_workloads` (default 20) error workloads per repository.
+  A run of one more is not stored (`reason: max_workloads`), since every
+  workload keeps its newest run.
+- **Empty windows are stored**: a run with no group is a fact ("no errors over
+  12-05..12-06"), not a gap. A run must state its window (`window` or
+  `--window`). A file whose every entry was refused is not stored.
+- **Kept, not dropped**: a group that names no function keeps its row, with
+  its reason.
+
+`evidence status` gives an error run one line, `sentry:sentry.io/acme/api (errors,
+production): 41 groups over 11-29..12-06, 33 placed on a function.`, with a
+second line naming the groups whose release could not be checked and how to
+set it. Its JSON carries `errors: {groups, placed, unplaced}` (unplaced by
+reason) on that run only.
+
+#### Error files as the tracker wrote them
+
+```bash
+repowise evidence add event.json --workload "api" --runtime-root /srv/app        # one Sentry event
+repowise evidence add traces.jsonl --runtime-root /app                            # the collector's file exporter, stored as otel:<service.name>
+```
+
+| Format | Written by | What a group carries |
+|---|---|---|
+| `sentry-event` | One Sentry event's JSON (the event page's JSON link, or `GET /api/0/organizations/{org}/issues/{id}/events/latest/`), an array of them, or JSON Lines; detected by `event_id` (or `eventID`) and a field every event has, or by the `exception.values` interface an SDK's own payload writes first | One group per event (an event id seen twice is read once; grouped by fingerprint at conversion); the type and `mechanism.handled` of the exception reported, `level`, `release`, `environment`, `transaction` and the request method |
+| `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
+| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+
+A reader only reads the file; the conversion (`evidence/error_convert.py`)
+joins it, the same way for every format:
+
+- **One run is one series.** A file holding errors of several workloads or
+  environments is refused unless `--workload` or `--environment` names one of
+  them; the others are counted (`other_workload`, `other_environment`). A file's
+  one environment is the run's.
+- **Groups.** A Sentry issue stays one group. Events with no provider group are
+  grouped by their fingerprint (the exception type and the in-app frames' file
+  and function, no line), computed before any join; an event with no in-app
+  frame stays its own, or, with no event id (OpenTelemetry), is counted as
+  `no_group` and not stored.
+- **Frames** go through the profile resolver only (`frame_resolver`), under
+  the runtime root: an absolute path under `--runtime-root` (default the
+  checkout; an absolute path outside it is never re-read by its name), an
+  in-app Python frame's relative `filename`, when it has no absolute path and
+  the index holds that file, JVM classes and .NET types by name, Go files by the module path a
+  `go.mod` declares, JavaScript through the checkout's build-matched source map
+  (from the event's `raw_stacktrace` when Sentry symbolicated it). A frame the
+  tracker marks not in-app is a library's and never joins. A frame with no
+  in-app flag (OpenTelemetry) is a library's only at a runtime or
+  installed-package location (a standard library root, `site-packages`,
+  `node_modules`, the Go module cache, a JDK or .NET class); any other frame
+  that does not join, such as a container path when `--runtime-root` is not
+  given, stops the search for the raising function rather than being passed
+  over. An in-app frame in an installed copy (`site-packages`) stops it too
+  (`installed_copy`). Every error frame is read as the line that ran
+  (`resolve_frames(..., executing=True)`), not where its function starts: a
+  JavaScript frame joins the innermost function holding that line whose name
+  agrees, a Go frame the one whose qualified name agrees, and a C# frame
+  with a file (from the portable PDB) the one whose type and method its name
+  gives, in Sentry's spelling (`async Task<int> Stock.CheckAsync(string sku)`)
+  or the runtime's (`Shop.Stock.<CheckAsync>d__3.MoveNext`). A lambda, local
+  function or state machine folds into the method it is written in, and
+  top-level statements' `<Main>$` places nothing. A JVM frame whose class has
+  no file of its name in its package directories is placed on the file of the
+  name its frame gives there (a Kotlin `TaxRules` in `Rules.kt`).
+- **Go stacks.** Frames above the runtime's `panic` frame ran the recovery
+  that recorded the error and are passed over. With two panics on one stack,
+  the first repository frame stops the search (`nested_panic`). A Go error
+  carries no stack, so a stack with no `panic` frame is where the error was
+  recorded (`span.RecordError`, `CaptureException`), and its innermost
+  repository frame stops the search (`capture_site`). That includes sentry-go's
+  recovered panics, whose runtime frames it drops, so the deferred function
+  that recovered can read as the leaf. A `go.mod` changed since the sample's
+  commit stops `-trimpath` frames from being placed.
+- **Source maps** read from disk (a build's bundle and map, which git does not
+  hold) are used only for a sample at the checkout's own commit.
+- **Commit.** A sample joins only at a full commit SHA: OpenTelemetry's
+  `vcs.ref.head.revision`, else a `release` or `service.version` that is one.
+  `1.4.2`, an abbreviated SHA or `api@<sha>` read as unknown.
+- **Route.** OpenTelemetry's `http.route` with its method (`http.request.method`,
+  or `http.method` from conventions before 1.21), on the span or on the nearest
+  span above it in the same trace and service anywhere in the file, never past
+  the request's own server span. A Sentry transaction is a route only when it
+  is a path template whose dynamic segments are all parameters (`/users/{id}`,
+  `GET /users/:id`, `/users/<int:id>`) and a stored route has that template, or
+  is exactly a stored route with no parameter, as stored; a view name, a URL,
+  or a static path in another case is no route.
+- **Never read**: exception messages, URLs, query strings, users, request
+  bodies, locals, breadcrumbs, log bodies.
+- **Caps**: 100,000 events (or issues) and 256 raw frames per sample are
+  read; then the caps above apply before the join. Every cut is counted in
+  the run's `skipped` (`events_dropped`, `frames_dropped`, `groups_truncated`,
+  `duplicate_event`).
+
 #### Route latency from a Micrometer scrape
 
 A Spring Boot service with Actuator and Micrometer's Prometheus registry
@@ -846,8 +1018,8 @@ they are joined.
 | Field | Required | Meaning |
 |---|---|---|
 | `format` | yes | `repowise-evidence-v1` |
-| `kind` | yes | `profile`, `benchmark`, `test_timing`, `query_count`, `route_latency` or `statement_stats` |
-| entry list | yes | `symbols`, `benchmarks`, `tests`, `queries`, `routes` or `statements`, by kind |
+| `kind` | yes | `profile`, `benchmark`, `test_timing`, `query_count`, `route_latency`, `statement_stats` or `error_event` |
+| entry list | yes | `symbols`, `benchmarks`, `tests`, `queries`, `routes`, `statements` or `errors`, by kind |
 | `value_kind` | profile | `cpu` or `wall` |
 | `unit` | profile | One word naming what every value counts: `samples`, `ns`, `ms`, `s` |
 | `total`, `explained` | no | The whole run's value, and the part with a production frame anywhere on the stack |
@@ -867,12 +1039,30 @@ they are joined.
 | `query_count` | `scope` (`{"kind": "test" or "request", "id"}`, optional `items`: how many items the test or request ran over); `site` location, or no `site` and the statement's `query` text, which joins to the one function the statement sites name (else the entry is skipped as `ambiguous_statement` or `no_statement_site`); `statement_fp` (a lowercase hex digest of the normalized statement, 8 to 32 characters); `count`; optional `identical_max`, `total_ms` |
 | `route_latency` | `method` (one word, stored upper case); `route` (the template the framework routes by, starting with `/`; one with a query string, a fragment or a segment that reads as a value (a number, an `@` handle, a long hex id or UUID) is skipped as `not_a_route_template`, so name such a segment `:id`); `count`; optional `p50_ms`, `p95_ms`, `total_ms`, `errors` |
 | `statement_stats` | `statement_fp` (a hex id or digest, 8 to 32 characters); `calls`; optional `query` (stored short and with every value masked, as above), `total_ms`, `mean_ms`, `rows` |
+| `error_event` | `type` (the exception type); `count` (events in the window); optional `group` (the provider's group id scoped by instance and project, `sentry:<host>/<org>/<project>:<id>`), `fingerprint` (64 hex), `users`, `handled`, `level` (`fatal`, `error`, `warning`, `info`, `debug`), `status`, `first_seen` and `last_seen` (ISO 8601), `seen_scope` (`window`, `lifetime` or `events`: what the counts and times cover); `sample`: `event` (its id), `commit_sha` (the full commit it ran; anything else reads as unknown), `method` and `route` (a template, as for `route_latency`, kept only together), `frames` (see below). No message, user, request, URL or local is read |
 
 - A **location** is `path` (repo-relative, forward slashes), `function` (the
   qualified name, or the symbol's id after its file as a test runner names it,
   `TestCache::test_get`) and `line` (where the function starts). `"exact": true`
   says `function` is the symbol's own name, so a bare name never links to a
   method that shares it.
+- An **error frame** is `{path, function, line, start_line, in_app, chain,
+  depth}`: `line` the line that ran, `start_line` where its function starts
+  (it narrows an ambiguous name), `chain` 0 for the exception reported and 1, 2
+  for its causes, `depth` its place in the original stack. Frames are listed
+  chain 0 first, innermost first. At most 30 are read, repository frames
+  before library ones. A frame with no `path` carries a `reason` (`library`,
+  `outside_repo`, or the frame resolver's reason a converter could not place
+  it; any other word reads `unplaced`) and says `in_app`. `in_app` left out
+  reads true whenever a path is given, valid or not. A frame that is not an
+  object, or a `chain` that is not a count, never lets the search for the
+  raising function pass it (`bad_frame`, or the entry is skipped as
+  `bad_frames`). `type` and `group` are one token with no whitespace or `@`
+  (`bad_type`, `bad_group`), so a message cannot stand in for either.
+- An **error group** is keyed by `group`, else `fp:<fingerprint>` (sha256 of
+  the type and the in-app frames' `path`, `function` and `chain`, never lines;
+  `ERROR_FINGERPRINT_VERSION`), else, with no in-app frame, `event:<id>` of its
+  sample, so it is never merged with another.
 - **Units.** A test timing is in seconds (`wall`) and a query count in
   statements, route and statement times in milliseconds (`wall`), whatever the
   document says. Benchmarks carry a `unit` per entry.
@@ -896,7 +1086,7 @@ name or the id after the file first, a bare name only when the file declares
 nothing else under it (never with `"exact": true`), the start line to settle
 two candidates, so overloads that share one name (a JVM profile names every
 overload `JsonWriter.value`) each keep their row. Skip reasons: `unknown_file`, `unknown_symbol`,
-`ambiguous_symbol`, `generated`, `vendored`, `dirty_file` (the file differs
+`ambiguous_symbol`, `generated`, `compiler_made`, `vendored`, `dirty_file` (the file differs
 from the commit measured, checked when that commit is HEAD) and `duplicate`. A
 benchmark or test keeps its row without its function and is counted under
 `unlinked` instead; a test whose dotted name leads to no single indexed file
@@ -908,12 +1098,15 @@ refused unless `--allow-partial`; stored that way it is flagged
 
 **Profile frames** go through one resolver:
 
-### Checkout root required
+### Runtime root required
 
 A frame joins only when its path sits under the
-checkout root (`--checkout-root`, default the repository). A profile can load
+runtime root: the directory the code ran from, as the runtime saw it
+(`--runtime-root`, default the checkout root, `--checkout-root`, default the
+repository). Its source is always read from the checkout. A profile can load
 the package from another checkout, so a path that only ends like a repo file
-never joins.
+never joins. JVM and .NET frames name a class, not a file, and are placed by
+class name under any root.
 
 ### Two signals
 
@@ -957,7 +1150,7 @@ statements) are not checked this way.
 
 `outside_root` (stored as `outside_repo`),
 `unsupported_language`, `bad_line`, `dirty`, `edited`, `changed_since_profile`,
-`generated`, `vendored`,
+`generated`, `compiler_made`, `vendored`,
 `not_indexed`, `no_span`, `ambiguous`, `no_second_signal`, `no_source`,
 `second_signal_mismatch`, `inlined_line` (a Kotlin frame whose line lies past
 its file's end and whose method no name singles out), `nested_def` (below),
@@ -1359,7 +1552,7 @@ frame anywhere on the stack) is still written but says nothing about cost.
   C# and C/C++ frames.
   A JVM frame joins by its line to the method holding it, with the method name
   and class checked; without a line, by name only when one method fits.
-  Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as generated
+  Compiler-made JVM frames (bridges, accessors, `$$Lambda`) count as `compiler_made`
   and charge their caller, and a Kotlin class is found only in a file named
   after it, under its package directories. Code a Kotlin inline function
   (`forEach`, `let`) puts in its caller carries a line past the file's end;
@@ -1369,7 +1562,8 @@ frame anywhere on the stack) is still written but says nothing about cost.
   their original source through a local external source map; a frame that
   names a TypeScript file directly joins when the run's positions agree with
   the index (Bun, Node's type stripping) and is refused otherwise, and so is
-  a Go binary built with `-trimpath`.
+  a Go binary built with `-trimpath` from a module no `go.mod` of the
+  repository declares.
   A Rust frame (pprof-rs, or the collapsed stacks `perf profile` folds from
   `perf script`) joins by its line and demangled name, with the
   type checked for a method or trait impl; closures and async bodies charge
@@ -1746,6 +1940,23 @@ every candidate is such a load, its whole `WHERE` is that one comparison,
 column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
+
+### TypeORM
+
+In TypeScript and JavaScript, a decorated `@Entity` supplies the table and
+column names for repository and entity manager calls. A repository can come
+from `getRepository(User)`, a `Repository<User>` annotation or NestJS's
+`@InjectRepository(User)`. A find reads the selected columns and possible
+filter columns. A count has a computed projection. An insert can include
+`DEFAULT` for fields omitted in code. A `save` with a primary key can check
+for an existing row before it inserts or updates.
+
+The reader follows an inline `createQueryBuilder` through simple `where` and
+`andWhere` predicates to a terminal read. An escaped builder, an unsupported
+step or dynamic options leave open sites on the entity and its reachable
+relations. These sites prevent a competing function from getting credit for
+the same SQL. Resolution uses unique class names across the checkout. It does
+not trace repository values through arbitrary helpers or custom naming strategies.
 
 ### Prisma
 
@@ -2439,7 +2650,8 @@ answer is served at `GET /api/repos/{repo_id}/evidence/tests`.
 
 Evidence lives in the local index (`evidence_runs` and one table per kind:
 `evidence_symbol_costs`, `evidence_benchmark_results`, `evidence_test_timings`,
-`evidence_query_counts`, `evidence_route_latency`, `evidence_statement_stats`).
+`evidence_query_counts`, `evidence_route_latency`, `evidence_statement_stats`,
+`evidence_error_groups`).
 
 | Stored | Never stored |
 |---|---|
@@ -2451,6 +2663,7 @@ Evidence lives in the local index (`evidence_runs` and one table per kind:
 | Per route: method, route template, counts, p50, p95, total time | Requested URLs, query strings |
 | Per statement: its id, the text cut short with every value masked, calls, total and mean time, rows | Literal values, comments |
 | Per production run: its window and the commits deployed in it | |
+| Per error group: its key and fingerprint, type, handled, level, status, events and users, first and last seen, the sample's event id, commit, method and route template, the route's handler, the function it was raised in (or why none) and up to 30 frames as `{symbol_id, reason, depth, chain}` | Messages, users, request data, URLs, locals, breadcrumbs, raw stacks |
 
 Entry paths are repo-relative; the checkout root is stored as given, and not
 at all for a source batch of entries stored where there is no checkout. Retention is by kind: each workload and environment

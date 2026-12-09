@@ -437,17 +437,19 @@ def _refined_plan(
 ) -> Any:
     """*patch_plan* checked for retyped fields and, when refreshing, widened to its reach.
 
+    Either way it is then widened to the files whose package calls a changed
+    set of top-level names reaches.
+
     A failure here is a planner bug: it costs a full build, not the update.
     """
+    from .affected import expand_scope, with_root_changes
     from .surface import PatchPlan
 
     try:
         patch_plan = _with_field_changes(graph_builder, patch_plan, resolutions)
-        if not patch_plan.refresh:
-            return patch_plan
-        from .affected import expand_scope
-
-        return expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        if patch_plan.refresh:
+            patch_plan = expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        return with_root_changes(graph_builder, patch_plan, resolutions)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")

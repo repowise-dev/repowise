@@ -173,3 +173,27 @@ def test_an_id_shaped_directory_stays_an_id(review_repo: Path, monkeypatch) -> N
 
     payload = json.loads(result.output)
     assert [r["given"] for r in payload["results"]] == ["aaaa", "cccc"]
+
+
+@pytest.mark.parametrize(
+    ("errors", "reason"),
+    [
+        (["decision_not_found"], "decision_not_found"),
+        (["acceptance_refused", "acceptance_refused"], "acceptance_refused"),
+        (["acceptance_refused", "decision_not_found"], "decisions_refused"),
+    ],
+)
+def test_a_refused_run_exits_with_its_reason(capsys, errors: list[str], reason: str) -> None:
+    """One kind of refusal names the run's reason; a mix names the mix."""
+    import click
+
+    from repowise.cli.commands.decision_batch import _emit_batch
+
+    results = [
+        {"given": f"id{i}", "ok": False, "error": error, "message": "no"}
+        for i, error in enumerate(errors)
+    ]
+    with pytest.raises(click.exceptions.Exit) as exc:
+        _emit_batch(results, "accepted", "accept", False, "json")
+    assert exc.value.exit_code == 1
+    assert exc.value.reason == reason

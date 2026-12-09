@@ -84,12 +84,15 @@ def test_a_unit_test_run_a_question_names_reruns_its_tests_under_perf_measure() 
     run = {"workload_name": "pytest tests/test_x.py", "workload_class": "unit_test"}
     assert run_verify(run) is None
     assert run_verify(run, tests_lead=True) == (
-        "repowise perf measure --save before -- pytest tests/test_x.py "
-        "before the change, then --against before after it"
+        "repowise perf measure --save before -- pytest tests/test_x.py\n"
+        "repowise perf measure --against before -- pytest tests/test_x.py"
     )
     # The stored command is what reran; a name that is no command gets none.
     stored = {**run, "workload_name": "unit tests", "workload_command": "python -m pytest -q"}
-    assert "-- python -m pytest -q before" in run_verify(stored, tests_lead=True)
+    assert run_verify(stored, tests_lead=True) == (
+        "repowise perf measure --save before -- python -m pytest -q\n"
+        "repowise perf measure --against before -- python -m pytest -q"
+    )
     assert run_verify({**run, "workload_name": "unit tests"}, tests_lead=True) is None
     # Every other class reads as it did.
     entry = {"workload_name": "repowise status", "workload_class": "entry_point"}
@@ -199,10 +202,10 @@ def test_the_text_form_leads_with_the_step_and_ends_with_verify() -> None:
     )
     assert lines[4] == (
         "verify: repowise perf measure --save before "
-        '--check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status '
-        "before the change, then --against before after it"
+        '--check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status'
     )
-    assert len(lines) == 5
+    assert lines[5] == "        repowise perf measure --against before -- repowise status"
+    assert len(lines) == 6
 
 
 def test_the_mcp_form_is_the_action_with_no_bookkeeping() -> None:
@@ -260,7 +263,8 @@ def test_a_workload_rerun_runs_the_rows_tests_as_its_behaviour_check() -> None:
     assert command == (
         "repowise perf measure --save before --check "
         '"pytest tests/unit/test_status.py::test_empty tests/unit/test_status.py::test_sums" '
-        "-- repowise status before the change, then --against before after it"
+        "-- repowise status\n"
+        "repowise perf measure --against before -- repowise status"
     )
     # No tests, or tests no single command runs: the text is as it always was.
     plain = row_verify(None, "repowise status", "entry_point")
