@@ -2250,6 +2250,36 @@ class TestApiContractFlag:
         assert by_path[path].is_api_contract is expected
 
 
+_CAPNP_SCHEMA = (
+    "@0xdbb9ad1f14bf0b36;\n\n"
+    "struct Person {\n"
+    "  name @0 :Text;\n"
+    "  email @1 :Text;\n"
+    "}\n"
+)
+
+
+class TestCapnpSchema:
+    def test_a_capnp_schema_is_traversed_as_capnp(self, tmp_path: Path) -> None:
+        (tmp_path / "schema").mkdir()
+        (tmp_path / "schema" / "person.capnp").write_text(_CAPNP_SCHEMA)
+        traverser = FileTraverser(tmp_path)
+        by_path = {fi.path: fi for fi in traverser.traverse()}
+        info = by_path["schema/person.capnp"]
+        assert info.language == "capnp"
+        # Not an API contract until a contract extractor reads the format.
+        assert info.is_api_contract is False
+        assert traverser.stats.skipped_unknown_language == 0
+
+    def test_a_capnp_schema_parses_with_no_symbols(self, tmp_path: Path) -> None:
+        from repowise.core.ingestion.parser import parse_file
+
+        (tmp_path / "person.capnp").write_text(_CAPNP_SCHEMA)
+        info = next(iter(FileTraverser(tmp_path).traverse()))
+        parsed = parse_file(info, _CAPNP_SCHEMA.encode())
+        assert parsed.symbols == []
+
+
 _DTRACE_SCRIPT = """#!/usr/sbin/dtrace -qs
 
 #pragma D option quiet
