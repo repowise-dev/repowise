@@ -11,7 +11,8 @@ Two families are read (:data:`ROUTE_METRICS`, the first one the scrape holds):
 - Micrometer (Spring Boot Actuator): ``http_server_requests_seconds`` with
   ``method``, ``uri`` and ``status``.
 - OpenTelemetry's HTTP server duration, as its Prometheus exporter or the
-  Collector writes it: ``http_server_request_duration_seconds`` with
+  Collector writes it: ``http_server_request_duration_seconds`` (or with no
+  unit suffix, as an exporter told to drop it writes it) with
   ``http_request_method``, ``http_route`` and ``http_response_status_code``
   (semantic conventions 1.21 and later), or ``http_server_duration``
   (milliseconds, ``_milliseconds`` or ``_ms`` as exporters suffix it) with
@@ -84,6 +85,7 @@ ROUTE_METRICS: tuple[RouteMetric, ...] = (
         "opentelemetry",
         (
             "http_server_request_duration_seconds",
+            "http_server_request_duration",
             "http.server.request.duration_seconds",
             "http.server.request.duration",
         ),
@@ -116,13 +118,13 @@ _HINT = (
 )
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
 _LABEL_BODY = rf'(?:[^"}}]|{_QUOTED})*'
-#: ``name{labels} value [timestamp]``, or ``{"dotted.name", labels} value`` as
+#: ``name{labels} value [timestamp] [# exemplar]``, or ``{"dotted.name", labels} value`` as
 #: Prometheus 3 writes a name outside the legacy charset; label names may be
 #: quoted the same way, and values are quoted with ``\\``, ``\"`` and ``\n`` escapes.
 _SAMPLE_RE = re.compile(
     rf"^(?:(?P<name>[A-Za-z_:][\w:]*)(?:\{{(?P<labels>{_LABEL_BODY})\}})?"
     rf"|\{{\s*(?P<quoted>{_QUOTED})\s*(?:,(?P<more>{_LABEL_BODY}))?\}})"
-    r"\s+(?P<value>\S+)(?:\s+-?\d+)?\s*$"
+    r"\s+(?P<value>\S+)(?:\s+-?\d+(?:\.\d+)?)?(?:\s+#.*)?\s*$"
 )
 _LABEL_RE = re.compile(rf"\s*([A-Za-z_]\w*|{_QUOTED})\s*=\s*({_QUOTED})\s*,?")
 _ESCAPES = {"\\\\": "\\", '\\"': '"', "\\n": "\n"}
@@ -189,24 +191,16 @@ def _first(labels: dict[str, str], names: tuple[str, ...]) -> str | None:
     return next((labels[n] for n in names if n in labels), None)
 
 
-def _of(metric: RouteMetric, name: str) -> str | None:
-    """The suffix (``_count``, ``_sum``, ``_bucket``) of *name* when it is one of
-    *metric*'s series, else None."""
-    for base in metric.names:
-        if name.startswith(base) and name[len(base) :] in ("_count", "_sum", "_bucket"):
-            return name[len(base) :]
-    return None
-
-
 def _series(
-    metric: RouteMetric, samples: list[tuple[str, dict[str, str], str]]
+    base: str, samples: list[tuple[str, dict[str, str], str]]
 ) -> list[tuple[dict[str, str], float, float]]:
-    """``(labels, count, total)`` of every timer series with both its ``_count``
-    and ``_sum`` and at least one request: a series missing either (a cut or
-    filtered scrape) would read as requests taking no time, or time with none."""
+    """``(labels, count, total)`` of every *base* timer series with both its
+    ``_count`` and ``_sum`` and at least one request: a series missing either
+    (a cut or filtered scrape) would read as requests taking no time, or time
+    with none."""
     halves: dict[frozenset[tuple[str, str]], dict[str, float]] = {}
     for name, labels, raw in samples:
-        suffix = _of(metric, name)
+        suffix = name[len(base) :] if name.startswith(base) else None
         value = _value(raw)
         if suffix in ("_count", "_sum") and value is not None:
             halves.setdefault(frozenset(labels.items()), {})[suffix] = value
@@ -256,15 +250,18 @@ def _fold(
 
 
 def _bucket_rows(
-    metric: RouteMetric, samples: list[tuple[str, dict[str, str], str]]
+    metric: RouteMetric, base: str, samples: list[tuple[str, dict[str, str], str]]
 ) -> dict[tuple[str, str], dict[float, float]]:
     """``le``-bounded cumulative counts per ``(method, route)``, summed over the
     series that fold into one entry exactly as ``_fold`` sums counts. A
     client-side percentile gauge (a ``quantile`` label) covers a decaying
-    window that does not match the counts and is left out."""
+    window that does not match the counts and is left out, and so is a route
+    whose series do not all share one set of bounds: a bound only some of them
+    have would count only their requests."""
     rows: dict[tuple[str, str], dict[float, float]] = {}
+    bounds: dict[tuple[str, str], dict[frozenset[tuple[str, str]], set[float]]] = {}
     for name, labels, raw in samples:
-        if _of(metric, name) != "_bucket" or "quantile" in labels:
+        if name != f"{base}_bucket" or "quantile" in labels:
             continue
         method, route, le = (
             _first(labels, metric.method),
@@ -282,6 +279,11 @@ def _bucket_rows(
             continue
         row = rows.setdefault((method, route), {})
         row[bound] = row.get(bound, 0.0) + value
+        series = frozenset((k, v) for k, v in labels.items() if k != "le")
+        bounds.setdefault((method, route), {}).setdefault(series, set()).add(bound)
+    for key, by_series in bounds.items():
+        if len({frozenset(b) for b in by_series.values()}) > 1:
+            del rows[key]
     return rows
 
 
@@ -311,8 +313,35 @@ def _quantile(buckets: dict[float, float], count: int, q: float) -> float | None
     return None
 
 
-def _services(series: list[tuple[dict[str, str], float, float]]) -> set[str]:
-    return {v for labels, _, _ in series if (v := _first(labels, _SERVICE_LABELS))}
+def _services(found: list[tuple[dict[str, str], float, float]]) -> set[str]:
+    """The services the series name, by the service label that tells most apart."""
+    return max(
+        ({labels[k] for labels, _, _ in found if labels.get(k)} for k in _SERVICE_LABELS),
+        key=len,
+    )
+
+
+def _timer(
+    samples: list[tuple[str, dict[str, str], str]],
+) -> tuple[RouteMetric, str, list[tuple[dict[str, str], float, float]]] | None:
+    """The first timer of :data:`ROUTE_METRICS` the scrape holds, by the first of
+    its names that has series: names never mix, so a ``_count`` and a ``_sum``
+    pair only under one name. A scrape whose timers name more than one service
+    is refused, whichever timer each is under."""
+    found = [
+        (metric, base, series)
+        for metric in ROUTE_METRICS
+        for base in metric.names
+        if (series := _series(base, samples))
+    ]
+    services = _services([row for _, _, series in found for row in series])
+    if len(services) > 1:
+        raise EvidenceFormatError(
+            f"the Prometheus scrape holds {len(services)} services "
+            f"({', '.join(sorted(services)[:5])}): their routes would add up into one",
+            "scrape one service, or add one file per service with its own --workload",
+        )
+    return found[0] if found else None
 
 
 def to_v1(data: bytes) -> dict[str, Any]:
@@ -322,22 +351,15 @@ def to_v1(data: bytes) -> dict[str, Any]:
     except UnicodeDecodeError:
         raise EvidenceFormatError("the Prometheus scrape is not UTF-8 text", _HINT) from None
     samples = _samples(text)
-    found = next(((m, series) for m in ROUTE_METRICS if (series := _series(m, samples))), None)
+    found = _timer(samples)
     if found is None:
         names = ", ".join(m.names[0] for m in ROUTE_METRICS)
         raise EvidenceFormatError(
             f"the Prometheus scrape holds no HTTP server timer _count series ({names})", _HINT
         )
-    metric, series = found
-    services = _services(series)
-    if len(services) > 1:
-        raise EvidenceFormatError(
-            f"the Prometheus scrape holds {len(services)} services "
-            f"({', '.join(sorted(services)[:5])}): their routes would add up into one",
-            "scrape one service, or add one file per service with its own --workload",
-        )
+    metric, base, series = found
     routes, skipped = _fold(metric, series)
-    rows = _bucket_rows(metric, samples)
+    rows = _bucket_rows(metric, base, samples)
     for key, entry in routes.items():
         buckets = rows.get(key)
         if not buckets:

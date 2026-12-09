@@ -693,3 +693,71 @@ def test_an_unknown_http_metric_is_not_read_as_routes() -> None:
     )
     with pytest.raises(EvidenceFormatError, match="http_server_request_duration_seconds"):
         profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+
+def _otel(name: str, labels: str, count: int, total: float, buckets: dict | None = None) -> bytes:
+    out = b""
+    for le, n in (buckets or {}).items():
+        out += f'{name}_bucket{{{labels},le="{le}"}} {n}\n'.encode()
+    out += f"{name}_count{{{labels}}} {count}\n{name}_sum{{{labels}}} {total}\n".encode()
+    return out
+
+
+_HEAD = b"# TYPE http_server_request_duration_seconds histogram\n"
+_STABLE = "http_server_request_duration_seconds"
+
+
+def test_services_told_apart_by_any_label_or_timer_are_refused() -> None:
+    to_v1 = profile_formats.get("micrometer-prometheus").to_v1
+    route = 'http_request_method="GET",http_route="/a"'
+    shared_job = (
+        _HEAD
+        + _otel(_STABLE, f'job="otel",service_name="api",{route}', 2, 0.1)
+        + _otel(_STABLE, f'job="otel",service_name="web",{route}', 2, 0.1)
+    )
+    two_timers = (
+        _HEAD
+        + _otel(_STABLE, f'job="api",{route}', 2, 0.1)
+        + _otel(
+            "http_server_duration_milliseconds", 'job="web",http_method="GET",http_route="/a"', 2, 100
+        )
+    )
+    for data in (shared_job, two_timers):
+        with pytest.raises(EvidenceFormatError, match="2 services"):
+            to_v1(data)
+
+
+def test_an_unsuffixed_stable_timer_and_exemplars_read() -> None:
+    data = (
+        b"# TYPE http_server_request_duration histogram\n"
+        b'http_server_request_duration_count{http_request_method="GET",http_route="/a"}'
+        b" 2 1700000000.5\n"
+        b'http_server_request_duration_sum{http_request_method="GET",http_route="/a"}'
+        b' 0.1 # {trace_id="ab"} 0.05 1700000000.1\n'
+    )
+    (entry,) = _routes(data).entries
+    assert (entry["count"], entry["total_ms"]) == (2, pytest.approx(100.0))
+
+
+def test_a_count_and_sum_never_pair_across_two_names() -> None:
+    labels = 'http_method="GET",http_route="/a"'
+    data = (
+        b"# TYPE http_server_duration_ms histogram\n"
+        + f"http_server_duration_ms_count{{{labels}}} 2\n".encode()
+        + f"http_server_duration_milliseconds_sum{{{labels}}} 100\n".encode()
+    )
+    with pytest.raises(EvidenceFormatError, match="no HTTP server timer"):
+        profile_formats.get("micrometer-prometheus").to_v1(data)
+
+
+def test_series_with_different_bounds_write_no_quantile() -> None:
+    route = 'http_request_method="GET",http_route="/a"'
+    data = (
+        _HEAD
+        + _otel(_STABLE, f'instance="1",{route}', 10, 0.1, {"0.01": 10, "+Inf": 10})
+        + _otel(_STABLE, f'instance="2",{route}', 10, 5.0, {"1": 10, "+Inf": 10})
+    )
+    (entry,) = _routes(data).entries
+    assert entry["count"] == 20
+    assert entry["p50_ms"] is None and entry["p95_ms"] is None

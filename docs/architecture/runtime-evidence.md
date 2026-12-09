@@ -944,7 +944,7 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 
 | Format | Written by | What a route carries |
 |---|---|---|
-| `micrometer-prometheus` | A Prometheus text scrape holding Micrometer's `http_server_requests_seconds` (`/actuator/prometheus`), or OpenTelemetry's `http_server_request_duration_seconds` or, before semantic conventions 1.21, `http_server_duration` (milliseconds; `_milliseconds` or `_ms` suffixed), the dotted names Prometheus 3 keeps included; detected by its opening `# HELP` or `# TYPE` line. The first of the three the scrape holds is read | The method and route labels (`method` and `uri`; `http_request_method` and `http_route`; `http_method` and `http_route`); `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones; `p50_ms` and `p95_ms` from the cumulative `_bucket` series when a route's buckets are complete |
+| `micrometer-prometheus` | A Prometheus text scrape holding Micrometer's `http_server_requests_seconds` (`/actuator/prometheus`), or OpenTelemetry's `http_server_request_duration_seconds` (or without the unit suffix) or, before semantic conventions 1.21, `http_server_duration` (milliseconds; `_milliseconds` or `_ms` suffixed), the dotted names Prometheus 3 keeps included; detected by its opening `# HELP` or `# TYPE` line. The first of the three the scrape holds is read | The method and route labels (`method` and `uri`; `http_request_method` and `http_route`; `http_method` and `http_route`); `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones; `p50_ms` and `p95_ms` from the cumulative `_bucket` series when a route's buckets are complete |
 
 - A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
   `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a
@@ -960,7 +960,10 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
   `url_*` are never read. A route that reads as a URL is refused as
   `not_a_route_template`.
 - A scrape whose series name more than one service (`job` or
-  `service_name`) is refused, since their routes would add up into one.
+  `service_name`, under any of the three timers) is refused, since their
+  routes would add up into one. A `_count` and a `_sum` pair only under one
+  metric name, and a route whose series do not share one set of bucket bounds
+  gets no p50 or p95.
 - A Spring route's template carries the controller's class-level
   `@RequestMapping` prefix, as the stored route does, so a row joins the
   annotated method.
