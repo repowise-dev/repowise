@@ -663,7 +663,17 @@
     },
     "production": {
       "title": "Production",
-      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production."
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production.",
+      "moment": {
+        "knowsHeading": "What Repowise knows now",
+        "addsHeading": "What connecting adds",
+        "verify": "Check with",
+        "found": "Found {what}.",
+        "symbols": "symbols in the graph across {files, number} files, each with what calls it.",
+        "commits": "commits read from history, {fixes, number} of them fixes, so each change has an owner and a risk.",
+        "causes": "performance causes found in production code from its shape alone. A connected run ranks them by measured time.",
+        "entryPoints": "entry points a profile of a real run can start from."
+      }
     },
     "refactoring": {
       "title": "Refactoring",
@@ -3681,10 +3691,12 @@
       "refresh": "Refresh",
       "hidden": {
         "tests": "Coverage step hidden. Show",
-        "docs": "Documentation step hidden. Show"
+        "docs": "Documentation step hidden. Show",
+        "production": "Production step hidden. Show"
       },
       "hosted": {
-        "docs": "Or use repowise.dev, model included"
+        "docs": "Or use repowise.dev, model included",
+        "plugins": "Hosted repowise.dev has ready-made integrations."
       }
     },
     "maintenance": "Index maintenance",

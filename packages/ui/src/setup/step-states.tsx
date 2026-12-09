@@ -355,27 +355,53 @@ export interface StepEmptyProps {
   /** What this page shows once connected; a real preview from this repo where possible. */
   preview: ReactNode;
   /** How the person checks the step worked, e.g. `repowise status`. */
-  verifyCommand?: string | null;
+  verifyCommand?: string | null | undefined;
+  /** A mark beside the step's title, e.g. the plugin's `PluginMark`. */
+  mark?: ReactNode;
+  /** Why this repository is offered the step, e.g. "Found sentry-sdk in pyproject.toml." */
+  reason?: string | null | undefined;
+  /** Further steps that each fill the page on their own (one per suggested
+   *  plugin, say), listed under the first, each with its own prompt. */
+  more?: readonly StepItem[] | undefined;
+  /** A quiet line under the steps, e.g. the page's one hosted tip. */
+  footer?: ReactNode;
   onCopyPrompt?: (() => void) | undefined;
   className?: string | undefined;
+}
+
+/** One step in the empty state's step column. */
+export interface StepItem {
+  step: StepRow;
+  prompt: () => string;
+  verifyCommand?: string | null | undefined;
+  mark?: ReactNode;
+  reason?: string | null | undefined;
 }
 
 const MICRO_LABEL =
   "font-mono text-[11px] uppercase tracking-wider text-[var(--color-text-tertiary)]";
 
-/** Empty: the body is the step. Left, what the page shows once connected; right, the step. */
+/**
+ * Empty: the body is the step. Left, what the page shows once connected;
+ * right, the step, or several steps one under another on hairlines.
+ */
 export function StepEmpty({
   step,
   prompt,
   labels,
   preview,
   verifyCommand,
+  mark,
+  reason,
+  more = [],
+  footer,
   onCopyPrompt,
   className,
 }: StepEmptyProps) {
+  const items: StepItem[] = [{ step, prompt, verifyCommand, mark, reason }, ...more];
   return (
     <section
-      aria-label={step.title}
+      aria-label={more.length > 0 ? labels.stepHeading : step.title}
       data-state={step.state}
       className={cn("grid gap-8 md:grid-cols-2 md:gap-0", className)}
     >
@@ -385,26 +411,71 @@ export function StepEmpty({
       </div>
       <div className="min-w-0 border-t border-[var(--color-border-subtle)] pt-6 md:border-l md:border-t-0 md:pl-8 md:pt-0">
         <h2 className={MICRO_LABEL}>{labels.stepHeading}</h2>
-        <p className="mt-3 text-sm font-medium text-[var(--color-text-primary)]">{step.title}</p>
+        <ul className="mt-3 divide-y divide-[var(--color-border-subtle)]">
+          {items.map((item) => (
+            <li key={`${item.step.rule}:${item.step.title}`} className="py-4 first:pt-0 last:pb-0">
+              <StepCard
+                item={item}
+                labels={labels}
+                named={items.length > 1}
+                onCopyPrompt={onCopyPrompt}
+              />
+            </li>
+          ))}
+        </ul>
+        {footer ? <div className="mt-5">{footer}</div> : null}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * One step: title (with its mark), its payoff and why it is offered, the
+ * agent prompt, the command, the verify line. The full account rides in the
+ * prompt.
+ */
+function StepCard({
+  item: { step, prompt, verifyCommand, mark, reason },
+  labels,
+  named,
+  onCopyPrompt,
+}: {
+  item: StepItem;
+  labels: StepEmptyLabels;
+  /** Several cards: each prompt button names its step, so the names differ. */
+  named: boolean;
+  onCopyPrompt?: (() => void) | undefined;
+}) {
+  return (
+    <div className={mark ? "flex items-start gap-3" : undefined}>
+      {mark ? <div className="shrink-0">{mark}</div> : null}
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-[var(--color-text-primary)]">{step.title}</p>
         <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          {step.impact}
+          {step.payoff}
         </p>
+        {reason ? (
+          <p className="mt-1 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{reason}</p>
+        ) : null}
         <div className="mt-4">
           <AiPromptButton
             copyText={prompt}
             {...(onCopyPrompt ? { onClick: onCopyPrompt } : {})}
             label={labels.copyPrompt}
             copiedLabel={labels.copied}
+            {...(named ? { ariaLabel: `${labels.copyPrompt}: ${step.title}` } : {})}
           />
         </div>
         {step.command && <CommandLine command={step.command} />}
         {verifyCommand && labels.verify && (
           <p className="mt-3 text-xs text-[var(--color-text-tertiary)]">
             {labels.verify}{" "}
-            <code className="font-mono text-[var(--color-text-secondary)]">{verifyCommand}</code>
+            <code className="font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+              {verifyCommand}
+            </code>
           </p>
         )}
       </div>
-    </section>
+    </div>
   );
 }

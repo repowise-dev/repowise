@@ -22,6 +22,7 @@ import { useSetupData } from "./use-setup";
 const HIDDEN_KEY = {
   "repo.tests": "hidden.tests",
   "repo.docs": "hidden.docs",
+  "repo.production": "hidden.production",
 } as const;
 
 export type StepView = keyof typeof HIDDEN_KEY;
@@ -126,16 +127,7 @@ export function usePageStepBand({
     restore: () => t(HIDDEN_KEY[view]),
     refresh: t("refresh"),
   };
-  // The prompt the Setup page builds for a served step: core's title and full
-  // account (with any cost or ask-first warning), and its command.
-  const prompt = () =>
-    buildSetupAiPrompt({
-      repoName: repo?.name ?? repoId,
-      title: step.title,
-      state: step.impact,
-      ...(step.command ? { command: step.command } : {}),
-      verify: "status",
-    });
+  const prompt = () => stepPrompt(repo?.name ?? repoId, step);
 
   const element = (
     <>
@@ -154,6 +146,20 @@ export function usePageStepBand({
     </>
   );
   return { step, shown, settled, element };
+}
+
+/**
+ * The prompt the Setup page builds for a served step: core's title and full
+ * account (with any cost or ask-first warning), and its command.
+ */
+export function stepPrompt(repoName: string, step: StepRow): string {
+  return buildSetupAiPrompt({
+    repoName,
+    title: step.title,
+    state: step.impact,
+    ...(step.command ? { command: step.command } : {}),
+    verify: "status",
+  });
 }
 
 /** {@link usePageStepBand}'s element, for a page that needs nothing else from it. */

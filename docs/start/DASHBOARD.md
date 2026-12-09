@@ -224,8 +224,14 @@ code does in production: error groups placed on the function that raised them,
 slow routes and statements, stored profiles ranked by self time, and the
 ranked performance causes they confirm, each with its steps and the raw
 observations as evidence. Filters and the open cause (`?opportunity=`) ride in
-the URL. Without stored evidence the page offers a prompt that sets up runtime
-evidence, and the static causes stay behind its scope tabs.
+the URL. With nothing stored from a running system, the page leads with what
+Repowise already knows about the repository (symbols, commits read, causes
+found from code shape, entry points) beside a card for each step its code gives
+a reason for: a suggested plugin (Sentry, Postgres, the forge) or profiles and
+benchmarks, each with its agent prompt, its command and the command that checks
+it. The static causes stay below. With some evidence stored, an open step, or a
+refresh once the stored runs were measured at another commit, shows as one line
+under the header.
 
 Reference: [Performance](../layers/PERFORMANCE.md) and
 [Runtime evidence](../layers/RUNTIME_EVIDENCE.md).
