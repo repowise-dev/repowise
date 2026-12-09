@@ -124,6 +124,7 @@ RULE_PAYOFF: dict[str, str] = {
     "evidence_found": "Add the runs on disk to rank code by measured time.",
     "runtime_missing": "Connect a real run to rank code by measured time.",
     "runtime_stale": "Refresh the runtime evidence so times match this commit.",
+    "plugin_suggested": "Connect your production tool to see its data beside the code.",
     "sources_unsynced": "Sync your sources to see production data beside the code.",
     "settings_suggested": "Apply the settings suggested for how this repository is used.",
     "decisions_unchecked": "Check the decisions found in history so agents follow them.",
