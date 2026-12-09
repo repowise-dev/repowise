@@ -43,6 +43,7 @@ LanguageTag = Literal[
     "dart",
     "pascal",
     "perl",
+    "tcl",
     "cobol",
     "gdscript",
     "vbnet",
@@ -433,6 +434,10 @@ class CallSite:
     # and cpp has none -- a scoped call must stay on the free-call path. Java
     # writes the ``S`` of ``S.super.m()`` here.
     scope_name: str | None = None
+    # Tcl: the ``namespace eval`` blocks around the call, inside its proc (so
+    # relative to the proc's namespace) or, outside any proc, from the global
+    # one; ``::a`` when one is absolute. None when there are none.
+    namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
     supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
     # The grammar's bare-call pattern also matched this member call (Java
@@ -860,6 +865,12 @@ class SchemaReference:
     path: tuple[str, ...] = ()
 
 
+#: The ``ParsedFile.grammar_tag`` values that parse JSX. A ``.ts`` file reads with
+#: ``typescript`` and has none, as does a ``.vue`` script, unless the parser read it again
+#: as ``tsx``.
+JSX_GRAMMARS = frozenset({"tsx", "javascript"})
+
+
 @dataclass
 class ParsedFile:
     """Full result of parsing a single source file."""
@@ -902,6 +913,9 @@ class ParsedFile:
     # Parsed without its language's grammar (not installed, or a download
     # failed): a stand-in the parse cache must not keep once the grammar loads.
     grammar_missing: bool = False
+    # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
+    # as TSX because it holds JSX. Empty where no grammar read the file.
+    grammar_tag: str = ""
 
     @property
     def symbol_count(self) -> int:

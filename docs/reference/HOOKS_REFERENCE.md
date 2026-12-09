@@ -8,6 +8,7 @@ hand. For what each hook does and when it fires, see [HOOKS.md](../agent/HOOKS.m
 | Client | Hook type | Matcher | Command | Written to |
 |--------|-----------|---------|---------|------------|
 | Claude Code | `SessionStart` | `startup\|resume\|clear` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
+| Claude Code | `SubagentStart` | `.*` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
 | Claude Code | `PostToolUse` | `Grep\|Glob\|Read\|Edit\|Write\|mcp__.*[Rr]epowise.*__.*` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
 | Claude Code | `PostToolUseFailure` | `Read\|Edit\|Write\|Grep\|Glob\|NotebookEdit` | `repowise-augment` (guarded) | `~/.claude/settings.json` |
 | Claude Code | `PreToolUse` (command rewrite, on by default) | `Bash\|PowerShell` | `repowise-rewrite` (guarded in the plugin) | `~/.claude/settings.json`, or the plugin's `hooks.json` |
@@ -50,8 +51,10 @@ POSIX (`command -v` plus `exec`), forwards stdin unchanged, and behaves
 identically when the script is present. An install carrying the bare name is
 rewritten on the next `repowise init`.
 
-Codex hooks keep the bare command name, because a Codex hook command is not
-documented to run through a shell.
+Codex hooks carry no shell guard, because a Codex hook command is not
+documented to run through a shell. The repo's `.codex/hooks.json` names
+`repowise-augment` bare when it is on PATH and by the absolute path of the
+install that wrote it when it is not.
 
 ## Other settings `init` writes
 

@@ -25,10 +25,14 @@ on `PATH`.
 
 Agent hosts start `repowise` by name, so restart the host after fixing `PATH`.
 
-**"Provider X requires the 'Y' package".** Every provider SDK ships with
-repowise, so this means a broken or partial install. `pip install <package>`
-clears it at once; reinstalling repowise (`uv tool install --reinstall
-repowise`, or `pip install --force-reinstall repowise`) fixes the cause.
+**"Provider X requires the 'Y' package".** For `litellm`, install the extra
+the way you installed repowise (`uv tool install 'repowise[litellm]'`,
+`pipx inject repowise litellm`, or `pip install 'repowise[litellm]'`);
+`repowise doctor` prints the exact command. Every other provider SDK ships
+with repowise, so for them this means a broken or partial install:
+`pip install <package>` clears it at once, and reinstalling repowise
+(`uv tool install --reinstall repowise`, or
+`pip install --force-reinstall repowise`) fixes the cause.
 
 **Garbled symbols or encoding errors on Windows.** The CLI switches its own
 output to UTF-8 and substitutes a placeholder for any glyph the console cannot
@@ -106,6 +110,15 @@ you hit provider rate limits.
 **The agent does not see the repowise tools.** Restart the host; most read MCP
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
+
+If that host's `Agent:` row in `repowise doctor` warns that its config file
+launches `repowise`, which is not on PATH, the host cannot start the server.
+An entry that names the bare `repowise` needs it on the `PATH` the host sees:
+run the fix the row gives (`uv tool update-shell` for a uv tool install,
+`pipx ensurepath` for pipx, or activate the virtual environment), then restart
+the host. A pinned path that no longer exists in a repo file is repointed by
+`repowise agents refresh`. Doctor looks the command up on its own `PATH`,
+which can differ from the one an editor started from the desktop sees.
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run

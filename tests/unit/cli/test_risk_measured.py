@@ -20,7 +20,11 @@ from tests.unit.persistence.test_measured_costs import _hot, _run
 
 APP = "src/app.py"
 SEED = "def serve():\n    a = 1\n    return a\n\n\ndef helper():\n    b = 2\n    return b\n"
-RERUN = "repowise perf measure --save before -- w-r1 before the change"
+RERUN = "repowise perf measure --save before -- <command that runs w-r1>"
+RERUN_BOTH = (
+    "repowise perf measure --save before -- <command that runs w-r1>\n"
+    "repowise perf measure --against before -- <command that runs w-r1>"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +94,7 @@ def test_a_measured_function_is_named_with_its_rerun(tmp_path: Path) -> None:
     assert machine.exit_code == 0, machine.output
     [row] = json.loads(machine.output)["measured"]["functions"]
     assert row["fn"] == f"{APP}::serve"
-    assert row["verify"].startswith(RERUN)
+    assert row["verify"] == RERUN_BOTH
 
 
 def test_a_change_beside_it_prints_nothing_extra(tmp_path: Path) -> None:

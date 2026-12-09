@@ -41,12 +41,12 @@ def test_the_prompt_measures_changes_tests_and_measures_again_in_order(flavor: s
     assert positions == sorted(positions)
 
 
-def test_the_prompt_never_lets_an_inconclusive_run_read_as_faster() -> None:
+def test_the_prompt_never_lets_a_noise_run_read_as_faster() -> None:
     prompt = render_fix_and_verify(_CHECK)
 
-    assert "improved, regressed or inconclusive" in prompt
+    assert "faster, slower, noise or too cheap to time" in prompt
     assert "interval" in prompt
-    assert "faster only when the verdict is improved" in prompt
+    assert "faster only when the verdict is faster" in prompt
     assert "5%" in prompt
     assert not re.search(r"\bhot\b", prompt, re.I)
 

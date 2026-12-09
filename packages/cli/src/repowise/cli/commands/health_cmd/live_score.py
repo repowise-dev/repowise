@@ -83,14 +83,25 @@ def analyzer_config(repo_path: Path, paths: list[str]) -> dict | None:
 
 
 def _index_inputs(repo_path: Path) -> IndexInputs:
+    """The stored inputs from *repo_path*'s index or, in a linked worktree without
+    one, from its main checkout's, as the hooks and MCP read it: borrowed, so
+    opened without a schema upgrade or any other write."""
     from sqlalchemy.exc import SQLAlchemyError
 
+    from repowise.cli._helpers.paths import borrowed_index_base
+    from repowise.core.persistence.database import has_db_store
+
+    own_index = has_db_store(repo_path)
+    index_root = repo_path if own_index else borrowed_index_base(Path(repo_path))
+    if index_root is None:
+        return IndexInputs()
+
     async def _do() -> IndexInputs:
-        async with repo_index_session(repo_path) as opened:
+        async with repo_index_session(index_root, reconcile=own_index) as opened:
             if opened is None:
                 return IndexInputs()
             session, repo_id = opened
-            return await load_index_inputs(session, repo_id, repo_path / ".repowise")
+            return await load_index_inputs(session, repo_id, index_root / ".repowise")
 
     try:
         return run_async(_do())

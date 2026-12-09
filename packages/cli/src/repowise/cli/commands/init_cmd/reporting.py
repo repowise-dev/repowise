@@ -208,20 +208,28 @@ def _next_step(repo_path: Path) -> Any:
 
 def _unsynced(repo_path: Path) -> tuple[str, ...]:
     """Configured sources that never synced; best effort, a closing panel never fails."""
+    from repowise.cli.ui import repo_environ
     from repowise.core.source_sync import unsynced_sources
 
     try:
-        return unsynced_sources(repo_path)
+        return unsynced_sources(repo_path, repo_environ(repo_path))
     except Exception:
         return ()
 
 
 def _top_hotspot(result: Any) -> tuple[str, int] | None:
-    """The most-committed file and its commit count, for the findings and the first question."""
-    if not result.git_meta_map:
-        return None
-    path, meta = max(result.git_meta_map.items(), key=lambda x: x[1].get("commit_count", 0))
-    return path, int(meta.get("commit_count", 0) or 0)
+    """The most-committed production file git analysis calls a hotspot, and its commit
+    count, for the findings and the first question; None when there is none."""
+    from repowise.core.code_origin import path_origin
+
+    metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
+    origins = {m.file_path: m.code_origin for m in metrics}
+    hotspots = [
+        (path, int(meta.get("commit_count_total") or 0))
+        for path, meta in (result.git_meta_map or {}).items()
+        if meta.get("is_hotspot") and (origins.get(path) or path_origin(path)) == "production"
+    ]
+    return max(hotspots, key=lambda hit: hit[1]) if hotspots else None
 
 
 def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:

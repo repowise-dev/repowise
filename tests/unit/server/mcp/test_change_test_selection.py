@@ -278,7 +278,7 @@ async def test_a_change_past_the_ceiling_runs_every_test_without_selecting(
 
     assert it["status"] == "too_large"
     assert it["run_all"] is True
-    assert "2 changed files exceeds the 1-file ceiling" in it["summary"]
+    assert "2 changed paths (a rename counts twice) exceed the 1-path ceiling" in it["summary"]
     assert started == []
 
 

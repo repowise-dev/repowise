@@ -21,7 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
@@ -103,10 +103,11 @@ def _reject_structural_page_ids(page_ids: tuple[str, ...]) -> None:
 
     if bad:
         joined = ", ".join(bad)
-        raise click.ClickException(
-            f"These pages are built from code, not written by a model, so "
-            f"generate has nothing to write for them: {joined}. They refresh on "
-            "`repowise update`. generate writes the concept and overview pages."
+        raise reasoned_error(
+            f"These pages are built from code, not written by a model, so generate "
+            f"has nothing to write for them: {joined}. They refresh on update.",
+            reason="structural_page",
+            next_step="repowise update",
         )
 
 
@@ -186,6 +187,9 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
 
         if provider is None:
             _print_unpriced_plan(cost_plans, decisions, repo_path)
+            # With no model there is no price to wait for: the plan was shown,
+            # so the onboarding step that asked for it moves on.
+            record_docs_priced(repo_path)
             console.print("[dim]Dry run, nothing generated.[/dim]")
             telemetry.add_command_outcome(outcome="dry_run")
             return False
@@ -207,8 +211,7 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
 
         if est is not None:
-            # Seeing the price settles the onboarding step that asked for it;
-            # a keyless plan has none, so that step stays.
+            # Seeing the price settles the onboarding step that asked for it.
             record_docs_priced(repo_path)
             _print_page_line(cost_plans, f" with [cyan]{provider.model_name}[/cyan]")
             print_lane_estimate(decisions, provider)
@@ -414,7 +417,11 @@ def run_generate(
     if _wrote_nothing_and_failed(outcome):
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
-        raise SystemExit(1)
+        console.print(
+            "[red]No page was written: every planned page failed.[/red] Fix the cause "
+            "above, then run [cyan]repowise generate --unwritten[/cyan]."
+        )
+        raise failed_exit("all_pages_failed")
     return outcome
 
 
@@ -679,7 +686,7 @@ def _announce_embedder(cfg: dict, repo_path: Path, provider: Any) -> tuple[str |
 def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     """Re-embed the whole wiki after the embedder was upgraded off the mock.
 
-    Switching vector width makes the LanceDB writer drop the old table, so at
+    Switching vector width makes the vector store rebuild at the new width, so at
     this point the store holds only the pages this run happened to write. Every
     page it did not touch is out of semantic search, which is the exact failure
     this command's embedder fix exists to end — leaving the user a note to run

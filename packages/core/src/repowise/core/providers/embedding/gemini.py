@@ -3,7 +3,7 @@
 Uses the Google GenAI SDK (google-genai) with gemini-embedding-001 (default)
 or gemini-embedding-2.
 This embedder satisfies the Embedder protocol and can be passed to any
-repowise vector store (InMemoryVectorStore, LanceDBVectorStore, PgVectorStore).
+repowise vector store (InMemoryVectorStore, NumpyVectorStore, PgVectorStore).
 
 Installation:
     pip install google-genai

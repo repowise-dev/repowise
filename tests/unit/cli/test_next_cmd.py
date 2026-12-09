@@ -73,6 +73,9 @@ def _view(week: list[dict], quarter: list[dict], **extra: Any) -> dict[str, Any]
 
 @pytest.fixture
 def canned(monkeypatch: pytest.MonkeyPatch):
+    # No agent is wired unless a test says so; the probe reads every agent's config.
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
+
     def install(view: dict[str, Any] | None) -> None:
         monkeypatch.setattr(next_cmd, "load_view", lambda root: view)
 
@@ -162,13 +165,37 @@ def test_all_widens_the_preview(canned, tmp_path: Path) -> None:
     assert "Showing" not in out
 
 
+def test_the_footer_counts_the_setup_row_that_leads(canned, tmp_path: Path) -> None:
+    """The header counts the leading setup row, so the footer counts it too."""
+    rows = [_action(0, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(1, 8)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first")
+    assert "Task number 5" in out and "Task number 6" not in out
+    assert "Showing 6 of 8. --all shows up to 20." in out
+
+
 def test_json_dumps_the_raw_view(canned, tmp_path: Path) -> None:
     view = _view([_action(1, "act_now", "Fix `a`")], [], unavailable={"performance": "x"})
     canned(view)
 
     for flag in (("--json",), ("--format", "json")):
         result = _run(str(tmp_path), *flag)
-        assert json.loads(result.stdout) == view
+        assert json.loads(result.stdout) == {**view, "onboarding": None}
+
+
+def test_json_carries_the_onboarding_step_text_leads_with(canned, tmp_path: Path) -> None:
+    """An agent reading --format json sees the same first step a person does."""
+    canned(_view([_action(1, "act_now", "Fix `a`")], [], setup={"agent_calls": 0}))
+    step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
+    assert step == {
+        "stage": "connect_agent",
+        "title": "Connect your coding agent",
+        "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "command": "repowise agents add",
+    }
 
 
 def test_names_stores_the_index_predates(canned, tmp_path: Path) -> None:
@@ -430,7 +457,52 @@ def test_the_onboarding_step_leads_by_name(
     assert out.index(command) < out.index("1 thing worth doing")
 
 
+def test_the_docs_step_that_leads_is_not_listed_again(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pricing the docs leads; the docs row it stands for is not listed a second time."""
+    import repowise.core.index_scope as index_scope
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    docs = _action(
+        0,
+        "improve_signal",
+        "Write the docs with a model",
+        rule="docs_model_ready",
+        command="repowise generate --provider claude_cli",
+    )
+    rows = [docs, _action(1, "improve_signal", "Add a test coverage report")]
+    rows += [_action(i, "plan", f"Task number {i}") for i in range(2, 9)]
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first\n  - Write the docs with a model\n")
+    assert out.count("Write the docs with a model") == 1
+    assert "$ repowise generate --dry-run" in out
+    assert "--provider claude_cli" not in out
+    # The header counts the docs row, so the footer counts the step that stands for it.
+    assert "Showing 6 of 9. --all shows up to 20." in out
+
+
 def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:
     work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
     canned(_view(work, work))
     assert _run(str(tmp_path)).output.startswith("1 thing worth doing")
+
+
+def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
+    canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Right after init wired an agent, next says what the init panel says: ask it."""
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ("Claude Code", "VS Code"))
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
+    canned(_view(work, work, setup={"agent_calls": 0}))
+
+    out = _run(str(tmp_path)).output
+    assert out.startswith("Finish setup first\n  - Ask your agent about this repo\n")
+    assert "Connected: Claude Code, VS Code." in out
+    assert "repowise agents add" not in out
+    step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
+    assert step["title"] == "Ask your agent about this repo" and step["command"] is None

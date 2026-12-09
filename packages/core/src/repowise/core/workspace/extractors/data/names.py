@@ -25,7 +25,8 @@ _DEFAULT_SCHEMAS = frozenset({"public", "dbo"})
 _QUOTE_CHARS = '"`'
 
 
-def _strip_quotes(token: str) -> str:
+def strip_quotes(token: str) -> str:
+    """One identifier without its quotes (``"a"``, ```a```, ``[a]``) or the white space around it."""
     token = token.strip()
     if len(token) >= 2 and token[0] == "[" and token[-1] == "]":
         return token[1:-1]
@@ -40,7 +41,7 @@ def split_qualified(raw: str) -> tuple[str | None, str]:
     A three-part name (``db.schema.table``) keeps only the last two parts;
     the database qualifier never disambiguates within one workspace.
     """
-    parts = [_strip_quotes(p) for p in raw.split(".")]
+    parts = [strip_quotes(p) for p in raw.split(".")]
     if len(parts) >= 2:
         return parts[-2] or None, parts[-1]
     return None, parts[0]

@@ -122,12 +122,15 @@ def _doctor_with(
     """Doctor with one unlaunchable required project entry and the rest controlled."""
     import shutil
 
-    from repowise.cli import mcp_config
+    from repowise.cli import mcp_config, update_check
     from repowise.cli.agent_adapters.codex import SHELL_TOOL_MATCHER
     from repowise.cli.editor_integrations import codex_config
 
     monkeypatch.setattr(shutil, "which", lambda _cmd: None)
     monkeypatch.setattr(mcp_config, "resolve_repowise_command", lambda: pinned)
+    monkeypatch.setattr(
+        update_check, "path_fix", lambda script="repowise": "run `uv tool update-shell`"
+    )
     monkeypatch.setattr(codex_target, "stale_prompts", lambda: list(stale))
     monkeypatch.setattr(
         codex_config, "codex_rewrite_hook_matcher", lambda: matcher or SHELL_TOOL_MATCHER
@@ -164,7 +167,7 @@ def test_an_unlaunchable_server_alone_leaves_the_fix_in_its_issue(
     assert report.fix_command is None
     assert report.repairable is False
     # A committed project file gets PATH advice, never a machine's absolute path.
-    assert "put /opt/rw/bin on PATH" in report.issues[0].replace("\\", "/")
+    assert "To fix, run `uv tool update-shell`" in report.issues[0]
     assert 'set command = "' not in report.issues[0]
 
 
@@ -206,7 +209,9 @@ def test_a_user_file_may_pin_the_absolute_command(
     from repowise.cli import mcp_config
 
     monkeypatch.setattr(shutil, "which", lambda _cmd: None)
-    monkeypatch.setattr(mcp_config, "resolve_repowise_command", lambda: "/opt/rw/bin/repowise")
+    monkeypatch.setattr(
+        mcp_config, "resolve_repowise_command", lambda _script="repowise": "/opt/rw/bin/repowise"
+    )
     _write_required(codex_target.user_hooks_path().parent / "config.toml", "repowise")
 
     (issue,) = codex_target.unlaunchable_required_servers(tmp_path)
@@ -237,8 +242,7 @@ def test_a_project_entry_with_a_missing_absolute_command_goes_back_to_the_bare_n
     )
 
     issue = report.issues[0].replace("\\", "/")
-    assert "put /opt/rw/bin on PATH" in issue
-    assert 'set command = "repowise" in that table' in issue
+    assert 'set command = "repowise" in that table, then run `uv tool update-shell`' in issue
 
 
 def test_a_missing_hook_keeps_its_install_command_beside_an_unlaunchable_server(

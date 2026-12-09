@@ -44,6 +44,7 @@ PINNED_IDS = {
     "hosted-account",
     "index-data",
     "index-freshness",
+    "legacy-vector-store",
     "llm-provider",
     "mcp-responds",
     "omission-store",

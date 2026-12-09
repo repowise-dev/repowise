@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import is_safe
 from repowise.core.analysis.health.rows import field
 from repowise.server.chat_datasets import SUMS, DatasetField, LoadContext, register_dataset
 from repowise.server.chat_datasets.files import by_path, place, unique_suffixes
@@ -111,11 +111,16 @@ def _tier(confidence: float) -> str:
     noun="dead-code findings",
 )
 async def load_dead_code(ctx: LoadContext) -> list[dict[str, Any]]:
-    from repowise.core.persistence.crud.analysis.dead_code import get_dead_code_findings
+    from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
     from repowise.server.mcp_server._helpers import _cross_repo_cut
 
-    found = await get_dead_code_findings(ctx.session, ctx.repository.id)
-    served = serve_findings(found, **_cross_repo_cut(ctx.alias))
+    # The findings the Dead code page lists: open, production code.
+    served, _outside = await shown_production_findings(
+        ctx.session, ctx.repository.id, **_cross_repo_cut(ctx.alias)
+    )
+    # get_dead_code_findings orders by confidence descending; the query above
+    # has no order, so sort here to keep the dataset rows in the same order.
+    served = sorted(served, key=lambda f: field(f, "confidence") or 0.0, reverse=True)
     return dead_code_rows(served, await ctx.rows("files"))
 
 

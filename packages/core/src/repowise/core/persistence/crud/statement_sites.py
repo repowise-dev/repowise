@@ -8,13 +8,13 @@ Written whole by every read, with the fingerprint of that read in
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...evidence.statement_join import Columns, StatementSite
+from ...evidence.statement_join import Clauses, Columns, SiteRelationship, StatementSite
 from ..models import StatementSiteRow, StatementSitesStamp
 from ._shared import _BATCH_SIZE
 
@@ -25,6 +25,14 @@ def _columns_json(columns: Columns | None) -> str | None:
 
 def _columns(raw: str | None) -> Columns | None:
     return Columns.from_json(json.loads(raw)) if raw else None
+
+
+def _clauses_json(clauses: Clauses | None) -> str | None:
+    return json.dumps(clauses.as_json(), sort_keys=True) if clauses is not None else None
+
+
+def _clauses(raw: str | None) -> Clauses | None:
+    return Clauses.from_json(json.loads(raw)) if raw else None
 
 
 async def replace_statement_sites(
@@ -51,6 +59,10 @@ async def replace_statement_sites(
             "symbol_id": s.symbol_id,
             "columns_json": _columns_json(s.columns),
             "filters_json": _columns_json(s.filters),
+            "clauses_json": _clauses_json(s.clauses),
+            "relationship_json": (
+                json.dumps(s.relationship.as_json(), sort_keys=True) if s.relationship else None
+            ),
         }
         for i, s in enumerate(sites)
     ]
@@ -100,9 +112,42 @@ async def list_statement_sites(session: AsyncSession, repository_id: str) -> lis
             schema=row.schema_name,
             columns=_columns(row.columns_json),
             filters=_columns(row.filters_json),
+            clauses=_clauses(row.clauses_json),
+            relationship=(
+                SiteRelationship.from_json(json.loads(row.relationship_json))
+                if row.relationship_json
+                else None
+            ),
         )
         for row in result.scalars()
     ]
+
+
+async def relationship_loads(
+    session: AsyncSession, repository_id: str, keys: Collection[str] | None
+) -> dict[str, StatementSite]:
+    """The stored site of each relationship in *keys* (``SiteRelationship.key``),
+    every relationship's with None: where it is declared and who reads it. One
+    read, none with no *keys*."""
+    if keys is not None and not keys:
+        return {}
+    result = await session.execute(
+        select(StatementSiteRow)
+        .where(
+            StatementSiteRow.repository_id == repository_id,
+            StatementSiteRow.relationship_json.is_not(None),
+        )
+        .order_by(StatementSiteRow.ordinal)
+    )
+    out: dict[str, StatementSite] = {}
+    for row in result.scalars():
+        rel = SiteRelationship.from_json(json.loads(row.relationship_json))
+        if rel is not None and (keys is None or rel.key in keys) and rel.key not in out:
+            out[rel.key] = StatementSite(
+                row.file_path, row.line, row.channel, row.target, row.name, row.verb, row.via,
+                relationship=rel,
+            )  # fmt: skip
+    return out
 
 
 async def stored_sites_stamp(
@@ -134,6 +179,7 @@ async def stored_sites_fingerprint(session: AsyncSession, repository_id: str) ->
 
 __all__ = [
     "list_statement_sites",
+    "relationship_loads",
     "replace_statement_sites",
     "stamp_sites_fingerprint",
     "stored_sites_fingerprint",

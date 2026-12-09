@@ -57,6 +57,7 @@ from repowise.core.entry_candidacy import (
     not_an_execution_start,
 )
 from repowise.core.generation.entry_points import (
+    execution_reach,
     orientation_entry_points_view,
     rank_entry_points,
 )
@@ -406,7 +407,10 @@ def _curate_entry_points(
         ]
     candidates = [(path, pagerank.get(path, 0.0), betweenness.get(path, 0.0)) for path in paths]
 
-    ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest)
+    reach = execution_reach(
+        graph_builder, rank_entry_points(candidates, conventional_entry_stems(), manifest)
+    )
+    ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest, reach)
     kg.project["entry_points"] = orientation_entry_points_view(ranked)[:_MAX_ENTRY_POINTS]
     kg.project["entry_candidates"] = ranked
 
@@ -473,8 +477,16 @@ def _off_the_entry_path(path: str, language: str) -> bool:
 
 
 def _is_entry_candidate(path: str, language: str, pf_by_path: dict[str, Any]) -> bool:
-    """Whether a scored (unflagged) file may stand as an entry point."""
+    """Whether a scored (unflagged) file may stand as an entry point.
+
+    A reachability root ingestion did not flag is one whose name proposed it
+    and whose source said no (a ``server.go`` in a library package): the
+    fallback's own name bonus must not bring it back.
+    """
     if _off_the_entry_path(path, language) or _is_barrel_path(path, pf_by_path):
+        return False
+    info = getattr(pf_by_path.get(path), "file_info", None)
+    if getattr(info, "is_reachability_root", False) and not getattr(info, "is_entry_point", True):
         return False
     return not not_an_execution_start(path, language)
 

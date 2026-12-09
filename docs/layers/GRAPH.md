@@ -10,7 +10,7 @@ an optional upgrade for wiki prose, so the graph is reproducible.
 <p>
   <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
   <img src="https://img.shields.io/badge/40-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="40 resolution origins" />
-  <img src="https://img.shields.io/badge/29-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="29 full-AST languages" />
+  <img src="https://img.shields.io/badge/30-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="30 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
 
@@ -219,12 +219,26 @@ Per-language figures, the five-tool table and sample sizes:
 [BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
 and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compiler-five-tools).
 
-- Statically typed languages with explicit declarations resolve best;
-  dynamically typed and reflective code falls back to the low-confidence origins.
+- Statically typed languages with explicit declarations resolve best. Python,
+  JavaScript and TypeScript code rarely gets a guessed edge. On eight measured
+  repositories, 95% or more of the production call edges in each repository
+  and language sat at 0.85 or above. The gap there is missing edges. Most calls on a receiver nothing
+  declares a type for get no edge, so an empty caller or callee list means
+  none were found.
 - Receiver typing reads declarations with per-language patterns, not a full
   type checker, so a declaration the patterns cannot see leaves a weaker origin.
+- A Python `Foo(...)` is a `calls` edge to the class `Foo`, not to
+  `Foo.__init__`, as a type checker names it. The callers of `Foo.__init__`
+  that `get_context`, `get_answer` and measured perf rows list add the calls
+  constructing `Foo` after its direct ones, marked `via: "constructs Foo"`.
+  A subclass with no `__init__` of its own runs `Foo.__init__` too, and its
+  constructions are not added. A call that never runs `__init__` (an Enum
+  value lookup, a `__new__` returning a cached instance) is listed all the same.
 - `dispatches_to` compares no signature: a possible target, not a proven override.
-- `global_unique` at 0.50 is a labelled guess, kept for reachability.
+- `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
+  the method names of a language's built-in types where its spec lists them
+  (Python's `str.encode`, JavaScript's `Array.prototype.map`), and never lands
+  a production caller in test, tooling or docs-example code.
 - Unused methods are not reported for any language, because method-level
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.

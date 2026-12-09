@@ -68,14 +68,19 @@ def _setting(key: str, fmt: str) -> Setting:
     try:
         return get(key)
     except KeyError:
-        near = get_close_matches(key, [s.key for s in all_settings()], n=3)
+        keys = [s.key for s in all_settings()]
+        # A section name (``mcp``, ``decisions.sources``) is a prefix of the
+        # keys meant, which a spelling match ranks below unrelated keys.
+        under = [k for k in keys if k.startswith(f"{key}.")]
+        near = under[:3] or get_close_matches(key, keys, n=3)
         hint = f" Did you mean {', '.join(near)}?" if near else ""
-        emit_refusal(
-            "unknown_setting",
-            f"No setting named {key}.{hint}",
-            fmt,
-            remedy="`repowise config list` shows every setting.",
+        more = f" ({len(under)} settings start with {key}.)" if len(under) > 3 else ""
+        remedy = (
+            f"`repowise config list --area {key}` shows every setting in that area."
+            if key in AREAS
+            else "`repowise config list` shows every setting."
         )
+        emit_refusal("unknown_setting", f"No setting named {key}.{hint}{more}", fmt, remedy=remedy)
         raise AssertionError("unreachable") from None
 
 
@@ -151,9 +156,25 @@ def config_list(
         for s, r in zip(settings, _resolve_all(root, settings, fmt), strict=True)
         if not only_changed or _changed(s, r)
     ]
+    warning = None
+    if area in (None, "generation"):
+        from repowise.core.providers.embedding.resolve import ollama_dimension_warning
+
+        warning = ollama_dimension_warning(root)
+    _emit_list(rows, root=root, fmt=fmt, warning=warning)
+
+
+def _emit_list(
+    rows: list[tuple[Setting, Resolved]], *, root: Path, fmt: str, warning: str | None
+) -> None:
     if fmt == "json":
-        emit_json({"repo": str(root), "settings": [view(s, r) for s, r in rows]})
+        payload: dict[str, Any] = {"repo": str(root), "settings": [view(s, r) for s, r in rows]}
+        if warning:
+            payload["warnings"] = [warning]
+        emit_json(payload)
         return
+    if warning:
+        console.print(f"[yellow]Warning: {escape(warning)}[/yellow]")
     _print_list(rows)
 
 
@@ -209,6 +230,12 @@ def _list_suggested(root: Path, area: str | None, path: str | None, fmt: str) ->
     from repowise.core.settings.suggest import suggestions
 
     found = [s for s in suggestions(root) if area is None or get(s.key).area == area]
+    if area is None:
+        from repowise.core.setup_state import record_step_ran
+
+        # The settings setup step runs this listing; "left as it is" leaves no
+        # trace, so it is reviewed until a setting not listed here is suggested.
+        record_step_ran(root, "settings_suggested", sorted(s.key for s in found))
     if fmt == "json":
         emit_json({"repo": str(root), "suggestions": [s.to_dict() for s in found]})
         return

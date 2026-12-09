@@ -68,6 +68,7 @@ _LAZY: dict[str, str] = {
     "prompt_wiki_style": "mode_selection",
     "quick_repo_scan": "repo_scanner",
     "ready_agent_providers": "subscription",
+    "repo_environ": "env_persistence",
     "should_offer_fast_mode": "mode_selection",
 }
 

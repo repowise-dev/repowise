@@ -35,9 +35,9 @@ import re
 from typing import TYPE_CHECKING
 
 from .http.dialect import build_provider_contract
-from .http.fastapi import mount_prefix
+from .http.fastapi import mount_prefix, router_bindings
 from .http.flask import flask_file
-from .http.mounts import compose_prefix, router_prefixes
+from .http.mounts import compose_prefix
 from .langs import JS_TS, PYTHON
 
 if TYPE_CHECKING:
@@ -259,7 +259,7 @@ def extract_http_providers(
     # prefix is keyed on a mount map only that dialect writes and reads.
     if flask_file(ctx.content):
         return []
-    # Routes before prefixes: ``router_prefixes`` scans the whole file, so it
+    # Routes before prefixes: ``router_bindings`` scans the whole file, so it
     # is worth paying for only once a route exists to stitch a prefix onto.
     routes = [
         (symbol, decorator, route)
@@ -271,7 +271,7 @@ def extract_http_providers(
     if not routes:
         return []
 
-    prefixes = router_prefixes(ctx.content, "APIRouter|FastAPI|Flask|Blueprint")
+    prefixes = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
     known = set(prefixes) | {"app", "router", "bp", "blueprint"}
 
     out: list[Contract] = []

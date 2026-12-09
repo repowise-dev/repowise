@@ -45,6 +45,7 @@ from .ast_utils import (
     _callee_names,
     _identifier_chain,
     _receiver_method_verdict,
+    is_extra_function_unit,
 )
 from .languages import LanguageNodeMap
 from .terminal import is_terminal_call, terminal_share
@@ -478,7 +479,7 @@ def _collect_assertion_facts(
             _record_call(node)
         for child in node.children:
             child_under_lambda = under_lambda or child.type in lmap.lambda_kinds
-            if child.type in lmap.function_kinds:
+            if child.type in lmap.function_kinds or is_extra_function_unit(child, lmap):
                 # Counts stop here: a nested function's assertions are its own,
                 # and so is a raise it makes -- a callable handed to the code
                 # under test to make it fail is not this body's oracle. Names

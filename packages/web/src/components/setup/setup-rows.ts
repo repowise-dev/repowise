@@ -552,7 +552,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const step = setupStep(s, "evidence_found");
   const base = {
     id: "evidence",
-    anchors: ["evidence_found"] as ActionRule[],
+    anchors: ["evidence_found", "runtime_missing"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
     buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
@@ -565,16 +565,20 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     },
   };
   if (step) {
+    // A step with no files is the error tracker the code reports to; core's impact says which.
+    const files = (step.details ?? []).map((d) => d.path);
     return {
       ...base,
       tone: "found",
       status: msg("evidence.statusFound"),
-      detail: msg("evidence.detailFound"),
+      detail: files.length ? msg("evidence.detailFound") : { text: step.impact },
       action: { kind: "prompt" },
-      files: (step.details ?? []).map((d) => d.path),
+      files,
     };
   }
-  if (o.evidenceConnected) {
+  // A stored run counts once the `runtime_missing` step is gone: while it is open, only
+  // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
+  if (o.evidenceConnected && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };
@@ -652,6 +656,36 @@ function checkRow(check: NonNullable<SetupResponse["checks"]>[number], o: Derive
 function agentDone(s: SetupResponse): boolean {
   if (!s.calls_available) return (s.agents ?? []).some((a) => a.connected);
   return Boolean(s.calls.first_call_at);
+}
+
+/**
+ * Where this repo stands on the setup ladder (index, agent, sync, docs, ...)
+ * for Overview, which offers the two essentials in its next-step card and the
+ * optional docs step on the documentation figure: whether the agent rung is
+ * done (null when neither calls nor agents could be read), whether an agent
+ * is connected but has not called yet (the step then asks for a restart and
+ * a question, as core's `onboarding_step` words it), whether sync is open
+ * (the `sync_hook_missing` row, or the hook read as off), and whether the
+ * `docs_model_ready` row is open.
+ *
+ * Mirrors core's `onboarding_step` from the Setup rows rather than reading
+ * it. Upgrade path (0.64): serve `onboarding_step` in the Setup payload and
+ * read the step from there, so this copy of the ladder's order goes.
+ */
+export function ladderPosition(s: SetupResponse): {
+  agentDone: boolean | null;
+  agentWaiting: boolean;
+  syncOpen: boolean;
+  docsOpen: boolean;
+} {
+  const open = new Set((s.setup?.actions ?? []).map((a) => a.rule));
+  const done = !s.calls_available && !s.agents_available ? null : agentDone(s);
+  return {
+    agentDone: done,
+    agentWaiting: done === false && (s.agents ?? []).some((a) => a.connected),
+    syncOpen: open.has("sync_hook_missing") || s.sync.installed === false,
+    docsOpen: open.has("docs_model_ready"),
+  };
 }
 
 export function deriveSetup(s: SetupResponse, o: DeriveOptions): SetupView {

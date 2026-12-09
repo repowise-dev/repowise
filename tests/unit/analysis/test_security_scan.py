@@ -1399,6 +1399,44 @@ class TestVendorShapeEdges:
             source = f'      "integrity": "{integrity}",\n'
             assert "google_api_key" not in self._kinds(source, "package-lock.json")
 
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("lib/firebase_options.dart", "    apiKey: '{key}',\n"),
+            ("android/app/google-services.json", '          "current_key": "{key}"\n'),
+            ("ios/Runner/GoogleService-Info.plist", "\t<string>{key}</string>\n"),
+            ("app/src/main/java/com/x/PlayerWebView.kt", '    const val API_KEY = "{key}"\n'),
+            (
+                "web/src/firebase.js",
+                '  apiKey: "{key}",\n  authDomain: "app.firebaseapp.com",\n  projectId: "app",\n',
+            ),
+            ("web/index.html", '<script src="https://maps.googleapis.com/maps/api/js?key={key}">\n'),
+        ],
+    )
+    def test_google_key_in_client_config_or_code_is_low(self, path: str, line: str) -> None:
+        # A public client key: restricted by app or referrer, never rotated.
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["low"]
+
+    @pytest.mark.parametrize(
+        ("path", "line"),
+        [
+            ("server/config.py", 'GEMINI_API_KEY = "{key}"\n'),
+            ("api/src/llm.ts", 'const client = new Client("{key}");\n'),
+            ("src/main/java/com/x/Server.java", 'String key = "{key}";\n'),
+            # A server SDK's ``apiKey:`` option is no Firebase config.
+            ("server/gemini.ts", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            ("web/app/page.tsx", 'const ai = new GoogleGenAI({{ apiKey: "{key}" }});\n'),
+            # One Firebase field name near a server key is not a web config.
+            ("api/upload.ts", 'const k = "{key}";\nconst storageBucket = "b";\n'),
+        ],
+    )
+    def test_google_key_in_server_code_stays_high(self, path: str, line: str) -> None:
+        key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
+        found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
+        assert [f["severity"] for f in found] == ["high"]
+
 
 # Built from parts so no complete token sits in one literal for push protection.
 _BODY = "0123456789abcdefghij"
@@ -2055,6 +2093,14 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         assert _is_low_severity_path("convert/testdata/model.json")
         assert _is_low_severity_path("sample/38-webhooks/README.md")
         assert not _is_low_severity_path("model/parsers/glm46.go")
+
+    def test_a_key_file_named_as_a_test_key_is_low(self) -> None:
+        assert _is_low_severity_path("smf/agent/test-auth-1.key.pem")
+        assert _is_low_severity_path("certs/example.com-key.pem")
+        assert not _is_low_severity_path("certs/server.key.pem")
+        assert not _is_low_severity_path("deploy/testing.pem")
+        assert not _is_low_severity_path("certs/test-api.pem")
+        assert not _is_low_severity_path("src/test_helpers_live.go.txt")
 
     def test_a_password_in_a_test_class_by_content_is_low(self) -> None:
         """An Apex ``@IsTest`` class is test code by origin, whatever its path says."""

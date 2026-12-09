@@ -59,5 +59,30 @@ def resolve_import_targets(
         from ..resolvers.pascal import resolve_pascal_import_all
 
         return tuple(resolve_pascal_import_all(imp.module_path, path, ctx))
-    single = resolve_import(imp.module_path, path, language, ctx)
+    if language == "tcl":
+        # ``source x`` and ``package require x`` read the same word differently.
+        from ..resolvers.tcl import resolve_tcl_statement
+
+        single = resolve_tcl_statement(imp, path, ctx)
+    elif language == "csharp":
+        # ``using Foo.Bar;`` (a namespace) must not import one arbitrary file of
+        # the namespace — the per-type edges come from the same-namespace
+        # scan's explicit-using tier. A ``using static X.Y.Z`` or alias
+        # ``using A = X.Y.Z`` names a type and still resolves to a file.
+        from ..resolvers.csharp import resolve_csharp_import
+
+        binding = imp.bindings[0] if imp.bindings else None
+        single = resolve_csharp_import(
+            imp.module_path,
+            path,
+            ctx,
+            is_type_target=bool(
+                binding is None
+                or binding.is_static_import
+                or binding.is_module_alias
+            ),
+        )
+        return (single,) if single else ()
+    else:
+        single = resolve_import(imp.module_path, path, language, ctx)
     return (single,) if single else ()

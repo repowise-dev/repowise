@@ -138,21 +138,68 @@ def _render_action(action: dict[str, Any]) -> None:
         console.print(f"    [green]$ {escape(action['command'])}[/green]")
 
 
-def lead_step(view: dict[str, Any], root: Path, horizon: str) -> dict[str, Any] | None:
-    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+def _connected_agents(root: Path) -> tuple[str, ...]:
+    """The agents whose MCP config loads the local repowise server in *root*, by name.
 
-    The onboarding layer not reached yet (connect an agent, then documentation
-    a model writes) comes first, the same step ``init`` ends on. Past those,
-    the first setup row of the ranked list.
+    Best effort, empty on any failure. A hook or an instructions block alone
+    is not a connection: only a server entry lets the agent call the index.
+    """
+    try:
+        from repowise.cli.agent_targets.registry import all_targets, loaded_servers
+
+        return tuple(t.display_name for t in all_targets() if loaded_servers(t, root))
+    except Exception:
+        return ()
+
+
+def onboarding(view: dict[str, Any], root: Path) -> dict[str, Any] | None:
+    """The onboarding layer not reached yet, as ``init`` ends on it; ``None`` once past them.
+
+    Connect an agent (or, when one is connected and has not called, ask it),
+    then documentation a model writes. ``--format json`` carries it as
+    ``onboarding``, so an agent reads the same first step a person does.
     """
     from repowise.core.analysis.actions.setup import onboarding_step
     from repowise.core.index_scope import load_index_scope
     from repowise.core.setup_state import docs_priced
 
     calls = (view.get("setup") or {}).get("agent_calls")
-    step = onboarding_step(load_index_scope(root), calls, docs_priced=docs_priced(root))
-    if step.stage != "explore":
-        return {"title": step.title, "impact": step.impact, "command": step.command}
+    # Only read while no agent has called: the probe reads every agent's config.
+    connected = () if calls else _connected_agents(root)
+    # Sync comes before docs on the ladder: while its row is listed, the list leads.
+    sync_missing = any(
+        a["rule"] == "sync_hook_missing"
+        for h in (view.get("horizons") or {}).values()
+        for a in h.get("actions") or ()
+    )
+    step = onboarding_step(
+        load_index_scope(root),
+        calls,
+        docs_priced=docs_priced(root),
+        connected=connected,
+        sync_missing=sync_missing,
+    )
+    if step.stage == "explore":
+        return None
+    return {
+        "stage": step.stage,
+        "title": step.title,
+        "impact": step.impact,
+        "command": step.command or None,
+    }
+
+
+def lead_step(
+    view: dict[str, Any], root: Path, horizon: str, step: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """The unfinished setup step this list opens with, by name; ``None`` when none is left.
+
+    The onboarding layer not reached yet (*step*, see :func:`onboarding`)
+    comes first, the same step ``init`` ends on. Past those, the first setup
+    row of the ranked list.
+    """
+    if step is not None:
+        return step
     actions = view["horizons"][horizon]["actions"]
     return next((a for a in actions if a["tier"] == "improve_signal"), None)
 
@@ -171,8 +218,9 @@ def render(
         _render_action(lead)
         console.print()
     console.print(f"[bold]{escape(sentence(view, horizon))}[/bold]")
-    # A setup row that leads is not listed twice.
-    shown = [a for a in h["actions"] if a is not lead][:limit]
+    # A setup row that leads, or the row its onboarding step stands for, is not listed twice.
+    led = _led_row(h["actions"], lead)
+    shown = [a for a in h["actions"] if a is not led][:limit]
     for tier, heading in TIER_LABELS.items():
         rows = [a for a in shown if a["tier"] == tier]
         if not rows:
@@ -184,7 +232,20 @@ def render(
             _render_action(action)
 
     console.print()
-    _render_footer(view, h, shown, limit, lead)
+    _render_footer(view, h, shown, limit, lead, led)
+
+
+#: The ranked row each onboarding stage stands for: writing the docs leads with
+#: pricing them (``generate --dry-run``), the row runs the model.
+_STAGE_ROWS = {"write_docs": "docs_model_ready"}
+
+
+def _led_row(actions: list[dict[str, Any]], lead: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The listed row *lead* covers: the row itself, or the one its onboarding step stands for."""
+    if lead is None:
+        return None
+    rule = _STAGE_ROWS.get(lead.get("stage", ""))
+    return next((a for a in actions if a is lead or (rule and a["rule"] == rule)), None)
 
 
 def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
@@ -201,16 +262,20 @@ def _render_footer(
     shown: list[dict[str, Any]],
     limit: int,
     lead: dict[str, Any] | None,
+    led: dict[str, Any] | None = None,
 ) -> None:
     """The dim lines under the list: how many are left, the setup prompt, missing stores."""
     from rich.markup import escape
 
     from repowise.core.analysis.actions.rules._text import plural
 
-    total = h.get("total", len(h["actions"])) - (lead in h["actions"])
-    if total > len(shown):
+    # The setup row that leads (*led*) is in the header's count and on screen,
+    # so both numbers carry it: the footer counts the list the header counts.
+    listed = len(shown) + (led is not None)
+    total = h.get("total", len(h["actions"]))
+    if total > listed:
         more = "" if limit >= ALL else " [bold]--all[/bold] shows up to 20."
-        console.print(f"[dim]Showing {len(shown)} of {total}.{more}[/dim]")
+        console.print(f"[dim]Showing {listed} of {total}.{more}[/dim]")
     if h.get("hidden"):
         console.print(f"[dim]{plural(h['hidden'], 'action')} dismissed, snoozed or done.[/dim]")
     if _offers_setup_prompt(view, [lead, *shown] if lead is not None else shown):
@@ -289,13 +354,18 @@ def next_command(
         return
     view = load_view(root)
 
-    if fmt == "json":
-        emit_json(view if view is not None else {"repo": str(root), "status": "unavailable"})
-        return
     if view is None:
-        console.print(
-            "[yellow]No readable index here. Run 'repowise init' (or 'repowise update').[/yellow]"
-        )
+        if fmt == "json":
+            emit_json({"repo": str(root), "status": "unavailable"})
+        else:
+            console.print(
+                "[yellow]No readable index here. "
+                "Run 'repowise init' (or 'repowise update').[/yellow]"
+            )
+        return
+    step = onboarding(view, root)
+    if fmt == "json":
+        emit_json({**view, "onboarding": step})
         return
     horizon = horizon or default_horizon(view)
-    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon))
+    render(view, horizon, ALL if show_all else PREVIEW, lead_step(view, root, horizon, step))

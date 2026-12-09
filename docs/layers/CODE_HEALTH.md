@@ -31,7 +31,7 @@ Fix first (3 of 41 eligible items, 12 due; 230 in the inventory, tests, tooling 
     CCN 47 and nesting 6 in a file changed 19 times this quarter.
     verify: pytest tests/unit/test_loader.py
 
-Code health: 7.42/10 [Good] · Production code: 6.93/10 [Fair] · Hotspot: 6.10/10 [Fair] · Worst: 2.3/10 [At risk] (src/config/loader.py)
+Code health: 7.4/10 [Good] · Production code: 6.9/10 [Fair] · Hotspot: 6.1/10 [Fair] · Worst: 2.3/10 [At risk] (src/config/loader.py)
 ```
 
 Every headline score carries its band, and Production code leaves test files out. A
@@ -93,12 +93,12 @@ gain, the effort and the tests to run.
 
 | Rule | What it means |
 |---|---|
-| Left out, counted by reason | Tests, tooling, generated and vendored code, docs and examples; history-only files; gains under half a point or with no concrete first edit; kinds reviewers rejected; code a sure dead-code finding covers |
+| Left out, counted by reason | Tests (Rust inline `#[test]` and `#[cfg(test)]` functions too), tooling, generated and vendored code, docs and examples; history-only files; gains under half a point or with no concrete first edit; kinds reviewers rejected; code a sure dead-code finding covers |
 | Also left out | Dormant functions (switched off by a constant flag); print and prompt flows; functions under CCN 80 and 200 lines in a quiet file with no bug fixes, which stay in the refactoring list ([every reason](../architecture/code-health.md#63-fix-first-ranking-fix_first-worthpy)) |
 | Ranking | Value first (how far past size and complexity bars), then tier; a frequently changed function beats an equally complex quiet one and says how many commits changed it |
 | Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
-| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar |
+| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait; reason shown); a refactoring stays `later` while any step's plan leaves a function above the break-up bar. A measured hotspot with no next step is labelled `investigate` (read the function first), ranked where its value tier puts it and never due; its one step is what its run says the time is, not a fix, and the performance headline counts it to investigate, not as fix now |
 | First step | A stored Extract Method plan that shrinks the function leads (title names the first lift; next call opens the plan) when it removes at least 10% of the function's CCN or 5 decisions, whichever is smaller. Otherwise "Break up" with the function's shape and what splitting buys, and no step |
 | Shown | A `now` or `next` item shows its first step and check command on the card and over MCP (the lead, and each `only=["fix_first"]` item); Extract Method shows the helper header and replacing call ([how](../architecture/code-health.md#fix-first-steps)) |
 | Verify | When no test reaches the code, add a characterization test first |

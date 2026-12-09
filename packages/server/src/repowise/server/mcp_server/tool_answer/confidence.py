@@ -198,9 +198,30 @@ _VALUE_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# file.py:123 / file.py:123-145 — line refs the LLM adds for citations are
-# not value assertions and must not feed the grounding check.
-_FILE_LINE_REF_RE = re.compile(r"[\w./-]+:\d+(?:-\d+)?")
+# file.py:123 / file.py:123-145 / file.py:123–145 — line refs the LLM adds for
+# citations are not value assertions and must not feed the grounding check.
+# Models write ranges with an en dash as often as a hyphen. No space around the
+# dash: "a.py:12 — 30 seconds" asserts 30.
+_FILE_LINE_REF_RE = re.compile(r"[\w./-]+:\d+(?:[-–]\d+)?")
+
+# "1. ", "2) ", "## 3. ": an ordered-list or heading counter at a line start.
+_LIST_MARKER_RE = re.compile(r"(?m)^([ \t>]*(?:#{1,6}[ \t]+)?)(\d+)([.)])(?=[ \t])")
+
+
+def _strip_list_counters(text: str) -> str:
+    """*text* with the counters of a numbered list blanked.
+
+    A counter numbers the answer's steps, it does not assert a value. Only a
+    counter with a neighbour (n-1 or n+1 also counts a line) is one: a lone
+    "30. After that it retries." on a wrapped line still asserts 30.
+    """
+    counters = {int(m[2]) for m in _LIST_MARKER_RE.finditer(text)}
+
+    def blank(m: re.Match) -> str:
+        n = int(m[2])
+        return f"{m[1]} " if {n - 1, n + 1} & counters else m[0]
+
+    return _LIST_MARKER_RE.sub(blank, text)
 
 # "(line 27)", "`a.go`, lines 26-27", "at line 40": the prompt prints each body's
 # line range, so answers cite it in prose. Only a citation context counts, so
@@ -214,8 +235,9 @@ _LINE_REF_LEAD_RE = re.compile(
 
 
 def _strip_line_refs(text: str) -> str:
-    """*text* with citation line refs blanked, file:line and prose forms alike."""
-    text = _FILE_LINE_REF_RE.sub(" ", text)
+    """*text* with citation line refs and list counters blanked, file:line and
+    prose forms alike."""
+    text = _strip_list_counters(_FILE_LINE_REF_RE.sub(" ", text))
 
     def blank_citation(m: re.Match) -> str:
         lead = text[max(0, m.start() - 40) : m.start()]
@@ -701,10 +723,22 @@ def body_leaves_out(question: str, body: dict, served: list[set[str]]) -> list[s
     return _left_out(words, _text_stems(body.get("source") or ""), served)
 
 
-def _unserved_words(question: str, hits: list[dict]) -> bool:
-    """Does the question ask a word no retrieved hit carries?"""
+def _gap_is_the_question(answer_text: str, question: str, hits: list[dict]) -> bool:
+    """Is the gap an answer admits a gap in what was asked, not in a detail?
+
+    Yes when the question words no retrieved hit carries outweigh the rest
+    (weighed as in :func:`uncovered_terms`, over every hit: a word no hit
+    carries weighs the most), or when an admission names one of them ("the
+    excerpts do not contain any Jenkins plugin"). One stray unserved word the
+    answer never mentions ("... without a network") leaves it a caveat.
+    """
     served = hit_stems(hits)
-    return any(not any(_stem_hit(t, s) for s in served) for t in _question_words(question))
+    asked = _question_words(question)
+    if _left_out(asked, set().union(*served), served):
+        return True
+    unserved = [t for t in asked if not any(_stem_hit(t, s) for s in served)]
+    admissions = [_text_stems(s) for s in _sentences(answer_text) if _is_admission(s)]
+    return any(_stem_hit(t, a) for t in unserved for a in admissions)
 
 
 def off_topic_words(
@@ -870,11 +904,33 @@ def _degraded_confidence(
     the ranking that rated weak. A body whose file hybrid retrieval ranks
     outside its top still grades "low", as any other lead.
     """
+    return _degraded_grade(
+        reason,
+        retrieval_quality,
+        lead_outside_top=lead_outside_top,
+        graph_answered=graph_answered,
+        body_answered=body_answered,
+    )[0]
+
+
+def _degraded_grade(
+    reason: str,
+    retrieval_quality: str,
+    *,
+    lead_outside_top: bool = False,
+    graph_answered: bool = False,
+    body_answered: bool = False,
+) -> tuple[str, str]:
+    """:func:`_degraded_confidence` with what decided it, for telemetry."""
     if reason == "no-llm-provider" and graph_answered:
-        return "medium"
-    if reason != "no-llm-provider" or lead_outside_top:
-        return "low"
-    return "low" if retrieval_quality == "weak" and not body_answered else "medium"
+        return "medium", "graph_answered"
+    if reason != "no-llm-provider":
+        return "low", "synthesis_failed"
+    if lead_outside_top:
+        return "low", "lead_off_top"
+    if retrieval_quality != "weak":
+        return "medium", "retrieval"
+    return ("medium", "named_body") if body_answered else ("low", "weak_retrieval")
 
 
 def _is_question_named_body_cut_by_us(entry: dict, question_ids: set[str]) -> bool:
@@ -950,6 +1006,9 @@ class _Grade(NamedTuple):
     #: Question words nothing retrieved carries, under an answer resting on none
     #: of what was retrieved (:func:`off_topic_words`): there is no answer here.
     off_topic: tuple[str, ...] = ()
+    #: What set the grade, for telemetry: the start (``dominant``,
+    #: ``not_dominant``, ``earned``) or the last gate that demoted it.
+    grade_reason: str | None = None
 
 
 @dataclass
@@ -990,6 +1049,10 @@ class _GradeState:
     stop_reason: str | None = None
     cut_off: bool = False
     off_topic: tuple[str, ...] = ()
+    #: The gate that last demoted the grade; a gate may name its finding more
+    #: precisely in ``reason_hint`` while it runs.
+    reason: str | None = None
+    reason_hint: str | None = None
 
     @functools.cached_property
     def value_line(self) -> dict | None:
@@ -1191,11 +1254,13 @@ def _hedge_gate(s: _GradeState) -> None:
     demotion stops at "medium" rather than sending the agent to Read. A caveat
     that is not a hedge falls to :func:`_admitted_gap_gate`.
     """
-    # A later admission is a caveat only when retrieval carries every word asked.
+    # A later admission is a caveat unless the gap it admits is the question.
     s.hedged = _answer_is_hedged(s.answer_text, s.question) or (
-        _admitted_gap(s.answer_text) is not None and _unserved_words(s.question, s.hits)
+        _admitted_gap(s.answer_text) is not None
+        and _gap_is_the_question(s.answer_text, s.question, s.hits)
     )
     if s.hedged:
+        s.reason_hint = None if _answer_is_hedged(s.answer_text, s.question) else "hedge_unserved"
         s.confidence = "medium" if s.served_named_body else "low"
 
 
@@ -1482,6 +1547,22 @@ _GRADE_GATES = (
 )
 
 
+def _run_gates(s: _GradeState) -> None:
+    """Run the cascade, keeping the name of the last gate that lowered the grade."""
+    for gate in _GRADE_GATES:
+        before, s.reason_hint = s.confidence, None
+        gate(s)
+        if s.confidence != before:
+            s.reason = s.reason_hint or gate.__name__.strip("_").removesuffix("_gate")
+
+
+def _start_reason(confidence: str, vouched: str | None, dominant: bool) -> str:
+    """What set a grade no gate lowered: the start it kept, for telemetry."""
+    if confidence == "high":
+        return "dominant" if vouched else "earned"
+    return "under_floor" if dominant else "not_dominant"
+
+
 def _high_routes(
     dominance: str | None, top_score: float, earned: tuple[str, str | None] | None
 ) -> tuple[str | None, str | None, str | None]:
@@ -1563,8 +1644,7 @@ def _grade_answer(
         top_score=top_score,
         stop_reason=stop_reason,
     )
-    for gate in _GRADE_GATES:
-        gate(s)
+    _run_gates(s)
     # The specific dominance tier, not "dominant": gap and agreement fire near a
     # 1.0 ratio, so quoting the ratio would print a near tie as justification.
     # Under the floor the dominance tier did not vouch: the earned route did.
@@ -1593,4 +1673,5 @@ def _grade_answer(
         named_body_cut=s.named_body_cut,
         lead_off_top=s.lead_off_top,
         admitted_gap=s.admitted_gap,
+        grade_reason=s.reason or _start_reason(s.confidence, vouched, dominant),
     )

@@ -123,6 +123,10 @@ def _shape_payload(result: Any, include_set: set[str], revspec: str | None) -> t
         del payload["working_tree"]
     if not payload["is_fix"]:
         del payload["is_fix"]
+    elif ".." in payload["ref"]:
+        # A range is flagged when any commit in it is a fix, so it says so
+        # rather than reading as one fix commit (the CLI's "range contains a fix").
+        payload = {("contains_fix" if k == "is_fix" else k): v for k, v in payload.items()}
     return payload, diagnostics
 
 
