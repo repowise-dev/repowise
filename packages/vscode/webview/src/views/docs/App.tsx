@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import { BookOpen, PanelLeft, PanelLeftClose, Presentation, Search } from "lucide-react";
+import { BookOpen, Presentation, Search } from "lucide-react";
 import { ApiError } from "@repowise-dev/ui/shared";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { cn } from "@repowise-dev/ui/lib/cn";
@@ -20,7 +20,7 @@ import { DocsCommandPalette } from "@repowise-dev/ui/docs/command-palette";
 import { DocsHeader, type DocsHeaderTab } from "@repowise-dev/ui/docs/docs-header";
 import { DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
 import { DocsReader, type ReaderLinkComponent } from "@repowise-dev/ui/docs/docs-reader";
-import { ReaderLevelControl, SidebarToggle } from "@repowise-dev/ui/docs/docs-page-actions";
+import { ReaderLevelControl, SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import {
   DEFAULT_PERSONA,
   READER_PERSONAS,
@@ -40,6 +40,7 @@ const COPY = {
     "No pages yet. Indexing this repo builds docs from the code. To have a model write the how and why, add an API key, sign in to Claude Code, Codex or OpenCode, or run a local model.",
   hideTree: "Hide pages tree",
   showTree: "Show pages tree",
+  pagesToggle: "Pages",
   more: "More",
   present: "Present",
   readerLevel: "Reader level",
@@ -51,7 +52,7 @@ const COPY = {
 const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true, icon: "explorer" }];
 
 const PAGE_QUERY = "?page=";
-const MD = "(min-width: 768px)";
+const LG = "(min-width: 1024px)";
 
 function matches(query: string): boolean {
   return window.matchMedia?.(query).matches ?? true;
@@ -71,11 +72,11 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   const [persona, setPersona] = useState<ReaderPersona>(DEFAULT_PERSONA);
   const [searchOpen, setSearchOpen] = useState(false);
   // Both panels default to what the width affords, as on the web: the tree
-  // from md, the rail from the 2xl breakpoint the reader places it at.
+  // from lg, the rail from the 2xl breakpoint the reader places it at.
   const [treePanelOpen, setTreePanelOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   useLayoutEffect(() => {
-    setTreePanelOpen(matches(MD));
+    setTreePanelOpen(matches(LG));
     setSidebarOpen(matches("(min-width: 1536px)"));
   }, []);
 
@@ -83,7 +84,7 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   const selectPageFromTree = useCallback(
     (page: DocPageSummary) => {
       setSelectedPageId(page.id);
-      if (!matches(MD)) setTreePanelOpen(false);
+      if (!matches(LG)) setTreePanelOpen(false);
     },
     [setSelectedPageId],
   );
@@ -102,10 +103,21 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
         selectedPageId={data.selectedPageId}
         onSelectPage={selectPageFromTree}
       />
-      <TreeToggle open={treePanelOpen} onToggle={() => setTreePanelOpen((o) => !o)} />
 
-      <div className={cn("flex min-w-0 flex-1 flex-col", !treePanelOpen && "pl-6")}>
-        <DocsHeader tabs={TABS} LinkComponent={LinkComponent}>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <DocsHeader
+          tabs={TABS}
+          LinkComponent={LinkComponent}
+          leading={
+            <TreeToggle
+              open={treePanelOpen}
+              onToggle={() => setTreePanelOpen((o) => !o)}
+              showLabel={COPY.showTree}
+              hideLabel={COPY.hideTree}
+              pagesLabel={COPY.pagesToggle}
+            />
+          }
+        >
           {personaHasEffect && (
             <ReaderLevelControl persona={persona} setPersona={setPersona} className="hidden sm:inline-flex" />
           )}
@@ -190,7 +202,7 @@ function menuGroups({
 }
 
 /**
- * The pages tree. Below md it is a drawer over the reader, as on the web. A
+ * The pages tree. Below lg it is a drawer over the reader, as on the web. A
  * failed listing costs the tree, not the reader.
  */
 function TreePanel({
@@ -223,29 +235,14 @@ function TreePanel({
   }
   return (
     <div
+      id="docs-pages-tree"
       className={cn(
         "shrink-0 overflow-y-auto bg-[var(--color-bg-surface)] transition-all duration-200",
-        open ? "absolute inset-y-0 left-0 z-30 w-full md:static md:w-[288px]" : "w-0 overflow-hidden",
+        open ? "absolute inset-y-0 left-0 z-30 w-full lg:static lg:w-[288px]" : "w-0 overflow-hidden",
       )}
     >
       {content}
     </div>
-  );
-}
-
-function TreeToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  return (
-    <button
-      onClick={onToggle}
-      aria-label={open ? COPY.hideTree : COPY.showTree}
-      aria-expanded={open}
-      className={cn(
-        "absolute top-3.5 z-40 rounded-md p-1 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]",
-        open ? "hidden md:block left-[292px]" : "left-1",
-      )}
-    >
-      {open ? <PanelLeftClose className="h-3.5 w-3.5" /> : <PanelLeft className="h-3.5 w-3.5" />}
-    </button>
   );
 }
 
