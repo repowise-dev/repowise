@@ -133,8 +133,21 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         from repowise.core.persistence.crud import repo_level_page_rekey_statements
 
         has_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'").fetchone()
+        ver_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(wiki_page_versions)").fetchall()
+        }
+        fts_cols = (
+            {r[1] for r in conn.execute("PRAGMA table_info(page_fts)").fetchall()}
+            if has_fts is not None
+            else set()
+        )
         for sql, params in repo_level_page_rekey_statements(
-            repo_id, old_name, dest_repo.name, has_page_fts=has_fts is not None
+            repo_id,
+            old_name,
+            dest_repo.name,
+            has_page_fts=has_fts is not None,
+            has_versions_repo_col="repository_id" in ver_cols,
+            has_fts_repo_col="repository_id" in fts_cols,
         ):
             conn.execute(sql, params)
         conn.commit()

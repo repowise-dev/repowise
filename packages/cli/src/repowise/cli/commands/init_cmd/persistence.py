@@ -74,7 +74,13 @@ async def build_resume_controller(repo_path: Path, *, resume: bool) -> tuple[Any
 _FTS_BACKFILL_CHUNK = 200
 
 
-async def _index_preserved_pages(sf: Any, fts: Any, preserved_page_ids: set[str] | None) -> None:
+async def _index_preserved_pages(
+    sf: Any,
+    fts: Any,
+    preserved_page_ids: set[str] | None,
+    *,
+    repository_id: str | None = None,
+) -> None:
     """Full-text index the pages a resumed run kept rather than regenerated.
 
     ``page_fts`` is a standalone FTS5 table with no triggers: a row appears
@@ -103,18 +109,17 @@ async def _index_preserved_pages(sf: Any, fts: Any, preserved_page_ids: set[str]
         for i in range(0, len(ids), _FTS_BACKFILL_CHUNK):
             batch = ids[i : i + _FTS_BACKFILL_CHUNK]
             async with get_session(sf) as session:
-                rows = (
-                    await session.execute(
-                        select(
-                            Page.id,
-                            Page.title,
-                            Page.content,
-                            Page.summary,
-                            Page.target_path,
-                            Page.digest,
-                        ).where(Page.id.in_(batch), Page.freshness_status != "tombstone")
-                    )
-                ).all()
+                stmt = select(
+                    Page.id,
+                    Page.title,
+                    Page.content,
+                    Page.summary,
+                    Page.target_path,
+                    Page.digest,
+                ).where(Page.id.in_(batch), Page.freshness_status != "tombstone")
+                if repository_id is not None:
+                    stmt = stmt.where(Page.repository_id == repository_id)
+                rows = (await session.execute(stmt)).all()
             await fts.index_many(
                 [
                     (
@@ -248,7 +253,7 @@ async def persist_result(
 
     fts = None
     if result.generated_pages:
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=_repo_id)
         await fts.ensure_index()
 
     async with get_session(sf) as session:
@@ -437,14 +442,19 @@ async def persist_result(
             cleanup_ids = set(swept_page_ids) | debt["fts"]
             record_cleanup_debt(repo_path, "fts", cleanup_ids)
             if fts is None and (cleanup_ids or getattr(result, "preserved_page_ids", None)):
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=repo.id)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
                 await fts.delete_many(sorted(cleanup_ids))
                 clear_cleanup_debt(repo_path, "fts", cleanup_ids)
             if fts is not None and result.generated_pages:
                 await fts.index_pages(result.generated_pages)
-            await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
+            await _index_preserved_pages(
+                sf,
+                fts,
+                getattr(result, "preserved_page_ids", None),
+                repository_id=repo.id,
+            )
     except Exception:
         await engine.dispose()
         raise

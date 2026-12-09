@@ -213,6 +213,19 @@ async def _default_repo(session: AsyncSession) -> Repository:
 # ---------------------------------------------------------------------------
 
 
+async def active_repo_id(session: AsyncSession) -> str | None:
+    """Repository ID for *session* (workspace scope, else served checkout)."""
+    from repowise.core.workspace.registry import REPOSITORY_ID_INFO_KEY
+
+    scoped = session.info.get(REPOSITORY_ID_INFO_KEY)
+    if scoped is not None:
+        return scoped
+    try:
+        return (await _default_repo(session)).id
+    except Exception:
+        return None
+
+
 def clean_signature(signature: str | None) -> str:
     """Collapse a stored signature onto one line.
 

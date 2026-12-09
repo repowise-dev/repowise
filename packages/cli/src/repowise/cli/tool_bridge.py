@@ -143,6 +143,17 @@ async def _acall_wired(
             # Live reads (lines, references) follow this checkout, not the
             # path a copied or moved index was built at, as through MCP.
             await publish_served_repo_id(session_factory)
+            with contextlib.suppress(Exception):
+                from repowise.core.persistence import get_session as _get_db_session
+                from repowise.server.mcp_server._helpers import active_repo_id
+
+                async with _get_db_session(session_factory) as _session:
+                    repo_id = await active_repo_id(_session)
+                if repo_id is not None:
+                    from repowise.server.mcp_server import _state as _mcp_state
+
+                    if _mcp_state._fts is not None:
+                        _mcp_state._fts._repository_id = repo_id
         return _budgeted(tool_name, await factory(), arguments)
     except Exception as exc:
         return _shape_exception(tool_name, exc, long_running=False)

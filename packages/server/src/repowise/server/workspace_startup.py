@@ -101,7 +101,9 @@ async def _map_shared_db_members(app_state, ws_config, ws_root: Path, session_fa
                 repo = await get_repository_by_path(session, str(repo_path))
                 if repo is not None:
                     app_state.workspace_sessions[repo.id] = session_factory
-                    app_state.workspace_fts[repo.id] = fts
+                    app_state.workspace_fts[repo.id] = FullTextSearch(
+                        fts._engine, repository_id=repo.id
+                    )
                     app_state.workspace_path_to_repo_id[str(repo_path)] = repo.id
             except Exception:
                 logger.debug(
@@ -132,7 +134,7 @@ async def _open_member_db(app_state, repo_id: str, repo_db: Path) -> None:
 
     # Per-repo FTS, or full-text search only ever sees the primary DB.
     try:
-        repo_fts = FullTextSearch(repo_engine)
+        repo_fts = FullTextSearch(repo_engine, repository_id=repo_id)
         await repo_fts.ensure_index()
         app_state.workspace_fts[repo_id] = repo_fts
     except Exception:

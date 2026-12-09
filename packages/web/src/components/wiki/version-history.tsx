@@ -8,10 +8,11 @@ interface Props {
   pageId: string;
   currentVersion: number;
   currentContent: string;
+  repoId?: string;
 }
 
-export function VersionHistoryWrapper({ pageId, currentVersion, currentContent }: Props) {
-  const { versions, isLoading } = usePageVersions(pageId);
+export function VersionHistoryWrapper({ pageId, currentVersion, currentContent, repoId }: Props) {
+  const { versions, isLoading } = usePageVersions(pageId, repoId);
 
   return (
     <VersionHistoryShell
