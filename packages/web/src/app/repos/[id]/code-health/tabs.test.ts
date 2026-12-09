@@ -32,6 +32,9 @@ describe("movedTabHref", () => {
     );
     // The overview card's pillar link predates the tab.
     expect(movedTabHref("r", sp("pillar=performance"))).toBe("/repos/r/production");
+    expect(movedTabHref("r", sp("tab=&pillar=performance&opportunity=x"))).toBe(
+      "/repos/r/production?opportunity=x",
+    );
     // A tab that stayed wins over the pillar.
     expect(movedTabHref("r", sp("tab=findings&pillar=performance"))).toBeNull();
     expect(movedTabHref("r", sp("pillar=maintainability"))).toBeNull();

@@ -200,6 +200,7 @@ export function getRepositoryChatContext(
   const selectedFiles =
     route === "code-health" ||
     route === "health" ||
+    route === "production" ||
     RISK_FILE_TARGET_KINDS.has(definition.kind)
       ? joinedTargets(searchParams, "file")
       : "";

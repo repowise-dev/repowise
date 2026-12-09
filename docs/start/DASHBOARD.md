@@ -224,8 +224,8 @@ code does in production: error groups placed on the function that raised them,
 slow routes and statements, stored profiles ranked by self time, and the
 ranked performance causes they confirm, each with its steps and the raw
 observations as evidence. Filters and the open cause (`?opportunity=`) ride in
-the URL. Without stored evidence the page shows the static causes and how to
-connect a profile or an error tracker.
+the URL. Without stored evidence the page offers a prompt that sets up runtime
+evidence, and the static causes stay behind its scope tabs.
 
 Reference: [Performance](../layers/PERFORMANCE.md) and
 [Runtime evidence](../layers/RUNTIME_EVIDENCE.md).

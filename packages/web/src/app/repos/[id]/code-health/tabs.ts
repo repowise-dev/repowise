@@ -74,7 +74,7 @@ export function movedTabHref(repoId: string, params: URLSearchParams): string | 
   const base = `/repos/${repoId}`;
   // `?pillar=performance` predates the tab; it still means Production unless
   // the link also names a tab that is still here.
-  const tab = params.get("tab") ?? (params.get("pillar") === "performance" ? "performance" : null);
+  const tab = params.get("tab") || (params.get("pillar") === "performance" ? "performance" : null);
   switch (tab) {
     case "coverage":
       return `${base}/tests`;
