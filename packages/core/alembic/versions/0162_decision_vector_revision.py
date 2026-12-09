@@ -1,7 +1,7 @@
 """Bind a repository's decision-vector undo file to its committed SQL update.
 
-Revision ID: 0161
-Revises: 0160
+Revision ID: 0162
+Revises: 0161
 """
 
 from collections.abc import Sequence
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0161"
-down_revision: str | None = "0160"
+revision: str = "0162"
+down_revision: str | None = "0161"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
