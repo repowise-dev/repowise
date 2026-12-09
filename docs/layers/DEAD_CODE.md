@@ -76,6 +76,23 @@ no file. That second case is every language without full import support plus
 PHP, Ruby and Swift; the list is in
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps).
 
+Nothing includes a C or C++ source file (`.c`, `.cc`, `.cpp`, `.cxx`): the
+build compiles it. A source file a build file lists is never reported. The
+build files read are CMake targets, MSBuild `.vcxproj`, SCons
+`SConscript`/`SConstruct`, setuptools extensions (`setup.py` or
+`[[tool.setuptools.ext-modules]]` in `pyproject.toml`) and Unreal Engine modules
+(every source under the directory holding a `*.Build.cs`). A source file none of
+them lists is reported at `0.30` at most, in the low tier, with the reason "No
+build file lists this source file".
+
+An unreachable file that a file Repowise could not index imports by path (a
+generated registry index, for example) is capped at `0.30` too, with an evidence
+line naming the import. Its unused exports keep their own confidence.
+
+Arguments of a linter, formatter or type checker in a `package.json` script
+(`eslint src/`, `prettier "src/**/*.ts"`, `tsc`) do not make files reachable:
+those tools read files without loading them.
+
 ### Tiers
 
 | Tier | Confidence | Meaning |

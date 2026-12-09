@@ -1156,6 +1156,9 @@ def test_reference_stub_markers_are_anchored() -> None:
         "foo.gemspec",
         "build.cake",
         "build/tasks.cake",
+        "Source/Game/Game.Build.cs",
+        "Source/Game.Target.cs",
+        "Source/GameEditor.Target.cs",
     ],
 )
 def test_build_files_by_type(path: str) -> None:
@@ -1179,6 +1182,7 @@ def test_build_files_by_type(path: str) -> None:
         ("src/Button.props.ts", "production"),
         ("cake.cs", "production"),  # an app named cake, not a Cake script
         ("src/Cake/CakeHost.cs", "production"),
+        ("Source/Game/Private/BuildCsParser.cs", "production"),
         ("src/BuildInfo.java", "production"),
         ("src/main/kotlin/Settings.kt", "production"),
         ("lib/rake_task.rb", "production"),
