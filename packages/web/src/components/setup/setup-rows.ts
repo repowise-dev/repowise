@@ -313,98 +313,111 @@ function coreToolsNote(agents: SetupAgent[]): { note?: SetupMsg } {
   return names.length ? { note: msg("agent.coreTools", { agents: names.join(", "), count: names.length }) } : {};
 }
 
-function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {
-  const agents = s.agents ?? [];
-  const connected = agents.filter((a) => a.connected);
-  const offer = agents.find((a) => a.installed && !a.connected) ?? null;
-  const connectAction: SetupAction | null = offer
-    ? { kind: "connect", agentId: offer.id, agentName: offer.display_name }
-    : null;
-  const base = { id: "agent", title: msg("agent.title"), command: connectCommand(offer?.id ?? null) };
-  const prompt = (state: string, fix = false): SetupPromptRow => ({
-    repoName: o.repoName,
-    title: "Coding agent",
-    state,
-    command: base.command,
-    verify: "doctor",
-    fix,
-  });
+/** What every agent row state shares: its id, title, command and prompt shape. */
+interface AgentCtx {
+  agents: SetupAgent[];
+  offer: SetupAgent | null;
+  connectAction: SetupAction | null;
+  base: Pick<SetupRow, "id" | "title" | "command">;
+  prompt: (state: string, fix?: boolean) => SetupPromptRow;
+}
 
+function agentCtx(s: SetupResponse, o: DeriveOptions): AgentCtx {
+  const agents = s.agents ?? [];
+  const offer = agents.find((a) => a.installed && !a.connected) ?? null;
+  const command = connectCommand(offer?.id ?? null);
+  return {
+    agents,
+    offer,
+    connectAction: offer ? { kind: "connect", agentId: offer.id, agentName: offer.display_name } : null,
+    base: { id: "agent", title: msg("agent.title"), command },
+    prompt: (state, fix = false) => ({ repoName: o.repoName, title: "Coding agent", state, command, verify: "doctor", fix }),
+  };
+}
+
+/** An agent has called (the ledger, or the server's agent fact). */
+function agentCalledRow(c: AgentCtx, firstCall: string | null, o: DeriveOptions): SetupRow {
+  const caller = firstCaller(c.agents);
+  const when = firstCall ? o.relative(firstCall) : null;
+  let detail = msg("agent.detailCalledSome");
+  if (when) detail = caller ? msg("agent.detailCalled", { agent: caller.display_name, when }) : msg("agent.detailCalledAnon", { when });
+  return {
+    ...c.base,
+    command: "repowise status",
+    tone: "done",
+    status: msg("agent.statusConnected"),
+    detail,
+    action: null,
+    prompt: { ...c.prompt("An agent has called this repository's index."), command: "repowise status", verify: "status" },
+  };
+}
+
+/** Configured, not called: restart it and ask it one question. */
+function agentWaitingRow(c: AgentCtx, configured: SetupAgent[]): SetupRow {
+  const names = configured.map((a) => a.display_name).join(", ");
+  const { offer } = c;
+  return {
+    ...c.base,
+    tone: "waiting",
+    status: msg("agent.statusWaiting"),
+    detail: offer
+      ? msg("agent.detailWaitingOther", { agents: names, count: configured.length, other: offer.display_name })
+      : msg("agent.detailWaiting", { agents: names, count: configured.length }),
+    ...coreToolsNote(offer ? [...configured, offer] : configured),
+    action: c.connectAction,
+    prompt: c.prompt(
+      `${names} is registered and has not called the index yet. Restart it so it loads the repowise tools, then ask it one question about this repository.`,
+    ),
+  };
+}
+
+function agentOffRow(c: AgentCtx): SetupRow {
+  const { offer } = c;
+  return {
+    ...c.base,
+    tone: "off",
+    status: msg("agent.statusOff"),
+    detail: offer ? msg("agent.detailInstalled", { agent: offer.display_name }) : msg("agent.detailNone"),
+    ...coreToolsNote(offer ? [offer] : []),
+    action: c.connectAction,
+    prompt: c.prompt(
+      offer ? `${offer.display_name} is installed but not connected to repowise.` : "No coding agent is connected to repowise.",
+    ),
+  };
+}
+
+function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {
+  const c = agentCtx(s, o);
+  const connected = c.agents.filter((a) => a.connected);
   if (!s.agents_available) {
     return {
-      ...base,
+      ...c.base,
       ...unreadable("repowise agents"),
       action: null,
-      prompt: prompt("repowise could not list the coding agents on this machine.", true),
+      prompt: c.prompt("repowise could not list the coding agents on this machine.", true),
     };
   }
   if (!s.calls_available && connected.length) {
     // Calls unreadable: a registered agent is not counted as failing.
     return {
-      ...base,
+      ...c.base,
       command: "repowise status",
       tone: "done",
       status: msg("agent.statusConnected"),
       detail: msg("unreadable.detail", { command: "repowise status" }),
       action: null,
-      prompt: { ...prompt("An agent is registered; its calls could not be read here."), command: "repowise status", verify: "status" },
+      prompt: { ...c.prompt("An agent is registered; its calls could not be read here."), command: "repowise status", verify: "status" },
     };
   }
   const fact = s.setup?.agent ?? null;
   const firstCall = s.calls.first_call_at ?? fact?.first_call_at ?? null;
-  if (firstCall || fact?.state === "called") {
-    const caller = firstCaller(agents);
-    const when = firstCall ? o.relative(firstCall) : null;
-    return {
-      ...base,
-      command: "repowise status",
-      tone: "done",
-      status: msg("agent.statusConnected"),
-      detail: when
-        ? caller
-          ? msg("agent.detailCalled", { agent: caller.display_name, when })
-          : msg("agent.detailCalledAnon", { when })
-        : msg("agent.detailCalledSome"),
-      action: null,
-      prompt: { ...prompt("An agent has called this repository's index."), command: "repowise status", verify: "status" },
-    };
-  }
-  // Configured, not called: the server's agent fact names the agents whose
-  // config reaches the index, which a registration read here may miss.
+  if (firstCall || fact?.state === "called") return agentCalledRow(c, firstCall, o);
+  // The server's agent fact names the agents whose config reaches the index,
+  // which a registration read here may miss.
   const configured = connected.length
     ? connected
-    : agents.filter((a) => fact?.state === "configured" && (fact.configured ?? []).includes(a.id));
-  if (configured.length) {
-    const names = configured.map((a) => a.display_name).join(", ");
-    return {
-      ...base,
-      tone: "waiting",
-      status: msg("agent.statusWaiting"),
-      detail: offer
-        ? msg("agent.detailWaitingOther", { agents: names, count: configured.length, other: offer.display_name })
-        : msg("agent.detailWaiting", { agents: names, count: configured.length }),
-      ...coreToolsNote(offer ? [...configured, offer] : configured),
-      action: connectAction,
-      prompt: prompt(
-        `${names} is registered and has not called the index yet. Restart it so it loads the repowise tools, then ask it one question about this repository.`,
-      ),
-    };
-  }
-  let detail = msg("agent.detailNone");
-  if (offer) detail = msg("agent.detailInstalled", { agent: offer.display_name });
-  return {
-    ...base,
-    tone: "off",
-    status: msg("agent.statusOff"),
-    detail,
-    ...coreToolsNote(offer ? [offer] : []),
-    action: connectAction,
-    prompt: prompt(
-      offer
-        ? `${offer.display_name} is installed but not connected to repowise.`
-        : "No coding agent is connected to repowise.",
-    ),
-  };
+    : c.agents.filter((a) => fact?.state === "configured" && (fact.configured ?? []).includes(a.id));
+  return configured.length ? agentWaitingRow(c, configured) : agentOffRow(c);
 }
 
 // -- sync, model, coverage, rewrite -------------------------------------------
