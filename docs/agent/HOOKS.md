@@ -273,16 +273,19 @@ repowise hook rewrite status
 repowise hook rewrite uninstall
 ```
 
-- Rewrites run without a prompt by default (`permission: allow`). This is not a
-  permission escalation: a rewrite is always `repowise distill <one recognized
-  command>`. Set `permission: ask` under `distill.commands` in
-  `.repowise/config.yaml` to approve each one.
+- A rewrite is always `repowise distill <one recognized command>`, and it
+  follows your Claude Code rules for the command as written, since Claude Code
+  matches rules against the rewritten text. A command your deny or ask rules
+  match is never rewritten, one your allow rules cover is rewritten and
+  allowed, and the rest are rewritten and ask. Allow a test or build command
+  (for example `Bash(pytest:*)`) to keep it distilled without a prompt.
+- A repo's `.repowise/config.yaml` can ask or turn rewriting off, never allow.
 - Compound commands, redirections and watch modes are never rewritten. On
   macOS/Linux, a single pipe into `head`, `tail`, `grep` or `rg` is rewritten as
   one quoted command.
-- With `permission: ask`, a rewritten string no longer matches allow rules such
-  as `Bash(git diff:*)`. `repowise hook rewrite install --allow-rule` adds
-  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` to cover that.
+- `repowise hook rewrite install --allow-rule` adds
+  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` for the agent's
+  own `repowise distill` calls.
 
 Codex support, the safety model and the per-repo config are in
 [DISTILL.md](DISTILL.md#3-the-command-rewrite-hook-claude-code--codex).

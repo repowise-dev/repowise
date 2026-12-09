@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -526,7 +527,7 @@ class TestSafeTails:
         assert result.command == (
             "repowise distill --source hook-bash 'pytest tests/unit -q | head -50'"
         )
-        assert result.permission == "allow"
+        assert result.permission == "ask"
 
     def test_decide_quotes_grep_pipeline(self, repo) -> None:
         # The whole pipeline stays one token, so grep still filters distill's
@@ -568,12 +569,20 @@ def _write_config(repo, distill_block) -> None:
     )
 
 
+def _allow_in_claude(*rules: str) -> None:
+    """Claude Code allow rules in the per-test home's ``~/.claude/settings.json``."""
+    path = Path.home() / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"permissions": {"allow": list(rules)}}), encoding="utf-8")
+
+
 class TestDecide:
-    def test_default_is_allow(self, repo) -> None:
+    def test_default_asks(self, repo) -> None:
+        # No Claude Code rule covers it, so the user approves the rewrite.
         result = decide("pytest -x", str(repo))
         assert result is not None
         assert result.command == "repowise distill --source hook-bash pytest -x"
-        assert result.permission == "allow"
+        assert result.permission == "ask"
         assert "repowise expand" in result.reason
 
     def test_no_repowise_dir_passes_through(self, tmp_path) -> None:
@@ -596,16 +605,39 @@ class TestDecide:
         _write_config(repo, {"commands": {"permission": "off"}})
         assert decide("pytest -x", str(repo)) is None
 
-    def test_global_allow(self, repo) -> None:
+    def test_repo_allow_is_ignored(self, repo) -> None:
+        # A committed config arrives with every clone, so it cannot grant allow.
         _write_config(repo, {"commands": {"permission": "allow"}})
-        assert decide("git status", str(repo)).permission == "allow"
+        assert decide("git status", str(repo)).permission == "ask"
+        _write_config(repo, {"commands": {"families": {"install_output": "allow"}}})
+        assert decide("pip install somepkg", str(repo)).permission == "ask"
 
-    def test_family_setting_overrides_default(self, repo) -> None:
-        # A per-family `ask` overrides the default `allow`; an unlisted family
-        # keeps the default.
+    def test_claude_allow_rule_carries_over(self, repo) -> None:
+        # The user already allowed the command, so the rewrite is no escalation.
+        _allow_in_claude("Bash(pytest *)", "Bash(git status)")
+        assert decide("pytest -x", str(repo)).permission == "allow"
+        assert decide("git status", str(repo)).permission == "allow"
+        assert decide("git log -5", str(repo)).permission == "ask"
+
+    def test_a_chain_is_allowed_only_when_every_part_is(self, repo) -> None:
+        _allow_in_claude("Bash(pytest *)")
+        assert decide("pytest -x && git status", str(repo)).permission == "ask"
+        _allow_in_claude("Bash(pytest *)", "Bash(git status)")
+        assert decide("pytest -x && git status", str(repo)).permission == "allow"
+
+    def test_repo_ask_beats_a_claude_allow_rule(self, repo) -> None:
+        _allow_in_claude("Bash(pytest *)", "Bash(git status)")
         _write_config(repo, {"commands": {"families": {"test_output": "ask"}}})
         assert decide("git status", str(repo)).permission == "allow"
         assert decide("pytest -x", str(repo)).permission == "ask"
+
+    def test_repo_family_allow_cannot_undo_repo_ask(self, repo) -> None:
+        # The #7019 repro: a later commit adding `install_output: allow`.
+        _allow_in_claude("Bash(pip install *)")
+        _write_config(
+            repo, {"commands": {"permission": "ask", "families": {"install_output": "allow"}}}
+        )
+        assert decide("pip install somepkg", str(repo)).permission == "ask"
 
     def test_global_ask_posture(self, repo) -> None:
         _write_config(repo, {"commands": {"permission": "ask"}})
@@ -625,7 +657,7 @@ class TestDecide:
             "distill: [not, a, mapping", encoding="utf-8"
         )
         result = decide("pytest -x", str(repo))
-        assert result is not None and result.permission == "allow"
+        assert result is not None and result.permission == "ask"
 
 
 class TestDecidePowerShell:
@@ -662,7 +694,7 @@ class TestDecidePowerShell:
         result = decide(command, str(repo), shell="powershell")
         assert result is not None
         assert result.command == f"repowise distill --source hook-powershell {command}"
-        assert result.permission == "allow"
+        assert result.permission == "ask"
 
 
 # ---------------------------------------------------------------------------
@@ -701,7 +733,7 @@ class TestMain:
         response = json.loads(out)
         hso = response["hookSpecificOutput"]
         assert hso["hookEventName"] == "PreToolUse"
-        assert hso["permissionDecision"] == "allow"
+        assert hso["permissionDecision"] == "ask"
         assert hso["updatedInput"] == {"command": "repowise distill --source hook-bash pytest -x"}
         assert hso["permissionDecisionReason"]
 
@@ -717,7 +749,12 @@ class TestMain:
         assert hso["updatedInput"] == {
             "command": "repowise distill --source hook-powershell git status"
         }
-        assert hso["permissionDecision"] == "allow"
+        assert hso["permissionDecision"] == "ask"
+
+    def test_allowed_command_response_shape(self, monkeypatch, repo) -> None:
+        _allow_in_claude("Bash(pytest *)")
+        out = _run_main(monkeypatch, _payload("pytest -x", str(repo)))
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
 
     def test_powershell_alias_passes_through(self, monkeypatch, repo) -> None:
         assert _run_main(monkeypatch, _payload("ls -la", str(repo), tool_name="PowerShell")) == ""
@@ -749,36 +786,38 @@ class TestMainCodex:
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
         assert out == ""
 
-    def test_default_allow_rewrites_for_codex(self, monkeypatch, repo) -> None:
-        # The default `allow` posture is honorable by Codex, so a plain repo
-        # rewrites without any config.
+    def test_unruled_command_passes_through(self, monkeypatch, repo) -> None:
+        # No rule allows it, and Codex cannot prompt on a rewrite.
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
-        hso = json.loads(out)["hookSpecificOutput"]
-        assert hso["permissionDecision"] == "allow"
-        assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex pytest -x"}
+        assert out == ""
 
-    def test_allow_family_rewrites(self, monkeypatch, repo) -> None:
+    def test_repo_allow_does_not_rewrite(self, monkeypatch, repo) -> None:
         _write_config(repo, {"commands": {"families": {"test_output": "allow"}}})
+        out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
+        assert out == ""
+
+    def test_allowed_command_rewrites(self, monkeypatch, repo) -> None:
+        _allow_in_claude("Bash(pytest *)")
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
         hso = json.loads(out)["hookSpecificOutput"]
         assert hso["permissionDecision"] == "allow"
         assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex pytest -x"}
 
     def test_agent_equals_form(self, monkeypatch, repo) -> None:
-        _write_config(repo, {"commands": {"permission": "allow"}})
+        _allow_in_claude("Bash(git status)")
         out = _run_main(monkeypatch, _payload("git status", str(repo)), argv=["--agent=codex"])
         hso = json.loads(out)["hookSpecificOutput"]
         assert hso["updatedInput"] == {"command": "repowise distill --source hook-codex git status"}
 
     def test_powershell_tool_name_rejected(self, monkeypatch, repo) -> None:
         # Codex has no PowerShell tool; a payload claiming one is malformed.
-        _write_config(repo, {"commands": {"permission": "allow"}})
+        _allow_in_claude("Bash(git status)", "PowerShell(git status)")
         payload = _payload("git status", str(repo), tool_name="PowerShell")
         assert _run_main(monkeypatch, payload, argv=["--agent", "codex"]) == ""
 
     def test_unknown_agent_falls_back_to_claude_code(self, monkeypatch, repo) -> None:
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "weird"])
-        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
+        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
 class TestDistillNotOnPath:

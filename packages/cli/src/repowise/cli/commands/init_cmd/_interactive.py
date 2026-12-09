@@ -114,9 +114,10 @@ def _ask_hooks_question(console_obj: Any, repo_count: int) -> bool | None:
     )
     scope = f"Applies to all {repo_count} selected repos. " if repo_count > 1 else ""
     console_obj.print(
-        f"  [dim]{scope}Rewrites run without a prompt and only ever wrap a "
-        "recognized command; set `permission: ask` in .repowise/config.yaml to "
-        "approve each one. Raw output stays recoverable via `repowise expand`.[/dim]"
+        f"  [dim]{scope}Rewrites only ever wrap a recognized command and follow "
+        "your Claude Code rules for it: denied or asked commands run unrewritten, "
+        "allowed ones run without a prompt, the rest ask. Raw output stays "
+        "recoverable via `repowise expand`.[/dim]"
     )
     # Named here because a yes turns them on. The question stays one
     # question: this is the same consent, and the thing being consented to

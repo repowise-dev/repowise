@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -121,8 +122,19 @@ def _run_main(monkeypatch, payload: dict) -> str:
 
 
 class TestMain:
-    def test_default_allow_rewrites(self, monkeypatch, tmp_path) -> None:
+    def test_unruled_command_passes_through(self, monkeypatch, tmp_path) -> None:
+        # Cursor cannot prompt on a rewrite, so only an allowed command rewrites.
         (tmp_path / ".repowise").mkdir()
+        payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
+        assert _run_main(monkeypatch, payload) == ""
+
+    def test_allowed_command_rewrites(self, monkeypatch, tmp_path) -> None:
+        (tmp_path / ".repowise").mkdir()
+        settings = Path.home() / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"permissions": {"allow": ["Bash(pytest *)"]}}), encoding="utf-8"
+        )
         payload = _payload(tool_input={"command": "pytest -x", "working_directory": str(tmp_path)})
         out = json.loads(_run_main(monkeypatch, payload))
         assert out["permission"] == "allow"
