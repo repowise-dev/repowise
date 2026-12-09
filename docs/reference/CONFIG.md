@@ -287,9 +287,14 @@ distill:
 <!-- END GENERATED settings:distill -->
 
 - Unset, a rewrite follows your Claude Code rules for the command as written:
-  a command your deny or ask rules match is not rewritten, one your allow rules
-  cover runs distilled without a prompt, and the rest ask. `ask`, globally or
-  per family, asks even for an allowed command; `off` disables rewrites.
+  a command your deny or ask rules match is not rewritten, and one your allow
+  rules cover runs distilled without a prompt. With no rule, a read-only
+  command (`git_status`, `git_log`, `git_diff`, `git_diff_stat`,
+  `search_results`, `file_listing`, `logs`, `file_read`, and `tsc --noEmit`)
+  runs without a prompt, and `test_output`, `lint_output`, `build_output`,
+  `install_output` and `infra_plan` ask, because they run project code. A chain
+  runs without a prompt only when every part does. `ask`, globally or per
+  family, asks even for an allowed command; `off` disables rewrites.
 - `allow` is ignored here, because this file arrives with every clone;
   `repowise doctor` warns when it finds one. To keep a command distilled
   without a prompt, allow it in Claude Code (for example `Bash(pytest:*)`).
