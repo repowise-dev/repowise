@@ -94,6 +94,7 @@ def _row(
     details: tuple[ActionDetail, ...] = (),
     commands: tuple[ActionCommand, ...] = (),
     plugin: str | None = None,
+    weight: float = 0.0,
 ) -> Action:
     """One setup row; *plugin* rows are one per catalog entry, so each keeps its own id."""
     return Action(
@@ -117,6 +118,7 @@ def _row(
         fingerprint=fingerprint(*marks),
         identity=f"plugin:{plugin}" if plugin else None,
         plugin=plugin,
+        weight=weight,
     )
 
 
@@ -257,7 +259,9 @@ def plugin_suggested(facts: SetupFacts) -> RuleOutcome:
         return RuleOutcome(
             rule, "evaluated", "No plugin this repository gives a reason for is left."
         )
-    return RuleOutcome(rule, "evaluated", "", tuple(_plugin_row(rule, row) for row in rows))
+    # Rows tie on priority, so the weight keeps them in catalog order once ranked.
+    actions = tuple(_plugin_row(rule, row, len(rows) - i) for i, row in enumerate(rows))
+    return RuleOutcome(rule, "evaluated", "", actions)
 
 
 def _suggested(facts: SetupFacts) -> list[Any] | None:
@@ -278,7 +282,7 @@ def _suggested(facts: SetupFacts) -> list[Any] | None:
     return rows
 
 
-def _plugin_row(rule: str, row: Any) -> Action:
+def _plugin_row(rule: str, row: Any, weight: float) -> Action:
     item = row.entry
     errors = ERROR_KIND in item.kinds
     title = f"Connect production errors from {item.title}" if errors else f"Connect {item.title}"
@@ -300,6 +304,7 @@ def _plugin_row(rule: str, row: Any) -> Action:
         marks=(item.id, row.state, *(m["key"] for m in row.missing)),
         commands=steps,
         plugin=item.id,
+        weight=weight,
     )
 
 

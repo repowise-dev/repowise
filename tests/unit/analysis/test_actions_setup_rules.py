@@ -727,3 +727,10 @@ def test_a_plugin_rows_prompt_lists_every_step_and_asks_for_values() -> None:
     assert "- Install repowise-sentry where repowise runs: `uv pip install x`" in prompt
     assert "`repowise sources sync --source sentry`" in prompt
     assert "never make one up" in prompt
+
+
+def test_plugin_rows_keep_catalog_order_once_ranked() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _POSTGRES, _FORGE))
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
+    rows = view["horizons"]["week"]["actions"]
+    assert [a["plugin"] for a in rows if a["plugin"]] == ["sentry", "postgres", "forge"]
