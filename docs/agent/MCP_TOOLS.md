@@ -310,7 +310,7 @@ Reviews a commit, a range, or uncommitted work by comparing the two revisions di
 
 **Returns** `directive.status` (the verdict), `health_delta`, `impacted_tests`, `patch_coverage`, `fix_history`, `diff_shape` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_change_risk)).
 
-`new_duplication` appears only when the change pastes code that already exists elsewhere in the repo: each pair names the new range and the existing file and range it matches, up to 5. It is matched against the whole clone index, not only the changed files, and never changes the verdict. When the clone index is missing it reads `status: "unavailable"` with a `reason`.
+`new_duplication` appears only when the change pastes code that already exists elsewhere in the repo: each pair names the new range and the existing file and range it matches, up to 5. It is matched against the whole clone index, not only the changed files, and never changes the verdict.
 
 ```
 get_change_risk()

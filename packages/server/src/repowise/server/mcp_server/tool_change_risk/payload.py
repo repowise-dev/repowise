@@ -154,10 +154,11 @@ def _attach_health(
     if payload.get("patch_coverage") and not diagnostics:
         payload["patch_coverage"] = _compact_patch_coverage(payload["patch_coverage"])
     ordered = {"directive": directive, "health_delta": block}
-    # Default responses never grow: an available block with no pairs says
-    # nothing the clear verdict does not, so it is left out.
+    # Default responses never grow: the block appears only when the change
+    # introduces clones. An empty or unavailable block is left out, so a repo
+    # without a clone index does not carry the key on every call.
     duplication = _new_duplication_block(delta)
-    if duplication["pairs"] or duplication["status"] == "unavailable":
+    if duplication["pairs"]:
         ordered["new_duplication"] = duplication
     for key, value in payload.items():
         ordered[key] = value

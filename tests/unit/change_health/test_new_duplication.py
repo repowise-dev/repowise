@@ -384,3 +384,18 @@ def test_an_empty_available_block_is_left_out_of_the_payload(make_repo, monkeypa
     result = _change_risk_payload(repo, monkeypatch)
 
     assert "new_duplication" not in result
+
+
+def test_an_unavailable_block_is_left_out_of_the_payload(make_repo, monkeypatch):
+    """No clone index: the block is unavailable, and the payload carries no key."""
+    repo = make_repo()
+    repo.commit("seed", {"app.py": python_complex("stable", 1)})
+    repo.commit("add", {"app.py": python_complex("stable", 1) + python_complex("tangle", 14)})
+
+    dup = compare(repo).new_duplication
+    assert dup is not None
+    assert dup.status == "unavailable"
+
+    result = _change_risk_payload(repo, monkeypatch)
+
+    assert "new_duplication" not in result
