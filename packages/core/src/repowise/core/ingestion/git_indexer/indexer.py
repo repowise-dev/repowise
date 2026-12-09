@@ -316,7 +316,16 @@ class GitIndexer:
         import pathspec
 
         self._exclude_patterns = exclude_patterns
-        self._exclude = pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns or [])
+        ignore_lines: list[str] = []
+        ignore_file = self.repo_path / ".repowiseIgnore"
+        try:
+            if ignore_file.is_file():
+                ignore_lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            ignore_lines = []
+        self._exclude = pathspec.PathSpec.from_lines(
+            "gitwildmatch", [*ignore_lines, *(exclude_patterns or ())]
+        )
 
     async def index_repo(
         self,

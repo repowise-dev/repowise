@@ -50,7 +50,14 @@ async def health_exclude_spec(
     raw = values.get("exclude_patterns")
     if not isinstance(raw, list):
         raw = []
-    patterns = list(dict.fromkeys(v for v in raw if isinstance(v, str)))
+    ignore_lines: list[str] = []
+    ignore_file = Path(repo_path or repo.local_path) / ".repowiseIgnore"
+    try:
+        if ignore_file.is_file():
+            ignore_lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        ignore_lines = []
+    patterns = list(dict.fromkeys([*(v for v in raw if isinstance(v, str)), *ignore_lines]))
 
     if not patterns:
         return None

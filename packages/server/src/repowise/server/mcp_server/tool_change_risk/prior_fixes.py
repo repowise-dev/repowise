@@ -137,6 +137,13 @@ async def _read_prior_fixes(
     session_factory = getattr(ctx, "session_factory", None)
     if session_factory is None:
         return unsupported_prior_fixes("this repository has no index to read a fix record from")
+    repo_path = getattr(ctx, "path", None)
+    if repo_path is not None:
+        from repowise.core.exclusion import build_exclude_spec, is_excluded
+
+        spec = build_exclude_spec(repo_path)
+        if spec is not None:
+            changed = {p: lines for p, lines in changed.items() if not is_excluded(p, spec)}
     if not changed:
         return unsupported_prior_fixes("no changed lines were counted for this change")
 

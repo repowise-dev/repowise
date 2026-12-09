@@ -20,8 +20,8 @@ _MEMO_MAX = 200_000
 
 
 def _gitignore_files(root: Path) -> tuple[Path, ...]:
-    """The gitignore-stack files unioned into the spec."""
-    return (root / ".gitignore", root / ".git" / "info" / "exclude")
+    """The gitignore-stack and .repowiseIgnore files unioned into the spec."""
+    return (root / ".gitignore", root / ".git" / "info" / "exclude", root / ".repowiseIgnore")
 
 
 def _rule_files(root: Path) -> tuple[Path, ...]:
