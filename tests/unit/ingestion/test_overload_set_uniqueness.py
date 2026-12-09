@@ -188,9 +188,12 @@ public partial class Holder
 }
 """
 
+# The field's source span includes the next line, which has a delegate parameter.
 VB_FIELD_ONLY = """
 Public Class Holder
     Public Amount As Integer
+    Public Sub Register(Amount As Action)
+    End Sub
 End Class
 """
 
