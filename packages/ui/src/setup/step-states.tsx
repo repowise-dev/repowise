@@ -252,17 +252,7 @@ function OpenBand({
               {showCommand ? labels.hideCommand : labels.showCommand}
             </button>
           )}
-          {secondary && (
-            <a
-              href={secondary.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={secondary.onClick}
-              className="px-2 text-xs text-[var(--color-text-tertiary)] underline-offset-2 transition-colors hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
-            >
-              {secondary.label}
-            </a>
-          )}
+          {secondary && <SecondaryLink link={secondary} />}
           <button
             type="button"
             onClick={onDismiss}
@@ -282,6 +272,21 @@ function OpenBand({
         </div>
       )}
     </section>
+  );
+}
+
+/** The host's quiet outbound link at the end of the band. */
+function SecondaryLink({ link }: { link: StepSecondary }) {
+  return (
+    <a
+      href={link.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={link.onClick}
+      className="px-2 text-xs text-[var(--color-text-tertiary)] underline-offset-2 transition-colors hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+    >
+      {link.label}
+    </a>
   );
 }
 
