@@ -58,6 +58,7 @@ class TargetQuery:
     repo_root: Any = None
     collector: OmissionCollector | None = None
     as_of_ts: datetime | None = None
+    rename_to: str | None = None
 
     @property
     def repo_id(self) -> str:
