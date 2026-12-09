@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from ..spec import LanguageSpec
 from .apex import SPEC as _APEX
+from .arkts import SPEC as _ARKTS
 from .asciidoc import SPEC as _ASCIIDOC
 from .astro import SPEC as _ASTRO
 from .aura import SPEC as _AURA
@@ -94,6 +95,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _SVELTE,
     _VUE,
     _ASTRO,
+    _ARKTS,
     _GO,
     _RUST,
     _JAVA,

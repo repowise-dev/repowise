@@ -521,7 +521,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
-| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Micrometer Prometheus scrape, or a v1 document |
+| `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
 | `statement_stats` | Per normalized statement: calls, total and mean time, rows | A `pg_stat_statements` CSV, or a v1 document |
 | `error_event` | Per error group: events and users over the window, and one sample event's stack, release and route | A Sentry event's JSON, a `repowise-sentry` export, OTLP/JSON traces or logs, or a v1 document |
 
@@ -863,7 +863,7 @@ repowise evidence add traces.jsonl --runtime-root /app                          
 |---|---|---|
 | `sentry-event` | One Sentry event's JSON (the event page's JSON link, or `GET /api/0/organizations/{org}/issues/{id}/events/latest/`), an array of them, or JSON Lines; detected by `event_id` (or `eventID`) and a field every event has, or by the `exception.values` interface an SDK's own payload writes first | One group per event (an event id seen twice is read once; grouped by fingerprint at conversion); the type and `mechanism.handled` of the exception reported, `level`, `release`, `environment`, `transaction` and the request method |
 | `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
-| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+| `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object; also Grafana Tempo's trace-by-id responses, one per line: `/api/traces/<id>` (`{"batches": [...]}`, base64 ids, enums by name) and `/api/v2/traces/<id>` (`{"trace": {"resourceSpans": [...]}, "status": ...}`; a body with no trace adds nothing, and a `PARTIAL` one is counted as `partial_trace`); ids read as hex whichever way they are written, so a span in both counts once | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
 
 A reader only reads the file; the conversion (`evidence/error_convert.py`)
 joins it, the same way for every format:
@@ -931,7 +931,7 @@ joins it, the same way for every format:
   the run's `skipped` (`events_dropped`, `frames_dropped`, `groups_truncated`,
   `duplicate_event`).
 
-#### Route latency from a Micrometer scrape
+#### Route latency from a Prometheus scrape
 
 A Spring Boot service with Actuator and Micrometer's Prometheus registry
 already times every request by the route template Spring matched. One scrape
@@ -944,7 +944,7 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 
 | Format | Written by | What a route carries |
 |---|---|---|
-| `micrometer-prometheus` | A Prometheus text scrape holding `http_server_requests_seconds` (`/actuator/prometheus`), detected by its opening `# HELP` or `# TYPE` line | `method` and `uri` tags; `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones |
+| `micrometer-prometheus` | A Prometheus text scrape holding Micrometer's `http_server_requests_seconds` (`/actuator/prometheus`), or OpenTelemetry's `http_server_request_duration_seconds` (or without the unit suffix) or, before semantic conventions 1.21, `http_server_duration` (milliseconds; `_milliseconds` or `_ms` suffixed), the dotted names Prometheus 3 keeps included; detected by its opening `# HELP` or `# TYPE` line. The first of the three the scrape holds is read | The method and route labels (`method` and `uri`; `http_request_method` and `http_route`; `http_method` and `http_route`); `count` and `total_ms` from the `_count` and `_sum` series of every status (a series missing either, or with no request, is not read), `errors` the 5xx ones; `p50_ms` and `p95_ms` from the cumulative `_bucket` series when a route's buckets are complete |
 
 - A `uri` Spring writes for a request no handler matched (`NOT_FOUND`,
   `REDIRECTION`, `UNKNOWN`, `root`) is skipped as `unmatched_request`, and a
@@ -952,7 +952,18 @@ repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
   serves `/**` as often as a controller does.
 - The counters run since the service started, so the window is unknown and a
   scrape covers everything the process served: scrape right after the load,
-  or from a fresh process. p50 and p95 are not read.
+  or from a fresh process. p50 and p95 are interpolated inside the bucket
+  that holds the rank, as Prometheus' `histogram_quantile`; client-side
+  percentile gauges are not read.
+- OpenTelemetry names a route only in `http_route`; a series without it (a
+  request no route matched) is skipped as `no_route`, and `http_target` and
+  `url_*` are never read. A route that reads as a URL is refused as
+  `not_a_route_template`.
+- A scrape whose series name more than one service (`job` or
+  `service_name`, under any of the three timers) is refused, since their
+  routes would add up into one. A `_count` and a `_sum` pair only under one
+  metric name, and a route whose series do not share one set of bucket bounds
+  gets no p50 or p95.
 - A Spring route's template carries the controller's class-level
   `@RequestMapping` prefix, as the stored route does, so a row joins the
   annotated method.
@@ -995,7 +1006,7 @@ read-only role's URL:
 
 ```bash
 pip install repowise-postgres
-export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
 
@@ -2200,7 +2211,7 @@ rows leave it out (the `statements` group already lists the function's row).
 A store with statement
 runs is never `no_runtime_data`; one whose newest windows name no function
 reads `not_ranked`, and each such window still lists its run with no rows, so
-its `unattributed` split shows on the Performance tab, the REST route and MCP.
+its `unattributed` split shows on the Production page, the REST route and MCP.
 
 ### Route rows
 
@@ -2244,7 +2255,7 @@ rank. The rules for each field follow.
 
 ### Measured rows
 
-`repowise health`, the Performance tab and its REST view show one
+`repowise health`, the Production page and its REST view show one
 row per ranked function, built by `repowise.core.evidence.action_row`. It leads
 with the `next_step` from what the run measured inside the function (the same
 rule as the `functions` route), then the callers that drove it, the

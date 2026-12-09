@@ -5,7 +5,9 @@
 background after an agent's first MCP call) stores the answer here, and
 the readers that cannot afford that read (the SessionStart hook,
 the MCP handshake) take it from here. It is the last answer, not a live one:
-a step done since shows until the next full read.
+a step done since shows until the next full read. Next to the answer it
+keeps the setup rungs done so far (``rungs_done``) and whether an agent has
+called the index (``agent``).
 """
 
 from __future__ import annotations
@@ -115,18 +117,33 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     """Store what the hook and the handshake read from a full ``setup`` block.
 
     Written only when the answer changed, so a read that finds the same steps
-    touches no file.
+    touches no file. ``rungs_done`` is sticky: a rung once done stays done,
+    and ``completed`` goes false again only while a rung not done yet has a
+    step (``rungs_open``), which re-offers the pass. Checked against the done
+    rungs stored here too, so a slower read cannot reopen what a newer one
+    closed. ``agent`` is the agent fact the block carries (called,
+    configured or none).
     """
     if not root:
         return
+    last = read_setup_state(root)
+    stored = last.get("rungs_done")
+    rungs = [*(block.get("rungs_done") or ()), *(stored if isinstance(stored, list) else ())]
+    done = {r for r in rungs if isinstance(r, int)}
+    opened = block.get("rungs_open")
+    completed = bool(block.get("completed")) or (
+        isinstance(opened, list) and bool(done) and set(opened) <= done
+    )
     answer = {
         "open": block.get("open", 0),
-        "offer": block.get("offer"),
+        "offer": None if completed else block.get("offer"),
         "dismissed": bool(block.get("dismissed")),
-        # Sticky: once setup reached zero steps, it stays completed.
-        "completed": bool(block.get("completed")) or bool(read_setup_state(root).get("completed")),
+        "completed": completed,
+        "rungs_done": sorted(done),
+        "rungs_open": opened if isinstance(opened, list) else [],
     }
-    last = read_setup_state(root)
+    if block.get("agent") is not None:
+        answer["agent"] = block["agent"]
     if any(last.get(k) != v for k, v in answer.items()) or not last:
         write_setup_state(root, **answer)
 

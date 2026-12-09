@@ -39,16 +39,24 @@ def _compact(action: dict[str, Any], *, full: bool) -> dict[str, Any]:
         row["impact"] = _one_line(row["impact"])
     # A repository-wide target has no path; an empty one is not sent.
     row["target"] = {k: v for k, v in (action.get("target") or {}).items() if v not in (None, "")}
+    # The command that does the step, so the agent need not open the action
+    # for it. Only rows that have one, and in the default cut only setup rows,
+    # so other rows cost what they did.
+    if action.get("command") and (full or action.get("tier") == "improve_signal"):
+        row["command"] = action["command"]
     return row
 
 
 def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any]:
     """*view* less the actions that rest on *ids*, each horizon recounted.
 
-    The agent surface carries no runtime evidence yet, so an action on a
-    cause minted from a measurement alone stays on the people's surfaces.
-    The head refills: a horizon holds ``KEEP_PER_HORIZON`` ranked actions and
-    the overview shows the first ``_PER_HORIZON`` left. Ceiling: the Fix-first
+    *ids* are measured hotspots with no next step to lead with
+    (``crud.agent_hidden``): their only step is "profile it", so they stay
+    on the people's surfaces, as ``get_health``'s Fix first leaves them out.
+    A measured cause that leads with a step and a verify command is work an
+    agent can do and stays here. The head refills: a horizon holds
+    ``KEEP_PER_HORIZON`` ranked actions and the overview shows the first
+    ``_PER_HORIZON`` left. Ceiling: the Fix-first
     rule stores actions for its top ``FIX_FIRST_ACTIONS`` items only, so a
     hidden one there is not replaced by the next Fix-first item; another
     rule's action takes the place. Keeping a spare would grow the stored view

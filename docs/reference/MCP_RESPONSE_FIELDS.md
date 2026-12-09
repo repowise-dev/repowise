@@ -644,13 +644,13 @@ Groups changed files over index edges, co-change pairs and (for a range) shared 
 | `commands` | Build, test, lint, dev, format, typecheck from manifests: `"."` plus packages naming a task the root lacks |
 | `code_health` | Score, band, `production_average`, hotspot health, worst file, open findings, `code_files`, `files_scored`, `files_by_band` |
 | `git_health` | Hotspot count, churn trend, `riskiest_files` (5: bug magnets, then fix mass, then churn) |
-| `next_actions` | First 3 actions for the week (or quarter): `id`, `tier`, `title`, `impact`, `target`, plus each horizon's `total` |
+| `next_actions` | First 3 actions for the week (or quarter): `id`, `tier`, `title`, `impact`, `target`, `command` on a setup row (`improve_signal`) that has one, plus each horizon's `total` |
 | `submodules_not_indexed` | Git submodules the last index skipped (`.gitmodules` entries, without `--include-submodules`): up to 10 `{path, url}`, then `submodules_not_indexed_total`. Absent when there are none |
 | `more`, `workspace` | Opt-in block names; workspace footer |
 
 - **`dependencies`:** the ten heaviest package edges (`from`, `to`, `verb`, `weight`), `edges_total` when more; absent in a single-package repo.
 - **`code_health`:** `production_average` when tests, tooling, vendored or generated files are in the reading; `files_scored` when some files have no score.
-- **`next_actions`:** `include=["actions"]` serves both horizons with `done_when` and `by_tier`; `get_health(fix_id="act_...")` opens one. `unavailable` names inputs the list was built without and `unavailable_reasons` gives each one's reason; both are absent when every input was read.
+- **`next_actions`:** `include=["actions"]` serves both horizons with `done_when`, `by_tier` and every row's `command`; `get_health(fix_id="act_...")` opens one. `unavailable` names inputs the list was built without and `unavailable_reasons` gives each one's reason; both are absent when every input was read.
 - **`repo="all"`:** each repo has `summary` (essay's first sentence), `code_files` (its `code_health.code_files`, or graph code files before health runs) and `symbol_count`; `total_code_files` sums them.
 
 Opt-in blocks, computed only when named: `outline` (page tree, two levels), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).
@@ -793,7 +793,7 @@ Per-file `covered_line_count`, `total_coverable_lines` (targeted adds `covered_l
 
 ### errors
 
-`include=["errors"]`, never by default. `{"status": "no_error_runs"}` when no production error run is stored. Otherwise:
+`include=["errors"]`, never by default. `{"status": "no_error_runs"}` when no production error run is stored, with `connect` when the production code declares an error tracker: `plugin` (its catalog id, `sentry` or `opentelemetry`), `unlocks` (what connecting it gives) and `command` (the first step left: install, a setting, or the first sync or ingest, such as `repowise evidence add traces.json` for OpenTelemetry). When that step cannot be read, or the tracker reads synced, `unlocks` is left out and `command` is `repowise evidence setup --format json`, which plans connecting it. Otherwise:
 
 - `runs`: each error workload's newest run (per workload and environment): `workload`, `environment`, `window`, `groups`, `placed` (groups that name the function they were raised in) and `unplaced` by reason.
 - `groups`: 5 most users first (unknown users last), or `limit` up to 25 from `cursor`, with `groups_total` and `next_cursor` while more remain. A targeted call lists the groups raised in, or handled by, a function of its files. Each group: `type`, `events` and `users` (totals over the run's window), `unhandled` when the SDK said so, `raised_in` (the innermost repository frame of the reported exception) with `line`, or `raised_in: null` with `reason` (`release_unknown`, `release_unreadable`, `changed_since_release`, `library`, `no_app_frame`, ...; the frame above is never named instead), `route` and `handler` from the sample event, `release` (the sample's commit, 12 characters), `on_stack` (up to 3 other repository functions on the sample stack, `on_stack_more` past 3), `tests` with `tests_basis` (the tests that ran the function it was raised in, else its nearest by call graph), and `workload` when several runs are listed.

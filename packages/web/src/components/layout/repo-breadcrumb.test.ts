@@ -125,6 +125,27 @@ describe("RepoBreadcrumb on a decision page", () => {
   });
 });
 
+describe("RepoBreadcrumb on a settings page", () => {
+  it("names the tab by its title, not its slug", () => {
+    navigation.pathname = "/repos/r1/settings/general";
+    const { container } = render(createElement(RepoBreadcrumb, { repoName: "orbit-api" }));
+    expect(container.querySelector('[aria-current="location"]')?.textContent).toBe("General");
+  });
+
+  it("reads Coverage on the Coverage tab, not the Tests page label", () => {
+    navigation.pathname = "/repos/r1/settings/coverage";
+    const { container } = render(createElement(RepoBreadcrumb, { repoName: "orbit-api" }));
+    expect(container.querySelector('[aria-current="location"]')?.textContent).toBe("Coverage");
+    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/repos/r1/settings");
+  });
+
+  it("keeps the Tests label for the repository's Tests page", () => {
+    navigation.pathname = "/repos/r1/coverage";
+    const { container } = render(createElement(RepoBreadcrumb, { repoName: "orbit-api" }));
+    expect(container.querySelector('[aria-current="location"]')?.textContent).toBe("Tests");
+  });
+});
+
 describe("showsRouteBreadcrumb", () => {
   it("stands down on the docs reader, which draws its own trail", () => {
     expect(showsRouteBreadcrumb("/repos/abc/docs")).toBe(false);

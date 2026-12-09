@@ -9,7 +9,7 @@ This page gets you from nothing to a working, published plugin. The
 [plugin reference](PLUGINS_REFERENCE.md) has the full contract for every seam,
 the failure rules, the settings and sync details, and the testing helpers.
 
-The plugin API is experimental. Read [Stability](#stability) before you publish.
+The evidence, issue and settings contracts hold for every 0.64.x release. Read [Stability](#stability) before you publish.
 
 ## What a plugin can do
 
@@ -66,14 +66,16 @@ repowise plugins
 Each plugin shows its status, such as `loaded` or `failed` with the error. A
 plugin that needs settings lists the missing ones with the command that sets
 each, so you or an agent can finish setup from the listing. Plain settings go in
-`.repowise/config.yaml`. Secrets such as tokens come from the environment only
-and are never written down. So does a URL a token is sent to (a destination
-setting): only the variable you export counts, never the repository's config
-or `.repowise/.env`, which anyone can commit:
+`.repowise/config.yaml`. A secret such as a token is saved by
+`repowise config set-secret`, which asks for it without showing it and keeps it
+in the repository's git-ignored `.repowise/.env`, so every later run and agent
+session has it. A URL a token is sent to (a destination setting) is different.
+Only the variable you export counts, never the repository's config or
+`.repowise/.env`, which anyone can commit.
 
 ```bash
 repowise config set plugins.linear.teams '["ENG"]'
-export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
+repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN
 ```
 
 A source that fetches from another system (an issue tracker, a metrics
@@ -182,7 +184,7 @@ live in the repository's own GitHub or GitLab project. Give it a token that can
 read pull or merge requests and issues, then sync:
 
 ```bash
-export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)   # or a GitLab token with read_api
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or a GitLab token with read_api
 repowise sources sync --source forge
 ```
 
@@ -193,8 +195,10 @@ labels count as bugs, and how to point it at a self-managed host are in
 
 ## Plugins from this repository
 
-Maintained here, under [`plugins/`](../../plugins/), released on PyPI on their
-own and tested against every change to repowise:
+Maintained here, under [`plugins/`](../../plugins/), each on its own version
+line and tested against every change to repowise. Install one with
+`pip install repowise-<name>`. repowise-postgres and repowise-sentry need
+repowise 0.64 or later.
 
 | Plugin | Uses | What it does |
 |--------|------|--------------|
@@ -238,12 +242,13 @@ search GitHub for the `repowise-plugin` topic or PyPI for the
 
 ## Stability
 
-The plugin API is experimental and can change in a minor release; a breaking
-change bumps `PLUGIN_API_VERSION` and is named in
-[CHANGELOG.md](../CHANGELOG.md). Set `MIN_PLUGIN_API_VERSION` in your module to
-the oldest version your plugin works with, and see
-[the version policy](PLUGINS_REFERENCE.md#stability) for what counts as
-breaking.
+The evidence-source and issue-source seams, the `repowise-evidence-v1`
+document, the error export formats and plugin settings do not break within
+0.64.x. A breaking change waits for a minor release, bumps
+`PLUGIN_API_VERSION` and is named in [CHANGELOG.md](../CHANGELOG.md). Set
+`MIN_PLUGIN_API_VERSION` in your module to the oldest version your plugin
+works with, and see [the version policy](PLUGINS_REFERENCE.md#stability) for
+what counts as breaking.
 
 Need a seam that does not exist yet? See
 [Proposing a new seam](PLUGINS_REFERENCE.md#proposing-a-new-seam).

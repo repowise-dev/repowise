@@ -142,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -188,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "Hide",
       "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -659,6 +660,10 @@
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
       "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production."
     },
     "refactoring": {
       "title": "Refactoring",
@@ -1064,26 +1069,21 @@
       "emptyBase": "Without Repowise"
     },
     "repoSettings": {
-      "title": "Settings",
-      "description": "Indexing, model keys and health for {repo}. Server, webhook and editor configuration are shared across repositories.",
+      "sharedNote": "Server, display, privacy and webhook settings apply to every repository, in <link>shared settings</link>.",
       "generalDescription": "Where this repository lives and which branch is indexed.",
       "syncDescription": "Pull recent commits into the existing index, or rebuild it from scratch.",
-      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI.",
+      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI. Keys and models save when you press Save.",
       "captureTitle": "Decision capture",
       "captureDescription": "What mines architectural decisions from this repository, and whether any of it may send prose to your configured model. Capture only adds background records; nothing it mines is put in force.",
       "refactoringTitle": "Refactoring code generation",
       "refactoringDescription": "Opt in to turning refactoring plans into reviewable diffs with your configured model.",
       "healthTitle": "Index health",
-      "healthDescription": "Per-population drift: wiki pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
+      "healthDescription": "Per-population drift: documentation pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
       "deleteTitle": "Delete this repository",
       "deleteDescription": "Removes the index and everything generated from it: pages, symbols, decisions and history. Your source files are untouched. This cannot be undone.",
       "dangerTitle": "Danger zone",
       "publishTitle": "Publish on repowise.dev",
       "publishDescription": "Put this repository on repowise.dev, indexed from its GitHub remote. Nothing on this machine is uploaded."
-    },
-    "globalSettings": {
-      "title": "Settings",
-      "description": "How this dashboard reaches your server, which model it defaults to, and what the MCP server offers an agent. Changes save as you make them."
     },
     "workspace": {
       "emptyAction": "Read the quickstart",
@@ -1327,12 +1327,13 @@
     },
     "webhook": {
       "title": "Webhooks",
-      "description": "Register one of these in GitHub or GitLab and a push re-syncs the index. The URLs use this dashboard's address, so substitute a public hostname if the host cannot reach it.",
+      "description": "Keep the index current on every push by registering one of these addresses in GitHub or GitLab. They use this dashboard's address, so swap in a public hostname if GitHub or GitLab cannot reach it.",
       "githubHint": "Content type: application/json.",
       "gitlabHint": "Push events.",
       "signatureLabel": "Signature verification",
-      "signatureHint": "Omit both to skip verification while developing locally.",
-      "serverOnly": "Set on the server, not here."
+      "signatureHint": "Only pushes signed with your secret start a sync. Leave both unset while trying it locally.",
+      "serverOnly": "Set each to a long random secret in the server's environment, restart the server, and give the webhook the same value. This page cannot set them.",
+      "signaturePrompt": "Turn on webhook signature verification for my repowise server. Generate a random secret. Set it as REPOWISE_GITHUB_WEBHOOK_SECRET (for GitHub) or REPOWISE_GITLAB_WEBHOOK_TOKEN (for GitLab) in the environment the repowise server runs in, restart the server, then paste the same value into the webhook's Secret field in GitHub or Secret token field in GitLab."
     },
     "providerPanel": {
       "keySaved": "API key saved",
@@ -1351,6 +1352,7 @@
       "testConnection": "Test connection",
       "connected": "Connected. {count, plural, one {# model} other {# models}} listed.",
       "save": "Save",
+      "noChanges": "No changes to save",
       "useProvider": "Use {name}",
       "cancel": "Cancel",
       "regenerateNotice": "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
@@ -1362,11 +1364,8 @@
       "sourceDefault": "The provider's default.",
       "sourceAutodetect": "Picked because its API key is set.",
       "sourceEnv": "From the {name} environment variable. Saving here takes precedence.",
-      "saved": "Model settings saved",
-      "savedDescription": "Written to .repowise/config.yaml. The CLI uses it too.",
-      "savedGlobal": "Default model saved",
-      "active": "Active",
-      "noKeyRequired": "No key required",
+      "active": "In use",
+      "noKeyRequired": "No key needed",
       "keySet": "Key set",
       "noKey": "No key",
       "use": "Use",
@@ -1385,7 +1384,7 @@
     },
     "display": {
       "title": "Display",
-      "description": "What this browser shows and how it presents it. Nothing here changes the index.",
+      "description": "What this browser shows and how. Changes save in this browser as you make them and never touch the index.",
       "weekendLabel": "Weekend days",
       "weekendHint": "Drives the “on weekends” share on the coding-rhythm heatmap.",
       "timeZoneLabel": "Time zone",
@@ -1445,11 +1444,16 @@
       "perRepoLabel": "Tools per repository",
       "perRepoHint": "Which tools the MCP server offers is saved per repository, in its Agents settings.",
       "chooseTools": "Choose tools",
-      "chooseToolsFor": "Choose tools for {repo}"
+      "chooseToolsFor": "Choose tools for {repo}",
+      "perRepoDefault": "Each client's default set",
+      "perRepoDefaultCounts": "Each client's default, {standard} tools in Claude Code and {core} elsewhere",
+      "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} set, {count, plural, one {# tool} other {# tools}}",
+      "perRepoDefaultChanged": "Each client's default, with tools added or removed",
+      "perRepoCustom": "Custom list, {count, plural, one {# tool} other {# tools}}"
     },
     "provider": {
       "title": "Default model",
-      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page.",
+      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page. Keys and models save when you press Save.",
       "embedderLabel": "Embedder",
       "embedderHint": "What semantic search is built from. The mock embedder disables it.",
       "embedderOffNote": "Semantic search is off. Set <code>REPOWISE_EMBEDDER</code> on the server for real retrieval.",
@@ -1462,10 +1466,11 @@
       },
       "agents": {
         "title": "Agents & editors",
-        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row."
+        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row.",
+        "globalDescription": "Agents read the index through MCP. Copy the config for your agent here, and choose each repository's tools in its own settings."
       },
       "models": {
-        "title": "Models & documentation"
+        "title": "Models"
       },
       "sync": {
         "title": "Sync & hooks"
@@ -1496,6 +1501,8 @@
       }
     },
     "advanced": "Advanced",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
     "advancedHints": {
       "agents": "Which MCP tools agents get in this repository.",
       "models": "Decision capture, refactoring code generation and the docs export.",
@@ -1530,7 +1537,7 @@
         "user_file": "User file"
       },
       "envOverride": "{name} is set in the environment and wins over the file.",
-      "envOnly": "Read from {name} in the server's environment.",
+      "envOnly": "Changed where the server runs, through the {name} environment variable.",
       "userSetting": "Saved for your user, not this repository. Change it with repowise config set {key} in a terminal.",
       "lockedReason": "Set above this repository, so it cannot be changed here.",
       "reset": "Reset",
@@ -1541,6 +1548,7 @@
       "saveFailed": "Could not save",
       "unset": "unset",
       "none": "(none)",
+      "empty": "Nothing set yet.",
       "listPlaceholder": "a, b",
       "loading": "Loading settings…",
       "loadFailed": "Could not load settings.",
@@ -1612,7 +1620,7 @@
     },
     "delete": {
       "button": "Delete Repository",
-      "toastDeleted": "Deleted {name} — {pages} pages removed",
+      "toastDeleted": "Deleted {name} and its {pages} pages",
       "toastFailed": "Failed to delete: {error}",
       "title": "Delete repository",
       "aria": "Delete {name}",
@@ -1636,17 +1644,17 @@
     },
     "coordinator": {
       "status": "Status",
-      "wikiPages": "Wiki Pages",
-      "wikiPagesHelp": "Generated wiki pages in SQL vs the matching page vectors in the vector store.",
+      "wikiPages": "Documentation pages",
+      "wikiPagesHelp": "Generated documentation pages in SQL vs the matching page vectors in the vector store.",
       "sqlVsVectors": "{sql} SQL / {vectors} vectors",
       "pageDrift": "Page Drift",
-      "pageDriftHelp": "How far the wiki-page count disagrees with the page-vector count. 0% means every page is embedded; high drift usually means an interrupted index — run a sync to reconcile.",
+      "pageDriftHelp": "How far the documentation page count disagrees with the page-vector count. 0% means every page is embedded. High drift usually means an interrupted index, and a sync reconciles it.",
       "decisions": "Decisions",
       "decisionsHelp": "Decision records in SQL vs the matching decision vectors. Decision vectors are counted separately from page vectors.",
       "decisionDrift": "Decision Drift",
       "decisionDriftHelp": "How far the decision-record count disagrees with the decision-vector count.",
       "graphNodes": "Graph Nodes",
-      "noData": "No data — click Refresh to load.",
+      "noData": "No data yet. Refresh to load it.",
       "checking": "Checking…",
       "refresh": "Refresh"
     },
@@ -3453,7 +3461,6 @@
     },
     "pill": {
       "essentials": "{done} of {total} essentials done",
-      "more": "{count} more",
       "moreLong": "Essentials done. {count, plural, one {# more step} other {# more steps}} to finish, the ones repowise next --prompt setup lists",
       "done": "Set up"
     },
@@ -3463,10 +3470,11 @@
       "globalLead": "Setup is per repository: its index, its coding agent and keeping it in sync.",
       "noRepos": "Add a repository to set it up.",
       "telemetryTitle": "Anonymous usage telemetry",
-      "telemetryDescription": "repowise sends anonymous usage counts: command names and coarse environment, never code, paths or names. DO_NOT_TRACK=1 also turns it off.",
+      "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
       "telemetryCheckLabel": "Check whether it's on",
       "telemetryOffLabel": "Turn it off",
-      "telemetryOffHint": "Run it in a terminal on this machine."
+      "telemetryOffHint": "Stops usage counts from repowise run by this user account. DO_NOT_TRACK=1 does the same wherever it is set.",
+      "telemetryPrompt": "Turn off repowise's anonymous usage telemetry on this machine. Run repowise telemetry disable, then run repowise telemetry status and confirm it reports telemetry as disabled."
     },
     "row": {
       "index": {
