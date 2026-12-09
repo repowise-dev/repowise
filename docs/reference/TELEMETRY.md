@@ -130,7 +130,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_conflicts_with_full` | --refresh-git and --full cannot be combined. |
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
-| `update_running` | An update is running on this repo, so init waits for it. |
+| `update_running` | An update is running on this repo, so the command waits for it. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
@@ -160,6 +160,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `no_decision_ids` | No decision id was named. |
 | `agent_cannot_force` | --force is a person's call, so an agent cannot pass it. |
 | `decision_store_busy` | The index could not be used, usually while an update runs. |
+| `decision_vectors_unrecovered` | An interrupted decision vector update could not be settled. |
 | `push_incomplete` | Some decisions were refused or not sent to repowise.dev. |
 | `manifest_conflict` | decisions.yaml and the store disagree. |
 | `manifest_unreadable` | decisions.yaml could not be read. |
@@ -244,7 +245,7 @@ reports `warning_kinds`, the fixed labels of the indexing steps that warned
 `grammar_queries`, `graph_resolve`, `graph_step`, `graph_frameworks`,
 `manifests`, `api_contracts`, `flows`, `dead_code`, `doc_drift`, `coverage`, `health`, `decisions`,
 `checkpoint`, `other`). An `init` refused because an update holds the repo
-reports `failure_reason: update_running`. A `distill` whose wrapped command
+reports `failure_reason: update_running`, as do `generate` and `reindex`. A `distill` whose wrapped command
 exits non-zero reports `status: ok` with `child_exit_nonzero: true`. Any
 command whose output reader closed early (`repowise status | head`) reports
 `status: ok` with `pipe_closed: true`.

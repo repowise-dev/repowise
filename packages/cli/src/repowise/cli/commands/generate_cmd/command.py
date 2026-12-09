@@ -391,7 +391,10 @@ def run_generate(
 
     with contextlib.nullcontext(True) if dry_run else holding_update_lock(repo_path) as locked:
         if not locked:
-            raise click.ClickException("Another update is writing this index. Retry generate when it finishes.")
+            raise reasoned_error(
+                "Another update is writing this index. Retry generate when it finishes.",
+                reason="update_running",
+            )
         outcome = run_async(
             run_scoped_generation(
                 repo_path,

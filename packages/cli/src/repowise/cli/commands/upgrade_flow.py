@@ -47,6 +47,7 @@ from repowise.cli.commands.upgrade_state import (
     _unpack_upgrade_result,
     _upgrade_checkpoint,
 )
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     get_head_commit,
@@ -841,7 +842,9 @@ def upgrade_to_full(
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:
-            raise click.ClickException(str(exc)) from exc
+            raise reasoned_error(
+                str(exc), reason="decision_vectors_unrecovered", next_step="repowise doctor"
+            ) from exc
         provider_block = _provider_block(
             provider,
             embedder_name,
