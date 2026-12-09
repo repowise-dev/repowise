@@ -47,6 +47,8 @@ def _declared(item_id: str) -> tuple[Setting, ...]:
         module = importlib.import_module(f"repowise_{item_id}")
     finally:
         sys.path.remove(src)
+    # This checkout's copy, not one installed in the environment.
+    assert Path(module.__file__).resolve().is_relative_to(_PLUGINS)
     return tuple(v for v in vars(module).values() if isinstance(v, Setting))
 
 

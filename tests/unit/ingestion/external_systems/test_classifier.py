@@ -111,6 +111,7 @@ def test_error_reporters_are_named_per_ecosystem(name, ecosystem, source):
         ("github.com/jackc/pgx/v5", "go", True),
         ("github.com/lib/pq", "go", True),
         ("org.postgresql:postgresql", "maven", True),
+        ("io.r2dbc:r2dbc-postgresql", "maven", True),
         ("pg", "gem", True),
         ("tokio-postgres", "cargo", True),
         ("Npgsql", "nuget", True),

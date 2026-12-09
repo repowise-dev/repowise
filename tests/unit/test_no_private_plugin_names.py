@@ -15,8 +15,9 @@ _ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 _PRIVATE = ("ji" + "ra", "gra" + "fana", "integ" + "rations")
 _PATTERN = "repowise[-_](" + "|".join(_PRIVATE) + ")"
-#: Where the OSS surface lives: code, docs, plugins and the top-level Markdown files.
-_PATHS = ("packages", "docs", "plugins", ":(glob)*.md")
+#: Where the OSS surface lives: code, docs, plugins, the top-level Markdown files
+#: and the packaging files that would name a dependency.
+_PATHS = ("packages", "docs", "plugins", ":(glob)*.md", ":(glob)*.toml", "uv.lock")
 
 
 def test_no_tracked_file_names_a_private_plugin_package() -> None:
