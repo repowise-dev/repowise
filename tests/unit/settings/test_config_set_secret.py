@@ -81,7 +81,7 @@ def test_a_provider_key_is_accepted_and_an_existing_value_replaced(repo):
 
 def test_json_reports_saved_without_the_value(repo, monkeypatch):
     monkeypatch.setenv(TOKEN, "from-the-shell")
-    out = _json(repo, TOKEN, stdin=SECRET)
+    out = _json(repo, TOKEN, "--stdin", stdin=SECRET)
     assert out == {
         "_exit": 0,
         "status": "saved",
@@ -89,6 +89,7 @@ def test_json_reports_saved_without_the_value(repo, monkeypatch):
         "file": str(repo / ".repowise" / ".env"),
         "replaced": False,
         "environment_wins": True,
+        "verify_command": "repowise sources sync --source forge",
     }
 
 
@@ -146,7 +147,7 @@ def test_a_tracked_env_file_is_refused(repo):
 
 
 def test_a_value_the_file_would_cut_short_is_refused(repo):
-    out = _json(repo, TOKEN, stdin="abc #def")
+    out = _json(repo, TOKEN, "--stdin", stdin="abc #def")
     assert out["_exit"] == 1 and out["error"] == "unreadable_value"
     assert "abc" not in out["message"]
     assert not (repo / ".repowise" / ".env").exists()
@@ -182,3 +183,57 @@ def test_the_writer_matches_a_differently_cased_key_on_windows(tmp_path):
     env.write_text("key=old\n", encoding="utf-8")
     assert save_repo_env_key(tmp_path, "KEY", "new") is True
     assert env.read_text(encoding="utf-8") == "KEY=new\n"
+
+
+def test_json_never_reads_stdin_or_prompts_without_the_stdin_flag(repo, monkeypatch):
+    # An agent's stdin is a pipe left open, or NUL that Windows calls a tty:
+    # reading or prompting there waits forever, so JSON hands over at once.
+    def hang() -> str:
+        raise AssertionError("stdin was read")
+
+    monkeypatch.setattr(config_cmd, "_read_stdin", hang)
+    monkeypatch.setattr(config_cmd, "_interactive", lambda: True)
+    monkeypatch.setattr(config_cmd.click, "prompt", lambda *a, **k: hang())
+    out = _json(repo, TOKEN, stdin=SECRET)
+    assert out["_exit"] == 3 and out["status"] == "needs_human"
+    assert out["command"] == f"repowise config set-secret {TOKEN}{path_flag(str(repo))}"
+    assert not (repo / ".repowise" / ".env").exists()
+
+
+def test_the_stdin_flag_reads_stdin_even_in_a_terminal(repo, monkeypatch):
+    monkeypatch.setattr(config_cmd, "_interactive", lambda: True)
+    monkeypatch.setattr(config_cmd.click, "prompt", lambda *a, **k: pytest.fail("prompted"))
+    code, out = _run(repo, TOKEN, "--stdin", stdin=SECRET)
+    assert code == 0, out
+    assert load_repo_env(repo) == {TOKEN: SECRET}
+
+
+def test_text_mode_off_a_console_reads_piped_stdin(repo, monkeypatch):
+    monkeypatch.setattr(config_cmd, "_interactive", lambda: False)
+    code, out = _run(repo, TOKEN, stdin=SECRET)
+    assert code == 0, out
+    assert load_repo_env(repo) == {TOKEN: SECRET}
+
+
+@pytest.mark.parametrize(
+    ("variable", "verify"),
+    [(TOKEN, "repowise sources sync --source forge"), ("ANTHROPIC_API_KEY", "repowise doctor")],
+)
+def test_saved_names_the_command_that_verifies_it(repo, variable, verify):
+    code, out = _run(repo, variable, stdin=SECRET)
+    assert code == 0, out
+    assert f"Verify: {verify}" in out
+
+
+def test_a_setting_key_is_pointed_at_config_set(repo):
+    out = _json(repo, "mcp.tools", stdin="")
+    assert out["_exit"] == 1 and out["error"] == "not_a_variable_name"
+    assert out["next_command"] == "repowise config set mcp.tools"
+    assert "repowise config set mcp.tools" in out["remedy"]
+
+
+def test_an_unknown_dotted_name_names_config_set_without_quoting_it(repo):
+    out = _json(repo, f"plugins.x.y={SECRET}", stdin="")
+    assert out["_exit"] == 1 and out["error"] == "not_a_variable_name"
+    assert "repowise config set <key>" in out["message"]
+    assert SECRET not in json.dumps(out)

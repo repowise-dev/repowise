@@ -384,6 +384,36 @@ def test_a_source_checkout_never_takes_a_plugin(tmp_path: Path) -> None:
     assert not plan.runnable and plan.reason == "this is a source checkout"
 
 
+def test_a_source_checkout_names_its_own_copy_of_the_plugin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Before a release the plugin is not on PyPI; the checkout holds it.
+    local = tmp_path / "plugins" / "repowise-sentry"
+    monkeypatch.setattr(extras, "_checkout_plugin", lambda package: local)
+    plan = _plugin(EDITABLE, tmp_path)
+    assert not plan.runnable and plan.reason == "this is a source checkout"
+    assert plan.argv == (PY, "-m", "pip", "install", "-e", str(local))
+    monkeypatch.setattr(extras, "_checkout_plugin", lambda package: None)
+    assert _plugin(EDITABLE, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
+
+
+def test_an_installed_copy_never_takes_the_checkout_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(extras, "_checkout_plugin", lambda package: tmp_path / "x")
+    assert _plugin(VENV, tmp_path).argv == (PY, "-m", "pip", "install", "repowise-sentry")
+
+
+def test_checkout_plugin_is_found_above_the_code(tmp_path: Path) -> None:
+    pkg = tmp_path / "plugins" / "repowise-sentry"
+    pkg.mkdir(parents=True)
+    code = tmp_path / "packages" / "core" / "src" / "extras.py"
+    assert extras._checkout_plugin("repowise-sentry", code) is None  # no pyproject.toml yet
+    (pkg / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    assert extras._checkout_plugin("repowise-sentry", code) == pkg.resolve()
+    assert extras._checkout_plugin("repowise-postgres", code) is None
+
+
 class _Dist:
     version = "0.2.0"
 

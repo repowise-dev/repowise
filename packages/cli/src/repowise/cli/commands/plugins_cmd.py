@@ -307,15 +307,25 @@ def plugins_report() -> dict:
 
 
 @click.group("plugins", invoke_without_command=True)
+@click.option(
+    "--seams",
+    "show_seams",
+    is_flag=True,
+    help="Also list each seam's implementations, each plugin's registrations and the "
+    "document extractors.",
+)
 @format_option()
 @click.pass_context
-def plugins_command(ctx: click.Context, fmt: str) -> None:
-    """List loaded plugins and the implementation each seam uses."""
+def plugins_command(ctx: click.Context, show_seams: bool, fmt: str) -> None:
+    """List loaded plugins, their sources and the catalog of plugins to add.
+
+    --seams adds the implementation each seam uses; --format json always holds it.
+    """
     if ctx.invoked_subcommand is None:
-        _list_plugins(fmt)
+        _list_plugins(fmt, show_seams=show_seams)
 
 
-def _list_plugins(fmt: str) -> None:
+def _list_plugins(fmt: str, *, show_seams: bool = False) -> None:
     from rich.markup import escape
 
     from repowise.cli.helpers import console
@@ -335,10 +345,19 @@ def _list_plugins(fmt: str) -> None:
             f"[bold]{ENV_VAR}[/bold]."
         )
     for r in report["plugins"]:
-        _print_plugin_row(r)
+        _print_plugin_row(r, show_seams=show_seams)
+    # A never-synced source whose catalog row names the same next step is said once, there.
+    catalog_next = {r["id"]: r["next_command"] for r in report["available"]}
     for src in report["sources"]:
-        _print_source_row(src)
+        if src["last_sync"] or catalog_next.get(src["source"]) != src["next_command"]:
+            _print_source_row(src)
     _print_available(report["available"])
+    if not show_seams:
+        console.print(
+            f"[dim]{len(report['seams'])} seams: "
+            "repowise plugins --seams lists each one's implementations.[/dim]"
+        )
+        return
     for name, row in report["seams"].items():
         others = ", ".join(row["implementations"])
         console.print(
@@ -390,7 +409,7 @@ def _print_source_row(src: dict) -> None:
     )
 
 
-def _print_plugin_row(r: dict) -> None:
+def _print_plugin_row(r: dict, *, show_seams: bool = False) -> None:
     from rich.markup import escape
 
     from repowise.cli.helpers import console
@@ -405,7 +424,7 @@ def _print_plugin_row(r: dict) -> None:
     )
     if r.get("description"):
         console.print(f"  [dim]{escape(r['description'])}[/dim]")
-    if r["seams"]:
+    if show_seams and r["seams"]:
         console.print(f"  registered: {escape(', '.join(r['seams']))}")
     for m in r.get("missing", ()):
         console.print(
@@ -528,9 +547,9 @@ def _confirmed(item, plan, fmt: str) -> bool:
 
 
 def _interactive() -> bool:
-    import sys
+    from repowise.cli._stdio import stdin_is_console
 
-    return sys.stdin is not None and sys.stdin.isatty()
+    return stdin_is_console()
 
 
 def _install_plugin(item, plan, fmt: str) -> str:

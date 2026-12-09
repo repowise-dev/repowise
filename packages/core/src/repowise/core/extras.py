@@ -367,6 +367,10 @@ def plan_plugin(
     *overrides* (:func:`plan_packages`'s keyword arguments) exist for tests.
     """
     plan = plan_packages(package, (package,), **overrides)
+    if plan.method == EDITABLE and (local := _checkout_plugin(package)) is not None:
+        # A source checkout runs code that may not be on PyPI yet (a plugin
+        # pinning an unreleased repowise), so it installs the checkout's copy.
+        return plan_packages(package, ("-e", str(local)), **overrides)
     if plan.method != UV_TOOL:
         return plan
     if installed is None:
@@ -375,6 +379,20 @@ def plan_plugin(
         installed = tuple(_dist_name(d) for d in plugin_distributions().values())
     receipt = Path(prefix if prefix is not None else sys.prefix) / "uv-receipt.toml"
     return replace(plan, keep=_uv_tool_keep(receipt, (*installed, package)))
+
+
+def _checkout_plugin(package: str, start: Path | None = None) -> Path | None:
+    """``plugins/<package>`` in the source checkout repowise runs from, None when absent.
+
+    Looked for in every directory above *start* (default this module's file),
+    so it is found from wherever the checkout sits.
+    """
+    here = (start or Path(__file__)).resolve()
+    for parent in here.parents:
+        candidate = parent / "plugins" / package
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return None
 
 
 #: Receipt fields :func:`_uv_tool_keep` writes back; a requirement with any

@@ -156,11 +156,35 @@ def _line(r: dict[str, Any], *, in_update: bool = False) -> str:
     color = _COLORS.get(r["state"], "red")
     # A message is a sentence of its own; the line adds its one period.
     what = _what(r).rstrip(". ")
-    head = f"{r['seam']} [bold]{escape(r['source'])}[/bold]: [{color}]{escape(what)}[/{color}]"
+    seams = r.get("seams")
+    name = f"[bold]{escape(r['source'])}[/bold]"
+    label = f"{name} ({escape(' and '.join(seams))})" if seams else f"{r['seam']} {name}"
+    head = f"{label}: [{color}]{escape(what)}[/{color}]"
     command = r.get("next_command")
     if not command or (in_update and command == "repowise update"):
         return f"{head}."
     return f"{head}. Next: [cyan]{escape(command)}[/cyan]"
+
+
+def _merged(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*results* with the seams of one source that ended the same way on one line.
+
+    A plugin on two seams (Sentry's errors and issues) missing one token says so once.
+    """
+    out: list[dict[str, Any]] = []
+    seen: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for r in results:
+        if r["state"] == "stored":
+            out.append(r)  # each seam's tally is its own
+            continue
+        key = (r["source"], r["state"], r.get("message"), r.get("next_command"))
+        if key in seen:
+            first = seen[key]
+            first["seams"] = [*first.get("seams", [first["seam"]]), r["seam"]]
+            continue
+        seen[key] = dict(r)
+        out.append(seen[key])
+    return out
 
 
 def _planned(repo_path: Path, only: str | None, fmt: str) -> list[Any]:
@@ -265,7 +289,7 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
     for r in results:
         record_source_synced(r["source"], r["state"])
     if fmt != "json":
-        for r in results:
+        for r in _merged(results):
             console.print(_line(r))
     _refresh_agent_files(repo_path, results, notice_console(fmt))
     # The next rung, once this sync's lines and any agent-file refresh are out.
