@@ -131,7 +131,7 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
 | `update_running` | An update is running on this repo and holds its write lock. |
-| `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so nothing was written. |
+| `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
