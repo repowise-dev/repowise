@@ -32,8 +32,9 @@ import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
 import { useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
 import { useModelReady } from "@/components/setup/use-setup-actions";
+import { PageStepBand } from "@/components/setup/page-step";
 import { HostedNudgeSlot } from "@/components/hosted/hosted-nudge-slot";
-import { isStubPage } from "@repowise-dev/ui/lib/page-types";
+import { isStubPage, isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
 import { search as searchPages } from "@/lib/api/search";
 import { getPageById, listAllPages } from "@/lib/api/pages";
 import { downloadTextFile } from "@/lib/utils/download";
@@ -113,6 +114,10 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     [pages],
   );
   const hasStubs = stubCount > 0;
+  const modelAskShown = useMemo(
+    () => showsModelAsk(selectedPage, hasStubs, pages),
+    [selectedPage, hasStubs, pages],
+  );
   // Read only where the model ask shows: the landing page, with stubs left.
   const modelReady = useModelReady(selectedPage?.page_type === "repo_overview" && hasStubs ? repoId : null);
   const bulk = useBulkGenerate(repoId);
@@ -427,6 +432,14 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
 
         <BulkGenerateDialogs flow={bulk} repoId={repoId} onGenerated={handleGenerated} />
 
+        {/* An open docs step (a model to write them) under the bar. */}
+        <PageStepBand
+          repoId={repoId}
+          view="repo.docs"
+          skip={modelAskShown ? MODEL_ASK_RULES : NO_RULES}
+          className="mx-3 mt-2 sm:mx-6"
+        />
+
         {/* Only while pages are still rendered from structure. */}
         <HostedNudgeSlot
           candidates={[hasStubs && "docs"]}
@@ -467,6 +480,19 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
       />
     </div>
   );
+}
+
+/** The step the landing page's NoProseNotice asks for in its own words. */
+const MODEL_ASK_RULES = ["docs_model_ready"] as const;
+const NO_RULES = [] as const;
+
+/** The landing page's NoProseNotice is up: while it shows, it is the docs model step. */
+function showsModelAsk(
+  page: { page_type?: string } | null,
+  hasStubs: boolean,
+  pages: readonly PageSummary[],
+): boolean {
+  return page?.page_type === "repo_overview" && hasStubs && !pages.some(isWrittenByModel);
 }
 
 /**

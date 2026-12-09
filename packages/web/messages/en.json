@@ -3631,6 +3631,18 @@
         "none": "None found",
         "na": "n/a"
       }
+    },
+    "step": {
+      "copyPrompt": "Copy prompt for your agent",
+      "copied": "Copied",
+      "showCommand": "Show command",
+      "hideCommand": "Hide command",
+      "dismiss": "Hide this step",
+      "refresh": "Refresh",
+      "hidden": {
+        "tests": "Coverage step hidden. Show",
+        "docs": "Documentation step hidden. Show"
+      }
     }
   }
 }

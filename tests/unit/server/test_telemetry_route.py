@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
+from repowise.core.analysis.actions.model import RULE_VIEW
 from repowise.core.platform import telemetry as core_telemetry
 from repowise.server.routers import telemetry
 
@@ -108,6 +109,11 @@ def test_the_view_list_matches_the_web_nav() -> None:
         *(f"repo.{k}" for k in _nav_keys(source, r, flat)),
     }
     assert nav == telemetry.VIEWS
+
+
+def test_every_setup_step_view_is_a_view_id() -> None:
+    # A page shows a setup step by the view id its row carries.
+    assert {v for v in RULE_VIEW.values() if v is not None} <= telemetry.VIEWS
 
 
 def test_every_view_is_documented() -> None:
