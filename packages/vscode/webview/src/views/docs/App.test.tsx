@@ -165,4 +165,20 @@ describe("docs App", () => {
     expect(await screen.findByText("The application entry point.")).toBeTruthy();
     expect(await screen.findByText("listing timed out")).toBeTruthy();
   });
+
+  it("renders the tree toggle inside the docs header bar and toggles the tree", async () => {
+    const { host } = mockHost(PAGES);
+    render(<App host={host} repo={REPO} params={{}} refreshToken={0} />);
+
+    const toggle = await screen.findByRole("button", { name: "Hide pages tree" });
+    const nav = screen.getByRole("navigation", { name: "Docs views" });
+    expect(toggle.parentElement?.contains(nav)).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe("docs-pages-tree");
+    expect(document.getElementById("docs-pages-tree")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    const closedToggle = screen.getByRole("button", { name: "Show pages tree" });
+    expect(closedToggle.getAttribute("aria-expanded")).toBe("false");
+  });
 });
