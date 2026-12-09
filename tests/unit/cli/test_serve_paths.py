@@ -579,6 +579,9 @@ class _Proc:
     def __init__(self, events: list) -> None:
         self.events = events
 
+    def poll(self) -> None:
+        return None
+
     def terminate(self) -> None:
         self.events.append("terminate")
 

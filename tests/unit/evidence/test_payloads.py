@@ -114,7 +114,10 @@ def test_an_entry_points_step_verifies_with_its_runs_command_and_lists_no_new_fi
     assert "<command that runs view build>" in function_payload(row)["next_step"]["verify"]
     row.workload_command = "node bin/view.js build"
     out = function_payload(row)
-    assert "-- node bin/view.js build before the change" in out["next_step"]["verify"]
+    assert out["next_step"]["verify"] == (
+        "repowise perf measure --save before -- node bin/view.js build\n"
+        "repowise perf measure --against before -- node bin/view.js build"
+    )
     assert "workload_command" not in out
 
 

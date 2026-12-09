@@ -118,7 +118,15 @@ export function PerformanceView({
    * instead of reporting a clean result; `found` names files already on disk.
    * Omitted, the view never mentions runtime evidence.
    */
-  runtimeEvidence?: { connected: boolean; found?: readonly string[] | null } | null;
+  runtimeEvidence?: {
+    connected: boolean;
+    found?: readonly string[] | null;
+    /**
+     * The error tracker the code reports to while no error run is stored (the
+     * setup step's), which a quiet line in the Errors section asks to connect.
+     */
+    errorsTracker?: string | null;
+  } | null;
   /**
    * The prompt the no-evidence states and the tests-only notice copy, for a
    * host whose evidence arrives another way (a CI upload, say). Omitted, they
@@ -257,6 +265,7 @@ export function PerformanceView({
           connectPrompt={connectEvidencePrompt}
           lowSignalPrompt={lowSignalPrompt}
           errorsCopy={errorsCopy}
+          errorsTracker={runtimeEvidence?.errorsTracker}
         />
         <UnavailableQueue summary={summary} />
         {promptModal}
@@ -345,6 +354,7 @@ export function PerformanceView({
         connectPrompt={connectEvidencePrompt}
         lowSignalPrompt={lowSignalPrompt}
         errorsCopy={errorsCopy}
+        errorsTracker={runtimeEvidence?.errorsTracker}
       />
 
       <section aria-label="Performance causes" className="space-y-4">

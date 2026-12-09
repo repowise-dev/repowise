@@ -208,3 +208,74 @@ def test_the_cached_route_probes_the_clis_once(monkeypatch) -> None:
     assert len(probes) == first
     subscription.detect_free_route(None)
     assert len(probes) == 2 * first
+
+
+async def test_an_error_tracker_production_code_reports_to_is_read_until_an_error_run_is_stored(
+    indexed,
+) -> None:
+    from repowise.core.evidence.runtime_setup import (
+        load_runtime_inputs,
+        unconnected_error_reporters,
+    )
+    from repowise.core.persistence.models import EvidenceRun, ExternalSystem, HealthFileMetric
+
+    root, factory, repo_id = indexed
+    declared = (
+        ("sentry-sdk", "pypi", "requirements.txt", False),
+        # A Java service's pom.xml is a build file, yet its folder holds production code.
+        ("io.sentry:sentry-spring-boot-starter", "maven", "svc/pom.xml", False),
+        ("go.opentelemetry.io/otel/sdk", "go", "svc/go.mod", False),
+        # A C++ app's find_package(sentry), and the same in a test project's CMakeLists.
+        ("sentry", "cmake", "native/CMakeLists.txt", False),
+        ("sentry", "cmake", "tests/native/CMakeLists.txt", False),
+        # A dev dependency, a test requirements file, an API-only package, and folders
+        # holding no production file (a test fixture, an example): none reports from
+        # production.
+        ("@sentry/react", "npm", "web/package.json", True),
+        ("sentry-sdk", "pypi", "requirements-test.txt", False),
+        ("@opentelemetry/api", "npm", "web/package.json", False),
+        ("opentelemetry-sdk", "pypi", "tests/fixtures/app/requirements.txt", False),
+        ("io.sentry:sentry", "maven", "examples/demo/pom.xml", False),
+    )
+    files = (
+        ("app/main.py", "production"),
+        ("svc/src/main/java/App.java", "production"),
+        ("native/src/main.cpp", "production"),
+        ("tests/native/crash_test.cpp", "test"),
+        ("web/src/index.ts", "production"),
+        ("tests/fixtures/app/main.py", "test"),
+        ("examples/demo/src/Demo.java", "docs_example"),
+    )
+    async with get_session(factory) as session:
+        session.add_all(
+            ExternalSystem(repository_id=repo_id, name=name, ecosystem=eco, declared_in=path,
+                           is_dev_dep=dev)
+            for name, eco, path, dev in declared
+        )  # fmt: skip
+        session.add_all(
+            HealthFileMetric(repository_id=repo_id, file_path=path, code_origin=origin)
+            for path, origin in files
+        )
+        await session.flush()
+        facts = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        inputs = await unconnected_error_reporters(session, repo_id)
+        # The shared loader leaves it to `evidence setup`'s own read.
+        assert (await load_runtime_inputs(session, repo_id)).error_reporters == ()
+        session.add(
+            EvidenceRun(id="e", repository_id=repo_id, run_key="e", kind="error_event",
+                        format="repowise-evidence-v1", source="cli", workload_name="api",
+                        workload_class="production")
+        )  # fmt: skip
+        await session.flush()
+        stored = await load_setup_facts(session, repo_id, root, rewrite_hook=False)
+        stored_inputs = await unconnected_error_reporters(session, repo_id)
+
+    reporters = (
+        ("opentelemetry", "svc/go.mod"),
+        ("sentry", "native/CMakeLists.txt"),
+        ("sentry", "requirements.txt"),
+        ("sentry", "svc/pom.xml"),
+    )
+    assert facts.error_reporters == reporters and inputs == reporters
+    assert stored.error_reporters == () and stored_inputs == ()
+    assert "errors" not in facts.unavailable

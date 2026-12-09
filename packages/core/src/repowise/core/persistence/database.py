@@ -34,7 +34,10 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
 
-from . import read_snapshots  # noqa: F401  (a write to a view's input drops the stored view)
+from . import (
+    finding_status,
+    read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
+)
 from .models import Base
 
 log = structlog.get_logger(__name__)
@@ -430,6 +433,9 @@ def create_engine(
         # listen on the sync engine that backs the AsyncEngine.
         timeout = busy_timeout_ms if busy_timeout_ms is not None else _SQLITE_BUSY_TIMEOUT_MS
         event.listen(engine.sync_engine, "connect", _make_pragma_listener(timeout))
+        # A host's finding statuses (``finding_status.status_overlay``), laid
+        # over each connection checked out inside the overlay's block.
+        event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
     return engine
 
 

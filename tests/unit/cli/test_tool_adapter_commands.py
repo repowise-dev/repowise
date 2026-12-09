@@ -797,11 +797,12 @@ def test_the_command_builds_the_coroutine_of_the_tool_it_names(
 def test_an_unindexed_repo_is_refused_before_any_tool_runs(monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(_ta, "run", _spy_run({}, calls))
+    (tmp_path / ".git").mkdir()  # a checkout with no index
     result = CliRunner(mix_stderr=False).invoke(
         ask_command, ["q?", "--path", str(tmp_path), "--no-workspace"]
     )
     assert result.exit_code != 0
-    assert "not indexed" in (result.stderr or result.output)
+    assert "has no repowise index" in (result.stderr or result.output)
     assert calls == []
 
 

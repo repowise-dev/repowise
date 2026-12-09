@@ -790,10 +790,27 @@ sample's frames are joined, and only at that sample's commit
   that joins through the chain joins through git too. A commit off the chain
   or past its end (1,000 commits, 100,000 file names) reads
   `release_unreadable`, as does every sample of an error file stored with
-  neither a checkout nor a chain; no source is read, so frames that need it
-  (JavaScript, a Python decorator line) do not join. A profile's commit is
-  checked through the chain the same way, and frames in a changed file are
-  skipped whole (`changed_since_profile`).
+  neither a checkout nor a chain. A profile's commit is checked through the
+  chain the same way, and frames in a changed file are skipped whole
+  (`changed_since_profile`).
+- **Source for such a host.** With no checkout, frames that need source
+  (JavaScript, a Python decorator line, a collapsed C++ stack placed by name)
+  join only when the host also passes `read_text=`: a callable from a
+  repo-relative `/`-separated path to that file's text as git holds it at
+  the indexed commit (looked up by its exact name), None for no such file.
+  A profile goes through `store_evidence`; with no checkout,
+  `ingest_evidence` and `ingest_batch` take error files only. Each path is
+  put under the repository root before the callable sees it: an absolute
+  path, a drive, a NUL or a `..` that climbs out reads as no file and is
+  never asked for. It is read only for a run whose code reads the same as
+  the indexed code: at the indexed commit, or at a commit no file differs
+  from. A file changed or deleted since, read as indexed or as missing,
+  could decide where an unchanged file's frames land (which definitions a
+  name has, which of two copies a source map names), so a release or
+  profile with any changed file, uncommitted edits, or a commit that was not
+  compared reads nothing and its frames that need source do not join. A
+  profile that does not say it was dirty is read as clean. Left out, the
+  checkout's files are read as before.
 - **Frames** join by the exact lookup every location kind uses, by `path`,
   `function` and `start_line`, and a `start_line` that names another function
   than the one the name joins reads `line_mismatch`. A library frame (`in_app`
@@ -806,8 +823,11 @@ sample's frames are joined, and only at that sample's commit
   `no_app_frame`.
 - **Route**: the sample's `method` and `route` join their handler exactly as a
   `route_latency` row does, only for a sample whose commit was checked and
-  whose handler's file did not change since. The route table's fingerprint is
-  part of the run key.
+  whose handler's file did not change since. When the stored routes name
+  services (several in one repository), the handler's service must hold one
+  of the sample's joined frames: two services may serve one template, and the
+  one the index read need not be the one that failed. The route table's
+  fingerprint is part of the run key.
 - **Caps before the join**: 30 frames per sample (cut frames are counted in
   the add result's `frames_truncated`), 500 groups per run, most users then
   most events first (unknown users last, the rest counted as truncated), and
@@ -830,7 +850,7 @@ reason) on that run only.
 
 ```bash
 repowise evidence add event.json --workload "api" --runtime-root /srv/app        # one Sentry event
-repowise evidence add traces.jsonl --workload "otel:api" --runtime-root /app      # the collector's file exporter
+repowise evidence add traces.jsonl --runtime-root /app                            # the collector's file exporter, stored as otel:<service.name>
 ```
 
 | Format | Written by | What a group carries |
@@ -868,7 +888,14 @@ joins it, the same way for every format:
   (`installed_copy`). Every error frame is read as the line that ran
   (`resolve_frames(..., executing=True)`), not where its function starts: a
   JavaScript frame joins the innermost function holding that line whose name
-  agrees, a Go frame the one whose qualified name agrees.
+  agrees, a Go frame the one whose qualified name agrees, and a C# frame
+  with a file (from the portable PDB) the one whose type and method its name
+  gives, in Sentry's spelling (`async Task<int> Stock.CheckAsync(string sku)`)
+  or the runtime's (`Shop.Stock.<CheckAsync>d__3.MoveNext`). A lambda, local
+  function or state machine folds into the method it is written in, and
+  top-level statements' `<Main>$` places nothing. A JVM frame whose class has
+  no file of its name in its package directories is placed on the file of the
+  name its frame gives there (a Kotlin `TaxRules` in `Rules.kt`).
 - **Go stacks.** Frames above the runtime's `panic` frame ran the recovery
   that recorded the error and are passed over. With two panics on one stack,
   the first repository frame stops the search (`nested_panic`). A Go error
@@ -1913,6 +1940,23 @@ every candidate is such a load, its whole `WHERE` is that one comparison,
 column first, and its columns and order are the statement's. A filter on that
 key alone from code (`Ping.objects.filter(owner=check)`) is therefore
 ambiguous: a template may send the same text.
+
+### TypeORM
+
+In TypeScript and JavaScript, a decorated `@Entity` supplies the table and
+column names for repository and entity manager calls. A repository can come
+from `getRepository(User)`, a `Repository<User>` annotation or NestJS's
+`@InjectRepository(User)`. A find reads the selected columns and possible
+filter columns. A count has a computed projection. An insert can include
+`DEFAULT` for fields omitted in code. A `save` with a primary key can check
+for an existing row before it inserts or updates.
+
+The reader follows an inline `createQueryBuilder` through simple `where` and
+`andWhere` predicates to a terminal read. An escaped builder, an unsupported
+step or dynamic options leave open sites on the entity and its reachable
+relations. These sites prevent a competing function from getting credit for
+the same SQL. Resolution uses unique class names across the checkout. It does
+not trace repository values through arbitrary helpers or custom naming strategies.
 
 ### Prisma
 

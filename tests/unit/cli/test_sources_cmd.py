@@ -195,6 +195,28 @@ def test_update_syncs_a_configured_source(installed, root, monkeypatch, capsys) 
     )
 
 
+def test_a_stored_evidence_run_refreshes_the_agent_files(installed, root, monkeypatch) -> None:
+    from repowise.cli.commands import evidence_cmd
+
+    refreshed: list[Path] = []
+    monkeypatch.setattr(
+        evidence_cmd, "_refresh_agent_files", lambda path, _n: refreshed.append(path)
+    )
+
+    assert _sync(root)[0] == 0  # not configured: nothing stored, nothing refreshed
+    assert refreshed == []
+    _configure(root, monkeypatch)
+    assert _sync(root, "--source", "synctest")[0] == 0  # stdout stays one JSON document
+    sources_cmd.sync_after_update(root)  # nothing new past the cursor: no run, no refresh
+    assert refreshed == [root]
+    installed.batches = 3
+    sources_cmd.sync_after_update(root)
+    assert refreshed == [root, root]
+    # An issue source's links change no agent file line.
+    sources_cmd._refresh_agent_files(root, [_result()], None)
+    assert refreshed == [root, root]
+
+
 def test_a_source_failure_never_fails_the_update(installed, root, monkeypatch, capsys) -> None:
     _configure(root, monkeypatch)
 
@@ -692,3 +714,22 @@ def test_a_repeated_key_reads_its_first_value_as_load_dotenv_does(tmp_path, monk
         "REPOWISE_TEST_DUP=first\nREPOWISE_TEST_DUP=last\n", encoding="utf-8"
     )
     assert repo_environ(tmp_path)["REPOWISE_TEST_DUP"] == "first"
+
+
+def test_cursor_for_is_the_rule_ledger_cursor_applies(installed) -> None:
+    from repowise.core.source_sync import cursor_for, ledger_cursor
+
+    (planned,) = [p for p in plan_sources({}) if p.name == "synctest"]
+    fp = planned.settings_fp
+    cases = [
+        {"cursor": "7", "settings_fp": fp},
+        {"cursor": "7", "settings_fp": "another"},
+        {"cursor": "7"},
+        {"cursor": 7, "settings_fp": fp},
+        {"settings_fp": fp},
+        {},
+    ]
+    for entry in cases:
+        expected = ledger_cursor(entry, planned)
+        assert cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned) == expected
+    assert [ledger_cursor(e, planned) for e in cases] == ["7", None, None, None, None, None]

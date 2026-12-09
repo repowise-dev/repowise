@@ -115,8 +115,9 @@ class BaseEditorFileGenerator(ABC):
                 pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
                 content = re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
             else:
-                # Append managed section; preserve all existing content
-                content = existing.rstrip() + eol + eol + wrapped + eol
+                # Append managed section; preserve all existing content byte for byte
+                sep = eol if existing.endswith(("\n", "\r")) else eol + eol
+                content = existing + sep + wrapped + eol
 
         atomic_write_text(target, content, newline="")
         return target
@@ -134,4 +135,5 @@ class BaseEditorFileGenerator(ABC):
         if marker_start in existing:
             pattern = re.escape(marker_start) + r".*?" + re.escape(marker_end)
             return re.sub(pattern, lambda _match: wrapped, existing, flags=re.DOTALL)
-        return existing.rstrip() + "\n\n" + wrapped + "\n"
+        sep = "\n" if existing.endswith(("\n", "\r")) else "\n\n"
+        return existing + sep + wrapped + "\n"

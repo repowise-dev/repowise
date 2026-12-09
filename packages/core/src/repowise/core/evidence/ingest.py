@@ -434,7 +434,11 @@ def run_class(
     if given is None and spec.default_class is not None:
         return spec.default_class, None
     if given is None:
-        return None, "name the workload class: one of " + ", ".join(FLAG_WORKLOAD_CLASSES) + "."
+        return None, (
+            "name the workload class: add --class with one of "
+            + ", ".join(FLAG_WORKLOAD_CLASSES)
+            + " (entry_point for a command or script you ran)."
+        )
     if given not in spec.classes:
         allowed = ", ".join(c for c in spec.classes if c != "production")
         return None, f"{given!r} does not apply to a {kind} run; use one of {allowed}."
@@ -713,7 +717,7 @@ async def load_origins(
     """``code_origin`` of *paths*: the stored one, else :func:`path_origin`."""
     from sqlalchemy import select
 
-    from repowise.core.code_origin import path_origin
+    from repowise.core.code_origin import origins_of
     from repowise.core.persistence.models import HealthFileMetric
 
     wanted = sorted(set(paths))
@@ -726,7 +730,7 @@ async def load_origins(
             )
         )
         stored.update({row.file_path: row.code_origin for row in result if row.code_origin})
-    return {path: stored.get(path) or path_origin(path) for path in wanted}
+    return origins_of(wanted, stored)
 
 
 async def stamp_bodies(

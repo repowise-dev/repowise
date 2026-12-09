@@ -4,9 +4,10 @@ import type { ErrorGroup, ErrorRun, ErrorsResponse } from "@repowise-dev/types/r
 
 import { PerformanceView } from "../../src/health/performance-view";
 import { buildErrorGroupPrompt } from "../../src/health/ai-prompts/error-group-prompt";
+import { buildConnectEvidencePrompt } from "../../src/health/ai-prompts/setup-prompt";
 import { errorTestsText, unplacedText } from "../../src/health/performance/errors";
 import { adapter } from "./fixtures/performance";
-import { evidenceAdapter } from "./fixtures/runtime-evidence";
+import { evidenceAdapter, NOTHING_MEASURED } from "./fixtures/runtime-evidence";
 
 configure({ asyncUtilTimeout: 5000 });
 beforeAll(async () => {
@@ -221,6 +222,72 @@ describe("Production errors section", () => {
     await waitFor(() => expect(after.getErrorGroups).toHaveBeenCalled());
     expect(ids(container.innerHTML)).toBe(html);
     expect(screen.queryByText("Production errors")).toBeNull();
+  });
+});
+
+describe("Connecting an error tracker", () => {
+  const CONNECTED = { connected: true, found: [] };
+  const LINE = /The code reports errors to Sentry, and no production error is stored/;
+
+  it("asks for the tracker the code reports to, with the connect-evidence prompt", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const { a, getErrorGroups } = view({ status: "no_error_runs", runs: [], groups: [], total: 0 });
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    expect(await screen.findByText(LINE)).toBeTruthy();
+    expect(getErrorGroups).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(buildConnectEvidencePrompt()));
+    expect(screen.queryByRole("heading", { name: "Production errors" })).toBeNull();
+  });
+
+  it("shows the line when it is the only runtime evidence to show", async () => {
+    const getErrorGroups = vi.fn(async () => ({ status: "no_error_runs", runs: [], groups: [], total: 0 }) as never);
+    const a = adapter({
+      getMeasured: vi.fn(async () => NOTHING_MEASURED),
+      listEvidenceRuns: vi.fn(async () => ({ runs: [] }) as never),
+      getErrorGroups,
+    });
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    expect(await screen.findByText(LINE)).toBeTruthy();
+  });
+
+  it("says nothing when the errors read fails, so it never claims none is stored", async () => {
+    const getErrorGroups = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const a = adapter({ ...evidenceAdapter(), getErrorGroups });
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    await screen.findByRole("list", { name: "Measured in cli build" });
+    await waitFor(() => expect(getErrorGroups).toHaveBeenCalled());
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("says nothing once an error run is stored", async () => {
+    const { a } = view(STORED);
+    render(<PerformanceView adapter={a} runtimeEvidence={{ ...CONNECTED, errorsTracker: "Sentry" }} />);
+    await errorsList();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("renders the page exactly as before when no tracker is named", async () => {
+    const before = view({ status: "no_error_runs", runs: [], groups: [], total: 0 });
+    const { container: plain } = render(
+      <PerformanceView adapter={before.a} runtimeEvidence={CONNECTED} />,
+    );
+    await screen.findByRole("list", { name: "Measured in cli build" });
+    await waitFor(() => expect(before.getErrorGroups).toHaveBeenCalled());
+    const ids = (html: string) => html.replace(/_r_[0-9a-z]+_/g, "_r_");
+    const html = ids(plain.innerHTML);
+    cleanup();
+
+    const after = view({ status: "no_error_runs", runs: [], groups: [], total: 0 });
+    const { container } = render(
+      <PerformanceView adapter={after.a} runtimeEvidence={{ ...CONNECTED, errorsTracker: null }} />,
+    );
+    await screen.findByRole("list", { name: "Measured in cli build" });
+    await waitFor(() => expect(after.getErrorGroups).toHaveBeenCalled());
+    expect(ids(container.innerHTML)).toBe(html);
   });
 });
 

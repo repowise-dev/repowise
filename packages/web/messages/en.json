@@ -179,6 +179,7 @@
     "deadCode": "Dead Code",
     "blastRadius": "Blast Radius",
     "decisions": "Decisions",
+    "decision": "Decision",
     "commits": "Commits",
     "changes": "Changes",
     "owners": "Ownership",
@@ -329,7 +330,7 @@
       },
       "headline": {
         "unit": "{n, plural, one {commit made health better} other {commits made health better}}",
-        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving {resolved, plural, one {# finding} other {# findings}}.",
+        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving or improving {resolved, plural, one {# finding} other {# findings}}.",
         "mixed": "{worse, plural, one {# commit made it worse} other {# made it worse}}, {both} of them while also making something better. {neutral} had no health impact.",
         "quiet": "None of the {analysed, plural, one {# analysed commit} other {# analysed commits}} changed a health finding.",
         "empty": "No commits in this window.",
@@ -1748,16 +1749,16 @@
       "showFreshnessDots": "Show freshness dots on every row",
       "pageCount": "{count, plural, one {# page} other {# pages}}",
       "summary": {
-        "stale": "{count} stale",
-        "outdated": "{count} outdated",
-        "unwritten": "{count} not written"
+        "stale": "{count, number} stale",
+        "outdated": "{count, number} outdated",
+        "unwritten": "{count, number} not written"
       },
       "noMatches": "No matching pages",
-      "showMore": "Show {next} more ({remaining} left)",
+      "showMore": "Show {next, number} more ({remaining, number} left)",
       "stubTitle": "Built from the index. A model has not written this page yet.",
       "onboarding": "Onboarding",
-      "walkthroughs": "Walkthroughs ({count})",
-      "supportingPackages": "Supporting packages ({count})",
+      "walkthroughs": "Walkthroughs ({count, number})",
+      "supportingPackages": "Supporting packages ({count, number})",
       "codeReference": "Reference",
       "codeReferenceMeta": "{files, plural, one {# file} other {# files}} · {symbols, plural, one {# symbol} other {# symbols}}{other, plural, =0 {} other { · # other}}",
       "referenceApi": "API",
@@ -2322,6 +2323,8 @@
       "showing": "Showing {shown, number} of {total, plural, one {# group} other {# groups}}.",
       "showAll": "Show all {count, number}",
       "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
+      "connect": "The code reports errors to {tracker}, and no production error is stored. Connected, each error group names the function it was raised in.",
+      "connectButton": "Copy prompt for your agent",
       "reasons": {
         "release_unknown": "release not set",
         "release_unreadable": "release not in this clone",
@@ -2756,7 +2759,7 @@
       "hotspots": "hotspots {score} ({delta})",
       "hotspotsSteady": "hotspots {score} (no change)",
       "firstWeek": "First week: changes show from next week.",
-      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
       "nothing": "Nothing changed this week."
     }
   },

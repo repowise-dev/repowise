@@ -743,7 +743,7 @@ repowise components       # declared and derived components, owners vs activity
 repowise packages where   # where a third-party package is imported
 repowise report           # assessment, change evidence and inventory packs
 repowise report repo      # what Repowise found, most urgent first
-repowise evidence setup   # how to collect coverage, test results and profiles here
+repowise evidence setup   # coverage, test results, profiles and production errors here
 repowise perf measure -- <cmd>  # did a change make a command faster or slower?
 repowise dead-code        # unreachable code by confidence tier
 repowise doc-drift        # documentation the code no longer supports
@@ -772,7 +772,7 @@ all docs: **[docs/README.md](docs/README.md)**
 
 A repowise plugin is a Python package that feeds the engine what lives outside git:
 your issue tracker (a commit linked to a bug counts as a fix in defects, change risk
-and health), runtime evidence such as database statement statistics, your team
+and health), runtime evidence such as database statement statistics or Sentry errors, your team
 directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab issues
 are built in, and Linear issues are one install away:
 

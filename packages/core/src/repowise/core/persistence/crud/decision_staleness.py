@@ -12,7 +12,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..decision_graph import sync_links_from_record
-from ..models import DecisionAcceptance, DecisionEvidence, DecisionRecord, GitMetadata, _now_utc
+from ..models import DecisionEvidence, DecisionRecord, GitMetadata, _now_utc
+from .host_authority import acceptances
 
 logger = structlog.get_logger(__name__)
 
@@ -400,18 +401,37 @@ async def latest_grant_times(
     """
     from repowise.core.analysis.decisions.lifecycle import GRANTING_ACTIONS
 
+    a = acceptances()
     q = (
-        select(DecisionAcceptance.decision_id, func.max(DecisionAcceptance.created_at))
+        select(a.decision_id, func.max(a.created_at))
         .where(
-            DecisionAcceptance.repository_id == repository_id,
-            DecisionAcceptance.action.in_(sorted(GRANTING_ACTIONS)),
-            DecisionAcceptance.accepter_kind.in_(_REVIEWING_KINDS),
+            a.repository_id == repository_id,
+            a.action.in_(sorted(GRANTING_ACTIONS)),
+            a.accepter_kind.in_(_REVIEWING_KINDS),
         )
-        .group_by(DecisionAcceptance.decision_id)
+        .group_by(a.decision_id)
     )
     if decision_ids is not None:
-        q = q.where(DecisionAcceptance.decision_id.in_(sorted(set(decision_ids))))
+        q = q.where(a.decision_id.in_(sorted(set(decision_ids))))
     return dict((await session.execute(q)).all())
+
+
+async def regranted_score(
+    session: AsyncSession, record: DecisionRecord, accepted_at: datetime
+) -> float | None:
+    """*record*'s staleness counted from a grant at *accepted_at*, when that lowers it.
+
+    A later anchor only lowers the score. A rise means a file this store has
+    no metadata for yet, such as one added since the last index, which the
+    next index scores with the full picture, so it reads as ``None``.
+    """
+    from repowise.core.analysis.decisions.staleness import compute_staleness
+
+    affected = json.loads(record.affected_files_json or "[]")
+    scope = (await _rule_scopes(session, record.repository_id, {record.id: affected}))[record.id]
+    git_meta = await _fill_git_meta_gaps(session, record.repository_id, {}, set(scope))
+    score = compute_staleness(record.created_at, scope, git_meta, accepted_at=accepted_at)
+    return score if score < (record.staleness_score or 0.0) else None
 
 
 async def rescore_decision_staleness(session: AsyncSession, record: DecisionRecord) -> None:
@@ -429,15 +449,8 @@ async def rescore_decision_staleness(session: AsyncSession, record: DecisionReco
     grants = await latest_grant_times(session, record.repository_id, [record.id])
     if record.id not in grants:
         return
-    from repowise.core.analysis.decisions.staleness import compute_staleness
-
-    scope = (await _rule_scopes(session, record.repository_id, {record.id: affected}))[record.id]
-    git_meta = await _fill_git_meta_gaps(session, record.repository_id, {}, set(scope))
-    score = compute_staleness(record.created_at, scope, git_meta, accepted_at=grants[record.id])
-    # A later anchor only lowers the score. A rise means a file this store has
-    # no metadata for yet, such as one added since the last index, which the
-    # next index scores with the full picture.
-    if score < (record.staleness_score or 0.0):
+    score = await regranted_score(session, record, grants[record.id])
+    if score is not None:
         record.staleness_score = score
         record.updated_at = _now_utc()
     # The grant is a reading of the rule against the code as it stands, so an

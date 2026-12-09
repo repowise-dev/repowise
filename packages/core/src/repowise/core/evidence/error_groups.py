@@ -244,17 +244,56 @@ def _start_line(by_file: Mapping[str, Any], path: str, symbol_id: str) -> int | 
     return None
 
 
-def _route_handler(entry: Mapping[str, Any], code: SampleCode, routes: Any) -> str | None:
+def _route_handler(
+    entry: Mapping[str, Any], code: SampleCode, routes: Any, joined: Sequence[str]
+) -> str | None:
     """The handler of the sample's route, like a ``route_latency`` row's, only
-    at a sample commit the index can vouch for and when its file did not change."""
+    at a sample commit the index can vouch for and when its file did not change.
+
+    In a repository of several services (:func:`_ran_in_service`), the
+    handler's service must also be the one the error ran in. Two services may
+    serve one route template, and the one the index read need not be the one
+    that failed (a Django router's route the index cannot see, beside a
+    FastAPI service's)."""
     from repowise.core.ingestion.symbol_identity import file_of_symbol
 
     from .route_join import match_route
 
     if entry["method"] is None or entry["route"] is None or code.refused is not None:
         return None
-    handler = match_route(entry["method"], entry["route"], routes or {}).symbol_id
-    return None if handler is None or file_of_symbol(handler) in code.changed else handler
+    routes = routes or {}
+    handler = match_route(entry["method"], entry["route"], routes).symbol_id
+    if handler is None or file_of_symbol(handler) in code.changed:
+        return None
+    return handler if _ran_in_service(handler, routes, joined) else None
+
+
+def _ran_in_service(handler: str, routes: Any, joined: Sequence[str]) -> bool:
+    """Whether the sample's joined frames (*joined*, their files) ran in
+    *handler*'s service: none lies under another service the stored routes
+    name, and, unless the handler's service is the repository root, one lies
+    under it. True when the routes name no services (one service).
+    Ceiling: a service with no stored route is unknown, so a frame there does
+    not count against the handler."""
+    named = {getattr(r, "service", None) for rows in routes.values() for r in rows}
+    own = {
+        getattr(r, "service", None)
+        for rows in routes.values()
+        for r in rows
+        if r.handler_symbol_id == handler
+    }
+    if own & {None, ""}:
+        return True
+
+    def under(path: str, services: set[Any]) -> bool:
+        return any(
+            isinstance(s, str) and s not in ("", ".") and path.startswith(f"{s.rstrip('/')}/")
+            for s in services
+        )
+
+    if any(under(p, named - own) for p in joined):
+        return False
+    return "." in own or any(under(p, own) for p in joined)
 
 
 def join_stack(
@@ -270,6 +309,8 @@ def join_stack(
     *samples* holds the :class:`SampleCode` of each distinct sample commit;
     *routes* is the route index (``route_join.route_index``).
     """
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
     code = samples.get(entry["sample_commit"]) or SampleCode(refused=RELEASE_UNKNOWN)
     placed = [(_place(f, by_file, origins, code), f) for f in entry["frames"]]
     raised = raised_frame(entry["frames"], origins)
@@ -278,7 +319,8 @@ def join_stack(
     else:
         (raised_id, raised_reason), _ = next(p for p in placed if p[1] is raised)
         raised_line = raised["line"] if raised_id is not None else None
-    handler = _route_handler(entry, code, routes)
+    joined = [file_of_symbol(sid) for (sid, _), _ in placed if sid]
+    handler = _route_handler(entry, code, routes, joined)
     frames_json = json.dumps(
         [
             {"symbol_id": sid, "reason": why, "depth": f["depth"], "chain": f["chain"]}

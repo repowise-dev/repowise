@@ -53,12 +53,6 @@ UNMODELLED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/repos/{repo_id}/health/map"),
         ("GET", "/api/repos/{repo_id}/health/modules"),
         ("GET", "/api/repos/{repo_id}/health/overview"),
-        ("GET", "/api/repos/{repo_id}/health/performance-opportunities"),
-        ("GET", "/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}"),
-        (
-            "GET",
-            "/api/repos/{repo_id}/health/performance-opportunities/{opportunity_id}/findings",
-        ),
         ("GET", "/api/repos/{repo_id}/health/tests-reaching"),
         ("GET", "/api/repos/{repo_id}/overview-summary"),
         ("POST", "/api/repos/{repo_id}/preflight"),

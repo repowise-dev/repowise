@@ -181,6 +181,15 @@ def _one_series(
     return [g for g in groups if getattr(g, attr) == chosen]
 
 
+def file_workload(run: ErrorRun) -> str | None:
+    """The one workload *run*'s groups name (an OpenTelemetry ``service.name``,
+    a ``repowise-sentry`` export's project), which its run is stored under when
+    the caller names none; None when they name none. Raises, as
+    :func:`select_series` does, when they name several."""
+    kept = _one_series(list(run.groups), "workload", None, "--workload")
+    return next((g.workload for g in kept if g.workload is not None), None)
+
+
 def sample_commit(sample: ErrorSample) -> str | None:
     """The full commit SHA the sample ran, or None: a release is one only when it is a full SHA."""
     for value in (sample.revision, sample.release):
@@ -771,7 +780,7 @@ async def _placed(
     if any(f.language in ("java", "kotlin") for f in frames):
         if "jvm" not in loaded:
             loaded["jvm"] = await load_jvm_source_paths(session, repo_id)
-        frames = list(place_jvm_frames(frames, root=runtime_root, files=loaded["jvm"]))
+        frames = list(place_jvm_frames(frames, root=runtime_root, files=loaded["jvm"], by_file_name=True))
     if any(f.language == "go" for f in frames):
         frames = _go_modules(frames, where, code)
     if any(f.language == "csharp" for f in frames):
