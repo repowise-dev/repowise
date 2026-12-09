@@ -224,6 +224,9 @@ def maybe_generate_claude_md(
     from repowise.cli.ui.brand import OK, WARN
     from repowise.cli.ui.mascot import owl_status
 
+    from repowise.cli.editor_files import file_bytes
+
+    before = file_bytes(repo_path / ".claude" / "CLAUDE.md")
     try:
         with owl_status(console_obj, f"  Generating .claude/CLAUDE.md{glyph('ellipsis')}"):
             written = run_async(_write_claude_md_async(repo_path))
@@ -236,7 +239,8 @@ def maybe_generate_claude_md(
         # is how a run could print no error and produce no file.
         console_obj.print(f"  [{WARN}].claude/CLAUDE.md skipped: repo not indexed yet[/]")
         return None
-    console_obj.print(f"  [{OK}]{glyph('ok')}[/] .claude/CLAUDE.md updated")
+    if file_bytes(written) != before:
+        console_obj.print(f"  [{OK}]{glyph('ok')}[/] .claude/CLAUDE.md updated")
     return written
 
 
