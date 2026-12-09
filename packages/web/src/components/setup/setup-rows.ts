@@ -615,8 +615,6 @@ function rewriteRow(s: SetupResponse, o: DeriveOptions): SetupRow {
 
 const EVIDENCE_COMMAND = "repowise evidence setup";
 
-/** Evidence statuses that rank nothing from the stored runs (another commit, nothing mapped). */
-const EVIDENCE_UNRANKED = new Set(["stale", "not_ranked", "needs_update", "ahead_of_index"]);
 
 /**
  * The running system: profiles, benchmarks and every stored run from
@@ -642,7 +640,9 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
       verify: "status" as const,
     },
   };
-  if (stale || EVIDENCE_UNRANKED.has(o.evidenceStatus ?? "")) {
+  // Only runs measured at another commit need a refresh; a run that ranks
+  // nothing at this commit, or waits on the index, is a different fix.
+  if (stale || o.evidenceStatus === "stale") {
     return {
       ...base,
       tone: "attention",
@@ -665,7 +665,8 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   }
   // A stored run counts once the `runtime_missing` step is gone: while it is open, only
   // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
-  if (o.evidenceStatus === "measured" && !setupStep(s, "runtime_missing")) {
+  const stored = Boolean(o.evidenceStatus) && o.evidenceStatus !== "no_runtime_data";
+  if (stored && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };

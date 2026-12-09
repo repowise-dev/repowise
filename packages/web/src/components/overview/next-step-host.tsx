@@ -42,10 +42,13 @@ export function NextStepHost({ repoId }: { repoId: string }) {
   const copy = useNextStepCopy();
   const { data } = useSetupData(repoId);
   // Until Setup answers, the card waits rather than offering a step that may be done.
-  const facts = data ? ladderFacts(data) : null;
-  if (!data || !facts) return null;
-  const agentConnected = data.setup?.onboarding_step?.stage === "connect_agent" ? false : rungDone(facts, 2);
-  const syncOpen = (data.setup?.actions ?? []).some((a) => a.rule === "sync_hook_missing");
+  if (!data) return null;
+  const facts = ladderFacts(data);
+  // With the steps unreadable, the calls still say whether an agent has called.
+  const called = facts ? rungDone(facts, 2) : data.calls.first_call_at ? true : data.calls_available ? false : null;
+  const agentConnected = data.setup?.onboarding_step?.stage === "connect_agent" ? false : called;
+  const syncOpen =
+    data.sync.installed === false || (data.setup?.actions ?? []).some((a) => a.rule === "sync_hook_missing");
   const setup = `/repos/${repoId}/settings/setup`;
   return (
     <NextStepCard
@@ -53,7 +56,7 @@ export function NextStepHost({ repoId }: { repoId: string }) {
       agentWaiting={data.setup?.agent?.state === "configured"}
       syncOpen={syncOpen}
       agentConnected={agentConnected}
-      progress={ladderProgress(facts)}
+      progress={facts ? ladderProgress(facts) : undefined}
       // Setup's rows carry their ids as anchors.
       agentHref={`${setup}#agent`}
       syncHref={`${setup}#sync`}

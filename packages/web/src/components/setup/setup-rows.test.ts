@@ -373,11 +373,13 @@ describe("setup steps on the rows", () => {
   });
 
   it("never reads stale evidence as on: another commit, or the runtime_stale step, needs attention", () => {
-    for (const status of ["stale", "not_ranked", "needs_update", "ahead_of_index"]) {
-      const stale = row(deriveSetup(setupFixture(), { ...OPTS, evidenceStatus: status }), "evidence");
-      expect(stale.tone).toBe("attention");
-      expect(stale.detail).toEqual({ key: "evidence.detailStale" });
-      expect(stale.action).toEqual({ kind: "prompt" });
+    const stale = row(deriveSetup(setupFixture(), { ...OPTS, evidenceStatus: "stale" }), "evidence");
+    expect(stale.tone).toBe("attention");
+    expect(stale.detail).toEqual({ key: "evidence.detailStale" });
+    expect(stale.action).toEqual({ kind: "prompt" });
+    // A run at this commit that ranks nothing is not "measured at another commit".
+    for (const status of ["not_ranked", "ahead_of_index"]) {
+      expect(row(deriveSetup(setupFixture(), { ...OPTS, evidenceStatus: status }), "evidence").tone).not.toBe("attention");
     }
     const impact = "The newest run was ingested 40 days before the latest commit.";
     const old = row(

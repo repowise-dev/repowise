@@ -787,7 +787,7 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
                 )
             index = await setup_status.index_section(session, repo)
             view = await load_actions_view(session, repo_id, setup=facts, keep_setup=True)
-            measured = await _evidence_measured(session, repo_id, facts.runtime_stored)
+            evidence_stale = await _evidence_stale(session, repo_id, facts.runtime_stored)
     except Exception as exc:  # one member must not cost the page
         _log.warning("workspace setup: %s unavailable: %s", member.alias, exc)
         return WorkspaceSetupRepo(
@@ -809,7 +809,7 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
         evidence=_evidence_state(
             facts.runtime_stored,
             facts.evidence_files,
-            stale="runtime_stale" in steps or measured is False,
+            stale="runtime_stale" in steps or evidence_stale,
         ),
         open=int(block.get("open") or 0),
         offer=block.get("offer"),
@@ -819,13 +819,13 @@ async def _member_setup(request: Request, member, repo_id: str | None) -> Worksp
     )
 
 
-async def _evidence_measured(session: Any, repo_id: str, stored: bool | None) -> bool | None:
-    """Whether stored evidence ranks anything at this commit; None with none stored."""
+async def _evidence_stale(session: Any, repo_id: str, stored: bool | None) -> bool:
+    """Whether the stored runs were measured at another commit, so nothing ranks from them."""
     if not stored:
-        return None
+        return False
     from repowise.core.persistence import crud
 
-    return await crud.measured_status(session, repo_id) == "measured"
+    return await crud.measured_status(session, repo_id) == "stale"
 
 
 def _evidence_state(stored: bool | None, found: tuple, *, stale: bool = False) -> str | None:
