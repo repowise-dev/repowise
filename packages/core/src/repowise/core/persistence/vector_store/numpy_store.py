@@ -60,8 +60,9 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,6 +92,7 @@ __all__ = [
     "VectorStoreUnreadableError",
     "clear_keyless_store_mark",
     "embedder_identity",
+    "has_pending_decision_rekey",
     "keyless_store_marked",
     "legacy_store_present",
     "mark_keyless_store",
@@ -225,6 +227,17 @@ def clear_keyless_store_mark(store_dir: str | Path) -> None:
 def keyless_store_marked(store_dir: str | Path) -> bool:
     """Whether a keyless run stood in for a store at *store_dir* it never wrote."""
     return (Path(store_dir).parent / KEYLESS_MARKER).is_file()
+
+
+#: Undo journals of an interrupted decision-vector rekey, one per repository
+#: (see :mod:`repowise.core.persistence.decision_id_migration`). They sit in
+#: the store directory, which the sweep leaves alone apart from ``seg-`` files.
+DECISION_REKEY_JOURNAL_GLOB = "decision-vectors-*.undo"
+
+
+def has_pending_decision_rekey(store_dir: str | Path) -> bool:
+    """Whether an interrupted decision-vector rekey left an undo journal here."""
+    return any(Path(store_dir).glob(DECISION_REKEY_JOURNAL_GLOB))
 
 
 def embedder_identity(embedder: object) -> str | None:
@@ -1110,6 +1123,111 @@ class NumpyVectorStore(VectorStore):
             self._forget_view()
             self._metas.clear()
 
+    # -- stored rows (decision-vector rekeys) --------------------------------
+
+    def _stored_rows(self, page_ids: set[str]) -> dict[str, dict]:
+        """Each live row of *page_ids* as plain data: its vector and metadata."""
+        self._refresh()
+        with self._state_lock:
+            ordered = list(self._ordered)
+        live = _live_rows([seg.meta for seg in ordered])
+        rows: dict[str, dict] = {}
+        for page_id in sorted(page_ids):
+            where = live.get(page_id)
+            if where is None:
+                continue
+            seg, row = ordered[where[0]], where[1]
+            meta = seg.meta
+            rows[page_id] = {
+                "page_id": page_id,
+                "vector": [float(v) for v in seg.vectors[row]],
+                "title": meta.titles[row],
+                "page_type": meta.page_types[row],
+                "target_path": meta.target_paths[row],
+                "snippet": seg.snippet(row),
+            }
+        return rows
+
+    @staticmethod
+    def _row_from_stored(page_id: str, stored: dict) -> _Row:
+        return _Row(
+            page_id=page_id,
+            vector=stored["vector"],
+            title=stored["title"],
+            page_type=stored["page_type"],
+            target_path=stored["target_path"],
+            snippet=stored["snippet"],
+        )
+
+    async def existing_page_ids(self, page_ids: set[str]) -> set[str]:
+        if not page_ids:
+            return set()
+        await self.open()
+        with self._state_lock:
+            ordered = list(self._ordered)
+        live = _live_rows([seg.meta for seg in ordered])
+        return {page_id for page_id in page_ids if page_id in live}
+
+    async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
+        """Copy stored rows to new ids in one commit, without embedding.
+
+        Every source is read before anything is written, so a chain through an
+        occupied id (``a -> b``, ``b -> c``) copies the values each source held.
+        """
+        if not mapping:
+            return set()
+        before = await asyncio.to_thread(self._stored_rows, set(mapping))
+        if not before:
+            return set()
+        rows = [self._row_from_stored(mapping[old], stored) for old, stored in before.items()]
+        await asyncio.to_thread(self._commit, rows, [])
+        return set(before)
+
+    async def vectors_match(self, page_ids: set[str]) -> bool:
+        """Whether every id holds the same vector and the same stored metadata."""
+        if not page_ids:
+            return False
+        rows = await asyncio.to_thread(self._stored_rows, set(page_ids))
+        if rows.keys() != page_ids:
+            return False
+        values = [{k: v for k, v in row.items() if k != "page_id"} for row in rows.values()]
+        return all(values[0] == value for value in values[1:])
+
+    def decision_vector_journal(self, repository_id: str) -> Path:
+        # One store can hold several repositories (a workspace), so one journal each.
+        identity = sha256(repository_id.encode()).hexdigest()
+        return self._dir / f"decision-vectors-{identity}.undo"
+
+    def decision_rekey_pending(self) -> bool:
+        return has_pending_decision_rekey(self._dir)
+
+    async def refresh_vector_snapshot(self) -> None:
+        """Read the manifest again, so rows another process committed are seen."""
+        await self.open()
+
+    async def snapshot_vectors(self, page_ids: set[str]) -> dict[str, dict | None]:
+        """Each id's stored row as plain JSON data, or ``None`` when it has none."""
+        before: dict[str, dict | None] = dict.fromkeys(page_ids)
+        if page_ids:
+            before.update(await asyncio.to_thread(self._stored_rows, set(page_ids)))
+        return before
+
+    async def restore_vectors(self, before: dict[str, dict | None]) -> None:
+        """Put back exactly *before*: its rows written, its ``None`` ids deleted."""
+        rows = [self._row_from_stored(key, row) for key, row in before.items() if row is not None]
+        deletes = sorted(key for key, row in before.items() if row is None)
+        if rows or deletes:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(self._commit, rows, deletes)
+
+    async def preserve_vectors(self, page_ids: set[str]) -> Callable[[], Awaitable[None]]:
+        before = await self.snapshot_vectors(page_ids)
+
+        async def restore() -> None:
+            await self.restore_vectors(before)
+
+        return restore
+
     # -- writes -------------------------------------------------------------
 
     @staticmethod
@@ -1288,6 +1406,10 @@ class NumpyVectorStore(VectorStore):
         current = embedder_identity(self._embedder)
         width = self._write_width(rows, dim)
         if dim is not None and dim != width:
+            if self.decision_rekey_pending():
+                raise RuntimeError(
+                    "Cannot replace the vector store while a decision rekey is pending"
+                )
             logger.warning(
                 "vector_store_rebuilt path=%s old=%s/%s new=%s/%s",
                 self._dir,
