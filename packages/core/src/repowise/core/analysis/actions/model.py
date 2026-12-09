@@ -38,6 +38,9 @@ ActionRule = Literal[
     # is the order ``repowise next``, Do next, the Setup page and the agent's
     # setup pass list them in. The map (sync), written answers, coverage (a
     # found report ahead of "add a report"), the running system, then depth.
+    # On the running system, runs already on disk or stored lead, then the
+    # plugins (error tracker, database, issue tracker, as the catalog lists
+    # them) and their sources, and the generic "profile a real run" last.
     # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
     "docs_model_ready",
@@ -47,10 +50,10 @@ ActionRule = Literal[
     "coverage_missing",
     "coverage_stale",
     "evidence_found",
-    "runtime_missing",
     "runtime_stale",
     "plugin_suggested",
     "sources_unsynced",
+    "runtime_missing",
     "settings_suggested",
     "always_load_suggested",
     "distill_suggested",
@@ -118,6 +121,8 @@ RULE_VIEW: dict[str, str | None] = {
     "evidence_found": "repo.production",
     "runtime_missing": "repo.production",
     "runtime_stale": "repo.production",
+    # A plugin row's own entry overrides both (``engine._landing``): issue
+    # history lands on Commits.
     "plugin_suggested": "repo.production",
     "sources_unsynced": "repo.production",
     "settings_suggested": "repo.settings",

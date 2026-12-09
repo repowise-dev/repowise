@@ -3506,7 +3506,8 @@
       "hidden": {
         "tests": "覆盖率步骤已隐藏，点击显示",
         "docs": "文档步骤已隐藏，点击显示",
-        "production": "生产环境步骤已隐藏，点击显示"
+        "production": "生产环境步骤已隐藏，点击显示",
+        "commits": "问题历史步骤已隐藏，点击显示"
       },
       "hosted": {
         "docs": "或使用 repowise.dev，已含模型",
