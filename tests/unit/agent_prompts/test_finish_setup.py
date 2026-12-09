@@ -112,4 +112,4 @@ def test_the_pass_connects_an_agent_first_when_none_has_called() -> None:
     connect = FINISH_SETUP.index("`stage` `connect_agent`")
     assert connect < FINISH_SETUP.index("`stage` `build_docs`")
     assert "`.repowise/mcp.json`" in FINISH_SETUP
-    assert "restart the agent" in FINISH_SETUP
+    assert "restart the agent so it loads them" in FINISH_SETUP

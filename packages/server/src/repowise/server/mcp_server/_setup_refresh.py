@@ -100,7 +100,10 @@ def _mark_called(root: str) -> None:
     from repowise.core.savings.contracts import utc_text
     from repowise.core.setup_state import record_agent_call
 
-    record_agent_call(root, utc_text(datetime.now(UTC)))
+    try:
+        record_agent_call(root, utc_text(datetime.now(UTC)))
+    except Exception:  # best-effort: the call already answered
+        logger.debug("setup call mark failed", exc_info=True)
 
 
 def _offering(root: str) -> bool:

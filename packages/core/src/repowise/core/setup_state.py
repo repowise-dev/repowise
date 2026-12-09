@@ -176,21 +176,21 @@ def record_agent_call(root: str | Path, at: str) -> None:
         }
     }
     left = state.get("open")
-    if isinstance(left, int) and left > 0:
-        changes["open"] = left - 1
-    if _offers_once_called(state):
+    left = left - 1 if isinstance(left, int) and left > 0 else 0
+    changes["open"] = left
+    # Never an offer with no step to count (a rung held open by a snooze only).
+    if left and has_setup_rows(state) and not state.get("dismissed") and not state.get("completed"):
         changes["offer"] = FINISH_SETUP_OFFER
     write_setup_state(root, **changes)
 
 
-def _offers_once_called(state: Mapping[str, Any]) -> bool:
-    """A ladder rung (1-5) has a row, and the pass is neither dismissed nor done.
+def has_setup_rows(state: Mapping[str, Any]) -> bool:
+    """Whether the last answer has a row on a ladder rung (1-5).
 
-    Depth rows alone offer nothing, as in ``setup_block``.
+    Depth rows alone are tuning, not a setup step, as in ``setup_block``.
     """
     opened = state.get("rungs_open")
-    rows_left = isinstance(opened, list) and any(r in range(1, 6) for r in opened)
-    return rows_left and not state.get("dismissed") and not state.get("completed")
+    return isinstance(opened, list) and any(r in range(1, 6) for r in opened)
 
 
 def suggestions_unlocked(root: str | Path, view: Mapping[str, Any] | None = None) -> bool:
@@ -223,6 +223,7 @@ __all__ = [
     "STATE_FILE",
     "STEPS_RAN",
     "docs_priced",
+    "has_setup_rows",
     "offered_steps",
     "read_setup_state",
     "record_agent_call",

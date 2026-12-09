@@ -185,3 +185,14 @@ def test_an_agent_call_with_no_answer_writes_nothing(tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
     assert read_setup_state(tmp_path) == {}
+
+
+def test_an_agent_call_never_stores_an_offer_with_no_step_to_count(tmp_path: Path) -> None:
+    # Rung 4 is held open only by a snooze: the agent rung was the one step counted.
+    (tmp_path / ".repowise").mkdir()
+    _fresh(tmp_path, open=1, rungs_open=[4])
+
+    record_agent_call(tmp_path, "2026-12-09T10:00:00.000000Z")
+
+    state = read_setup_state(tmp_path)
+    assert state["open"] == 0 and state["offer"] is None

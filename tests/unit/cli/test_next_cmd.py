@@ -697,10 +697,10 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
         ],
         default_repo="api",
     ).save(tmp_path)
-    for name, open_steps in (("api", 0), ("web", 3)):
+    for name, open_steps, rungs in (("api", 0, []), ("web", 3, [1, 4, 7])):
         (tmp_path / name / ".repowise").mkdir(parents=True)
         (tmp_path / name / ".repowise" / "setup.json").write_text(
-            json.dumps({"open": open_steps}), encoding="utf-8"
+            json.dumps({"open": open_steps, "rungs_open": rungs}), encoding="utf-8"
         )
         (tmp_path / name / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
     (tmp_path / "docs" / ".repowise").mkdir(parents=True)  # a config, no index
@@ -721,9 +721,11 @@ def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
     assert out == render_finish_setup_workspace([str(tmp_path / "web")]) + "\n"
     monkeypatch.chdir(tmp_path)
     # Every member says zero steps left: one line, not a pass over finished repos.
-    (tmp_path / "web" / ".repowise" / "setup.json").write_text('{"open": 0}', encoding="utf-8")
-    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
-    assert out == "Setup has no step left in any indexed repository of this workspace.\n"
+    # Only the agent rung (no row to work) or only depth rows left: not listed either.
+    for answer in ('{"open": 0}', '{"open": 1, "rungs_open": []}', '{"open": 0, "rungs_open": [7]}'):
+        (tmp_path / "web" / ".repowise" / "setup.json").write_text(answer, encoding="utf-8")
+        out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False)
+        assert out.output == "Setup has no step left in any indexed repository of this workspace.\n"
 
 
 def test_a_depth_row_never_leads_it_folds(canned, tmp_path: Path) -> None:
@@ -753,3 +755,22 @@ def test_the_list_reads_setup_steps_past_the_stored_cap_json_does_not(
     _run(str(tmp_path))
     _run(str(tmp_path), "--format", "json")
     assert asked == [True, False]
+
+
+def test_init_stores_the_first_setup_answer_for_the_first_call_to_mark(tmp_path: Path) -> None:
+    """With no answer stored, an agent's first call has nothing to mark called."""
+    from repowise.cli.commands.init_cmd._finish import _record_setup_answer
+    from repowise.core.setup_state import read_setup_state, record_agent_call
+
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+    assert read_setup_state(repo_path) == {}
+
+    _record_setup_answer(repo_path)
+
+    stored = read_setup_state(repo_path)
+    assert stored["agent"]["state"] in ("none", "configured") and stored["open"] >= 1
+    record_agent_call(repo_path, "2026-12-09T10:00:00.000000Z")
+    assert read_setup_state(repo_path)["offer"] == "finish_setup"
+
