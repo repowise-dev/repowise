@@ -179,9 +179,9 @@ def _callee_before(content: str, end: int) -> re.Match[str] | None:
     """:data:`_CALLEE_BEFORE_RE` ending at *end*, the callee of the call opening there.
 
     A search over the window tries the pattern at every character, and this
-    runs at every string-argument call of every file. With
-    no type arguments the callee is the identifier just before *end*, so it is
-    matched there directly.
+    runs at every string-argument call of every file. With no type arguments
+    the callee is the identifier just before *end*, so it is matched there
+    directly.
     """
     lo = max(0, end - _CALLEE_WINDOW)
     i = end
