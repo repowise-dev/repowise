@@ -125,6 +125,7 @@ def run_summary(run: InitRun, gaps: list[str]) -> dict[str, Any]:
         files_written=_relative(run.repo_path, run.files_written),
         findings=run.stood_out.as_summary() if run.stood_out is not None else None,
         first_prompt=run.first_prompt,
+        onboarding=run.onboarding,
         report=_report(getattr(run, "first_look", None)),
         **next_fields(run.next_steps),
         **_setup_fields(run.setup_outcome),

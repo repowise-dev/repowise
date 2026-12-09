@@ -370,11 +370,17 @@ def view_onboarding(view: Mapping[str, Any], root: str | Path) -> dict[str, Any]
         connected=connected,
         sync_missing=sync_missing,
     )
-    if step.stage == "explore":
-        return None
+    return None if step.stage == "explore" else step_fields(step)
+
+
+def step_fields(step: OnboardingStep) -> dict[str, Any]:
+    """An onboarding step as ``next --format json`` and ``init --progress json`` serve it.
+
+    ``rung`` is ``None`` for ``explore``, which stands on no rung (the ranked list).
+    """
     return {
         "stage": step.stage,
-        "rung": STAGE_RUNG[step.stage],
+        "rung": STAGE_RUNG.get(step.stage),
         "title": step.title,
         "impact": step.impact,
         "command": step.command or None,
@@ -399,6 +405,7 @@ __all__ = [
     "onboarding_step",
     "onboarding_step_at",
     "setup_block",
+    "step_fields",
     "stored_rungs_done",
     "view_onboarding",
 ]

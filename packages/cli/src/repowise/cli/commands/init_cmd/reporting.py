@@ -117,6 +117,8 @@ class Completion(NamedTuple):
     #: None for a workspace, whose panel has no findings block.
     stood_out: StoodOut | None
     first_prompt: str
+    #: The step the panel led with (``actions.setup.step_fields``); None for a workspace.
+    onboarding: dict[str, Any] | None = None
 
 
 def show_completion(
@@ -193,7 +195,10 @@ def show_completion(
 
     if verbose:
         _show_generation_checks(result)
-    return Completion(steps, stood_out, facts.first_prompt)
+    from repowise.core.analysis.actions.setup import step_fields
+
+    onboarding = step_fields(facts.next_step) if facts.next_step is not None else None
+    return Completion(steps, stood_out, facts.first_prompt, onboarding)
 
 
 def _next_step(repo_path: Path) -> Any:

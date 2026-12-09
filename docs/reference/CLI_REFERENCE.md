@@ -229,7 +229,7 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `id`, `name`, `command`), `onboarding` (the step the finish panel leads with: `stage`, `rung`, `title`, `impact`, `command`, the same object as `repowise next --format json`; null when the run ended before the panel), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
   `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
   long-running commands).
 
