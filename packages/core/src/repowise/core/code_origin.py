@@ -1667,6 +1667,8 @@ _GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?
 _GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
 _GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\((?:\s*//.*)?$")
 _GO_IMPORT_BLOCK_END_RE = re.compile(r"^\);?(?:\s*//.*)?$")
+# The constraint spellings go/build reads before the ``package`` clause.
+_GO_BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
 
 
 def _go_constraint_expr(line: str, prefixes: tuple[str, ...]) -> str | None:
@@ -1733,10 +1735,8 @@ def _is_go_tooling_content(name: str, header: str) -> bool:
     """
     if not header or not name.lower().endswith(".go"):
         return False
-    # Imported here: the ingestion package imports this module.
-    from .ingestion.resolvers.go_workspace import _BUILD_TAG_PREFIXES
 
-    parsed = _split_go_header_and_body(header, _BUILD_TAG_PREFIXES)
+    parsed = _split_go_header_and_body(header, _GO_BUILD_TAG_PREFIXES)
     if parsed is None:
         return False
     constraints, body_lines = parsed
