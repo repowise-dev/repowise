@@ -664,7 +664,9 @@ repowise next --horizon quarter --all
   **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
 - Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass),
   the setup ladder's: 1 the map (sync), 2 your agent (the onboarding step, no row), 3 written answers (docs with
-  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code), 4 coverage, 5 the
+  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code; with none of those
+  and no provider set, one row offers answers that explain how and why: `repowise config set provider <provider>`,
+  listed by `repowise config explain provider`), 4 coverage, 5 the
   running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load,
   distill, decisions). The decisions row counts as done once
   `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until

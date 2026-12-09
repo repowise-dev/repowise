@@ -24,6 +24,7 @@ export type ActionRule =
   | "decisions_unchecked"
   | "docs_model_ready"
   | "provider_missing"
+  | "provider_none"
   | "settings_suggested"
   | "always_load_suggested"
   | "distill_suggested"

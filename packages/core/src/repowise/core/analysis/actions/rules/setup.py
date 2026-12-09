@@ -451,6 +451,43 @@ def provider_missing(facts: SetupFacts) -> RuleOutcome:
     )
 
 
+#: Where the providers ``config set provider`` accepts are listed, with where each key goes.
+PROVIDER_LIST_COMMAND = "repowise config explain provider"
+
+
+def provider_none(facts: SetupFacts) -> RuleOutcome:
+    """Nothing here can write an answer: no provider, key, local model or signed-in agent CLI.
+
+    The two rows above it cover a model that is found; this one is the rest, so
+    the three never show together.
+    """
+    rule = "provider_none"
+    if not facts.provider_none:
+        return RuleOutcome(
+            rule, "evaluated", "A provider is configured, or a key, local model or agent CLI is found."
+        )
+    return _step(
+        rule,
+        title="Answers that explain how and why",
+        impact=(
+            "With a model, get_answer writes an answer from the code that explains how and why, "
+            "instead of only the matching files. It needs a model key or a local model, and a "
+            "key may cost money, so ask first."
+        ),
+        why=(WhyFact("model found", "none: no key, local model or signed-in agent CLI"),),
+        surface="setup",
+        done_when="A model provider is configured.",
+        command="repowise config set provider <provider>",
+        marks=("none",),
+        commands=(
+            ActionCommand(
+                "The providers it accepts (anthropic, openai, gemini, ollama and others)",
+                cli=PROVIDER_LIST_COMMAND,
+            ),
+        ),
+    )
+
+
 def settings_suggested(facts: SetupFacts) -> RuleOutcome:
     rule = "settings_suggested"
     if facts.synced_commits is None:
@@ -555,6 +592,7 @@ SETUP_RULES: tuple[SetupRule, ...] = tuple(
             sync_hook_missing,
             docs_model_ready,
             provider_missing,
+            provider_none,
             coverage_found,
             evidence_found,
             plugin_suggested,

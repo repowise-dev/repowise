@@ -90,6 +90,9 @@ class SetupFacts:
     #: ``(provider, cli_name, quota_note)`` when no provider is configured and a
     #: signed-in agent CLI on a paid plan is available.
     free_route: tuple[str, str, str] | None = None
+    #: No provider is configured and no key, local model or signed-in agent CLI
+    #: on a paid plan is found: nothing here can write an answer.
+    provider_none: bool = False
     #: Calls to this index from every agent, and from Claude Code alone.
     agent_calls: int | None = None
     claude_code_calls: int = 0
