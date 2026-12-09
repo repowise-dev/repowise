@@ -395,7 +395,7 @@ def register():
 | `measured_at` | When the run was measured (for a window, its end) |
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
-| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document` |
+| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document`. An error batch with no event (`{"resourceSpans": []}`) stores an empty run over it |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
 | `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
