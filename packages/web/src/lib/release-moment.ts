@@ -15,6 +15,7 @@
  */
 
 import type { ChangelogHighlight } from "@/lib/api/meta";
+import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
 const NEW_SURFACES_KEY = "repowise:new-surfaces";
@@ -185,7 +186,7 @@ function segments(path: string): string[] {
 }
 
 /** `/repos/abc/chat/123` matches `/repos/:id/chat`. A route that names a query
- *  (`/repos/:id/code-health?tab=performance`) matches only a location that
+ *  (`/repos/:id/code-health?tab=dead-code`) matches only a location that
  *  carries it, so a highlighted tab is not cleared by opening another tab. */
 export function routeMatches(route: string, location: string): boolean {
   const [routePath = "", routeQuery = ""] = route.split("?");
@@ -200,7 +201,7 @@ export function routeMatches(route: string, location: string): boolean {
 
 /** Whether the nav entry at `href` is where a highlighted `route` lives: its
  *  own page, or a page or tab beneath it that has no entry of its own
- *  (`/settings/setup` under Settings, `?tab=performance` on Code Health). The
+ *  (`/settings/setup` under Settings, `?tab=dead-code` on Code Health). The
  *  root and `exact` entries own only their own page, so Dashboard never claims
  *  every route and the workspace overview never claims its siblings. A route
  *  above every entry (`/repos/:id/report`) marks none. */
@@ -291,9 +292,9 @@ export function decideMoment(
 ): { moment: UpgradeMoment; preview: boolean } {
   const replay = previewMoment(search);
   if (replay) return { moment: replay, preview: true };
-  // `?tour=1` opens the welcome on this load: one dialog at a time, and the
+  // A tour link opens the welcome on this load: one dialog at a time, and the
   // upgrade (left unstored) waits for the next session.
-  if (sessionMomentTaken() || new URLSearchParams(search).get("tour") === "1") {
+  if (sessionMomentTaken() || tourStart(search)) {
     return { moment: "none", preview: false };
   }
   const moment = takeUpgradeMoment(version, highlights.length > 0);

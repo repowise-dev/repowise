@@ -333,8 +333,8 @@ install the [`repowise-postgres`](../../plugins/repowise-postgres/) plugin and
 give it a read-only role's URL:
 
 ```bash
-pip install repowise-postgres
-export REPOWISE_PLUGIN_POSTGRES_URL='postgresql://repowise_stats:<password>@db.example.com:5432/app?sslmode=verify-full'
+repowise plugins add postgres
+repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # paste the URL when asked
 repowise sources sync --source postgres
 ```
 
@@ -567,7 +567,7 @@ Where the groups show up (each reads every error workload's newest run):
 - `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
   with the tests of the function it was raised in (`tests`, `tests_basis`, as
   a measured row names them).
-- Dashboard: Code Health, Performance tab, a Production errors list under the
+- Dashboard: the Production page, a Production errors list under the
   production route windows: each group's type, its window's events and users,
   the sample's route and release, the function it was raised in (or why none
   is named) and its tests, with a prompt that hands the group to an agent.
@@ -599,12 +599,15 @@ first saw it after that run started. Alerts read this one rule
 When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
 run is stored, `repowise evidence setup` prints how to connect it (under
 `errors` in `--format json`), and `repowise next` lists it as the
-"Connect production errors from Sentry" setup step. The offer leaves once an
-error run is stored. A manifest counts only when its folder holds production
+"Connect production errors from Sentry" setup step (rule `plugin_suggested`,
+`plugin: "sentry"`), whether or not profiles are on disk. Both start at the
+first step left: `repowise plugins add sentry`, the settings still missing, or
+the first sync. The offer leaves
+once an error run is stored. A manifest counts only when its folder holds production
 code, so a test fixture's or an example's does not, and neither does a dev
 dependency or a `requirements-test.txt`. Read from `pyproject.toml` and `requirements*.txt`,
-`package.json`, `go.mod`, Maven and Gradle builds, `.csproj`, `Cargo.toml` and
-CMake's `find_package(sentry)`.
+`package.json`, `go.mod`, Maven and Gradle builds, `.csproj`, `Cargo.toml`,
+`Gemfile`, `composer.json` and CMake's `find_package(sentry)`.
 OpenTelemetry's API-only packages (`opentelemetry-api`, `@opentelemetry/api`,
 `go.opentelemetry.io/otel`) do not count, since a library declares them and
 they send nothing by themselves.
@@ -612,12 +615,12 @@ they send nothing by themselves.
 Sentry, through the `repowise-sentry` plugin:
 
 ```bash
-pip install repowise-sentry
+repowise plugins add sentry
 repowise config set plugins.sentry.org acme
 repowise config set plugins.sentry.projects api
 repowise config set plugins.sentry.runtime_root /app
-# .repowise/.env: an internal-integration token with org:read, project:read, event:read
-REPOWISE_PLUGIN_SENTRY_TOKEN=<token>
+# an internal-integration token with org:read, project:read, event:read
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN
 repowise sources sync --source sentry
 ```
 
@@ -625,9 +628,15 @@ The runtime root is the directory the deployed app's code lives in (a
 container's `/app`). Leave it out when the app runs from the checkout itself;
 set elsewhere and left out, groups name no function (`outside_root`).
 
+On the EU region or a self-hosted Sentry, also set
+`REPOWISE_PLUGIN_SENTRY_BASE_URL` (`https://de.sentry.io` or the instance's URL)
+in the environment that runs repowise. It says where the token is sent, so it is
+never read from `.repowise/.env`.
+
 An agent running this step from `evidence setup` asks you once for the
-organization and project slugs and to save the token in `.repowise/.env`
-yourself. It never asks for the token in the chat and never makes one up, and
+organization and project slugs and to save the token yourself with
+`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
+terminal. It never asks for the token in the chat and never makes one up, and
 it checks that the SDK's release is set to the deployed commit (below).
 
 With no token, any event's JSON (the event page's JSON link) works offline:
@@ -744,7 +753,7 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
 | MCP | `get_answer` leads speed questions with up to 3 measured rows, and production failure questions with up to 3 error groups. `get_health(include=["performance"])` lists measured rows under `performance_measured`, `get_health(include=["errors"])` the error groups. `get_context` adds a `measured` line to a function and an `errors` line where a group was raised. `get_change_risk` adds the `measured` block |
-| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
+| Dashboard | The Production page, with the measured rows beside the static findings, and production error groups once an error run is stored |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function, and production errors at `get_context(targets=["<file>"], include=["errors"])` once an error run is stored |
 | REST | The measured view, `GET /api/repos/{repo_id}/evidence/tests` and `GET /api/repos/{repo_id}/evidence/errors` |
 | Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |

@@ -53,7 +53,7 @@ so. This is the built-in `forge` issue source. It runs only once you set a
 read token:
 
 ```bash
-export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN
 repowise sources sync --source forge
 ```
 

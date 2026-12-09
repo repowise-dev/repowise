@@ -41,6 +41,7 @@ _REPO_VIEWS = (
     "files",
     "codeHealth",
     "refactoring",
+    "production",
     "tests",
     "security",
     "contributors",
@@ -49,6 +50,9 @@ _REPO_VIEWS = (
     "stats",
     "usageAndSavings",
     "settings",
+    # Settings tabs with a view of their own (``viewIdFor``'s sub-views).
+    "setup",
+    "plugins",
 )
 
 #: Every value a ``view_opened`` event may carry.

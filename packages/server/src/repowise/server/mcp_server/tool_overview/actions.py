@@ -39,16 +39,28 @@ def _compact(action: dict[str, Any], *, full: bool) -> dict[str, Any]:
         row["impact"] = _one_line(row["impact"])
     # A repository-wide target has no path; an empty one is not sent.
     row["target"] = {k: v for k, v in (action.get("target") or {}).items() if v not in (None, "")}
+    # The command that does the step, so the agent need not open the action
+    # for it. Only rows that have one, and in the default cut only setup rows,
+    # so other rows cost what they did.
+    if action.get("command") and (full or action.get("tier") == "improve_signal"):
+        row["command"] = action["command"]
+    # The catalog plugin a suggested-plugin row is about, so the agent can
+    # name it to the person. Set on those rows only, so others cost nothing.
+    if action.get("plugin"):
+        row["plugin"] = action["plugin"]
     return row
 
 
 def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any]:
     """*view* less the actions that rest on *ids*, each horizon recounted.
 
-    The agent surface carries no runtime evidence yet, so an action on a
-    cause minted from a measurement alone stays on the people's surfaces.
-    The head refills: a horizon holds ``KEEP_PER_HORIZON`` ranked actions and
-    the overview shows the first ``_PER_HORIZON`` left. Ceiling: the Fix-first
+    *ids* are measured hotspots with no next step to lead with
+    (``crud.agent_hidden``): their only step is "profile it", so they stay
+    on the people's surfaces, as ``get_health``'s Fix first leaves them out.
+    A measured cause that leads with a step and a verify command is work an
+    agent can do and stays here. The head refills: a horizon holds
+    ``KEEP_PER_HORIZON`` ranked actions and the overview shows the first
+    ``_PER_HORIZON`` left. Ceiling: the Fix-first
     rule stores actions for its top ``FIX_FIRST_ACTIONS`` items only, so a
     hidden one there is not replaced by the next Fix-first item; another
     rule's action takes the place. Keeping a spare would grow the stored view
@@ -121,9 +133,11 @@ async def _build_next_actions(
     the overview still uses.
     """
     # Imported here so ``compact_actions_view`` stays free of persistence.
+    from repowise.core.analysis.next_call import view_for_member
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
     from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
     from repowise.server.mcp_server._helpers import _cross_repo_cut
+    from repowise.server.mcp_server._meta import member_path, served_root
 
     try:
         async with session.begin_nested():
@@ -132,7 +146,9 @@ async def _build_next_actions(
                 session, repository.id, setup=setup, **_cross_repo_cut(alias)
             )
             hidden = await measured_hotspot_ids(session, repository.id, without_step=True)
-        return compact_actions_view(without_evidence(view, hidden), full=full), None
+        # A workspace member other than the default names itself in each command.
+        view = view_for_member(without_evidence(view, hidden), member_path(served_root(repository)))
+        return compact_actions_view(view, full=full), None
     except Exception as exc:
         logger.warning("get_overview: next actions unavailable: %s", exc)
         return {}, f"Next actions could not be read from this index ({type(exc).__name__})."

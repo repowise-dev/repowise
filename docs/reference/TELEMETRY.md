@@ -33,7 +33,7 @@ Every event, whatever its type, carries the same anonymous envelope:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` | Event type |
+| `event` | `command_run` / `mcp_tool_call` / `view_opened` / `update_notice_shown` / `plugin_added` / `source_synced` / `provider_configured` | Event type |
 | `anon_id` | `194639…d48a` | Random per-install id (see below) |
 | `session_id` | `e2ecb2…1158` | Random per-process id, groups one run |
 | `cli_version` | `0.62.0` | Version adoption |
@@ -130,7 +130,8 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `refresh_git_conflicts_with_full` | --refresh-git and --full cannot be combined. |
 | `refresh_git_needs_deferred_index` | --refresh-git needs an index whose git pass was deferred. |
 | `refresh_git_needs_one_repo` | --refresh-git runs on one repo, not a workspace. |
-| `update_running` | An update is running on this repo, so init waits for it. |
+| `update_running` | An update is running on this repo and holds its write lock. |
+| `decision_vectors_unsettled` | An interrupted decision rekey could not be settled, so the command stopped before its own writes. |
 | `prompt_no_tty` | A question needs an answer and there is no terminal to give it. |
 | `structural_page` | --page names a page built from code, which generate does not write. |
 | `all_pages_failed` | Every page generate planned failed, so none was written. |
@@ -146,6 +147,12 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `config_unreadable` | A config file does not parse. |
 | `env_only` | The setting can only be set through its environment variable. |
 | `invalid_value` | The value is not one the setting accepts. |
+| `not_a_repo_secret` | config set-secret was given a variable that is not a plugin secret or provider key. |
+| `not_a_variable_name` | config set-secret was given something other than a variable name. |
+| `needs_human` | The next step is a person's (typing a secret, running an install), so the command hands it over. |
+| `env_tracked` | Git tracks .repowise/.env, so a secret saved there would be committed. |
+| `unreadable_value` | The value holds a line break or ' #' that .repowise/.env would cut short. |
+| `env_unwritable` | The .repowise/.env file could not be read or written. |
 | `workspace_not_found` | No workspace at or above the folder. |
 | `no_system_graph` | The workspace has no cross-repo graph yet. |
 | `unknown_alias` | No repo in the workspace has the alias named. |
@@ -193,6 +200,8 @@ command's own refusal of an id reports `<verb>_refused` (`merge_refused`). A
 | `dir_not_empty` | The target folder is not empty. |
 | `write_failed` | Files could not be written. |
 | `unknown_source` | No issue source has the name given. |
+| `unknown_plugin` | No catalog plugin has the id given. |
+| `install_failed` | The plugin install command failed, or the plugin was not found after it. |
 | `ci_file_exists` | The CI file to write already exists. |
 | `ci_needs_write` | --ci names a file that only --write writes. |
 | `no_ci_command` | No CI command to write for this repo. |
@@ -354,7 +363,7 @@ page path, or anything shown on the page**:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `estateReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`) |
+| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `estateReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `production`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`, `setup`, `plugins`). The settings tabs Setup and Plugins report their own view; every other settings tab reports `settings` |
 
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
@@ -369,6 +378,24 @@ upgrades. The CLI reports the same thing as `update_notice_shown` on
 | Field | Example | Purpose |
 |---|---|---|
 | `properties.surface` | `mcp` / `web` | Where the notice was shown |
+
+### `plugin_added`, `source_synced`, `provider_configured` - setup steps
+
+Emitted when a setup step that connects more of the running system or a model
+ends, so we can see which steps people finish. Every field is a fixed label: a
+plugin or source not in Repowise's own catalog is sent as `other`, and a
+provider not built into Repowise as `other`. **Never a path, a token, a
+setting's value, a repository or organization name**:
+
+| Event | Field | Example | Meaning |
+|---|---|---|---|
+| `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin `repowise plugins add` installed or tried to |
+| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (declined = you said no at the prompt; a printed plan or an already installed plugin sends nothing) |
+| `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
+| `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `failed` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
+| `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |
+| `provider_configured` | `properties.provider_kind` | `api_key` / `local` / `subscription_cli` | How that provider runs |
+| `provider_configured` | `properties.surface` | `config` / `init` | Where it was stored: `repowise config set provider`, or `init`'s provider choice |
 
 ## What is **never** collected
 

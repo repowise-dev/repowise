@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,8 @@ from repowise.core.analysis.actions.setup import (
     SYNCED_COMMITS_UNLOCK,
     FoundFile,
     SetupFacts,
+    agent_usage,
+    stored_rungs_done,
 )
 
 from ...models import CoverageFile, EvidenceRun, GitCommit, Repository
@@ -49,11 +51,15 @@ async def load_setup_facts(
     rewrite_hook: bool | None = None,
     checkout: Callable[[dict[str, Any]], Awaitable[tuple[dict[str, Any], dict[str, str]]]]
     | None = None,
+    configured_agents: Callable[[], Sequence[str]] | None = None,
 ) -> SetupFacts:
     """The live setup facts for *repo_id*, whose checkout is *root*.
 
     *checkout* answers the checkout's facts from the index facts already read;
     without it :func:`checkout_facts` runs in a worker thread.
+    *configured_agents* names the agents whose config loads the repowise
+    server; it is asked only while no agent has called, and without it the
+    last stored answer stands.
     """
     root = Path(root)
     values: dict[str, Any] = {}
@@ -69,7 +75,7 @@ async def load_setup_facts(
 
     await read("coverage", lambda: _coverage_ingested(session, repo_id))
     await read("runtime", lambda: _runtime_stored(session, repo_id))
-    await read("errors", lambda: _error_reporters(session, repo_id))
+    await read("plugins", lambda: _plugin_signals(session, repo_id, root))
     await read("decisions", lambda: _background_records(session, repo_id))
     await read("history", lambda: _synced_commits(session, repo_id))
     if checkout is None:
@@ -79,10 +85,12 @@ async def load_setup_facts(
     unavailable.update(missing)
     from repowise.core.setup_state import read_setup_state, steps_ran
 
+    state = read_setup_state(root)
     return SetupFacts(
         root=str(root),
         rewrite_hook=rewrite_hook,
-        completed=bool(read_setup_state(root).get("completed")),
+        rungs_done=stored_rungs_done(state),
+        configured_agents=_configured(state, local.get("agent_calls"), configured_agents),
         ran=steps_ran(root),
         unavailable=unavailable,
         **values,
@@ -90,9 +98,26 @@ async def load_setup_facts(
     )
 
 
-async def dismiss_setup(session: AsyncSession, repo_id: str) -> None:
-    """Record that the person declined the finish-setup pass."""
-    await set_action_state(session, repo_id, SETUP_STATE_ID, state="dismissed")
+def _configured(
+    state: dict[str, Any], calls: int | None, probe: Callable[[], Sequence[str]] | None
+) -> tuple[str, ...]:
+    """The agents a config names: probed while none has called, else the last answer."""
+    if probe is not None and not calls:
+        try:
+            return tuple(probe())
+        except Exception as exc:  # one fact must not cost the list
+            logger.warning("setup: agent configs unavailable: %s", exc)
+    agent = state.get("agent")
+    last = agent.get("configured") if isinstance(agent, dict) else None
+    return tuple(n for n in last if isinstance(n, str)) if isinstance(last, list) else ()
+
+
+async def dismiss_setup(session: AsyncSession, repo_id: str, *, dismissed: bool = True) -> None:
+    """Record that the person declined the finish-setup pass, or (*dismissed*
+    false) clear that answer so the pass is offered again."""
+    await set_action_state(
+        session, repo_id, SETUP_STATE_ID, state="dismissed" if dismissed else None
+    )
 
 
 # -- the index ----------------------------------------------------------------
@@ -112,10 +137,18 @@ async def _runtime_stored(session: AsyncSession, repo_id: str) -> dict[str, Any]
     return {"runtime_stored": row.first() is not None}
 
 
-async def _error_reporters(session: AsyncSession, repo_id: str) -> dict[str, Any]:
-    from repowise.core.evidence.runtime_setup import unconnected_error_reporters
+async def _plugin_signals(session: AsyncSession, repo_id: str, root: Path) -> dict[str, Any]:
+    """Why the repository suggests each catalog entry, and whether an error run is stored.
 
-    return {"error_reporters": await unconnected_error_reporters(session, repo_id)}
+    The catalog rows themselves read the checkout (:func:`_plugins`).
+    """
+    from repowise.core.evidence.runtime_setup import errors_stored
+    from repowise.core.plugins.catalog import load_signals
+
+    return {
+        "errors_stored": await errors_stored(session, repo_id),
+        "plugin_signals": await load_signals(session, repo_id, root),
+    }
 
 
 async def _background_records(session: AsyncSession, repo_id: str) -> dict[str, Any]:
@@ -176,12 +209,13 @@ def checkout_facts(
             "runtime",
             lambda: _evidence(root, find_evidence) if known.get("runtime_stored") is False else {},
         ),
-        ("ledger", lambda: _usage(root)),
+        ("ledger", lambda: agent_usage(root)),
         # A failed history read leaves suggestions unread; settings_suggested
         # then reports the history as unavailable.
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
         ("model", lambda: _model(root)),
         ("sources", lambda: _sources(root)),
+        ("plugins", lambda: _plugins(root, known)),
     )
     for name, reader in readers:
         try:
@@ -207,9 +241,25 @@ def _sync(root: Path) -> dict[str, Any]:
 
 
 def _sources(root: Path) -> dict[str, Any]:
-    from repowise.core.source_sync import unsynced_sources
+    from repowise.core.source_sync import sources_by_sync
 
-    return {"unsynced_sources": unsynced_sources(root)}
+    unsynced, synced = sources_by_sync(root)
+    return {"unsynced_sources": unsynced, "source_synced": bool(synced)}
+
+
+def _plugins(root: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """The catalog rows the index's signals suggest, each at its first missing step.
+
+    Nothing when the signals could not be read: that read is already named
+    unavailable, and the step reports it so.
+    """
+    from repowise.core.plugins.catalog import catalog_rows
+
+    signals = known.get("plugin_signals")
+    if signals is None:
+        return {}
+    rows = catalog_rows(root, signals=signals, errors_stored=bool(known.get("errors_stored")))
+    return {"plugins": tuple(r for r in rows if r.signal is not None)}
 
 
 def _found(
@@ -245,23 +295,6 @@ def _evidence(root: Path, find: FindEvidence | None = None) -> dict[str, Any]:
 
     found = (find or discover_evidence)(root)
     return {"evidence_files": _found(root, [p for p, _ in found], [k for _, k in found])}
-
-
-def _usage(root: Path) -> dict[str, Any]:
-    from repowise.core.agents.identity import CLAUDE_CODE
-    from repowise.core.savings.service import load_agent_usage
-
-    usage = load_agent_usage(root)
-    if usage is None:
-        # No ledger yet is no calls yet; an unreadable one is a read error
-        # the service already folds into None as well, so both read as zero.
-        return {"agent_calls": 0, "claude_code_calls": 0, "first_call_at": None}
-    claude = usage.get(CLAUDE_CODE.slug)
-    return {
-        "agent_calls": sum(u.calls for u in usage.values()),
-        "claude_code_calls": claude.calls if claude else 0,
-        "first_call_at": min((u.first for u in usage.values()), default=None),
-    }
 
 
 def _settings(root: Path, synced: int) -> dict[str, Any]:
@@ -305,10 +338,12 @@ def _model(root: Path) -> dict[str, Any]:
         # one is. Docs written from code get the docs step instead. Cached:
         # get_overview and the Setup page read these facts per request.
         route = detect_free_route(root, cached=True)
-        free_route = (
-            (route.provider, route.cli_name, route.uses(timed=False)) if route is not None else None
-        )
-        return {"model_source": None, "free_route": free_route}
+        if route is None:
+            return {"model_source": None, "provider_none": _nothing_set_up(root)}
+        return {
+            "model_source": None,
+            "free_route": (route.provider, route.cli_name, route.uses(timed=False)),
+        }
     source = keyed_model_source(root)
     if source is None:
         # A signed-in agent CLI on a paid plan writes the docs with no key.
@@ -318,9 +353,20 @@ def _model(root: Path) -> dict[str, Any]:
             uses = route.uses(timed=False)
             source = (route.provider, uses[0].upper() + uses[1:])
     if source is None:
-        return {"model_source": None}
+        return {"model_source": None, "provider_none": _nothing_set_up(root)}
     provider, line = source
     return {"model_source": (provider, line, f"{model_command(scope)} --provider {provider}")}
+
+
+def _nothing_set_up(root: Path) -> bool:
+    """No provider is configured and no key or local model is set (the agent CLIs were probed).
+
+    Reads the config and the environment only, no probe of its own.
+    """
+    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.providers.llm.subscription import keyed_model_source
+
+    return keyed_model_source(root) is None and resolve_llm(root, autodetect=False).provider is None
 
 
 def with_current_call(facts: SetupFacts) -> SetupFacts:

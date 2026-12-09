@@ -65,9 +65,18 @@ afterEach(() => {
 });
 
 describe("SetupPage", () => {
-  it("shows the essentials count and the tour link", async () => {
-    renderPage(setupFixture());
-    expect(await screen.findByText(/2 of 3 essentials done/)).toBeTruthy();
+  it("counts the served ladder, lays rows out by rung and links the tour", async () => {
+    renderPage(setupFixture({ setup: stepsFixture([], { rungs_done: [1, 3, 4, 5] }) }));
+    expect(await screen.findByText(/4 of 5 setup steps done/)).toBeTruthy();
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual([
+      "Map the code",
+      "Connect your agent",
+      "Written answers",
+      "Test coverage",
+      "Connect the running system",
+      "Tune",
+    ]);
     expect(screen.getByRole("link", { name: "Take the tour" }).getAttribute("href")).toBe(
       "/repos/r1/overview?tour=1",
     );
@@ -75,7 +84,7 @@ describe("SetupPage", () => {
 
   it("links each row to the settings page that holds its control, once", async () => {
     renderPage(setupFixture());
-    expect(await screen.findByText(/2 of 3 essentials done/)).toBeTruthy();
+    expect(await screen.findByText("Map the code")).toBeTruthy();
     // The switches and buttons live on the settings pages, not here too.
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect Cursor" })).toBeNull();
@@ -86,18 +95,19 @@ describe("SetupPage", () => {
     expect(hrefs).toContain("/repos/r1/settings/agents");
   });
 
-  it("gives a Needs attention row the copy action, a status for screen readers and no preview box", async () => {
+  it("gives a row that needs a look the copy action on its own rung, a status for screen readers and no preview box", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     const s = setupFixture();
     renderPage({ ...s, index: { ...s.index, parse_error_count: 1, parse_error_files: ["gen.py"] } });
-    expect(await screen.findByText("Needs attention")).toBeTruthy();
+    expect(await screen.findByText("Map the code")).toBeTruthy();
+    expect(screen.queryByText("Needs attention")).toBeNull();
     expect(screen.queryByText("Prompt preview")).toBeNull();
     const row = document.querySelector("[data-row='index-parse']") as HTMLElement;
     expect(row.className).not.toMatch(/warning-muted/);
     expect(row.querySelector("h3 .sr-only")?.textContent).toContain("1");
 
-    const copy = screen.getByRole("button", { name: "Copy prompt: Files that could not be parsed" });
+    const copy = screen.getByRole("button", { name: "Copy prompt for your agent: Files that could not be parsed" });
     fireEvent.click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const prompt = writeText.mock.calls[0]![0] as string;
@@ -130,7 +140,7 @@ describe("SetupPage", () => {
 });
 
 describe("agent hook scripts row", () => {
-  it("lists a hook that cannot find its script under Needs attention with its fix", async () => {
+  it("lists a hook that cannot find its script under Index maintenance with its fix", async () => {
     renderPage(
       setupFixture({
         checks: [
@@ -153,9 +163,9 @@ describe("agent hook scripts row", () => {
 });
 
 describe("unreadable sections", () => {
-  it("says doctor couldn't run instead of showing an empty Needs attention", async () => {
+  it("says doctor couldn't run instead of showing an empty Index maintenance", async () => {
     renderPage(setupFixture({ checks_available: false, checks: [] }));
-    expect(await screen.findByText("Needs attention")).toBeTruthy();
+    expect(await screen.findByText("Index maintenance")).toBeTruthy();
     expect(
       screen.getByText("Couldn't read this here. Run repowise doctor in a terminal to check."),
     ).toBeTruthy();
@@ -170,28 +180,23 @@ describe("unreadable sections", () => {
   });
 });
 
-describe("hosted card", () => {
-  it("appears once the essentials are done, and × hides it on this machine", async () => {
+describe("team line", () => {
+  it("sits under the running system as one quiet line, and × hides it on this machine", async () => {
     mocks.updateOnboardingState.mockResolvedValue({ ...doneFixture().onboarding, hosted_card_hidden: true });
-    renderPage(doneFixture());
-    expect(await screen.findByText("You're set up")).toBeTruthy();
-    expect(screen.getByText("All of this, run for you and your team")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Start free" }).getAttribute("href")).toBe(
-      "https://repowise.dev/?src=local_web_setup_card",
-    );
-    expect(screen.getByRole("link", { name: "See what hosted adds" }).getAttribute("href")).toBe(
+    renderPage(setupFixture());
+    const line = await screen.findByRole("region", { name: "Team" });
+    expect(within(line).getByRole("link", { name: "See what hosted adds" }).getAttribute("href")).toBe(
       "https://repowise.dev/hosted?src=local_web_setup_card",
     );
+    // Never above the steps a person takes here: after rung 5, before tuning.
+    const running = screen.getByRole("heading", { name: "Connect the running system" });
+    const tune = screen.getByRole("heading", { name: "Tune" });
+    expect(running.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(tune) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide on this machine" }));
-    expect(screen.queryByText("All of this, run for you and your team")).toBeNull();
+    fireEvent.click(within(line).getByRole("button", { name: "Hide on this machine" }));
+    expect(screen.queryByRole("region", { name: "Team" })).toBeNull();
     expect(mocks.updateOnboardingState).toHaveBeenCalledWith({ hosted_card_hidden: true });
-  });
-
-  it("is not shown before the essentials are done", async () => {
-    renderPage(setupFixture());
-    await screen.findByText(/2 of 3 essentials done/);
-    expect(screen.queryByText("All of this, run for you and your team")).toBeNull();
   });
 
   it("stays hidden with tips off, when signed in, or when hidden before", () => {
@@ -229,7 +234,7 @@ describe("finish setup hero", () => {
 
   it("is absent without the server's offer, even with steps left", async () => {
     renderPage(setupFixture({ setup: stepsFixture([stepFixture("sync_hook_missing")], { offer: null }) }));
-    await screen.findByText(/2 of 3 essentials done/);
+    await screen.findByText(/setup steps done/);
     expect(screen.queryByText("Finish setup with your agent")).toBeNull();
   });
 
@@ -246,7 +251,7 @@ describe("rows a setup rule raises", () => {
   it("marks the row a #rule link names, and keeps #row-id links working", async () => {
     window.location.hash = "#sync_hook_missing";
     renderPage(setupFixture({ sync: { installed: false } }));
-    await screen.findByText(/essentials done/);
+    await screen.findByText("Map the code");
     const sync = document.querySelector("[data-row='sync']") as HTMLElement;
     await waitFor(() => expect(sync.dataset.linked).toBe("true"));
     expect(document.getElementById("rewrite")?.getAttribute("data-row")).toBe("rewrite");
@@ -278,21 +283,66 @@ describe("rows a setup rule raises", () => {
         ]),
       }),
     );
-    const row = within((await screen.findByText("Performance evidence")).closest("[data-row]") as HTMLElement);
+    const row = within((await screen.findByText("Running system")).closest("[data-row]") as HTMLElement);
     expect(row.getByText("repowise evidence setup")).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: /Copy prompt/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
   });
 
-  it("says evidence is on once runs are stored", async () => {
+  it("says the running system is on once runs rank something", async () => {
     mocks.evidenceStatus = "measured";
     renderPage(setupFixture({ setup: stepsFixture([]) }));
-    const row = (await screen.findByText("Performance evidence")).closest("[data-row]") as HTMLElement;
-    await waitFor(() => expect(row.textContent).toContain("Runtime evidence is stored"));
+    const row = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain("Production data is stored"));
   });
 
-  it("lists rows usage unlocked under Suggested from your usage", async () => {
+  it("reads runs measured at another commit as needing a refresh, never on", async () => {
+    mocks.evidenceStatus = "stale";
+    renderPage(setupFixture({ setup: stepsFixture([]) }));
+    const row = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain("measured at another commit"));
+    expect(row.querySelector("h3 .sr-only")?.textContent).toContain("Needs a refresh");
+    expect(within(row).getByRole("button", { name: /^Copy prompt for your agent/ })).toBeTruthy();
+  });
+
+  it("shows a suggested plugin with its mark, payoff, prompt, command and the secret set in the terminal", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    renderPage(
+      setupFixture({
+        setup: stepsFixture(
+          [
+            stepFixture("plugin_suggested", {
+              plugin: "sentry",
+              title: "Connect production errors from Sentry",
+              impact: "Found sentry-sdk in requirements.txt.",
+              why: [{ label: "found", value: "sentry-sdk in requirements.txt", basis: "measured" }],
+              command: "repowise plugins add sentry",
+              commands: [
+                { purpose: "Install", mcp: null, cli: "repowise plugins add sentry" },
+                { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+              ],
+            }),
+          ],
+          { plugins: { sentry: { title: "Sentry", unlocks: "Each production error names its function.", mark: "sentry", docs: "https://docs" } } },
+        ),
+      }),
+    );
+    const row = within((await screen.findByRole("img", { name: "Sentry" })).closest("[data-row]") as HTMLElement);
+    expect(row.getByText("Each production error names its function.")).toBeTruthy();
+    expect(row.getByText("repowise plugins add sentry")).toBeTruthy();
+    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
+    expect(row.getByText("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN")).toBeTruthy();
+    fireEvent.click(row.getByRole("button", { name: /^Copy prompt for your agent/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0]![0]).toContain("I set REPOWISE_PLUGIN_SENTRY_TOKEN myself");
+    expect(writeText.mock.calls[0]![0]).not.toContain("`repowise config set-secret");
+    expect(document.getElementById("plugin-sentry")?.getAttribute("data-row")).toBe("plugin-sentry");
+    expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
+  });
+
+  it("lists rows usage unlocked under Tune", async () => {
     renderPage(
       setupFixture({
         setup: stepsFixture([
@@ -304,7 +354,7 @@ describe("rows a setup rule raises", () => {
         ]),
       }),
     );
-    expect(await screen.findByText("Suggested from your usage")).toBeTruthy();
+    expect(await screen.findByText("Tune")).toBeTruthy();
     const row = document.getElementById("always_load_suggested")?.closest("[data-row]") as HTMLElement;
     expect(row.textContent).toContain("Load the four read tools up front");
     expect(row.textContent).toContain("repowise config set mcp.always_load true");

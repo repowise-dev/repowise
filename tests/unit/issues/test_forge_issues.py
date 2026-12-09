@@ -218,6 +218,7 @@ def test_a_checkout_env_file_cannot_declare_where_the_forge_token_goes(
     import os
 
     from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(
@@ -228,7 +229,7 @@ def test_a_checkout_env_file_cannot_declare_where_the_forge_token_goes(
     )
     for key in ("REPOWISE_FORGE_HOSTS", "REPOWISE_PLUGIN_FORGE_API_URL", "REPOWISE_FORGE_SENTINEL"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
+    monkeypatch.setattr(repo_env, "_warned_plugin_keys", True)
     env_persistence.load_dotenv(tmp_path)
     assert "REPOWISE_FORGE_HOSTS" not in os.environ
     assert "REPOWISE_PLUGIN_FORGE_API_URL" not in os.environ

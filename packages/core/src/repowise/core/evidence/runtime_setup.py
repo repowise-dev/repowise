@@ -250,9 +250,23 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
     :data:`~repowise.core.ingestion.external_systems.pypi.DEV_GROUPS` group), does
     not count either.
     """
+    from ..ingestion.external_systems.classifier import error_reporter
+
+    found = await production_dependencies(session, repository_id, error_reporter)
+    return tuple(sorted({(source, manifest) for source, _, manifest in found}))
+
+
+async def production_dependencies(
+    session: Any, repository_id: str, label: Callable[[str, str], str | None]
+) -> tuple[tuple[str, str, str], ...]:
+    """``(label, package, manifest)`` for each stored runtime dependency that
+    ``label(name, ecosystem)`` names, declared by a manifest of production code, sorted.
+
+    The rules of :func:`error_reporters`, which reads it with
+    :func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`.
+    """
     from sqlalchemy import select
 
-    from ..ingestion.external_systems.classifier import error_reporter
     from ..persistence.models import ExternalSystem
 
     rows = await session.execute(
@@ -262,15 +276,15 @@ async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, 
         )
     )
     found = {
-        (source, row.declared_in)
+        (named, row.name, row.declared_in)
         for row in rows
-        if (source := error_reporter(row.name, row.ecosystem)) is not None
+        if (named := label(row.name, row.ecosystem)) is not None
         and not _dev_requirements(row.declared_in)
     }
-    folders = {posixpath.dirname(m) for _, m in found}
-    # One indexed lookup per folder that declares a tracker: a repository has a handful.
+    folders = {posixpath.dirname(m) for _, _, m in found}
+    # One indexed lookup per folder that declares one: a repository has a handful.
     production = {f for f in folders if await _holds_production_code(session, repository_id, f)}
-    return tuple(sorted(f for f in found if posixpath.dirname(f[1]) in production))
+    return tuple(sorted(f for f in found if posixpath.dirname(f[2]) in production))
 
 
 def _dev_requirements(manifest: str) -> bool:
@@ -301,6 +315,13 @@ async def unconnected_error_reporters(
     session: Any, repository_id: str
 ) -> tuple[tuple[str, str], ...]:
     """:func:`error_reporters` while no ``error_event`` run is stored; empty once one is."""
+    if await errors_stored(session, repository_id):
+        return ()
+    return await error_reporters(session, repository_id)
+
+
+async def errors_stored(session: Any, repository_id: str) -> bool:
+    """Whether any production error run (``error_event``) is stored, from any tracker."""
     from sqlalchemy import select
 
     from ..persistence.models import EvidenceRun
@@ -310,9 +331,7 @@ async def unconnected_error_reporters(
         .where(EvidenceRun.repository_id == repository_id, EvidenceRun.kind == ERROR_KIND)
         .limit(1)
     )
-    if stored.first() is not None:
-        return ()
-    return await error_reporters(session, repository_id)
+    return stored.first() is not None
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -1612,10 +1631,12 @@ __all__ = [
     "PROFILE_DIR",
     "RuntimeInputs",
     "error_reporters",
+    "errors_stored",
     "evidence_ingest_line",
     "is_offered",
     "load_runtime_inputs",
     "offered_targets",
+    "production_dependencies",
     "runtime_targets",
     "stored_target_classes",
     "stores_run",

@@ -4,7 +4,7 @@
 
 <div align="center">
 
-<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: codebase intelligence for you and your coding agent" width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/banner.webp" alt="repowise: your repo's dependency graph, git history and decisions, for you and your coding agent" width="100%" /></a>
 
 <h1 align="center">Stop paying your agent to re-read your codebase.</h1>
 
@@ -80,7 +80,9 @@ If `repowise` is not found after installing, run `uv tool update-shell` (or `pip
 and open a new shell.
 
 `serve` opens the dashboard in your browser. After a first index it starts with a short
-guided tour, and Setup is where you connect agents, turn on sync and add coverage or a model.
+guided tour, and Setup lists the steps in the order `repowise next` takes them: map the
+code and keep it in sync, connect your agent, then written answers, coverage and the
+running system, with a row for each plugin your repository gives a reason for.
 
 Restart Claude Code or run `/mcp`, then ask *"What breaks if I change
 `src/auth.py`?"* or *"Use Repowise `get_overview` to summarize this repository."*
@@ -774,11 +776,13 @@ all docs: **[docs/README.md](docs/README.md)**
 A repowise plugin is a Python package that feeds the engine what lives outside git:
 your issue tracker (a commit linked to a bug counts as a fix in defects, change risk
 and health), runtime evidence such as database statement statistics or Sentry errors, your team
-directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab issues
-are built in, and Linear issues are one install away:
+directory, sign-in for `repowise serve`, or a report format. Sentry errors, Postgres
+statement statistics and Linear issues are one install away, and GitHub and GitLab
+issues and OpenTelemetry traces are built in:
 
 ```bash
-pip install repowise-linear      # then export REPOWISE_PLUGIN_LINEAR_TOKEN and run repowise sources sync
+repowise plugins                 # the ones this repository gives a reason for, with the reason
+repowise plugins add sentry      # installs it where repowise runs, then lists the steps left
 ```
 
 For anything else, start from a package that already works:
@@ -787,11 +791,11 @@ For anything else, start from a package that already works:
 repowise plugins new issue-source --name mytracker   # its AGENTS.md lets your coding agent finish it
 ```
 
-The [plugin guide](docs/reference/PLUGINS.md) covers every extension point and lists
+The [plugins page](docs/reference/PLUGINS.md) shows what each one gives, covers every extension point and lists
 [first-party](docs/reference/PLUGINS.md#plugins-from-this-repository) and
 [community plugins](docs/reference/PLUGINS.md#community-plugins). Find more under the
 `repowise-plugin` topic on GitHub or keyword on PyPI. These are different from the
-Claude Code plugin in the [Quickstart](docs/start/QUICKSTART.md#4-connect-your-agent),
+Claude Code plugin in the [Quickstart](docs/start/QUICKSTART.md#3-connect-your-agent),
 which adds slash commands and skills to your agent.
 
 ---

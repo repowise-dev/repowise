@@ -86,7 +86,8 @@ export function DocsPageActions({
   );
 }
 
-/** Insights-drawer toggle — header-resident; the drawer itself is lg-only. */
+/** Insights-rail toggle, header-resident. Shown from 2xl, the breakpoint the
+ *  reader draws the rail at: below it the toggle would switch nothing. */
 export function SidebarToggle({
   open,
   onToggle,
@@ -98,13 +99,14 @@ export function SidebarToggle({
     <button
       onClick={onToggle}
       className={cn(
-        "hidden lg:inline-flex rounded-md p-1.5 transition-colors",
+        "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
         open
           ? "text-[var(--color-accent)] hover:bg-[var(--color-bg-elevated)]"
           : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-accent-primary)]",
       )}
       title={open ? "Hide insights" : "Show insights"}
-      aria-pressed={open}
+      aria-label="Insights"
+      aria-expanded={open}
     >
       {open ? (
         <PanelRightClose className="h-3.5 w-3.5" />

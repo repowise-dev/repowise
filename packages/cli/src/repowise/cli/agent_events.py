@@ -74,6 +74,7 @@ def summary_fields(
     long_running: list[str] | None = None,
     first_prompt: str | None = None,
     report: dict[str, Any] | None = None,
+    onboarding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Every summary key, always present, so a consumer never probes for one."""
     fields: dict[str, Any] = {
@@ -98,6 +99,9 @@ def summary_fields(
         "connect": list(connect or []),
         # The repo report init wrote: open items and the commands that read it.
         "report": report,
+        # The step the finish panel leads with, shaped as ``next --format json``'s
+        # ``onboarding``; null when the run ended before the panel.
+        "onboarding": onboarding,
     }
     # The hand-off in the order to do it: ``next`` alone skips the restart
     # and the first question, which are not commands. A command that returns

@@ -7,7 +7,7 @@ way ``repowise evidence add`` stores a ``pg_stat_statements`` export, so the
 statement join, its next steps and the measured view read it unchanged.
 
 Settings: the URL is a secret (``REPOWISE_PLUGIN_POSTGRES_URL``, read from the
-environment only); the rest live in ``.repowise/config.yaml`` under
+environment or the git-ignored ``.repowise/.env``); the rest live in ``.repowise/config.yaml`` under
 ``plugins.postgres``. README.md has the role to create and the commands.
 """
 
@@ -112,7 +112,10 @@ class StatementSource:
 
         url = (request.credentials or {}).get(URL.key)
         if not url:
-            raise SourceRefused(f"{URL.key} is not set: export it with the read-only role's URL")
+            raise SourceRefused(
+                f"{URL.key} is not set. Save the read-only role's URL with "
+                f"`repowise config set-secret {URL.key}`."
+            )
         settings = request.settings
         params = connection_params(url, bool(settings.get(ALLOW_INSECURE.key, False)))
         role = (settings.get(ROLE.key) or "").strip() or None

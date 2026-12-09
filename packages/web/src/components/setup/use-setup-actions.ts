@@ -2,8 +2,9 @@
 
 import useSWR from "swr";
 import type { ActionRule, ActionsResponse, NextAction } from "@repowise-dev/types/actions";
+import type { NextAction as SetupAction } from "@repowise-dev/types/generated/http";
 import { getActionPrompt, getActions } from "@/lib/api/actions";
-import { useEvidenceConnected } from "./use-setup";
+import { useEvidenceConnected, useSetupData } from "./use-setup";
 
 /** The same key the overview's Do next seeds, so one read serves both. */
 export const actionsKey = (repoId: string) => `actions:${repoId}`;
@@ -29,33 +30,44 @@ export function findAction(
   return null;
 }
 
-/** Core's title for the `evidence_found` step that names an error tracker and no files. */
-const ERRORS_STEP = /^Connect production errors from (.+)$/;
-
-/** The error tracker an `evidence_found` step asks to connect; null for any other step. */
-export function errorsTrackerOf(step: Pick<NextAction, "title"> | null): string | null {
-  return ERRORS_STEP.exec(step?.title ?? "")?.[1] ?? null;
+/**
+ * The error tracker a `plugin_suggested` step asks to connect (its row lands
+ * on Production's errors surface), by the catalog's name for it; null when
+ * no step asks for one. Read from the Setup payload's rows, which are
+ * uncapped, by the row's plugin id, never its title.
+ */
+export function errorsTrackerOf(
+  rows: readonly SetupAction[] | undefined,
+  plugins: Record<string, { title: string }> | null | undefined,
+): string | null {
+  const plugin = rows?.find(
+    (a) => a.rule === "plugin_suggested" && a.surface === "performance" && a.plugin,
+  )?.plugin;
+  if (!plugin) return null;
+  return plugins?.[plugin]?.title ?? plugin;
 }
 
 /**
  * Whether runtime evidence is stored for the repo, the profile or benchmark
- * files the `evidence_found` step names, and the error tracker it names when
- * the code reports to one and no error run is stored. Null until both reads
- * settle, or when the evidence status cannot be read, so a view stays silent
- * instead of guessing.
+ * files the `evidence_found` step names, and the error tracker a plugin step
+ * asks to connect when the code reports to one and no error run is stored.
+ * The steps come from the Setup payload. Null until both reads settle, or
+ * when the evidence status cannot be read, so a view stays silent instead of
+ * guessing.
  */
 export function useRuntimeEvidence(
   repoId: string,
 ): { connected: boolean; found: string[]; errorsTracker: string | null } | null {
   const connected = useEvidenceConnected(repoId);
-  const { data: actions, error } = useRepoActions(repoId);
+  const { data, error } = useSetupData(repoId);
   if (connected === null) return null;
-  if (!actions && !error) return null;
-  const step = findAction(actions, "evidence_found");
+  if (!data && !error) return null;
+  const rows = data?.setup?.actions;
+  const step = rows?.find((a) => a.rule === "evidence_found");
   return {
     connected,
-    found: step?.details.map((d) => d.path) ?? [],
-    errorsTracker: errorsTrackerOf(step),
+    found: step?.details?.map((d) => d.path) ?? [],
+    errorsTracker: errorsTrackerOf(rows, data?.setup?.plugins),
   };
 }
 

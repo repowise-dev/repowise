@@ -52,6 +52,38 @@ def test_no_steps_are_offered_once_done_declined_or_not_yet_offered(
     assert offered_steps(tmp_path) == 0
 
 
+def test_rungs_done_never_shrink_and_completed_follows_the_last_read(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    agent = {"state": "called", "first_call_at": "2026-12-01T10:00:00Z", "configured": []}
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 2, 3], "agent": agent})
+    # A later read that lists fewer rungs (a fact unread) keeps the stored ones.
+    record_setup(
+        tmp_path, {"open": 2, "offer": "finish_setup", "completed": False, "rungs_done": [4]}
+    )
+    state = read_setup_state(tmp_path)
+    assert state["rungs_done"] == [1, 2, 3, 4]
+    assert state["completed"] is False and offered_steps(tmp_path) == 2
+    # A block without the agent fact leaves the stored one.
+    assert state["agent"] == agent
+
+
+def test_a_slower_read_cannot_reopen_a_rung_a_newer_one_closed(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 2, 3, 4, 5, 6, 7]})
+    # Read before rung 5 was done, written after.
+    stale = {
+        "open": 1,
+        "offer": "finish_setup",
+        "completed": False,
+        "rungs_done": [1, 2, 3, 4, 6, 7],
+        "rungs_open": [5],
+    }
+    record_setup(tmp_path, stale)
+    state = read_setup_state(tmp_path)
+    assert state["completed"] is True and state["offer"] is None
+    assert offered_steps(tmp_path) == 0
+
+
 def test_the_sync_hook_read(tmp_path: Path) -> None:
     from repowise.cli.hooks import install
 
@@ -95,3 +127,14 @@ def test_the_mcp_instructions_carry_the_line_only_while_offered(tmp_path: Path) 
     assert "setup" not in brief
     _offered(tmp_path, offer=None)
     assert _setup_extra(str(tmp_path)) == []
+
+
+def test_suggestions_unlock_from_the_view_else_the_last_answer(tmp_path) -> None:
+    from repowise.core.setup_state import suggestions_unlocked
+
+    (tmp_path / ".repowise").mkdir()
+    assert suggestions_unlocked(tmp_path) is False
+    record_setup(tmp_path, {"open": 0, "unlocks": {"suggested_settings": True}})
+    assert suggestions_unlocked(tmp_path) is True
+    locked = {"setup": {"unlocks": {"suggested_settings": False}}}
+    assert suggestions_unlocked(tmp_path, locked) is False

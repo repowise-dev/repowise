@@ -12,7 +12,17 @@ from typing import Any, NamedTuple
 
 from .context import RepoContext, build_context
 from .facts import RepoFacts
-from .model import HORIZONS, RULE_RANK, TIER_RANK, Action, RuleOutcome, shared_priority
+from .model import (
+    HORIZONS,
+    RULE_PAYOFF,
+    RULE_RANK,
+    RULE_RUNG,
+    RULE_VIEW,
+    TIER_RANK,
+    Action,
+    RuleOutcome,
+    shared_priority,
+)
 from .model import NEXT_ACTIONS_HEAD as NEXT_ACTIONS_HEAD  # its old home
 from .rules import code, hygiene, signal
 from .rules.setup import SETUP_RULES, SUPERSEDES
@@ -41,8 +51,8 @@ RULES: tuple[Rule, ...] = (
 #: the total is always the full count.
 KEEP_PER_HORIZON = 20
 
-#: In the head of each tier, no rule takes more than this many places before
-#: every other rule with something to say has had one.
+#: In the head of each tier but the setup ladder's, no rule takes more than
+#: this many places before every other rule with something to say has had one.
 PER_RULE_HEAD = 2
 
 
@@ -112,7 +122,9 @@ def _order(actions: list[Ranked]) -> list[Ranked]:
         taken: dict[str, int] = {}
         for r in in_tier:
             rule = r.action["rule"]
-            if taken.get(rule, 0) < PER_RULE_HEAD:
+            # Setup rows keep ladder order: only the plugin rule has more than
+            # one row, one per catalog entry, and they sit together on rung 5.
+            if tier == "improve_signal" or taken.get(rule, 0) < PER_RULE_HEAD:
                 head.append(r)
                 taken[rule] = taken.get(rule, 0) + 1
             else:
@@ -211,42 +223,29 @@ def rank_actions(
     *,
     now: datetime,
     setup: SetupFacts | None = None,
+    keep_setup: bool = False,
 ) -> dict[str, Any]:
     """The view: :func:`rule_actions`' output per horizon, answered and ranked.
 
     With *setup*, the live setup steps join the list (:func:`with_setup`) and
-    the view carries a ``setup`` block (:func:`.setup.setup_block`).
+    the view carries a ``setup`` block (:func:`.setup.setup_block`). With
+    *keep_setup*, a horizon's list also keeps every setup step ranked past
+    :data:`KEEP_PER_HORIZON`, for the Setup page, which lists them all.
     """
     if setup is not None:
         ruled = with_setup(ruled, setup)
-    actions = [Ranked(weight, action) for weight, action in ruled["actions"]]
+    # Each row says which setup rung it stands on, the web view its payoff
+    # shows on and that payoff in one short line (``None`` off the ladder);
+    # added here so a view stored before rows carried them reads the same.
+    actions = [
+        Ranked(weight, {**action, "rung": RULE_RUNG.get(action["rule"]), **_landing(action)})
+        for weight, action in ruled["actions"]
+    ]
     states = states or {}
     horizons: dict[str, Any] = {}
     for horizon in HORIZONS:
         pool = [r for r in actions if horizon in r.action["horizons"]]
-        # A folder action speaks for the fragile files inside it, in the time
-        # frame it appears in; listing both there tells one story twice. The
-        # week's regression roll-up names files too, but only as a starting
-        # point, so it absorbs nothing.
-        absorbed = {
-            p for r in pool if r.action["rule"] == "fix_concentration" for p in r.action["includes"]
-        }
-        pool = [
-            r
-            for r in pool
-            if not (r.action["rule"] == "fragile_file" and r.action["target"]["path"] in absorbed)
-        ]
-        visible = [r for r in pool if not _hidden(r.action, states.get(r.action["id"]), now)]
-        ordered = _order(visible)
-        by_tier: dict[str, int] = {}
-        for r in ordered:
-            by_tier[r.action["tier"]] = by_tier.get(r.action["tier"], 0) + 1
-        horizons[horizon] = {
-            "actions": [r.action for r in ordered[:KEEP_PER_HORIZON]],
-            "total": len(ordered),
-            "hidden": len(pool) - len(visible),
-            "by_tier": by_tier,
-        }
+        horizons[horizon] = _horizon(pool, states, now, keep_setup)
 
     view = {
         "status": "available",
@@ -260,20 +259,80 @@ def rank_actions(
     }
     if setup is not None:
         answer = states.get(SETUP_STATE_ID)
-        # A snoozed step is still to do: it comes back, so setup is not complete.
-        snoozed = sum(
-            1
-            for r in actions
-            if "week" in r.action["horizons"]
-            and r.action["tier"] == "improve_signal"
-            and (record := states.get(r.action["id"])) is not None
-            and record.state == "snoozed"
-            and _hidden(r.action, record, now)
-        )
         view["setup"] = setup_block(
-            horizons, setup, answer is not None and answer.state == "dismissed", snoozed=snoozed
+            horizons,
+            setup,
+            answer is not None and answer.state == "dismissed",
+            pending_rungs=_pending_rungs(actions, states, now),
+            unread_rungs={
+                RULE_RUNG[o["rule"]]
+                for o in ruled["rules"]
+                if o.get("status") == "unavailable" and o["rule"] in RULE_RUNG
+            },
         )
     return view
+
+
+def _landing(action: Mapping[str, Any]) -> dict[str, str | None]:
+    """*action*'s ``view`` and ``payoff``: a plugin row's from its catalog entry
+    (issue history lands on Commits, not Production), any other from its rule."""
+    from repowise.core.plugins.catalog import entry
+
+    view, payoff = RULE_VIEW.get(action["rule"]), RULE_PAYOFF.get(action["rule"])
+    item = entry(action.get("plugin") or "")
+    if item is not None:
+        return {"view": item.view, "payoff": item.payoff or payoff}
+    return {"view": view, "payoff": payoff}
+
+
+def _horizon(
+    pool: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime, keep_setup: bool
+) -> dict[str, Any]:
+    """One horizon of the view: its visible actions ranked, capped, and counted."""
+    # A folder action speaks for the fragile files inside it, in the time
+    # frame it appears in; listing both there tells one story twice. The
+    # week's regression roll-up names files too, but only as a starting
+    # point, so it absorbs nothing.
+    absorbed = {
+        p for r in pool if r.action["rule"] == "fix_concentration" for p in r.action["includes"]
+    }
+    pool = [
+        r
+        for r in pool
+        if not (r.action["rule"] == "fragile_file" and r.action["target"]["path"] in absorbed)
+    ]
+    visible = [r for r in pool if not _hidden(r.action, states.get(r.action["id"]), now)]
+    ordered = _order(visible)
+    by_tier: dict[str, int] = {}
+    for r in ordered:
+        by_tier[r.action["tier"]] = by_tier.get(r.action["tier"], 0) + 1
+    kept = ordered[:KEEP_PER_HORIZON]
+    if keep_setup:
+        # Setup steps rank last, so on a busy repo the cap would drop the very
+        # rows ``setup.open`` still counts.
+        kept += [r for r in ordered[KEEP_PER_HORIZON:] if r.action["tier"] == "improve_signal"]
+    return {
+        "actions": [r.action for r in kept],
+        "total": len(ordered),
+        "hidden": len(pool) - len(visible),
+        "by_tier": by_tier,
+    }
+
+
+def _pending_rungs(
+    actions: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime
+) -> set[int]:
+    """The rungs with a setup step left in the week: shown, or hidden only by a
+    snooze, which comes back, so that rung is not done."""
+    pending: set[int] = set()
+    for r in actions:
+        a = r.action
+        if "week" not in a["horizons"] or a["tier"] != "improve_signal" or a["rung"] is None:
+            continue
+        record = states.get(a["id"])
+        if not _hidden(a, record, now) or (record is not None and record.state == "snoozed"):
+            pending.add(a["rung"])
+    return pending
 
 
 def _anchor(iso: str | None) -> datetime | None:

@@ -142,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -188,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "Hide",
       "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -659,6 +660,20 @@
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
       "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production.",
+      "moment": {
+        "knowsHeading": "What Repowise knows now",
+        "addsHeading": "What connecting adds",
+        "verify": "Check with",
+        "found": "Found {what}.",
+        "symbols": "symbols in the graph across {files, number} files, each with what calls it.",
+        "commits": "commits read from history, {fixes, number} of them fixes, so each change has an owner and a risk.",
+        "causes": "performance causes found in production code from its shape alone. A connected run ranks them by measured time.",
+        "entryPoints": "entry points a profile of a real run can start from."
+      }
     },
     "refactoring": {
       "title": "Refactoring",
@@ -1064,26 +1079,21 @@
       "emptyBase": "Without Repowise"
     },
     "repoSettings": {
-      "title": "Settings",
-      "description": "Indexing, model keys and health for {repo}. Server, webhook and editor configuration are shared across repositories.",
+      "sharedNote": "Server, display, privacy and webhook settings apply to every repository, in <link>shared settings</link>.",
       "generalDescription": "Where this repository lives and which branch is indexed.",
       "syncDescription": "Pull recent commits into the existing index, or rebuild it from scratch.",
-      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI.",
+      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI. Keys and models save when you press Save.",
       "captureTitle": "Decision capture",
       "captureDescription": "What mines architectural decisions from this repository, and whether any of it may send prose to your configured model. Capture only adds background records; nothing it mines is put in force.",
       "refactoringTitle": "Refactoring code generation",
       "refactoringDescription": "Opt in to turning refactoring plans into reviewable diffs with your configured model.",
       "healthTitle": "Index health",
-      "healthDescription": "Per-population drift: wiki pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
+      "healthDescription": "Per-population drift: documentation pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
       "deleteTitle": "Delete this repository",
       "deleteDescription": "Removes the index and everything generated from it: pages, symbols, decisions and history. Your source files are untouched. This cannot be undone.",
       "dangerTitle": "Danger zone",
       "publishTitle": "Publish on repowise.dev",
       "publishDescription": "Put this repository on repowise.dev, indexed from its GitHub remote. Nothing on this machine is uploaded."
-    },
-    "globalSettings": {
-      "title": "Settings",
-      "description": "How this dashboard reaches your server, which model it defaults to, and what the MCP server offers an agent. Changes save as you make them."
     },
     "workspace": {
       "emptyAction": "Read the quickstart",
@@ -1168,7 +1178,7 @@
     },
     "tests": {
       "title": "Tests",
-      "description": "Which code your tests reach: measured from a coverage report when one is ingested, inferred from the dependency graph otherwise.",
+      "description": "Which code your tests reach.",
       "promptAction": "Copy prompt",
       "cleanTitle": "No untested hotspots across {files} measured files",
       "cleanBody": "Every file that changes often or that much of the code depends on has tests watching it.",
@@ -1327,12 +1337,13 @@
     },
     "webhook": {
       "title": "Webhooks",
-      "description": "Register one of these in GitHub or GitLab and a push re-syncs the index. The URLs use this dashboard's address, so substitute a public hostname if the host cannot reach it.",
+      "description": "Keep the index current on every push by registering one of these addresses in GitHub or GitLab. They use this dashboard's address, so swap in a public hostname if GitHub or GitLab cannot reach it.",
       "githubHint": "Content type: application/json.",
       "gitlabHint": "Push events.",
       "signatureLabel": "Signature verification",
-      "signatureHint": "Omit both to skip verification while developing locally.",
-      "serverOnly": "Set on the server, not here."
+      "signatureHint": "Only pushes signed with your secret start a sync. Leave both unset while trying it locally.",
+      "serverOnly": "Set each to a long random secret in the server's environment, restart the server, and give the webhook the same value. This page cannot set them.",
+      "signaturePrompt": "Turn on webhook signature verification for my repowise server. Generate a random secret. Set it as REPOWISE_GITHUB_WEBHOOK_SECRET (for GitHub) or REPOWISE_GITLAB_WEBHOOK_TOKEN (for GitLab) in the environment the repowise server runs in, restart the server, then paste the same value into the webhook's Secret field in GitHub or Secret token field in GitLab."
     },
     "providerPanel": {
       "keySaved": "API key saved",
@@ -1351,6 +1362,7 @@
       "testConnection": "Test connection",
       "connected": "Connected. {count, plural, one {# model} other {# models}} listed.",
       "save": "Save",
+      "noChanges": "No changes to save",
       "useProvider": "Use {name}",
       "cancel": "Cancel",
       "regenerateNotice": "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
@@ -1362,11 +1374,8 @@
       "sourceDefault": "The provider's default.",
       "sourceAutodetect": "Picked because its API key is set.",
       "sourceEnv": "From the {name} environment variable. Saving here takes precedence.",
-      "saved": "Model settings saved",
-      "savedDescription": "Written to .repowise/config.yaml. The CLI uses it too.",
-      "savedGlobal": "Default model saved",
-      "active": "Active",
-      "noKeyRequired": "No key required",
+      "active": "In use",
+      "noKeyRequired": "No key needed",
       "keySet": "Key set",
       "noKey": "No key",
       "use": "Use",
@@ -1385,7 +1394,7 @@
     },
     "display": {
       "title": "Display",
-      "description": "What this browser shows and how it presents it. Nothing here changes the index.",
+      "description": "What this browser shows and how. Changes save in this browser as you make them and never touch the index.",
       "weekendLabel": "Weekend days",
       "weekendHint": "Drives the “on weekends” share on the coding-rhythm heatmap.",
       "timeZoneLabel": "Time zone",
@@ -1445,11 +1454,16 @@
       "perRepoLabel": "Tools per repository",
       "perRepoHint": "Which tools the MCP server offers is saved per repository, in its Agents settings.",
       "chooseTools": "Choose tools",
-      "chooseToolsFor": "Choose tools for {repo}"
+      "chooseToolsFor": "Choose tools for {repo}",
+      "perRepoDefault": "Each client's default set",
+      "perRepoDefaultCounts": "Each client's default, {standard} tools in Claude Code and {core} elsewhere",
+      "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} set, {count, plural, one {# tool} other {# tools}}",
+      "perRepoDefaultChanged": "Each client's default, with tools added or removed",
+      "perRepoCustom": "Custom list, {count, plural, one {# tool} other {# tools}}"
     },
     "provider": {
       "title": "Default model",
-      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page.",
+      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page. Keys and models save when you press Save.",
       "embedderLabel": "Embedder",
       "embedderHint": "What semantic search is built from. The mock embedder disables it.",
       "embedderOffNote": "Semantic search is off. Set <code>REPOWISE_EMBEDDER</code> on the server for real retrieval.",
@@ -1462,10 +1476,11 @@
       },
       "agents": {
         "title": "Agents & editors",
-        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row."
+        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row.",
+        "globalDescription": "Agents read the index through MCP. Copy the config for your agent here, and choose each repository's tools in its own settings."
       },
       "models": {
-        "title": "Models & documentation"
+        "title": "Models"
       },
       "sync": {
         "title": "Sync & hooks"
@@ -1488,7 +1503,7 @@
       },
       "plugins": {
         "title": "Plugins",
-        "description": "Plugins add data repowise can't read from git, such as an issue tracker. Each one lists its state, its settings and what's left to set up; each source shows its last sync."
+        "description": "Connect what lives outside git, and answers name the production errors, slow queries and bug fixes behind the code. The ones this repository already uses come first."
       },
       "all": {
         "title": "All settings",
@@ -1496,6 +1511,8 @@
       }
     },
     "advanced": "Advanced",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
     "advancedHints": {
       "agents": "Which MCP tools agents get in this repository.",
       "models": "Decision capture, refactoring code generation and the docs export.",
@@ -1530,7 +1547,7 @@
         "user_file": "User file"
       },
       "envOverride": "{name} is set in the environment and wins over the file.",
-      "envOnly": "Read from {name} in the server's environment.",
+      "envOnly": "Changed where the server runs, through the {name} environment variable.",
       "userSetting": "Saved for your user, not this repository. Change it with repowise config set {key} in a terminal.",
       "lockedReason": "Set above this repository, so it cannot be changed here.",
       "reset": "Reset",
@@ -1541,6 +1558,7 @@
       "saveFailed": "Could not save",
       "unset": "unset",
       "none": "(none)",
+      "empty": "Nothing set yet.",
       "listPlaceholder": "a, b",
       "loading": "Loading settings…",
       "loadFailed": "Could not load settings.",
@@ -1597,22 +1615,54 @@
       "syncNow": "Sync now",
       "syncNowAria": "Sync {source} now",
       "syncFailed": "The sync didn't start.",
-      "emptyTitle": "No plugins installed",
-      "emptyBody": "Plugins feed repowise what lives outside git: issue trackers for defects and decisions, production evidence, team directories, and new outputs.",
+      "suggestedTitle": "Suggested for this repository",
+      "availableTitle": "Plugins you can connect",
+      "moreTitle": "More plugins",
+      "connectedTitle": "Connected",
+      "catalogStates": {
+        "not_installed": "Not installed",
+        "not_loaded": "Installed, did not load",
+        "needs_settings": "Needs a setting",
+        "not_applicable": "Nothing to read here",
+        "not_synced": "Ready for a first sync",
+        "synced": "Connected"
+      },
+      "reason": "Found {evidence}",
+      "copyPrompt": "Copy prompt for your agent",
+      "copyPromptFor": "Copy prompt for your agent to connect {title}",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy",
+      "setupGuide": "Setup guide",
+      "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
+      "verifyWith": "Then check it worked",
+      "buildTitle": "Build your own plugin",
+      "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
       "guide": "Read the plugin guide",
-      "emptyBuild": "Start your own plugin:",
-      "hostedIntegrations": "Hosted repowise.dev has ready-made integrations."
+      "buildStart": "Start one with",
+      "hostedIntegrations": "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams."
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "Repository added, indexing started",
       "toastAdded": "Repository added",
-      "trigger": "Add repository"
+      "trigger": "Add repository",
+      "title": "Add repository",
+      "lede": "Indexing runs on this machine and needs no API key. Then connect your agent, so it answers from the map instead of reading file after file.",
+      "name": "Name",
+      "localPath": "Local path",
+      "localPathHint": "Absolute path to a local git checkout.",
+      "remoteUrl": "Remote URL",
+      "optional": "(optional)",
+      "branch": "Default branch",
+      "docStyle": "Documentation style",
+      "cancel": "Cancel",
+      "submit": "Continue",
+      "submitting": "Adding…"
     },
     "delete": {
       "button": "Delete Repository",
-      "toastDeleted": "Deleted {name} — {pages} pages removed",
+      "toastDeleted": "Deleted {name} and its {pages} pages",
       "toastFailed": "Failed to delete: {error}",
       "title": "Delete repository",
       "aria": "Delete {name}",
@@ -1632,21 +1682,22 @@
       "description": "One click builds the code index, health signals, and documentation. You can watch it happen live.",
       "starting": "Starting…",
       "action": "Index this repo",
-      "takeTour": "Take the tour"
+      "ready": "Your agent can now ask where code lives and what a change breaks, instead of reading file after file.",
+      "connectAgent": "Next, connect your agent"
     },
     "coordinator": {
       "status": "Status",
-      "wikiPages": "Wiki Pages",
-      "wikiPagesHelp": "Generated wiki pages in SQL vs the matching page vectors in the vector store.",
+      "wikiPages": "Documentation pages",
+      "wikiPagesHelp": "Generated documentation pages in SQL vs the matching page vectors in the vector store.",
       "sqlVsVectors": "{sql} SQL / {vectors} vectors",
       "pageDrift": "Page Drift",
-      "pageDriftHelp": "How far the wiki-page count disagrees with the page-vector count. 0% means every page is embedded; high drift usually means an interrupted index — run a sync to reconcile.",
+      "pageDriftHelp": "How far the documentation page count disagrees with the page-vector count. 0% means every page is embedded. High drift usually means an interrupted index, and a sync reconciles it.",
       "decisions": "Decisions",
       "decisionsHelp": "Decision records in SQL vs the matching decision vectors. Decision vectors are counted separately from page vectors.",
       "decisionDrift": "Decision Drift",
       "decisionDriftHelp": "How far the decision-record count disagrees with the decision-vector count.",
       "graphNodes": "Graph Nodes",
-      "noData": "No data — click Refresh to load.",
+      "noData": "No data yet. Refresh to load it.",
       "checking": "Checking…",
       "refresh": "Refresh"
     },
@@ -1713,6 +1764,7 @@
       "emptyBody": "No pages yet. Indexing this repo builds docs from the code. To have a model write the how and why, add an API key, sign in to Claude Code, Codex or OpenCode, or run a local model.",
       "hideTree": "Hide pages tree",
       "showTree": "Show pages tree",
+      "pagesToggle": "Pages",
       "askQuestion": "Explain \"{title}\" using the source code, and name the files it rests on.",
       "askLabel": "Ask about {title}",
       "askPlaceholder": "Ask about this page",
@@ -2724,7 +2776,8 @@
       "agentWaitingAction": "Agent setup",
       "syncTitle": "Keep this index current",
       "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
-      "syncAction": "Turn on sync"
+      "syncAction": "Turn on sync",
+      "progress": "{done} of {total} setup steps done"
     },
     "snapshot": {
       "label": "Where the codebase stands",
@@ -3401,7 +3454,7 @@
   "setup": {
     "title": "Setup",
     "doneTitle": "You're set up",
-    "progress": "{done} of 3 essentials done. Each row also shows its terminal command.",
+    "progress": "{done} of {total} setup steps done. Each row also shows its terminal command.",
     "doneLede": "{agent} made its first call {when}. The index updates after each commit.",
     "yourAgent": "Your agent",
     "askOne": "Ask it:",
@@ -3413,11 +3466,8 @@
     "writesOff": "Changes from the browser are off on this server, because it uses an API key or isn't on this machine. Copy the command or the prompt and run it in a terminal.",
     "writesOffShort": "Changes from the browser are off on this server. Run the command in a terminal.",
     "writeFailed": "That didn't work",
-    "attention": "Needs attention",
-    "essentials": "Essentials",
-    "optional": "Optional",
     "tour": "Take the tour",
-    "copyPrompt": "Copy prompt",
+    "copyPrompt": "Copy prompt for your agent",
     "promptDescription": "Hand this to your coding agent. It names the command and how to check the result.",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
@@ -3439,8 +3489,8 @@
     },
     "hosted": {
       "eyebrow": "Hosted repowise",
-      "title": "All of this, run for you and your team",
-      "lede": "Take a look whenever you need it.",
+      "title": "Team",
+      "lede": "On repowise.dev the index updates on every push, reviews pull requests and gives your team one dashboard.",
       "items": {
         "push": "Indexed on every push",
         "reviews": "Pull request reviews",
@@ -3452,21 +3502,20 @@
       "hide": "Hide on this machine"
     },
     "pill": {
-      "essentials": "{done} of {total} essentials done",
-      "more": "{count} more",
-      "moreLong": "Essentials done. {count, plural, one {# more step} other {# more steps}} to finish, the ones repowise next --prompt setup lists",
+      "ladder": "{done} of {total} setup steps done",
       "done": "Set up"
     },
     "settings": {
       "openSetup": "Open Setup",
       "openSetupFor": "Open Setup for {repo}",
-      "globalLead": "Setup is per repository: its index, its coding agent and keeping it in sync.",
+      "globalLead": "Setup is per repository. Each one climbs the same steps, from mapping the code to connecting the running system.",
       "noRepos": "Add a repository to set it up.",
       "telemetryTitle": "Anonymous usage telemetry",
-      "telemetryDescription": "repowise sends anonymous usage counts: command names and coarse environment, never code, paths or names. DO_NOT_TRACK=1 also turns it off.",
+      "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
       "telemetryCheckLabel": "Check whether it's on",
       "telemetryOffLabel": "Turn it off",
-      "telemetryOffHint": "Run it in a terminal on this machine."
+      "telemetryOffHint": "Stops usage counts from repowise run by this user account. DO_NOT_TRACK=1 does the same wherever it is set.",
+      "telemetryPrompt": "Turn off repowise's anonymous usage telemetry on this machine. Run repowise telemetry disable, then run repowise telemetry status and confirm it reports telemetry as disabled."
     },
     "row": {
       "index": {
@@ -3491,10 +3540,11 @@
         "detailCalledAnon": "An agent made its first call {when}.",
         "detailWaiting": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} Restart {count, plural, one {it} other {one}}, then ask it one question about this repo. This ticks on its first call.",
         "detailWaitingOther": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} This ticks on its first call. {other} is installed, not connected.",
-        "detailInstalled": "{agent} is installed. Connecting writes its MCP config.",
+        "detailInstalled": "{agent} is installed. Connected, it reads this index before it edits, so it knows who calls a function and what a change risks.",
         "detailNone": "No coding agent found on this machine. Install one, then connect it here.",
         "coreTools": "{count, plural, one {{agents} lists} other {{agents} list}} the core repowise tools by default. Agents & editors in Settings turns on more.",
-        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there."
+        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there.",
+        "detailCalledSome": "An agent has called this index."
       },
       "sync": {
         "title": "Keep the index in sync",
@@ -3522,7 +3572,8 @@
         "statusOff": "Not found",
         "detailOn": "Coverage stored {when}.",
         "detailFound": "Found {path}, {age, plural, =0 {from today} one {# day old} other {# days old}}.",
-        "detailNone": "No coverage report found. Run your tests with coverage, then add the report."
+        "detailNone": "No coverage report found. Run your tests with coverage, then add the report.",
+        "statusStale": "Needs a refresh"
       },
       "rewrite": {
         "title": "Shorter command output",
@@ -3557,25 +3608,31 @@
         "detail": "Couldn't read this here. Run {command} in a terminal to check."
       },
       "evidence": {
-        "title": "Performance evidence",
+        "title": "Running system",
         "statusFound": "Found",
         "statusOn": "On",
         "statusOff": "Not connected",
-        "detailFound": "Profiles or benchmark results are on disk. Connecting them lets Repowise rank slow paths by measured time, not only by code shape.",
-        "detailOn": "Runtime evidence is stored, so slow paths are ranked by measured time.",
-        "detailNone": "No profile of a real run is stored. With one, slow paths are ranked by measured time and speed answers lead with it."
+        "statusStale": "Needs a refresh",
+        "detailFound": "Profiles or benchmark results are on disk. Connected, slow paths rank by measured time, not only by code shape.",
+        "detailOn": "Production data is stored, so errors, slow routes and slow queries rank by what happens when the code runs.",
+        "detailNone": "Nothing from the running system yet. Connected, errors, slow routes and slow queries show beside the code that causes them.",
+        "detailStale": "Runs are stored, but they were measured at another commit, so nothing is ranked from them. Refresh them to rank errors, slow routes and slow queries again."
       },
       "depth": {
         "statusSuggested": "Suggested"
+      },
+      "plugin": {
+        "status": "Suggested for this repository",
+        "found": "Found {found}.",
+        "secret": "{key} is set in your terminal on purpose, so the value never passes through the browser or your agent."
       }
     },
     "changeIn": "Change in {group}",
-    "depth": "Suggested from your usage",
     "hero": {
       "eyebrow": "{agent} made its first call {when}",
       "eyebrowNoCall": "Your agent has called this index",
       "title": "Finish setup with your agent",
-      "body": "It turns on what this repo is missing, adds the coverage reports and benchmark results it finds, and asks you one thing at most.",
+      "body": "It turns on what this repo is missing, adds the coverage reports it finds, connects the errors, slow routes and slow queries of the running system it can reach, and asks you one thing at most.",
       "copy": "Copy prompt for your agent",
       "copied": "Copied. Paste it into your agent.",
       "copyFailed": "Couldn't copy. Select the preview and copy it by hand.",
@@ -3589,7 +3646,7 @@
     "workspace": {
       "title": "Setup",
       "description": "What is set up in each repo of this workspace.",
-      "progress": "{done} of {total, plural, one {# repo has} other {# repos have}} every essential done.",
+      "progress": "{done} of {total, plural, one {# repo has} other {# repos have}} every setup step done.",
       "loading": "Reading each repo's setup",
       "loadFailedLabel": "Couldn't load setup",
       "loadFailed": "The workspace setup could not be read. Check that the server is running, then try again.",
@@ -3607,7 +3664,8 @@
         "agent": "Agent",
         "sync": "Sync",
         "coverage": "Coverage",
-        "evidence": "Evidence"
+        "evidence": "Evidence",
+        "steps": "Steps"
       },
       "cell": {
         "upToDate": "Up to date",
@@ -3621,8 +3679,39 @@
         "off": "Off",
         "found": "Found",
         "none": "None found",
-        "na": "n/a"
+        "na": "n/a",
+        "stale": "Needs a refresh"
       }
+    },
+    "step": {
+      "copyPrompt": "Copy prompt for your agent",
+      "copied": "Copied",
+      "showCommand": "Show command",
+      "hideCommand": "Hide command",
+      "dismiss": "Hide this step",
+      "refresh": "Refresh",
+      "hidden": {
+        "tests": "Coverage step hidden. Show",
+        "docs": "Documentation step hidden. Show",
+        "production": "Production step hidden. Show",
+        "commits": "Issue history step hidden. Show"
+      },
+      "hosted": {
+        "docs": "Or use repowise.dev, model included",
+        "plugins": "Hosted repowise.dev has ready-made integrations."
+      }
+    },
+    "maintenance": "Index maintenance",
+    "rungDone": "Done",
+    "allPlugins": "See every plugin",
+    "rung": {
+      "map": "Map the code",
+      "agent": "Connect your agent",
+      "answers": "Written answers",
+      "coverage": "Test coverage",
+      "running_system": "Connect the running system",
+      "team": "Team",
+      "depth": "Tune"
     }
   }
 }

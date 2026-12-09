@@ -99,8 +99,13 @@ export interface ActionsSetup {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Steps reached zero once; the pass is never offered again for this repo. */
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
   completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
   claude_code_calls?: number;
@@ -432,6 +437,21 @@ export interface ArtifactUpdateRequest {
   pinned: boolean;
 }
 
+/** One first-party catalog entry and its first step left here, as the CLI lists it. */
+export interface AvailableRow {
+  id: string;
+  title: string;
+  package?: string | null;
+  unlocks: string;
+  state: string;
+  signal?: CatalogSignal | null;
+  missing?: CatalogMissingSetting[];
+  next_command?: string | null;
+  verify: string;
+  docs: string;
+  mark: string;
+}
+
 export interface BenchmarkGroup {
   runs: BenchmarkRun[];
   rows: BenchmarkRow[];
@@ -583,6 +603,19 @@ export interface CardRef {
   id: string;
   start_line?: number | null;
   end_line?: number | null;
+}
+
+/** A setting the entry still needs; ``env`` is its variable when it has one. */
+export interface CatalogMissingSetting {
+  key: string;
+  fix: string;
+  env?: string | null;
+}
+
+/** Why the catalog suggests an entry for this repository. */
+export interface CatalogSignal {
+  detector: string;
+  evidence: string;
 }
 
 export interface ChangeAuthor {
@@ -3697,6 +3730,14 @@ export interface NextAction {
   details?: ActionDetail[];
   details_total?: number;
   commands?: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; None off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. repo.tests); None when no one view shows it. */
+  view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
+  plugin?: string | null;
+  /** One short line on what a setup step gives, for the band on its view; impact keeps the full account. None off the ladder. */
+  payoff?: string | null;
 }
 
 export interface NodeSearchResult {
@@ -4516,6 +4557,7 @@ export interface PluginRow {
   seams?: string[];
   storage?: PluginStorage;
   version?: string | null;
+  description?: string | null;
   configured?: boolean;
   missing?: PluginMissingSetting[];
   settings?: PluginSettingState[];
@@ -4541,6 +4583,7 @@ export interface PluginsResponse {
   api_version: number;
   plugins?: PluginRow[];
   sources?: SourceRow[];
+  available?: AvailableRow[];
   seams?: Record<string, SeamRow>;
   document_extractors?: Record<string, string>;
   syncing?: string[];
@@ -5541,6 +5584,17 @@ export interface SetupAgent {
   default_profile?: string;
 }
 
+/**
+ * Whether an agent reaches the index. ``called`` (one MCP call recorded)
+ * is the only meaning of connected; ``configured`` is an agent whose config
+ * names the server and that has not called yet.
+ */
+export interface SetupAgentFact {
+  state: "called" | "configured" | "none";
+  first_call_at?: string | null;
+  configured?: string[];
+}
+
 /** Every call to this repo's index, whichever agent made it. */
 export interface SetupCalls {
   first_call_at?: string | null;
@@ -5591,6 +5645,23 @@ export interface SetupModel {
   active_provider?: string | null;
   active_model?: string | null;
   configured_providers?: string[];
+}
+
+/** The one step a person takes next (``core.analysis.actions.setup.view_onboarding``). */
+export interface SetupOnboardingStep {
+  stage: "connect_agent" | "build_docs" | "write_docs";
+  rung: number;
+  title: string;
+  impact: string;
+  command?: string | null;
+}
+
+/** A plugin a setup step connects, as the first-party catalog words it. */
+export interface SetupPluginEntry {
+  title: string;
+  unlocks: string;
+  mark: string;
+  docs: string;
 }
 
 /**
@@ -5647,8 +5718,13 @@ export interface SetupSteps {
   /** Set from the first agent call while steps are left and the pass is not dismissed. */
   offer: "finish_setup" | null;
   dismissed: boolean;
-  /** Steps reached zero once; the pass is never offered again for this repo. */
+  /** Every rung with a step left is done: the pass is offered again only when a step appears on a rung not done yet. */
   completed?: boolean;
+  /** Setup ladder rungs done so far; a rung once done stays done. */
+  rungs_done?: number[];
+  /** Setup ladder rungs with a step left, shown or snoozed. */
+  rungs_open?: number[];
+  agent?: SetupAgentFact | null;
   /** Calls to this index from every agent. */
   agent_calls: number | null;
   claude_code_calls?: number;
@@ -5657,6 +5733,8 @@ export interface SetupSteps {
   synced_commits: number | null;
   unlocks: SetupUnlocks;
   actions?: NextAction[];
+  plugins?: Record<string, SetupPluginEntry>;
+  onboarding_step?: SetupOnboardingStep | null;
   thresholds: SetupThresholds;
 }
 
@@ -6775,11 +6853,13 @@ export interface WorkspaceSetupRepo {
   agent_calls?: number | null;
   first_call_at?: string | null;
   sync?: boolean | null;
-  coverage?: "on" | "found" | "none" | null;
-  evidence?: "on" | "found" | "none" | null;
+  coverage?: "on" | "stale" | "found" | "none" | null;
+  evidence?: "on" | "stale" | "found" | "none" | null;
   open?: number;
   offer?: "finish_setup" | null;
   essentials_done?: boolean;
+  rungs_done?: number[];
+  rungs_open?: number[];
 }
 
 export interface WorkspaceSetupResponse {

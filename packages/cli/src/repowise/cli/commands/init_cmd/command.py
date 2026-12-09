@@ -525,8 +525,8 @@ def _check_folder_coverage(
         "and one short line per step anywhere else. 'json' writes one JSON event "
         "per line to stdout (stages, steps, warnings) and ends with a summary "
         "line: status, mode, restart_required, restart_hosts, spend, warnings, "
-        "files_written, next commands, long_running, first_prompt, mcp_tools "
-        "and connect. Human text goes "
+        "files_written, next commands, long_running, first_prompt, mcp_tools, "
+        "connect and onboarding. Human text goes "
         "to stderr."
     ),
 )
@@ -638,7 +638,7 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:
-            raise click.ClickException(str(exc)) from exc
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return

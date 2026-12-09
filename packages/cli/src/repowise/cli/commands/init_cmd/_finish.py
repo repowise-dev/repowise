@@ -605,6 +605,7 @@ def complete_setup(run: InitRun) -> None:
     run.next_steps = completion.steps
     run.stood_out = completion.stood_out
     run.first_prompt = completion.first_prompt or None
+    run.onboarding = completion.onboarding
     run.first_look = first_look
     from repowise.cli.providers.vector_store import warn_truncated_embed_pages
 

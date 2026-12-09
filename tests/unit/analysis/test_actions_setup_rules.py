@@ -15,6 +15,7 @@ from repowise.core.analysis.actions.engine import (
     rule_actions,
     with_setup,
 )
+from repowise.core.analysis.actions.model import RULE_PAYOFF, RULE_RUNG, RULE_VIEW, RUNGS
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
@@ -24,6 +25,8 @@ from repowise.core.analysis.actions.setup import (
     FoundFile,
     SetupFacts,
 )
+from repowise.core.plugins.catalog import CatalogRow, Signal
+from repowise.core.plugins.catalog import entry as catalog_entry
 
 NOW = datetime(2026, 11, 19, tzinfo=UTC)
 
@@ -37,6 +40,9 @@ FRESH = SetupFacts(
     runtime_stored=False,
     evidence_files=(FoundFile(".benchmarks/Linux/0001_x.json", 1, "pytest-benchmark"),),
     background_records=24,
+    unsynced_sources=(),
+    errors_stored=False,
+    plugins=(),
     agent_calls=1,
     claude_code_calls=1,
     first_call_at="2026-11-19T10:42:07Z",
@@ -165,6 +171,20 @@ def test_provider_missing_fires_when_signed_in_cli_found_and_stops_when_cleared(
     assert rules.provider_missing(absent).status == "evaluated"
 
 
+def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
+    action = _fired(replace(FRESH, provider_none=True))["provider_none"]
+    assert action.title == "Answers that explain how and why"
+    assert "get_answer" in action.impact and "ask first" in action.impact
+    assert action.command == "repowise config set provider <provider>"
+    assert [c.cli for c in action.commands] == ["repowise config explain provider"]
+    assert action.done_when == "A model provider is configured."
+    assert RULE_RUNG["provider_none"] == RUNGS["answers"]
+    assert RULE_VIEW["provider_none"] == "repo.chat"
+
+    assert "provider_none" not in _fired(FRESH)
+    assert rules.provider_none(FRESH).status == "evaluated"
+
+
 def test_a_found_report_or_profile_replaces_the_stored_ask() -> None:
     stored = rule_actions(RepoFacts(anchor=None))
     stored["actions"] += [
@@ -241,15 +261,64 @@ def test_every_setup_rule_is_in_the_vocabulary_and_has_a_setup_prompt() -> None:
 
 
 def test_setup_rows_rank_in_ladder_order() -> None:
-    """Index and agent lead (the onboarding step), then sync, docs, coverage, settings."""
-    ladder = [
-        "sync_hook_missing",
-        "docs_model_ready",
-        "coverage_found",
-        "coverage_missing",
-        "settings_suggested",
-    ]
-    assert sorted(ladder, key=ACTION_RULES.index) == ladder
+    """The improve_signal block of ACTION_RULES is the ladder: every rule there has a
+    rung, the block is sorted by it, and nothing else follows it."""
+    stored = {"coverage_missing", "coverage_stale", "runtime_missing", "runtime_stale"}
+    assert set(RULE_RUNG) == {r.__name__ for r in rules.SETUP_RULES} | stored
+    assert set(RULE_RUNG.values()) <= set(RUNGS.values())
+    # Every setup rule names the web view its payoff shows on; None is a value, a gap is not.
+    assert set(RULE_VIEW) == set(RULE_RUNG)
+    block = ACTION_RULES[-len(RULE_RUNG) :]
+    assert set(block) == set(RULE_RUNG)
+    assert [RULE_RUNG[r] for r in block] == sorted(RULE_RUNG[r] for r in block)
+    # The running system's plugin sources sit with the evidence rows, before depth.
+    assert block.index("sources_unsynced") < block.index("settings_suggested")
+    assert RUNGS == {
+        "map": 1,
+        "agent": 2,
+        "answers": 3,
+        "coverage": 4,
+        "running_system": 5,
+        "team": 6,
+        "depth": 7,
+    }
+
+
+def test_every_step_a_page_shows_has_a_short_payoff() -> None:
+    # The band on the page says this one line; impact keeps the full account.
+    assert set(RULE_PAYOFF) == {r for r, v in RULE_VIEW.items() if v is not None}
+    for rule, payoff in RULE_PAYOFF.items():
+        assert len(payoff) <= 72, rule
+        assert payoff.endswith(".") and not any(c in payoff for c in ";:—"), rule
+
+
+def test_rows_carry_the_payoff_of_their_rule() -> None:
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=FRESH)
+    rows = {a["rule"]: a for a in view["horizons"]["week"]["actions"]}
+    assert rows["coverage_found"]["payoff"] == RULE_PAYOFF["coverage_found"]
+    assert rows["sync_hook_missing"]["payoff"] is None
+
+
+def test_setup_rules_run_in_action_rules_order() -> None:
+    names = [r.__name__ for r in rules.SETUP_RULES]
+    assert names == sorted(names, key=ACTION_RULES.index)
+
+
+def test_every_row_in_the_view_carries_its_rung() -> None:
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=FRESH)
+    rows = view["horizons"]["week"]["actions"]
+    assert {a["rule"]: a["rung"] for a in rows} == {
+        "sync_hook_missing": 1,
+        "coverage_found": 4,
+        "evidence_found": 5,
+        "decisions_unchecked": 7,
+    }
+    assert {a["rule"]: a["view"] for a in rows} == {
+        "sync_hook_missing": None,
+        "coverage_found": "repo.tests",
+        "evidence_found": "repo.production",
+        "decisions_unchecked": "repo.decisions",
+    }
 
 
 def test_an_unread_history_reports_the_settings_step_unavailable() -> None:
@@ -265,7 +334,11 @@ def test_once_completed_later_rows_appear_quietly_without_the_offer() -> None:
     first = rank_actions(ruled, {}, now=NOW, setup=done)["setup"]
     assert first["open"] == 0 and first["completed"] is True
 
-    later = replace(done, claude_code_calls=AGENT_CALLS_UNLOCK, completed=True)
+    assert first["rungs_done"] == sorted(RUNGS.values())
+
+    later = replace(
+        done, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(first["rungs_done"])
+    )
     view = rank_actions(ruled, {}, now=NOW, setup=later)
     rows = {a["rule"] for a in view["horizons"]["week"]["actions"]}
     assert {"always_load_suggested", "distill_suggested"} <= rows
@@ -391,7 +464,9 @@ def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "load_agent_usage", lambda root: None)
     assert onboarding_step_at(tmp_path).stage == "connect_agent"
     monkeypatch.setattr(
-        service, "load_agent_usage", lambda root: {"claude-code": SimpleNamespace(calls=3)}
+        service,
+        "load_agent_usage",
+        lambda root: {"claude-code": SimpleNamespace(calls=3, first="2026-12-01T10:00:00Z")},
     )
     assert onboarding_step_at(tmp_path).stage == "write_docs"
     from repowise.core.setup_state import record_docs_priced
@@ -423,9 +498,7 @@ def test_decisions_step_is_done_once_discover_ran_until_more_records_appear():
 
 
 def test_settings_step_is_done_once_listed_until_a_new_setting_is_suggested():
-    facts = replace(
-        FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d")
-    )
+    facts = replace(FRESH, synced_commits=SYNCED_COMMITS_UNLOCK, suggested_settings=("a.b", "c.d"))
     assert "settings_suggested" in _fired(facts)
     listed = replace(facts, ran={"settings_suggested": ["a.b", "c.d"]})
     assert "settings_suggested" not in _fired(listed)
@@ -448,35 +521,316 @@ def test_steps_the_pass_ran_let_setup_complete(tmp_path):
         runtime_stored=True,
         ran=steps_ran(tmp_path),
     )
-    view = rank_actions({**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts)
+    view = rank_actions(
+        {**rule_actions(RepoFacts(anchor=None)), "actions": []}, now=NOW, setup=facts
+    )
     assert view["setup"]["open"] == 0 and view["setup"]["completed"] is True
 
 
-def test_an_error_tracker_in_the_code_offers_to_connect_its_errors() -> None:
-    stored = replace(
-        FRESH,
-        runtime_stored=True,
-        evidence_files=(),
-        error_reporters=(("opentelemetry", "go.mod"), ("sentry", "requirements.txt")),
+def _plugin(
+    entry_id: str, state: str, evidence: str, *, missing=(), next_command=None
+) -> CatalogRow:
+    item = catalog_entry(entry_id)
+    return CatalogRow(
+        item,
+        state,
+        Signal(entry_id, "test", evidence),
+        missing=tuple(missing),
+        next_command=next_command,
     )
-    step = _fired(stored)["evidence_found"]
-    assert step.title == "Connect production errors from Sentry"
-    assert [(w.label, w.value) for w in step.why] == [("Sentry declared in", "requirements.txt")]
-    assert step.command == "repowise evidence setup"
-    assert [c.cli for c in step.commands] == ["repowise evidence setup --format json"]
-    # No files: the web's evidence row reads the step's impact for it.
-    assert step.details == ()
-    assert step.done_when == "A production error run is stored."
 
 
-def test_found_files_lead_the_evidence_step_before_the_error_tracker() -> None:
-    files = replace(FRESH, error_reporters=(("sentry", "requirements.txt"),))
-    assert _fired(files)["evidence_found"] == _fired(FRESH)["evidence_found"]
+_SENTRY = _plugin(
+    "sentry",
+    "not_installed",
+    "sentry-sdk in requirements.txt",
+    next_command="repowise plugins add sentry",
+)
+_OTEL = _plugin("opentelemetry", "not_synced", "opentelemetry-sdk in go.mod")
+_POSTGRES = _plugin(
+    "postgres",
+    "needs_settings",
+    "psycopg in requirements.txt",
+    missing=(
+        {
+            "key": "REPOWISE_PLUGIN_POSTGRES_URL",
+            "env": "REPOWISE_PLUGIN_POSTGRES_URL",
+            "fix": "export REPOWISE_PLUGIN_POSTGRES_URL=<value>",
+        },
+    ),
+)
+_FORGE = _plugin(
+    "forge",
+    "not_synced",
+    "remote on github.com",
+    next_command="repowise sources sync --source forge",
+)
 
 
-def test_no_error_tracker_leaves_the_evidence_step_as_it_was() -> None:
-    otel = replace(FRESH, runtime_stored=True, error_reporters=(("opentelemetry", "go.mod"),))
-    assert _fired(otel)["evidence_found"].title == "Connect production errors from OpenTelemetry"
+def test_each_suggested_plugin_is_its_own_row_at_its_first_step() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _OTEL, _POSTGRES, _FORGE))
+    rows = rules.plugin_suggested(facts).actions
+    # Catalog order; one error tracker, Sentry over OpenTelemetry.
+    assert [r.plugin for r in rows] == ["sentry", "postgres", "forge"]
+    assert len({r.action_id for r in rows}) == 3
+    sentry, postgres, forge = rows
+    # The web still finds the error tracker by this title.
+    assert sentry.title == "Connect production errors from Sentry"
+    assert sentry.impact.startswith("Found sentry-sdk in requirements.txt. Connected, each")
+    assert "REPOWISE_PLUGIN_SENTRY_BASE_URL" in sentry.impact
+    assert sentry.command == "repowise plugins add sentry"
+    clis = [c.cli for c in sentry.commands]
+    assert clis[0] == "repowise plugins add sentry"
+    assert clis[-1] == "repowise sources sync --source sentry"
+    # The secret only the person has comes after the settings an agent can set.
+    assert clis[-2] == "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN"
+    assert "repowise config set plugins.sentry.org '<value>'" in clis
+    assert sentry.done_when == "A production error run is stored."
+    assert postgres.title == "Connect Postgres"
+    assert postgres.command == "export REPOWISE_PLUGIN_POSTGRES_URL=<value>"
+    assert "repowise config set-secret" in postgres.impact
+    assert forge.command == "repowise sources sync --source forge"
+    assert [c.cli for c in forge.commands] == ["repowise sources sync --source forge"]
+    for row in rows:
+        assert row.as_dict()["plugin"] == row.plugin
+        assert row.tier == "improve_signal" and row.command
+
+
+def test_opentelemetry_alone_offers_its_collector_steps() -> None:
+    (row,) = rules.plugin_suggested(replace(FRESH, plugins=(_OTEL,))).actions
+    assert row.title == "Connect production errors from OpenTelemetry"
+    assert row.command == "repowise evidence setup"
+    assert [c.cli for c in row.commands] == ["repowise evidence setup --format json"]
+
+
+def test_a_stored_error_run_ends_the_error_tracker_rows() -> None:
+    facts = replace(FRESH, errors_stored=True, plugins=(_SENTRY, _OTEL, _FORGE))
+    assert [r.plugin for r in rules.plugin_suggested(facts).actions] == ["forge"]
+
+
+def test_synced_and_inapplicable_plugins_have_no_row() -> None:
+    done = _plugin("forge", "synced", "remote on github.com")
+    elsewhere = _plugin("postgres", "not_applicable", "psycopg in requirements.txt")
+    outcome = rules.plugin_suggested(replace(FRESH, plugins=(done, elsewhere)))
+    assert outcome.status == "evaluated" and outcome.actions == ()
+
+
+def test_unread_plugin_facts_are_unavailable() -> None:
+    unread = replace(FRESH, plugins=None, unavailable={"plugins": "Could not be read."})
+    assert rules.plugin_suggested(unread).status == "unavailable"
+
+
+def test_a_source_a_plugin_row_walks_is_not_listed_again_as_unsynced() -> None:
+    facts = replace(FRESH, plugins=(_FORGE,), unsynced_sources=("forge", "custom"))
+    (row,) = rules.sources_unsynced(facts).actions
+    assert row.title == "Sync the `custom` source"
+    alone = replace(FRESH, plugins=(_FORGE,), unsynced_sources=("forge",))
+    assert rules.sources_unsynced(alone).actions == ()
+
+
+def test_a_dismissed_plugin_row_hides_only_itself() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _FORGE))
+    sentry = rules.plugin_suggested(facts).actions[0]
+    states = {sentry.action_id: ActionStateRecord("dismissed", sentry.fingerprint)}
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), states, now=NOW, setup=facts)
+    shown = [a["plugin"] for a in view["horizons"]["week"]["actions"] if a["plugin"]]
+    assert shown == ["forge"]
+    # A step done changes the row: installed, it asks for its settings and shows again.
+    moved = replace(
+        _SENTRY,
+        state="needs_settings",
+        missing=(
+            {"key": "plugins.sentry.org", "fix": "repowise config set plugins.sentry.org <value>"},
+        ),
+    )
+    assert rules.plugin_suggested(replace(facts, plugins=(moved,))).actions[0].fingerprint != (
+        sentry.fingerprint
+    )
+
+
+def test_the_evidence_step_no_longer_carries_the_error_tracker() -> None:
     for runtime_stored in (True, False):
-        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=())
+        quiet = replace(FRESH, runtime_stored=runtime_stored, evidence_files=(), plugins=(_SENTRY,))
         assert rules.evidence_found(quiet).actions == ()
+
+
+#: Every fact read, and every step done: what a finished setup reads.
+DONE = replace(
+    FRESH, sync_hook=True, coverage_ingested=True, runtime_stored=True, background_records=0
+)
+
+
+def test_rungs_done_are_sticky_and_a_step_on_a_done_rung_stays_quiet() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # Rungs with no step on a read that saw every fact join at once; open ones wait.
+    first = rank_actions(ruled, {}, now=NOW, setup=FRESH)["setup"]
+    assert first["rungs_done"] == [2, 3, 6] and first["completed"] is False
+    # A read with a fact unavailable adds none, and keeps the ones stored.
+    unread = replace(FRESH, rungs_done=frozenset({2, 3, 6}), background_records=None)
+    assert rank_actions(ruled, {}, now=NOW, setup=unread)["setup"]["rungs_done"] == [2, 3, 6]
+    # A depth row on a rung done already does not reopen setup.
+    later = replace(
+        DONE, claude_code_calls=AGENT_CALLS_UNLOCK, rungs_done=frozenset(RUNGS.values())
+    )
+    block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
+    assert block["open"] == 2 and block["completed"] is True and block["offer"] is None
+
+
+def test_a_finished_setup_from_before_rungs_is_offered_again_for_the_running_system() -> None:
+    from repowise.core.analysis.actions.setup import LEGACY_RUNGS_DONE, stored_rungs_done
+
+    legacy = stored_rungs_done({"completed": True})
+    assert legacy == LEGACY_RUNGS_DONE and 5 not in legacy
+    assert stored_rungs_done({}) == frozenset()
+    assert stored_rungs_done({"completed": True, "rungs_done": [1, 5]}) == {1, 5}
+
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # A rung-5 row open (an error tracker in the code): the pass is offered once more.
+    errors = replace(
+        DONE,
+        runtime_stored=False,
+        evidence_files=(FoundFile(".benchmarks/x.json", 1, "pytest-benchmark"),),
+        rungs_done=legacy,
+    )
+    block = rank_actions(ruled, {}, now=NOW, setup=errors)["setup"]
+    assert block["completed"] is False and block["offer"] == "finish_setup"
+    assert 5 not in block["rungs_done"]
+    # Declined before: declined still.
+    declined = {SETUP_STATE_ID: ActionStateRecord("dismissed", "")}
+    block = rank_actions(ruled, declined, now=NOW, setup=errors)["setup"]
+    assert block["dismissed"] is True and block["offer"] is None
+
+    # No rung-5 row: still complete, and the running system is marked done.
+    block = rank_actions(ruled, {}, now=NOW, setup=replace(DONE, rungs_done=legacy))["setup"]
+    assert block["completed"] is True and block["offer"] is None
+    assert block["rungs_done"] == sorted(RUNGS.values())
+
+
+def test_a_snoozed_step_keeps_its_rung_open() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    one_left = replace(DONE, sync_hook=False)
+    sync = _fired(one_left)["sync_hook_missing"]
+    until = datetime(2026, 12, 3, tzinfo=UTC)
+    snoozed = ActionStateRecord("snoozed", sync.fingerprint, until=until)
+    block = rank_actions(ruled, {sync.action_id: snoozed}, now=NOW, setup=one_left)["setup"]
+    assert 1 not in block["rungs_done"] and block["completed"] is False
+
+
+@pytest.mark.parametrize(
+    ("calls", "configured", "state"),
+    [(3, ("Claude Code",), "called"), (0, ("Claude Code",), "configured"), (0, (), "none")],
+)
+def test_the_agent_fact(calls: int, configured: tuple[str, ...], state: str) -> None:
+    from repowise.core.analysis.actions.setup import agent_fact
+
+    facts = replace(FRESH, agent_calls=calls, configured_agents=configured)
+    assert agent_fact(facts) == {
+        "state": state,
+        "first_call_at": FRESH.first_call_at,
+        "configured": list(configured),
+    }
+    block = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)["setup"]
+    assert block["agent"]["state"] == state
+
+
+def test_the_onboarding_step_reads_the_views_agent_fact(tmp_path) -> None:
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    view = {"horizons": {}, "setup": {"agent_calls": 0, "agent": {"configured": ["Cursor"]}}}
+    step = view_onboarding(view, tmp_path)
+    assert step["stage"] == "connect_agent" and step["rung"] == 2
+    assert step["command"] is None and "Connected: Cursor." in step["impact"]
+    view["setup"]["agent"]["configured"] = []
+    assert view_onboarding(view, tmp_path)["command"] == "repowise agents add"
+
+
+def test_a_rung_whose_rule_could_not_tell_is_not_marked_done() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # The hook could not be read, though every fact readable() checks was.
+    unread_hook = replace(DONE, sync_hook=None)
+    assert unread_hook.readable
+    block = rank_actions(ruled, {}, now=NOW, setup=unread_hook)["setup"]
+    assert 1 not in block["rungs_done"] and block["rungs_open"] == []
+
+
+def test_a_synced_sentry_still_keeps_opentelemetry_off_the_list() -> None:
+    synced = _plugin("sentry", "synced", "sentry-sdk in requirements.txt")
+    facts = replace(FRESH, plugins=(synced, _OTEL))
+    assert rules.plugin_suggested(facts).actions == ()
+
+
+def test_a_plugin_rows_prompt_lists_every_step_and_asks_for_values() -> None:
+    from repowise.core.agent_prompts.setup import render_setup_step
+
+    row = rules.plugin_suggested(replace(FRESH, plugins=(_SENTRY,))).actions[0]
+    prompt = render_setup_step(row.as_dict())
+    assert "- Install repowise-sentry where repowise runs: `repowise plugins add sentry`" in prompt
+    assert "`repowise sources sync --source sentry`" in prompt
+    assert "never make one up" in prompt
+
+
+def test_plugin_rows_keep_catalog_order_once_ranked() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _POSTGRES, _FORGE))
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
+    rows = view["horizons"]["week"]["actions"]
+    assert [a["plugin"] for a in rows if a["plugin"]] == ["sentry", "postgres", "forge"]
+
+
+def test_the_running_system_is_done_once_connected_not_while_nothing_asks() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # Finished with nothing connected and no running-system step: complete, rung 5 open.
+    quiet = replace(DONE, runtime_stored=False, evidence_files=(), source_synced=False)
+    block = rank_actions(ruled, {}, now=NOW, setup=quiet)["setup"]
+    assert block["completed"] is True and 5 not in block["rungs_done"]
+    # A plugin source configured later: its step offers the pass once.
+    later = replace(quiet, unsynced_sources=("errors",), rungs_done=frozenset(block["rungs_done"]))
+    block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
+    assert block["completed"] is False and block["offer"] == "finish_setup"
+    # A synced source (or an evidence run) is what marks it done, and done stays done.
+    synced = replace(quiet, source_synced=True)
+    assert 5 in rank_actions(ruled, {}, now=NOW, setup=synced)["setup"]["rungs_done"]
+    kept = replace(quiet, rungs_done=frozenset(RUNGS.values()))
+    assert 5 in rank_actions(ruled, {}, now=NOW, setup=kept)["setup"]["rungs_done"]
+
+
+def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:
+    """Rung 5's rows as ``(rule, plugin)`` in ranked order, with a stored row
+    for each rule in *stored*, worded as the setup rows are (low, S, high)."""
+    ruled = rule_actions(RepoFacts(anchor=None))
+    for rule in stored:
+        row = rules._row(
+            rule, title=rule, impact="", why=(), surface="performance",
+            done_when="", command="repowise evidence setup", marks=(rule,),
+        )  # fmt: skip
+        ruled["actions"].append((0.0, row.as_dict()))
+    rows = rank_actions(ruled, {}, now=NOW, setup=facts, keep_setup=True)
+    week = rows["horizons"]["week"]["actions"]
+    return [(a["rule"], a["plugin"]) for a in week if a["rung"] == RUNGS["running_system"]]
+
+
+def test_rung_five_leads_with_the_plugins_and_profiles_a_run_last() -> None:
+    # Error tracker, database, issue tracker, then the generic profiling ask,
+    # even past two rows of one rule (the head's per-rule cap is not for setup).
+    facts = replace(FRESH, evidence_files=(), plugins=(_SENTRY, _POSTGRES, _FORGE))
+    assert _ranked_rung5(facts, "runtime_missing") == [
+        ("plugin_suggested", "sentry"),
+        ("plugin_suggested", "postgres"),
+        ("plugin_suggested", "forge"),
+        ("runtime_missing", None),
+    ]
+    # Profiles on disk lead: they are the running system's data already here.
+    found = replace(facts, evidence_files=FRESH.evidence_files)
+    assert _ranked_rung5(found)[0] == ("evidence_found", None)
+
+
+def test_each_plugin_row_carries_its_own_payoff_and_view() -> None:
+    facts = replace(FRESH, plugins=(_SENTRY, _POSTGRES, _FORGE))
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
+    rows = {a["plugin"]: a for a in view["horizons"]["week"]["actions"] if a["plugin"]}
+    for plugin, row in rows.items():
+        item = catalog_entry(plugin)
+        assert (row["view"], row["payoff"]) == (item.view, item.payoff)
+    assert rows["sentry"]["view"] == rows["postgres"]["view"] == "repo.production"
+    # Issue history is not production data: it lands where commits are marked fixes.
+    assert rows["forge"]["view"] == catalog_entry("linear").view == "repo.commits"
+    assert len({r["payoff"] for r in rows.values()}) == 3

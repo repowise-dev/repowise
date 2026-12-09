@@ -37,14 +37,27 @@ function usePluginsPanelLabels(): Partial<PluginsPanelLabels> {
     syncNow: t("syncNow"),
     syncNowAria: (source) => t("syncNowAria", { source }),
     syncFailed: t("syncFailed"),
-    emptyTitle: t("emptyTitle"),
-    emptyBody: t("emptyBody"),
+    suggestedTitle: t("suggestedTitle"),
+    availableTitle: t("availableTitle"),
+    moreTitle: t("moreTitle"),
+    connectedTitle: t("connectedTitle"),
+    catalogState: (state) => (t.has(`catalogStates.${state}`) ? t(`catalogStates.${state}`) : state),
+    reason: (evidence) => t("reason", { evidence }),
+    copyPrompt: t("copyPrompt"),
+    copyPromptFor: (title) => t("copyPromptFor", { title }),
+    copied: t("copied"),
+    copyFailed: t("copyFailed"),
+    setupGuide: t("setupGuide"),
+    secretNote: t("secretNote"),
+    verifyWith: t("verifyWith"),
+    buildTitle: t("buildTitle"),
+    buildBody: t("buildBody"),
     guide: t("guide"),
-    emptyBuild: t("emptyBuild"),
+    buildStart: t("buildStart"),
   };
 }
 
-/** Installed plugins and their sources for one repository, with Sync now. */
+/** The plugin catalog, sources (with Sync now) and installed plugins of one repository. */
 export function PluginsSettingsPanel({ repoId }: { repoId: string }) {
   const t = useTranslations("settings.plugins");
   const labels = usePluginsPanelLabels();
@@ -76,8 +89,13 @@ export function PluginsSettingsPanel({ repoId }: { repoId: string }) {
       }}
       settingHref={(key) => `${repoSettingsHref(repoId, "all")}?q=${encodeURIComponent(key)}`}
       guideHref={PLUGIN_GUIDE_HREF}
-      emptyExtra={
-        <HostedNudgeSlot candidates={["plugins"]} text={t("hostedIntegrations")} action={null} />
+      catalogExtra={
+        <HostedNudgeSlot
+          candidates={["plugins"]}
+          text={t("hostedIntegrations")}
+          action={null}
+          tone="neutral"
+        />
       }
       labels={labels}
     />

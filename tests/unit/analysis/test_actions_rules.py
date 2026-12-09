@@ -851,6 +851,20 @@ def test_engine_keeps_the_full_total_past_the_cap() -> None:
     assert quarter["total"] == KEEP_PER_HORIZON + 5
 
 
+def test_keep_setup_keeps_every_setup_step_past_the_cap() -> None:
+    """Setup steps rank last; the Setup page asks for all of them, so a busy week drops none."""
+    work = [_act("fragile_file", "plan", f"src/f{i}.py") for i in range(KEEP_PER_HORIZON)]
+    steps = [_act("coverage_found", "improve_signal", "", target_kind="repo")]
+    ruled = _ruled(*work, *steps)
+    capped = rank_actions(ruled, now=NOW)["horizons"]["week"]
+    assert len(capped["actions"]) == KEEP_PER_HORIZON
+    assert capped["by_tier"]["improve_signal"] == 1
+    assert "coverage_found" not in {a["rule"] for a in capped["actions"]}
+    kept = rank_actions(ruled, now=NOW, keep_setup=True)["horizons"]["week"]
+    assert [a["rule"] for a in kept["actions"]][KEEP_PER_HORIZON:] == ["coverage_found"]
+    assert kept["total"] == capped["total"]
+
+
 def _ruled(*actions: Action) -> dict:
     return {
         "anchor": None, "week_start": None, "context": {}, "rules": [],

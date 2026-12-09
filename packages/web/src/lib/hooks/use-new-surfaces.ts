@@ -29,7 +29,7 @@ export function useIsNewSurface(): (href: string, exact?: boolean) => boolean {
   );
 }
 
-/** Whether a tab's URL (`/repos/abc/code-health?tab=performance`) is one the
+/** Whether a tab's URL (`/repos/abc/code-health?tab=dead-code`) is one the
  *  latest upgrade highlighted. */
 export function useIsNewTab(): (location: string) => boolean {
   const joined = useActiveRoutes();

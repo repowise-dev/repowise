@@ -18,6 +18,7 @@ import {
   type WelcomeFigures,
   type WelcomeLens,
 } from "@/lib/welcome-moment";
+import { tourStart } from "@/lib/tour";
 import { WelcomeDialog } from "./welcome-dialog";
 
 export interface WelcomeMomentProps {
@@ -36,6 +37,7 @@ interface Loaded {
   setup: SetupResponse | null;
   lenses: WelcomeLens[];
   years: number | null;
+  startAt: "repo" | "agent";
 }
 
 const settled = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === "fulfilled" ? r.value : null);
@@ -66,7 +68,7 @@ async function loadExtras(repoId: string, hotspotPath: string | null, needTests:
 
 /**
  * Opens the welcome on the overview: once per repo per machine for a new
- * browser, or on demand with `?tour=1`. An automatic open marks the repo seen
+ * browser, or on demand with `?tour=1` (`?tour=agent` opens on the agent step). An automatic open marks the repo seen
  * on the server, stores the current version as seen so What's new stays
  * quiet, and takes the session's one interruption.
  */
@@ -111,6 +113,7 @@ export function WelcomeMoment({
       lenses={loaded.lenses}
       setup={loaded.setup}
       promptFacts={{ hotspot: hotspotPath, worst: worstPath, decision: decisionTitle }}
+      startAt={loaded.startAt}
     />
   );
 }
@@ -156,7 +159,9 @@ async function prepareWelcome({
   // seen; a replay from Setup changes nothing.
   else if (seen === false) await stampRepoSeen(repoId);
   const { extras, years } = await loadExtras(repoId, hotspotPath, figures.coveragePct == null);
-  return { setup, lenses: welcomeLenses(figures, extras), years };
+  // `?tour=agent` (the first index's "connect your agent") opens on the agent step.
+  const startAt = tourStart(search ? `?${search}` : "") ?? "repo";
+  return { setup, lenses: welcomeLenses(figures, extras), years, startAt };
 }
 
 /** True when this server runs a workspace; false when it does not or cannot say. */

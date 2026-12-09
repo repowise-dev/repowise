@@ -97,15 +97,29 @@ Each plugin row also says whether the plugin is `configured`. `missing` lists
 each required [setting](#settings-for-a-plugin) that has no value, with the
 command that sets it, so you or an agent can finish setup from the listing.
 `settings` lists every setting the plugin declares with `set` true or false
-(never the value), `next_command` is the one command to run next, and
-`version` is the installed package version. A top-level `sources` list holds
+(never the value), `next_command` is the one command to run next,
+`version` is the installed package version and `description` is the package's
+own one-line summary. A top-level `sources` list holds
 each source on a fetching seam with its `plugin` (`null` for one built into
 repowise), whether it is `configured`, and `last_sync` (`at`, `state`,
 `stored_at`, `batches`, `message`) from its last
 [sync](#syncing-a-source).
 
+A top-level `available` list holds each plugin in the catalog of first-party
+plugins and built-in sources, the ones this repository gives a reason for
+first: `id`, `title`, `package` (`null` for one built in), `unlocks` (what
+connecting it gives), `state` (`not_installed`, `not_loaded`,
+`needs_settings`, `not_applicable`, `not_synced` or `synced`), `signal` (the
+`detector` and `evidence` that suggest it, such as
+`"sentry-sdk in requirements.txt"`, or `null`), `missing` (as above),
+`next_command`, `verify`, `docs` and `mark` (a brand icon slug). A
+`not_installed` entry's `next_command` is
+[`repowise plugins add <id>`](CLI_REFERENCE.md#repowise-plugins-add-id).
+
 The web UI shows the same listing on the repository's Settings > Plugins page,
-with a Sync now button for each configured source. The page reads
+with the `available` entries as cards first (suggested ones on top, each with an
+agent prompt and its commands), then the sources with a Sync now button for
+each configured one, then the installed plugins. The page reads
 `GET /api/repos/{id}/plugins`, which returns this JSON, so an agent can call
 it too. `POST /api/repos/{id}/plugins/sync` starts a sync of one source
 (`{"source": "<name>"}`) or of every configured one (`{}`) and answers `202`
@@ -173,7 +187,7 @@ def register():
 | Kind | Key | Where its value comes from |
 |------|-----|----------------------------|
 | Plain | `plugins.<plugin>.<name>` | `.repowise/config.yaml`, or `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` when the file is unset |
-| Secret (`secret=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that environment variable only; listings show it as set, never its value |
+| Secret (`secret=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that environment variable, or the repository's git-ignored `.repowise/.env` where `repowise config set-secret` saves it; listings show it as set, never its value |
 | Destination (`destination=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that variable in the process environment only, never the repository's config or `.repowise/.env` |
 
 Declare any URL or host a secret is sent to as a destination. A repository can
@@ -186,11 +200,14 @@ The person using the plugin then sets them like any other setting:
 
 ```bash
 repowise config set plugins.linear.teams '["ENG"]'
-export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
+repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN
 ```
 
-The variable can also go in the repository's `.repowise/.env`, and an exported
-one wins over the file. In a workspace each member reads its own `.env`, so a
+`config set-secret` asks for the value without showing it (or reads it from
+stdin) and saves it in the repository's git-ignored `.repowise/.env`, so every
+later run has it. An exported variable wins over the file. `repowise plugins`
+and `repowise sources sync` name this command for each secret still missing.
+An agent hands the command to the person and never pipes in a secret itself. In a workspace each member reads its own `.env`, so a
 token one member sets is never used for another.
 
 A setting with no default (`None`) is required. If a key or variable is
@@ -395,7 +412,7 @@ def register():
 | `measured_at` | When the run was measured (for a window, its end) |
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
-| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document` |
+| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document`. An error batch with no event (`{"resourceSpans": []}`) stores an empty run over it |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
 | `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
@@ -524,9 +541,13 @@ Batches are stored with `ingest_batch`, and each source's cursor is kept in
 its own file under `.repowise/sources/`. Each source prints one line saying what it stored,
 for example `stored 1 run` for an evidence source or
 `stored 3 issue links (1 to a bug or incident)` for an issue source. With
-`--format json` the same numbers are in `counts`. Secrets are read from the environment on every run and
-are never written down. A secret that shows up in a failure message is printed
-as `***`.
+`--format json` the same numbers are in `counts`. Secrets are read on every
+run, from the environment or the git-ignored `.repowise/.env` that
+`repowise config set-secret` writes, the exported variable winning over the
+file. A destination setting is read from the process environment only. A sync never adds them to a log, its
+output or the cursor file (the cursor a source returns is stored as given, so
+keep secrets out of it). A secret that shows up in a failure message
+is printed as `***`.
 
 `repowise update` runs the same sync after its own work. A failing source
 prints one line and the update carries on.
@@ -558,7 +579,7 @@ bugs live there. It runs once you give it a token that can read the
 repository's pull or merge requests and issues:
 
 ```bash
-export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)   # or a GitLab token with read_api
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or a GitLab token with read_api
 repowise sources sync --source forge
 ```
 
@@ -697,7 +718,7 @@ Then configure it and sync:
 
 ```bash
 export REPOWISE_PLUGIN_MYTRACKER_URL=https://tracker.example.com
-export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
+repowise config set-secret REPOWISE_PLUGIN_MYTRACKER_TOKEN
 repowise sources sync
 ```
 

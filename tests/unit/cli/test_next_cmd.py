@@ -77,7 +77,7 @@ def canned(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
 
     def install(view: dict[str, Any] | None) -> None:
-        monkeypatch.setattr(next_cmd, "load_view", lambda root: view)
+        monkeypatch.setattr(next_cmd, "load_view", lambda root, keep_setup=False: view)
 
     return install
 
@@ -192,6 +192,7 @@ def test_json_carries_the_onboarding_step_text_leads_with(canned, tmp_path: Path
     step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
     assert step == {
         "stage": "connect_agent",
+        "rung": 2,
         "title": "Connect your coding agent",
         "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
         "command": "repowise agents add",
@@ -289,6 +290,61 @@ def test_reads_a_real_index(tmp_path: Path) -> None:
     out = _run(str(repo_path), "--horizon", "quarter").output
     assert "Worth planning" in out
     assert "unused" in out
+
+
+def test_the_next_pointer_is_the_onboarding_step_then_the_list(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.analysis.actions import setup
+
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda _root: ())
+    pointer = next_cmd.next_pointer(tmp_path)
+    assert (pointer["title"], pointer["command"]) == (
+        "Connect your coding agent",
+        "repowise agents add",
+    )
+    assert next_cmd.pointer_line(pointer) == (
+        "Next: Connect your coding agent: [cyan]repowise agents add[/cyan]"
+    )
+    # Configured, never called: restart it and ask, no command.
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda _root: ("Codex",))
+    pointer = next_cmd.next_pointer(tmp_path)
+    assert pointer["command"] is None
+    assert "Codex" in next_cmd.pointer_line(pointer) and "Restart it" in pointer["impact"]
+
+    monkeypatch.setattr(setup, "agent_usage", lambda _root: {"agent_calls": 3})
+    monkeypatch.setattr("repowise.core.git_hooks.sync_hook_installed", lambda _root: True)
+    monkeypatch.setattr("repowise.core.index_scope.load_index_scope", lambda _root: None)
+    assert next_cmd.next_pointer(tmp_path)["command"] == "repowise next"
+    assert next_cmd.pointer_line(None) is None
+
+
+def test_status_says_no_agent_has_called_with_the_connect_command(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    none = _view([], [], setup={"agent_calls": 0, "agent": {"state": "none", "configured": []}})
+    line = status_cmd._agent_line(tmp_path, none)
+    assert line is not None
+    assert "No agent has called this index yet" in line and "repowise agents add" in line
+
+    configured = _view(
+        [], [], setup={"agent_calls": 0, "agent": {"state": "configured", "configured": ["Codex"]}}
+    )
+    line = status_cmd._agent_line(tmp_path, configured)
+    assert "Restart it" in line and "Codex" in line and "repowise agents add" not in line
+
+    called = _view([], [], setup={"agent_calls": 3, "agent": {"state": "called"}})
+    assert status_cmd._agent_line(tmp_path, called) is None
+    assert status_cmd._agent_line(tmp_path, None) is None
+
+
+def test_status_suggests_settings_only_once_unlocked(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / ".repowise").mkdir()
+    monkeypatch.setattr(status_cmd, "suggested_for", lambda _root: ["one"])
+    locked = _view([], [], setup={"unlocks": {"suggested_settings": False}})
+    monkeypatch.setattr(status_cmd, "_load_actions", lambda _root: locked)
+    assert not any("fits this repo" in line for line in status_cmd._closing_lines(tmp_path, None, None))
+
+    unlocked = _view([], [], setup={"unlocks": {"suggested_settings": True}})
+    monkeypatch.setattr(status_cmd, "_load_actions", lambda _root: unlocked)
+    assert any("fits this repo" in line for line in status_cmd._closing_lines(tmp_path, None, None))
 
 
 @pytest.mark.parametrize("outdated_schema", [False, True])
@@ -391,12 +447,19 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     week = view["horizons"]["week"]["actions"]
     sync = next(a for a in week if a["rule"] == "sync_hook_missing")
     assert sync["tier"] == "improve_signal" and sync["command"] == "repowise hook install"
+    # Each row names its setup rung; the onboarding step leads with the agent rung.
+    assert sync["rung"] == 1 and sync["view"] is None
+    assert {a["rung"] for a in week if a["tier"] != "improve_signal"} <= {None}
+    assert view["onboarding"]["stage"] == "connect_agent" and view["onboarding"]["rung"] == 2
     setup = view["setup"]
+    assert setup["agent"]["state"] in ("none", "configured")
+    assert 1 not in setup["rungs_done"]
     assert setup["open"] == view["horizons"]["week"]["by_tier"]["improve_signal"]
     # No agent has called this index yet, so the pass is not offered.
     assert setup["offer"] is None and setup["dismissed"] is False
     stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))
     assert stored["open"] == setup["open"] and stored["offer"] is None
+    assert stored["agent"] == setup["agent"] and stored["rungs_done"] == setup["rungs_done"]
 
     result = _run(str(repo_path), "--dismiss", "setup")
     assert result.exit_code == 0 and "stop offering" in result.output
@@ -496,9 +559,9 @@ def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Right after init wired an agent, next says what the init panel says: ask it."""
-    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ("Claude Code", "VS Code"))
     work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
-    canned(_view(work, work, setup={"agent_calls": 0}))
+    agent = {"state": "configured", "configured": ["Claude Code", "VS Code"]}
+    canned(_view(work, work, setup={"agent_calls": 0, "agent": agent}))
 
     out = _run(str(tmp_path)).output
     assert out.startswith("Finish setup first\n  - Ask your agent about this repo\n")
@@ -506,3 +569,182 @@ def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
     assert "repowise agents add" not in out
     step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
     assert step["title"] == "Ask your agent about this repo" and step["command"] is None
+
+
+# -- the head keeps every open rung in view ----------------------------------------
+
+
+def _setup_row(n: int, rule: str, rung: int, title: str) -> dict[str, Any]:
+    return _action(n, "improve_signal", title, rule=rule, rung=rung, command=f"repowise step {n}")
+
+
+def test_the_head_keeps_the_first_row_of_every_open_rung(canned, tmp_path: Path) -> None:
+    """Five findings fill the head as ranked; the running system still shows, depth folds."""
+    work = [_action(i, "plan", f"Task number {i}") for i in range(1, 7)]
+    setup = [
+        _setup_row(10, "sync_hook_missing", 1, "Keep the index in sync on commit"),
+        _setup_row(11, "coverage_found", 4, "Add the coverage report at `lcov.info`"),
+        _setup_row(12, "coverage_stale", 4, "Refresh the test coverage report"),
+        _setup_row(13, "plugin_suggested", 5, "Connect production errors from Sentry"),
+        _setup_row(14, "settings_suggested", 7, "Apply suggested settings"),
+        _setup_row(15, "distill_suggested", 7, "Turn on distill"),
+    ]
+    rows = work + setup
+    canned(_view(rows, rows))
+
+    out = _run(str(tmp_path)).output
+    # The sync row leads; the findings keep their places in the head.
+    assert out.startswith("Finish setup first\n  - Keep the index in sync on commit\n")
+    assert "Task number 5" in out and "Task number 6" not in out
+    # One row for each other open rung, under its rung in plain words.
+    assert "Test coverage\n  - Add the coverage report at lcov.info" in out
+    assert "Refresh the test coverage report" not in out
+    assert "Connect the running system\n  - Connect production errors from Sentry" in out
+    # Depth rows are one line.
+    assert "Apply suggested settings" not in out and "Turn on distill" not in out
+    assert "Tune · 2 ways to tune it: repowise next --all" in out
+    assert out.index("Test coverage") < out.index("Connect the running system") < out.index("Tune")
+    assert "Showing 8 of 12. --all shows up to 20." in out
+
+    # --all lists every row, depth included, under its rung.
+    out = _run(str(tmp_path), "--all").output
+    assert "Refresh the test coverage report" in out
+    assert "Tune\n  - Apply suggested settings" in out
+    assert "ways to tune it" not in out
+
+
+def test_the_head_still_fills_with_setup_rows_when_there_is_no_other_work(
+    canned, tmp_path: Path
+) -> None:
+    setup = [
+        _setup_row(1, "sync_hook_missing", 1, "Keep the index in sync on commit"),
+        _setup_row(2, "docs_model_ready", 3, "Write the docs with a model"),
+        _setup_row(3, "provider_missing", 3, "Set up answers"),
+        _setup_row(4, "coverage_found", 4, "Add the coverage report"),
+        _setup_row(5, "coverage_stale", 4, "Refresh the coverage report"),
+        _setup_row(6, "plugin_suggested", 5, "Connect Postgres"),
+        _setup_row(7, "plugin_suggested", 5, "Connect GitHub"),
+    ]
+    canned(_view(setup, setup))
+
+    out = _run(str(tmp_path)).output
+    for title in ("Set up answers", "Refresh the coverage report", "Connect Postgres"):
+        assert title in out
+    assert "Connect GitHub" not in out
+    assert "Showing 6 of 7." in out
+
+
+def test_json_rows_carry_rung_view_and_plugin(canned, tmp_path: Path) -> None:
+    """The served row fields reach --format json unchanged."""
+    row = {**_setup_row(1, "plugin_suggested", 5, "Connect Sentry"), "view": "repo.production"}
+    row["plugin"] = "sentry"
+    canned(_view([row], [row]))
+    served = json.loads(_run(str(tmp_path), "--format", "json").stdout)
+    first = served["horizons"]["week"]["actions"][0]
+    assert (first["rung"], first["view"], first["plugin"]) == (5, "repo.production", "sentry")
+
+
+# -- undo a dismissed pass, the workspace prompt -----------------------------------
+
+
+def test_undismiss_offers_the_pass_again(tmp_path: Path) -> None:
+    repo_path = (tmp_path / "repo").resolve()
+    repo_path.mkdir()
+    asyncio.run(_build_index(repo_path))
+    state = repo_path / ".repowise" / "setup.json"
+
+    assert "--undismiss setup" in _run(str(repo_path), "--dismiss", "setup").output
+    assert json.loads(state.read_text(encoding="utf-8"))["dismissed"] is True
+
+    result = _run(str(repo_path), "--undismiss", "setup")
+    assert result.exit_code == 0 and "offer the setup pass here again" in result.output
+    assert json.loads(state.read_text(encoding="utf-8"))["dismissed"] is False
+    view = json.loads(_run(str(repo_path), "--format", "json").stdout)
+    assert view["setup"]["dismissed"] is False
+
+    result = _run(str(repo_path), "--undismiss", "setup", "--format", "json")
+    assert json.loads(result.stdout) == {"repo": str(repo_path), "setup": {"dismissed": False}}
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert "No readable index" in _run(str(empty), "--undismiss", "setup").output
+    result = _run(str(empty), "--undismiss", "setup", "--format", "json")
+    assert json.loads(result.stdout)["status"] == "unavailable"
+
+
+def test_dismiss_and_undismiss_together_is_refused(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        next_command, [str(tmp_path), "--dismiss", "setup", "--undismiss", "setup"]
+    )
+    assert result.exit_code == 2 and "not both" in result.output
+
+
+def test_prompt_setup_in_a_workspace_names_the_members_with_steps_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.agent_prompts import render_finish_setup_workspace
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    WorkspaceConfig(
+        repos=[
+            RepoEntry(path="api", alias="api", is_primary=True),
+            RepoEntry(path="web", alias="web"),
+            RepoEntry(path="docs", alias="docs"),
+        ],
+        default_repo="api",
+    ).save(tmp_path)
+    for name, open_steps in (("api", 0), ("web", 3)):
+        (tmp_path / name / ".repowise").mkdir(parents=True)
+        (tmp_path / name / ".repowise" / "setup.json").write_text(
+            json.dumps({"open": open_steps}), encoding="utf-8"
+        )
+        (tmp_path / name / ".repowise" / "state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "docs" / ".repowise").mkdir(parents=True)  # a config, no index
+    monkeypatch.chdir(tmp_path)
+
+    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
+    assert out == render_finish_setup_workspace(["web"]) + "\n"
+    # --repo names that member alone, so the agent still goes into its directory.
+    out = CliRunner().invoke(
+        next_command, ["--prompt", "setup", "--repo", "api"], catch_exceptions=False
+    ).output
+    assert out == render_finish_setup_workspace(["api"]) + "\n"
+    # Run from elsewhere, members are named in full.
+    monkeypatch.chdir(tmp_path / "docs")
+    out = CliRunner().invoke(
+        next_command, [str(tmp_path), "--prompt", "setup"], catch_exceptions=False
+    ).output
+    assert out == render_finish_setup_workspace([str(tmp_path / "web")]) + "\n"
+    monkeypatch.chdir(tmp_path)
+    # Every member says zero steps left: one line, not a pass over finished repos.
+    (tmp_path / "web" / ".repowise" / "setup.json").write_text('{"open": 0}', encoding="utf-8")
+    out = CliRunner().invoke(next_command, ["--prompt", "setup"], catch_exceptions=False).output
+    assert out == "Setup has no step left in any indexed repository of this workspace.\n"
+
+
+def test_a_depth_row_never_leads_it_folds(canned, tmp_path: Path) -> None:
+    """Tuning is not finishing setup: with only depth rows left, nothing leads."""
+    work = [_action(1, "plan", "Task number 1")]
+    tune = [_setup_row(2, "settings_suggested", 7, "Apply suggested settings")]
+    canned(_view(work + tune, work + tune))
+    out = _run(str(tmp_path)).output
+    assert not out.startswith("Finish setup first")
+    assert "Apply suggested settings" not in out
+    assert "Tune · 1 way to tune it: repowise next --all" in out
+
+
+def test_the_list_reads_setup_steps_past_the_stored_cap_json_does_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A rung's first step ranked past 20 rows reaches the list; JSON stays the stored view."""
+    asked: list[bool] = []
+    view = _view([_action(1, "plan", "Task")], [])
+
+    def load(root: Path, keep_setup: bool = False) -> dict[str, Any]:
+        asked.append(keep_setup)
+        return view
+
+    monkeypatch.setattr(next_cmd, "load_view", load)
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
+    _run(str(tmp_path))
+    _run(str(tmp_path), "--format", "json")
+    assert asked == [True, False]

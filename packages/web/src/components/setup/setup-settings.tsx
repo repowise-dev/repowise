@@ -6,14 +6,16 @@ import { useFormatter, useTranslations } from "next-intl";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { Button } from "@repowise-dev/ui/ui/button";
 import { RowPromptAction } from "@repowise-dev/ui/health/row-prompt-action";
-import { CopyLine, SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
+import { SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
 import { hostedLink } from "@/lib/hosted";
 import type { RepoResponse } from "@/lib/api/types";
-import { SETTINGS_LINK, SettingsBlock, repoSettingsHref } from "@/components/settings/settings-groups";
-import { AttentionPrompt, StatusDot, useSetupText } from "./setup-row";
-import { agentListRows, type SetupRow } from "./setup-rows";
+import { SETTINGS_LINK, SettingsBlock, repoSettingsHref, setupRepos } from "@/components/settings/settings-groups";
+import { McpToolsSummary } from "@/components/settings/mcp-tools-section";
+import { SetupPrompt, StatusDot, useSetupText } from "./setup-row";
+import { agentListRows, allRows, type SetupRow } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
 import { useSetupData, useSetupView } from "./use-setup";
+import { SetupRing, useSetupProgress, useSetupProgressText } from "./setup-entry";
 
 /**
  * One Setup row as a settings row: what it is, its status and one line of
@@ -45,7 +47,7 @@ function SetupSettingRow({
       }
     >
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-        {row.action?.kind === "prompt" ? <AttentionPrompt row={row} /> : action}
+        {row.action?.kind === "prompt" ? <SetupPrompt row={row} /> : action}
         {row.action?.kind !== "prompt" && <RowPromptAction onClick={onOpenPrompt} subject={title} />}
       </div>
     </SettingsRow>
@@ -103,7 +105,7 @@ export function RepoSetupRows({
   const { data } = useSetupData(repoId);
   const view = useSetupView(repoId, repoName, data);
   const rows = useMemo(() => {
-    const all = view ? [...view.attention, ...view.essentials, ...view.optional, ...view.depth] : [];
+    const all = view ? allRows(view) : [];
     return ids.flatMap((id) => all.filter((r) => r.id === id));
   }, [view, ids]);
   return <SetupRowsBlock repoId={repoId} rows={rows} />;
@@ -167,21 +169,24 @@ export function HostedAgentsRow() {
 
 /**
  * Indexed repositories, each with a link into its own settings: global
- * settings lists them where an option is set per repository.
+ * settings lists them where an option is set per repository. `detail` is one
+ * line under the name on what the repository has set now.
  */
 function RepoLinkRows({
   repos,
   hrefFor,
   linkLabel,
   linkAria,
+  detail,
 }: {
   repos: RepoResponse[];
   hrefFor: (repoId: string) => string;
   linkLabel: string;
   linkAria: (repo: string) => string;
+  detail?: (repo: RepoResponse) => ReactNode;
 }) {
   const t = useTranslations("setup.settings");
-  const indexed = repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
+  const indexed = setupRepos(repos);
   if (indexed.length === 0) {
     return <p className="text-xs text-[var(--color-text-tertiary)]">{t("noRepos")}</p>;
   }
@@ -192,7 +197,10 @@ function RepoLinkRows({
           key={repo.id}
           className="flex items-center justify-between gap-3 border-b border-[var(--color-border-default)] py-2.5 last:border-b-0"
         >
-          <span className="min-w-0 truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
+            {detail?.(repo)}
+          </span>
           <Link href={hrefFor(repo.id)} className={SETTINGS_LINK} aria-label={linkAria(repo.name)}>
             {linkLabel}
           </Link>
@@ -202,7 +210,7 @@ function RepoLinkRows({
   );
 }
 
-/** Global Setup: each repository's Setup page. */
+/** Global Setup: each repository's place on the ladder, and its Setup page. */
 export function SetupRepoLinks({ repos }: { repos: RepoResponse[] }) {
   const t = useTranslations("setup.settings");
   return (
@@ -211,11 +219,26 @@ export function SetupRepoLinks({ repos }: { repos: RepoResponse[] }) {
       hrefFor={(id) => repoSettingsHref(id, "setup")}
       linkLabel={t("openSetup")}
       linkAria={(repo) => t("openSetupFor", { repo })}
+      // A missing checkout has no setup to read.
+      detail={(repo) => (repo.workspace_status === "missing_dir" ? null : <RepoLadderLine repoId={repo.id} />)}
     />
   );
 }
 
-/** Global Agents: MCP tools are chosen in each repository's Agents settings. */
+/** One repository's setup count, the same one its sidebar entry shows. */
+function RepoLadderLine({ repoId }: { repoId: string }) {
+  const progress = useSetupProgress(repoId);
+  const text = useSetupProgressText(progress);
+  if (!progress) return null;
+  return (
+    <span className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+      {progress.state === "ladder" && <SetupRing done={progress.done} total={progress.total} />}
+      {text}
+    </span>
+  );
+}
+
+/** Global Agents: MCP tools are chosen in each repository's Agents settings; each row says what is on now. */
 export function McpToolsRepoLinks({ repos }: { repos: RepoResponse[] }) {
   const t = useTranslations("settings.mcpTools");
   return (
@@ -224,24 +247,8 @@ export function McpToolsRepoLinks({ repos }: { repos: RepoResponse[] }) {
       hrefFor={(id) => repoSettingsHref(id, "agents")}
       linkLabel={t("chooseTools")}
       linkAria={(repo) => t("chooseToolsFor", { repo })}
+      // A missing checkout has no config to read: the server would answer with defaults.
+      detail={(repo) => (repo.workspace_status === "missing_dir" ? null : <McpToolsSummary repoId={repo.id} />)}
     />
-  );
-}
-
-/**
- * Privacy holds the telemetry status. The dashboard has no switch for it, so
- * it says how to check and change it from the terminal.
- */
-export function TelemetryRows() {
-  const t = useTranslations("setup.settings");
-  return (
-    <SettingsRows>
-      <SettingsRow label={t("telemetryCheckLabel")}>
-        <CopyLine value="repowise telemetry status" copyLabel={t("telemetryCheckLabel")} />
-      </SettingsRow>
-      <SettingsRow label={t("telemetryOffLabel")} hint={t("telemetryOffHint")}>
-        <CopyLine value="repowise telemetry disable" copyLabel={t("telemetryOffLabel")} />
-      </SettingsRow>
-    </SettingsRows>
   );
 }

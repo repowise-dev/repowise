@@ -23,7 +23,7 @@ export function SettingsNav({
 }) {
   const pathname = usePathname() ?? "";
   return (
-    <nav aria-label={label} className="lg:sticky lg:top-6 lg:w-44 lg:shrink-0 lg:self-start">
+    <nav aria-label={label}>
       <ul className="flex flex-wrap gap-1 lg:flex-col lg:gap-0.5">
         {groups.map((g) => {
           const href = `${base}/${g}`;

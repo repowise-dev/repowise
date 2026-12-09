@@ -827,6 +827,12 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     # No agent call yet: steps are listed, the pass is not offered.
     assert steps["offer"] is None and steps["dismissed"] is False
     assert steps["agent_calls"] == 0
+    # Each step names its rung, and the payload leads with the same step `next` does.
+    assert {a["rule"]: a["rung"] for a in steps["actions"]}["coverage_found"] == 4
+    assert {a["rule"]: a["view"] for a in steps["actions"]}["coverage_found"] == "repo.tests"
+    assert steps["onboarding_step"]["stage"] == "connect_agent"
+    assert steps["onboarding_step"]["rung"] == 2
+    assert steps["agent"]["state"] in ("none", "configured")
     assert steps["thresholds"] == {"agent_calls": 20, "synced_commits": 10}
     assert steps["unlocks"]["always_load"] is False
     assert body["read_hooks_available"] is True
@@ -848,8 +854,30 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     assert steps["offer"] == "finish_setup"
     assert steps["agent_calls"] == 25 and steps["claude_code_calls"] == 25
     assert steps["first_call_at"] == "2026-10-01T10:00:00Z"
+    assert steps["agent"]["state"] == "called"
+    assert steps["agent"]["first_call_at"] == "2026-10-01T10:00:00Z"
+    assert (steps["onboarding_step"] or {}).get("stage") != "connect_agent"
     assert steps["unlocks"]["always_load"] is True
     assert "always_load_suggested" in {a["rule"] for a in steps["actions"]}
+
+
+def test_each_plugin_step_carries_its_catalog_entry() -> None:
+    """Title, payoff and mark come from the catalog by the step's `plugin` id, so no surface keeps a copy."""
+    from repowise.core.plugins.catalog import entry
+
+    sentry = entry("sentry")
+    assert sentry is not None
+    entries = setup_status._plugin_entries(
+        [{"rule": "plugin_suggested", "plugin": "sentry"}, {"rule": "coverage_found"}, {"plugin": "nope"}]
+    )
+    assert entries == {
+        "sentry": {
+            "title": sentry.title,
+            "unlocks": sentry.unlocks,
+            "mark": sentry.mark,
+            "docs": sentry.docs,
+        }
+    }
 
 
 @pytest.mark.anyio

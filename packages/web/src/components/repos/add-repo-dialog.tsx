@@ -11,6 +11,7 @@ import { Button } from "@repowise-dev/ui/ui/button";
 import {
   AddRepoWizard,
   type AddRepoWizardAdapter,
+  type AddRepoWizardLabels,
 } from "@repowise-dev/ui/onboarding/add-repo-wizard";
 import { useTranslations } from "next-intl";
 
@@ -77,6 +78,20 @@ export function AddRepoDialog({
     }),
     [mutate, router, t],
   );
+  const labels: AddRepoWizardLabels = {
+    title: t("addDialog.title"),
+    lede: t("addDialog.lede"),
+    name: t("addDialog.name"),
+    localPath: t("addDialog.localPath"),
+    localPathHint: t("addDialog.localPathHint"),
+    remoteUrl: t("addDialog.remoteUrl"),
+    optional: t("addDialog.optional"),
+    branch: t("addDialog.branch"),
+    docStyle: t("addDialog.docStyle"),
+    cancel: t("addDialog.cancel"),
+    submit: t("addDialog.submit"),
+    submitting: t("addDialog.submitting"),
+  };
 
   return (
     <>
@@ -96,7 +111,7 @@ export function AddRepoDialog({
         </Button>
       )}
 
-      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} />
+      <AddRepoWizard adapter={adapter} open={open} onOpenChange={setOpen} labels={labels} />
     </>
   );
 }

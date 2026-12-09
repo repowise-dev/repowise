@@ -792,11 +792,13 @@ counts split-less rows in `unscored_files`, and writes nothing.
 
 `packages/web/src/app/repos/[id]/code-health/page.tsx`: a map whose lens shows health,
 maintainability, performance or churn (paired with `ChurnComplexityQuadrant` from
-`churn-complexity`), `scope` and `counts` controls, and four tabs by `?tab=` (`tabs.ts`): Map
+`churn-complexity`), `scope` and `counts` controls, and three tabs by `?tab=` (`tabs.ts`): Map
 (default, leads with Fix first; `triage`, `heatmap`, `hotspots`, `modules`, `trend` alias
-to it), Findings, Performance, Dead code. Tests and Security are pages, Doc drift a Docs
+to it), Findings, Dead code. Tests, Security and Production (`/repos/[id]/production`,
+performance causes, runtime evidence and production errors) are pages, Doc drift a Docs
 view and blast radius the Commits page's "Review a change"; old tab ids (`coverage`,
-`security`, `doc-drift`, `impact`) and `/repos/[id]/health/*` redirect. Sub-pages:
+`security`, `doc-drift`, `impact`, `performance`, and `?pillar=performance`) and
+`/repos/[id]/health/*` redirect. Sub-pages:
 `coverage`, `refactoring-targets`, `trend`. The file Health tab has the "Functions by
 churn" table. Primitives in `packages/ui/src/health/` let the hosted `frontend/` repo
 reuse them.

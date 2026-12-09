@@ -9,18 +9,19 @@ per-row prompts run that command.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from repowise.core.analysis.next_call import ActionCommand
+from repowise.core.evidence.runtime_setup import ERROR_KIND
 from repowise.core.evidence.setup import (
-    ERROR_TRACKERS,
     EVIDENCE_SETUP,
+    SENTRY_BASE_URL_NOTE,
     SETUP_COMMAND,
     coverage_ingest_line,
-    errors_reporter,
 )
 from repowise.core.source_sync import sync_command
 
-from ..model import Action, ActionDetail, RuleOutcome, WhyFact, fingerprint
+from ..model import RULE_RANK, Action, ActionDetail, RuleOutcome, WhyFact, fingerprint
 from ..setup import (
     AGENT_CALLS_UNLOCK,
     NAMED_FILES,
@@ -59,7 +60,38 @@ def _step(
     details: tuple[ActionDetail, ...] = (),
     commands: tuple[ActionCommand, ...] = (),
 ) -> RuleOutcome:
-    action = Action(
+    action = _row(
+        rule,
+        title=title,
+        impact=impact,
+        why=why,
+        surface=surface,
+        done_when=done_when,
+        command=command,
+        marks=marks,
+        details=details,
+        commands=commands,
+    )
+    return RuleOutcome(action.rule, "evaluated", "", (action,))
+
+
+def _row(
+    rule: str,
+    *,
+    title: str,
+    impact: str,
+    why: tuple[WhyFact, ...],
+    surface: str,
+    done_when: str,
+    command: str,
+    marks: tuple[object, ...],
+    details: tuple[ActionDetail, ...] = (),
+    commands: tuple[ActionCommand, ...] = (),
+    plugin: str | None = None,
+    weight: float = 0.0,
+) -> Action:
+    """One setup row; *plugin* rows are one per catalog entry, so each keeps its own id."""
+    return Action(
         rule=rule,  # type: ignore[arg-type]
         tier="improve_signal",
         horizons=("week", "quarter"),
@@ -78,8 +110,10 @@ def _step(
         details=details,
         details_total=len(details),
         fingerprint=fingerprint(*marks),
+        identity=f"plugin:{plugin}" if plugin else None,
+        plugin=plugin,
+        weight=weight,
     )
-    return RuleOutcome(action.rule, "evaluated", "", (action,))
 
 
 def _unknown(rule: str, facts: SetupFacts, key: str) -> RuleOutcome:
@@ -171,8 +205,6 @@ def evidence_found(facts: SetupFacts) -> RuleOutcome:
     files = () if facts.runtime_stored else facts.evidence_files
     if files:
         return _files_found(rule, files)
-    if facts.error_reporters:
-        return _errors_found(rule, facts.error_reporters)
     if facts.runtime_stored:
         return RuleOutcome(rule, "evaluated", "Runtime evidence is ingested.")
     return RuleOutcome(rule, "evaluated", "No profile or benchmark file on disk.")
@@ -201,41 +233,6 @@ def _files_found(rule: str, files: tuple[FoundFile, ...]) -> RuleOutcome:
     )
 
 
-def _errors_found(rule: str, reporters: tuple[tuple[str, str], ...]) -> RuleOutcome:
-    """An error tracker the production code reports to, with no error run stored.
-
-    No details: the web's evidence row tells this step from found files by them.
-    """
-    source, declared = errors_reporter(reporters) or ("", [])
-    tracker = ERROR_TRACKERS[source]
-    return _step(
-        rule,
-        title=f"Connect production errors from {tracker}",
-        impact=(
-            f"The code reports errors to {tracker} and none is stored. Connected, each error "
-            "group names the function it was raised in and the route it broke."
-        ),
-        why=(WhyFact(f"{tracker} declared in", _named(declared)),),
-        surface="performance",
-        done_when="A production error run is stored.",
-        command=EVIDENCE_SETUP,
-        marks=("errors", source, *declared),
-        commands=(
-            ActionCommand(
-                "The steps that connect it, under `errors` (the plan's `next_call` once "
-                "nothing runnable is left)",
-                cli=SETUP_COMMAND,
-            ),
-        ),
-    )
-
-
-def _named(paths: list[str]) -> str:
-    """The first three of *paths*, then how many more."""
-    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
-    return ", ".join(paths[:3]) + more
-
-
 #: The evidence steps' structured call: the plan, as JSON, whose ``next_call`` an agent runs.
 _SETUP_CALL = (
     ActionCommand(
@@ -245,11 +242,119 @@ _SETUP_CALL = (
 )
 
 
+def plugin_suggested(facts: SetupFacts) -> RuleOutcome:
+    """One row per catalog entry the repository gives a reason for and has not
+    connected, each at the first step it has left: install, settings, first sync."""
+    rule = "plugin_suggested"
+    rows = _suggested(facts)
+    if rows is None:
+        return _unknown(rule, facts, "plugins")
+    if not rows:
+        return RuleOutcome(
+            rule, "evaluated", "No plugin this repository gives a reason for is left."
+        )
+    # Rows tie on priority, so the weight keeps them in catalog order once ranked.
+    actions = tuple(_plugin_row(rule, row, len(rows) - i) for i, row in enumerate(rows))
+    return RuleOutcome(rule, "evaluated", "", actions)
+
+
+def _suggested(facts: SetupFacts) -> list[Any] | None:
+    """The catalog rows a step is shown for, in catalog order; None when unread.
+
+    An error tracker's row leaves once any production error run is stored, as
+    it always has, and only one is offered: Sentry, whose plugin syncs every
+    window, over OpenTelemetry.
+    """
+    if facts.plugins is None:
+        return None
+    rows = [r for r in facts.plugins if r.state not in ("synced", "not_applicable")]
+    if facts.errors_stored:
+        rows = [r for r in rows if ERROR_KIND not in r.entry.kinds]
+    # Sentry's signal, whatever its state: one tracker is offered, never the other.
+    if any(r.entry.id == "sentry" for r in facts.plugins):
+        rows = [r for r in rows if r.entry.id != "opentelemetry"]
+    return rows
+
+
+def _plugin_row(rule: str, row: Any, weight: float) -> Action:
+    item = row.entry
+    errors = ERROR_KIND in item.kinds
+    title = f"Connect production errors from {item.title}" if errors else f"Connect {item.title}"
+    steps = _plugin_steps(row)
+    payoff = item.unlocks[0].lower() + item.unlocks[1:]
+    impact = f"Found {row.signal.evidence}. Connected, {payoff} {_state_line(row)}"
+    return _row(
+        rule,
+        title=title,
+        impact=impact.rstrip(),
+        why=(WhyFact("found", row.signal.evidence),),
+        surface="performance" if errors else "setup",
+        done_when=(
+            "A production error run is stored."
+            if errors
+            else f"`{item.verify}` has stored a first sync."
+        ),
+        command=EVIDENCE_SETUP if item.id == "opentelemetry" else steps[0].cli or item.verify,
+        marks=(item.id, row.state, *(m["key"] for m in row.missing)),
+        commands=steps,
+        plugin=item.id,
+        weight=weight,
+    )
+
+
+def _state_line(row: Any) -> str:
+    """What is left, in a sentence or two, the secret and Sentry's region named."""
+    item = row.entry
+    if item.id == "opentelemetry":
+        return "Add the Collector's file exporter, then store the file it writes."
+    if row.state == "not_loaded":
+        return f"{item.package} is installed but did not load, and `repowise plugins` says why."
+    if row.state == "not_synced":
+        return "It is set up, and the first sync stores what it reads."
+    from repowise.core.plugins.catalog import missing_settings
+
+    missing = missing_settings(row)
+    if row.state == "not_installed" and item.package:
+        line = f"Install {item.package} where repowise runs, then give it its settings."
+    else:
+        line = f"It still needs {', '.join(m['key'] for m in missing)}."
+    secrets = [m["key"] for m in missing if m["secret"]]
+    if secrets:
+        line += (
+            f" {', '.join(secrets)} is a secret only the person has, so they save it "
+            "themselves with `repowise config set-secret` in their own terminal."
+        )
+    if item.id == "sentry":
+        line += f" {SENTRY_BASE_URL_NOTE}"
+    return line
+
+
+def _plugin_steps(row: Any) -> tuple[ActionCommand, ...]:
+    """The steps left for *row*, in order, each a command: install, settings
+    (the ones the person must ask for last), then the first sync."""
+    item = row.entry
+    if item.id == "opentelemetry":
+        # No source runs it: the Collector writes a file `evidence add` reads,
+        # and the plan's `errors` call carries the exporter's config.
+        return (
+            ActionCommand(
+                "The Collector exporter and the line that stores what it writes, under `errors`",
+                cli=SETUP_COMMAND,
+            ),
+        )
+    from repowise.core.plugins.catalog import row_steps
+
+    return tuple(ActionCommand(st["purpose"], cli=st["command"]) for st in row_steps(row))
+
+
 def sources_unsynced(facts: SetupFacts) -> RuleOutcome:
     rule = "sources_unsynced"
     names = facts.unsynced_sources
     if names is None:
         return _unknown(rule, facts, "sources")
+    # A source a plugin row already walks to its first sync is not listed twice.
+    covered = {r.entry.id for r in _suggested(facts) or ()}
+    names = tuple(n for n in names if n not in covered)
     if not names:
         return RuleOutcome(rule, "evaluated", "Every configured plugin source has synced.")
     title = (
@@ -343,6 +448,42 @@ def provider_missing(facts: SetupFacts) -> RuleOutcome:
         done_when="A model provider is configured.",
         command=f"repowise config set provider {provider}",
         marks=(provider,),
+    )
+
+
+#: Where the providers ``config set provider`` accepts are listed, with where each key goes.
+PROVIDER_LIST_COMMAND = "repowise config explain provider"
+
+
+def provider_none(facts: SetupFacts) -> RuleOutcome:
+    """Nothing here can write an answer: no provider, key, local model or signed-in agent CLI.
+
+    The two rows above it cover a model that is found; this one is the rest, so
+    the three never show together.
+    """
+    rule = "provider_none"
+    if not facts.provider_none:
+        return RuleOutcome(
+            rule, "evaluated", "A provider is configured, or a key, local model or agent CLI is found."
+        )
+    return _step(
+        rule,
+        title="Answers that explain how and why",
+        impact=(
+            "With a model, get_answer explains how and why, not only which files match. "
+            "It needs a model key or a local model, and a key may cost money, so ask first."
+        ),
+        why=(WhyFact("model found", "none: no key, local model or signed-in agent CLI"),),
+        surface="setup",
+        done_when="A model provider is configured.",
+        command="repowise config set provider <provider>",
+        marks=("none",),
+        commands=(
+            ActionCommand(
+                "The providers it accepts (anthropic, openai, gemini, ollama and others)",
+                cli=PROVIDER_LIST_COMMAND,
+            ),
+        ),
     )
 
 
@@ -443,17 +584,25 @@ def distill_suggested(facts: SetupFacts) -> RuleOutcome:
     )
 
 
-SETUP_RULES: tuple[SetupRule, ...] = (
-    sync_hook_missing,
-    coverage_found,
-    evidence_found,
-    sources_unsynced,
-    decisions_unchecked,
-    docs_model_ready,
-    provider_missing,
-    settings_suggested,
-    always_load_suggested,
-    distill_suggested,
+#: In ladder order, as ``model.ACTION_RULES`` lists them.
+SETUP_RULES: tuple[SetupRule, ...] = tuple(
+    sorted(
+        (
+            sync_hook_missing,
+            docs_model_ready,
+            provider_missing,
+            provider_none,
+            coverage_found,
+            evidence_found,
+            plugin_suggested,
+            sources_unsynced,
+            settings_suggested,
+            always_load_suggested,
+            distill_suggested,
+            decisions_unchecked,
+        ),
+        key=lambda rule: RULE_RANK[rule.__name__],
+    )
 )
 
 #: A stored rule a live step replaces when the step fires: a found report is

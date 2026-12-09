@@ -57,7 +57,8 @@ async def test_overview_carries_the_stored_actions(setup_mcp, session):
         a["id"] for a in view["horizons"][lead]["actions"][:3]
     ]
     for row in block[lead]["actions"]:
-        assert set(row) == {"id", "tier", "title", "impact", "target"}
+        assert set(row) - {"command", "plugin"} == {"id", "tier", "title", "impact", "target"}
+        assert "command" not in row or row["tier"] == "improve_signal"
         assert None not in row["target"].values()
 
     full = (await get_overview(include=["actions"]))["next_actions"]
@@ -65,7 +66,8 @@ async def test_overview_carries_the_stored_actions(setup_mcp, session):
         assert full[horizon]["by_tier"] == view["horizons"][horizon]["by_tier"]
     assert full["quarter"]["actions"], "the seed should produce actions"
     for row in full["quarter"]["actions"]:
-        assert set(row) == {"id", "tier", "title", "impact", "done_when", "target"}
+        extra = {"command", "plugin"}
+        assert set(row) - extra == {"id", "tier", "title", "impact", "done_when", "target"}
 
 
 @pytest.mark.asyncio
@@ -176,6 +178,42 @@ def test_a_repository_wide_target_sends_no_empty_path():
     (only,) = compact_actions_view(view, full=False)["week"]["actions"]
 
     assert only["target"] == {"kind": "repo"}
+
+
+def test_a_setup_row_carries_its_command_and_other_rows_cost_what_they_did():
+    target = {"kind": "repo", "path": "", "symbol": None}
+    setup = {"id": "act_0", "tier": "improve_signal", "title": "Add a coverage report",
+             "impact": "x", "done_when": "d", "target": target,
+             "command": "repowise coverage setup"}
+    plan = {**setup, "id": "act_1", "tier": "plan", "command": "repowise dead-code"}
+    bare = {**setup, "id": "act_2", "command": None}
+    view = {"horizons": {"week": {"actions": [setup, plan, bare], "total": 3, "by_tier": {}},
+                         "quarter": {"actions": [], "total": 0, "by_tier": {}}}}  # fmt: skip
+
+    lean = compact_actions_view(view, full=False)["week"]["actions"]
+    full = compact_actions_view(view)["week"]["actions"]
+
+    assert [row.get("command") for row in lean] == ["repowise coverage setup", None, None]
+    assert "command" not in lean[1] and "command" not in lean[2]
+    assert [row.get("command") for row in full] == [
+        "repowise coverage setup", "repowise dead-code", None
+    ]
+    assert "command" not in full[2]
+
+
+def test_a_suggested_plugin_row_names_its_plugin_and_other_rows_do_not():
+    target = {"kind": "repo", "path": "", "symbol": None}
+    suggested = {"id": "act_0", "tier": "improve_signal", "title": "Connect Sentry",
+                 "impact": "x", "done_when": "d", "target": target,
+                 "command": "repowise plugins add sentry", "plugin": "sentry"}  # fmt: skip
+    other = {**suggested, "id": "act_1", "plugin": None}
+    view = {"horizons": {"week": {"actions": [suggested, other], "total": 2, "by_tier": {}},
+                         "quarter": {"actions": [], "total": 0, "by_tier": {}}}}  # fmt: skip
+
+    for full in (False, True):
+        rows = compact_actions_view(view, full=full)["week"]["actions"]
+        assert rows[0]["plugin"] == "sentry"
+        assert "plugin" not in rows[1]
 
 
 def test_budget_sheds_the_block_before_the_protected_ones():
