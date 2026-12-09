@@ -1,8 +1,8 @@
 # Quickstart
 
-Index your repository, open the dashboard, and have your coding agent answer
-from that index. The default run needs no API key, makes no model calls and
-sends nothing off your machine.
+Index your repository, have your coding agent answer from that index, then
+open the dashboard and add what pays off next. The default run needs no API
+key, makes no model calls and sends nothing off your machine.
 
 > Looking for one command's flags? See the
 > [CLI Reference](../reference/CLI_REFERENCE.md). For how the pieces fit
@@ -71,28 +71,7 @@ names `repowise serve`. `repowise next` opens on the same step.
 cost pre-approved. A logged-in Claude Code, Codex, GitHub Copilot CLI or
 OpenCode is used only with `--provider`.
 
-### 3. Open the dashboard
-
-```bash
-repowise serve
-```
-
-The dashboard works at any point after `init`. The API starts on port 7337 and
-the dashboard on port 3000, or the next free port. The dashboard needs
-Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
-`~/.repowise/web/`). The dashboard opens in your browser once it is up;
-`--no-open` skips that. `--no-ui` starts the API alone, and the
-[Docker image](../../docker/README.md) avoids installing Node. View by view:
-[Dashboard](DASHBOARD.md).
-
-After a first index, the dashboard opens on a three-step welcome: what stood
-out in your repo, connecting your agent, and what to add next. Setup
-(Settings > Setup) keeps the same list for later: agents, sync, coverage and a
-model, each with a prompt you can copy to your agent. The free index stays the
-default; add a model whenever you like from the dashboard or with
-`repowise generate`.
-
-### 4. Connect your agent
+### 3. Connect your agent
 
 `init` wires your editors unless you pass `--no-editor-setup` (or set
 `REPOWISE_SKIP_EDITOR_SETUP=1`). What it writes:
@@ -145,7 +124,7 @@ Code, the plugin adds slash commands and skills:
 Then restart the host, or run `/mcp` in Claude Code. Most agents read MCP
 config only at startup.
 
-### 5. First questions
+### 4. First questions
 
 `init` ends by printing a first question built from your repository (under
 **Next**, after the restart line). Paste that, or ask in plain language. The
@@ -168,6 +147,67 @@ repowise dead-code         # what nothing references
 repowise risk main..HEAD   # size and bug-fix record for your branch
 ```
 
+### 5. Open the dashboard
+
+```bash
+repowise serve
+```
+
+The dashboard works at any point after `init`. The API starts on port 7337 and
+the dashboard on port 3000, or the next free port. The dashboard needs
+Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
+`~/.repowise/web/`). The dashboard opens in your browser once it is up;
+`--no-open` skips that. `--no-ui` starts the API alone, and the
+[Docker image](../../docker/README.md) avoids installing Node. View by view:
+[Dashboard](DASHBOARD.md).
+
+After a first index, the dashboard opens on a three-step welcome: what stood
+out in your repo, connecting your agent, and what to add next. Setup
+(Settings > Setup) keeps the list for later, in the order `repowise next`
+gives it: the index, your agent and sync, then a model for written answers,
+test coverage and production evidence, then what your usage suggests. Each
+row has a prompt you can copy to your agent. The free index stays the
+default. Add a model whenever you like from the dashboard or with
+`repowise generate`.
+
+### 6. Add more, one rung at a time
+
+`repowise next` is the one list of what to add, in the order each step pays
+off: the map (the index, kept in sync on every commit), your agent, then the
+rungs below. It opens on the first step left, and `repowise next --prompt
+setup` prints one prompt that hands the whole list to your agent.
+
+- **Written answers.** A model writes the documentation and answers your
+  agent's questions in prose. `repowise generate --dry-run` shows the pages
+  and the cost first and spends nothing.
+  [Modes, costs and providers](MODES.md) compares the providers.
+- **Coverage.** `repowise coverage setup` prints how to collect coverage for
+  this repository's tests, and `repowise coverage add` stores the report, so
+  risk and health know which code your tests run.
+- **The running system.** Plugins connect production: each error placed on
+  the function that raised it, each function's database time, and the bugs
+  your issue tracker records. `repowise plugins` lists the ones this
+  repository gives a reason for first, with the reason:
+
+  ```bash
+  repowise plugins                               # Available, with the reason
+  repowise plugins add sentry                    # installs it where repowise runs, then lists the steps left
+  repowise config set plugins.sentry.org acme
+  repowise config set plugins.sentry.projects api
+  repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN
+  repowise sources sync --source sentry          # the first sync says what it stored
+  ```
+
+  Then restart your agent's MCP server so it loads the plugin.
+  [Connect your running system](../reference/PLUGINS.md#connect-your-running-system)
+  lists every plugin and what it gives.
+- **Depth.** `repowise config list --suggested` lists the settings worth
+  changing here, and `repowise decision discover` checks the decisions mined
+  from your history, so the ones you keep reach your agent when it edits that
+  code. After 20 Claude Code calls to the index, `repowise next` adds loading
+  the read tools up front and [distill](../agent/DISTILL.md) for shorter command
+  output.
+
 ## Agent path
 
 A person can hand setup to their agent by pasting this line into any of the
@@ -179,8 +219,8 @@ Read https://docs.repowise.dev/setup.md and set up Repowise in this repository.
 ```
 
 That runbook follows the steps below. An agent can also follow them directly.
-They run in the order `repowise next` lists setup in: index, agent, sync,
-docs, coverage, settings.
+They run in the order `repowise next` lists setup in: the index, the agent,
+sync, written answers, coverage, the running system, then depth.
 
 1. **Install** with the first installer that exists: `uv tool install
    repowise`, then `pipx install repowise`, then `python3 -m pip install
@@ -229,19 +269,31 @@ docs, coverage, settings.
    first: `repowise generate --provider claude_cli --dry-run` for a signed-in
    CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate
    --dry-run`. Run `repowise generate --yes` only after the person approves.
-   An API key goes in `.repowise/.env`, put there by the person. Never ask for
-   a key in the chat.
+   The person saves an API key themselves, running `repowise config
+   set-secret ANTHROPIC_API_KEY` (or their provider's variable) in their own
+   terminal. Never ask for a key in the chat.
 8. **Coverage.** `repowise coverage setup` prints how to collect it for this
-   repo's tests; run that, then `repowise coverage add`. `repowise next
-   --prompt setup` prints one prompt for the rest of the setup pass; if the
-   person declines it, run `repowise next --dismiss setup`.
-9. **Suggested settings.** `repowise config list --suggested` lists only the
-   settings worth changing here, each with its command. Ask the person before
-   applying any, as with the model. Then run `repowise doctor` again and
-   report. `.repowise/` (the local index) and the coverage report show as
-   untracked; to keep the index out of git, add `/.repowise/*` and
-   `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
-   be committed).
+   repo's tests. Run that, then `repowise coverage add`.
+9. **The running system.** `repowise plugins` lists the first-party plugins
+   under Available, the ones this repository gives a reason for first, with
+   the reason (`sentry-sdk in requirements.txt`). Ask the person before
+   installing one, then run `repowise plugins add <id> --yes`. It ends with the
+   steps left. A plain setting such as `plugins.sentry.org` takes `repowise
+   config set`, asking the person for its value once. The person saves a
+   token themselves, running `repowise config set-secret <VAR>` in their own
+   terminal. Never ask for a token in the chat. Then run the verify command it printed
+   (`repowise sources sync --source <id>`, which says what it stored), and ask
+   for a restart of the agent's MCP server so it loads the plugin. GitHub and
+   GitLab issues and OpenTelemetry are built in, so they need no install.
+10. **Suggested settings.** `repowise config list --suggested` lists only the
+    settings worth changing here, each with its command. Ask the person before
+    applying any, as with the model. `repowise next --prompt setup` prints one
+    prompt for any step left. If the person declines it, run `repowise next
+    --dismiss setup`. Then run `repowise doctor` again and report.
+    `.repowise/` (the local index) and the coverage report show as untracked;
+    to keep the index out of git, add `/.repowise/*` and
+    `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
+    be committed).
 
 ## Modes and upgrades
 
@@ -281,7 +333,7 @@ the main checkout: [Worktrees](../scale/WORKTREES.md).
 | What the health score measures | [Code Health](../layers/CODE_HEALTH.md) |
 | Gates and annotations on pull requests | [CI](CI.md) |
 | Every setting and environment variable | [Config](../reference/CONFIG.md) |
-| Feed in your issue tracker or another system | [Plugins](../reference/PLUGINS.md) |
+| Connect production errors, database time and your issue tracker | [Plugins](../reference/PLUGINS.md) |
 
 ## Troubleshooting
 

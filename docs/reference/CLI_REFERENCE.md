@@ -1644,7 +1644,7 @@ command reports what it stored, or why it did not, then the next command to run.
 
 ```bash
 repowise sources sync                          # every configured source
-repowise sources sync --source postgres-statements --format json
+repowise sources sync --source postgres --format json
 ```
 
 | Flag | What it does | Default |

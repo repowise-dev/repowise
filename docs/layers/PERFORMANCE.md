@@ -23,7 +23,7 @@ get_health(include=["performance"], only=["performance_measured"])
 get_health(opportunity_id="perf...")
 ```
 
-In the dashboard, open **Code Health** and its **Performance** tab.
+In the dashboard, open **Production**.
 
 ## Reading the results
 
@@ -121,7 +121,7 @@ Each opportunity gets one state:
 An opportunity whose marker has no fix strategy at all (such as
 `hot_path_sync_io` or `list_insert_zero_in_loop`) is an **observation**: no
 proof about the code would give it one, so it is no unit of any queue. It stays
-in the Performance view in the `investigate` state, and its rows store the queue
+on the Production page in the `investigate` state, and its rows store the queue
 reason `observation`, but no queue counts it, as left out or otherwise.
 
 A plan lists its edits, one step per call site and loop, each naming the call it
@@ -199,7 +199,7 @@ Performance work also appears in [Fix first](CODE_HEALTH.md#fix-first), where it
 competes with other kinds of work. Of the static causes, Fix first, Do next and the
 queue's lead name only a `plan_ready` default-queue cause whose growth a loop outside a
 registry and a cold path shows (facet `growth_source = loop`) and, when no role is known,
-that an entry point reaches. Every other cause stays in the Performance view and is
+that an entry point reaches. Every other cause stays on the Production page and is
 counted in Fix first as `unconfirmed_cost`. A measured hotspot (below) can lead as well.
 
 ### How measured evidence creates and orders work
@@ -306,8 +306,8 @@ command to run before and after it, and `repowise evidence status --compare`
 says what got slower since earlier runs and the commits that changed what it
 ran ([Runtime Evidence](RUNTIME_EVIDENCE.md#what-got-slower-and-which-commit-did-it)).
 
-Every headline counts causes the same way, in the three scopes of the Performance
-tab: `now` (the default queue, worth fixing now), `production` (every open
+Every headline counts causes the same way, in the three scopes of the Production
+page: `now` (the default queue, worth fixing now), `production` (every open
 production cause) and `all`, plus `per_10k_loc` (every cause per 10K lines a
 detector ran on). The generated CLAUDE.md and AGENTS.md, `get_health` `kpis`,
 `repowise health`, `repowise status`, the Overview card and the Code Health page
@@ -318,8 +318,8 @@ and the Production page's `now` sentence reads `1 worth doing now. 3 to investig
 before acting`), and the summary's `investigate` field holds that count when it
 is not 0.
 Its stored state is `investigate`, so it is left out of the default queue as
-`no_strategy` ("need investigation") while Fix first lists it. The Performance
-tab lists it under All production, marked "Needs investigation" in the row,
+`no_strategy` ("need investigation") while Fix first lists it. The Production
+page lists it under All production, marked "Needs investigation" in the row,
 the actionability bar and the `actionability=investigate` filter, with no fix
 offered (its generic plan is no rule's fix), and the REST queue's
 `scopes.investigate` and the row's `investigate` say so when true. Fix first
