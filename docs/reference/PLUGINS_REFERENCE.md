@@ -1011,15 +1011,15 @@ These contracts hold for every 0.64.x patch release. A plugin built against
   `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` variables they read
 
 A patch release adds to them only: a new optional `SourceBatch` field, a new
-evidence kind, a new optional v1 field. A breaking change waits for a minor
-release, where it:
+evidence kind, a new optional v1 field. Additive changes (a new seam, a new
+optional field) never change `PLUGIN_API_VERSION`.
 
-- bumps `PLUGIN_API_VERSION` (1 in 0.64) and is named in
-  [CHANGELOG.md](../CHANGELOG.md). Breaking means adding, removing or renaming
-  a protocol method or required attribute, changing a method's parameters or
-  a field's meaning, refusing a well-formed document that read before, and
-  changing which exceptions reach the caller.
-- keeps the version for an additive change (a new seam, a new optional field).
+A breaking change waits for a minor release, bumps `PLUGIN_API_VERSION` (1 in
+0.64) and is named in [CHANGELOG.md](../CHANGELOG.md). Breaking means adding,
+removing or renaming a protocol method or required attribute, changing a
+method's parameters or a field's meaning, refusing a well-formed document that
+read before, and changing which exceptions reach the caller. This holds for
+every registry and seam, not only the contracts listed above.
 
 Set `MIN_PLUGIN_API_VERSION` to the oldest API version your plugin works
 with. repowise refuses a plugin whose minimum is newer than its own API. To
@@ -1027,8 +1027,8 @@ stop a plugin loading on an API it was not built for, bound the repowise
 version in the plugin's package metadata (`repowise>=0.64,<0.65`): pip
 enforces it at install time. repowise has no maximum API attribute, since a
 version bump can come from a seam your plugin never uses. After upgrading
-repowise, run `repowise plugins check` to see whether a plugin still meets the
-contracts.
+repowise, run `repowise plugins check` to see whether a plugin's registered
+implementations still have the attributes and signatures each seam expects.
 
 ## Proposing a new seam
 

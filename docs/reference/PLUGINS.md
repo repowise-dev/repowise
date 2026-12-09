@@ -9,7 +9,7 @@ This page gets you from nothing to a working, published plugin. The
 [plugin reference](PLUGINS_REFERENCE.md) has the full contract for every seam,
 the failure rules, the settings and sync details, and the testing helpers.
 
-The plugin contracts hold for every 0.64.x release. Read [Stability](#stability) before you publish.
+The evidence, issue and settings contracts hold for every 0.64.x release. Read [Stability](#stability) before you publish.
 
 ## What a plugin can do
 
