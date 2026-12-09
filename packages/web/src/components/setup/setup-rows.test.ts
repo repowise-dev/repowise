@@ -344,6 +344,17 @@ describe("setup steps on the rows", () => {
     expect(row(view, "model").note).toBeUndefined();
   });
 
+  it("gives the model row the command its served step gives, as repowise next does", () => {
+    const none = withSteps([["provider_none", { command: "repowise config set provider <provider>" }]], {
+      model: { docs_mode: "deterministic", active_provider: null, configured_providers: [] },
+    });
+    const model = row(deriveSetup(none, OPTS), "model");
+    expect(model.command).toBe("repowise config set provider <provider>");
+    expect(model.prompt.command).toBe("repowise config set provider <provider>");
+    expect(model.detail).toEqual({ key: "model.detailNone" });
+    expect(row(deriveSetup(setupFixture(), OPTS), "model").command).toBe("repowise generate");
+  });
+
   it("suggests distill once usage unlocks it, and leaves it quiet before", () => {
     expect(row(deriveSetup(setupFixture(), OPTS), "rewrite").tone).toBe("off");
     const unlocked = row(deriveSetup(withSteps([["distill_suggested"]]), OPTS), "rewrite");

@@ -49,3 +49,52 @@ def evidence_rows(ctx: CheckContext) -> list[DoctorCheck]:
         _row(block, "coverage", "Coverage evidence", check_id="coverage-evidence"),
         _row(block, "runtime", "Runtime evidence", check_id="runtime-evidence"),
     ]
+
+
+#: What each catalog state reads as in a plugin row (``plugins.catalog.CatalogRow``).
+_PLUGIN_STATE_WORDS = {
+    "synced": "connected",
+    "not_synced": "set up, no sync stored yet",
+    "needs_settings": "needs a setting",
+    "not_installed": "not installed",
+    "not_loaded": "installed but did not load",
+    "not_applicable": "nothing to read in this repository",
+}
+
+
+def plugin_rows(ctx: CheckContext) -> list[DoctorCheck]:
+    """One row per plugin this repository gives a reason for or has set up.
+
+    The catalog rows ``repowise plugins`` lists. A step not taken yet is not
+    a fault, so only an installed plugin that did not load warns.
+    """
+    from repowise.cli.commands.plugins_cmd import _available
+    from repowise.cli.ui import repo_environ
+
+    try:
+        rows = _available(ctx.repo_path, repo_environ(ctx.repo_path))
+    except Exception:  # the plugins command has its own report; doctor goes on
+        return []
+    out = []
+    for row in rows:
+        installed = row["package"] is not None and row["state"] != "not_installed"
+        if not (row["signal"] or installed or row["state"] == "synced"):
+            continue
+        words = _PLUGIN_STATE_WORDS.get(row["state"], row["state"])
+        if row["state"] == "needs_settings" and row["missing"]:
+            words = f"needs {', '.join(m['key'] for m in row['missing'])}"
+        if row["signal"]:
+            words = f"found {row['signal']['evidence']}; {words}"
+        fix = row["next_command"]
+        out.append(
+            _check(
+                f"Plugin: {row['title']}",
+                True,
+                f"{words}; run {fix}" if fix else words,
+                check_id=f"plugin-{row['id']}",
+                warn=row["state"] == "not_loaded",
+                fix=fix,
+                data={"state": row["state"], "signal": row["signal"]},
+            )
+        )
+    return out

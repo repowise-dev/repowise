@@ -138,16 +138,21 @@ class ActionsSetup(BaseModel):
     dismissed: bool
     completed: bool = Field(
         False,
-        description="Every rung with a step left is done: the pass is offered again "
-        "only when a step appears on a rung not done yet.",
+        description="Every rung with a step left is reached: the pass is offered again "
+        "only when a step appears on a rung not reached yet.",
     )
     rungs_done: list[int] = Field(
         default_factory=list,
-        description="Setup ladder rungs done so far; a rung once done stays done.",
+        description="Setup ladder rungs done now: reached, with no step open on them, and "
+        "the agent rung only once an agent has called.",
     )
     rungs_open: list[int] = Field(
         default_factory=list,
         description="Setup ladder rungs with a step left, shown or snoozed.",
+    )
+    rungs_reached: list[int] = Field(
+        default_factory=list,
+        description="Rungs done at some read; a step that appears later on one shows quietly.",
     )
     agent: SetupAgentFact | None = None
     agent_calls: int | None = Field(description="Calls to this index from every agent.")

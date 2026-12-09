@@ -181,6 +181,7 @@ def mcp_command(
 
     Examples:
 
+    
         repowise mcp                     # stdio, current directory
         repowise mcp /path/to/repo       # stdio, specific repo
         repowise mcp --tools +get_execution_flows  # default set plus one

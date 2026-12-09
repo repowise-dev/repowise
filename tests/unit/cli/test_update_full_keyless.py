@@ -255,3 +255,36 @@ def test_status_names_the_fast_to_full_command(tmp_path) -> None:
     result = CliRunner().invoke(status_command, [str(repo), "--no-workspace"])
     assert "Index only" in result.output
     assert "repowise update --full" in result.output
+
+
+def test_update_panel_leads_with_the_setup_ladders_next_step(monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import reporting
+
+    out = _plain(monkeypatch, reporting)
+    graph = SimpleNamespace(number_of_nodes=lambda: 1, number_of_edges=lambda: 1)
+    reporting.show_index_only_completion(
+        graph_builder=SimpleNamespace(graph=lambda: graph),
+        dead_code_report=SimpleNamespace(findings=[]),
+        changed_count=1,
+        git_files=0,
+        elapsed=1.0,
+        template_wiki=True,
+        ladder_step=("repowise agents add", "Connect your coding agent"),
+    )
+    printed = out.getvalue()
+    assert printed.index("repowise agents add") < printed.index("repowise serve")
+    assert "repowise generate" not in printed
+
+
+def test_the_ladder_step_row_from_the_next_pointer(monkeypatch, tmp_path) -> None:
+    from repowise.cli.commands import next_cmd
+    from repowise.cli.commands.update_cmd.persistence import _ladder_step
+
+    pointer = {"title": "Ask your agent about this repo", "impact": "Restart it.", "command": None}
+    monkeypatch.setattr(next_cmd, "next_pointer", lambda _root: pointer)
+    assert _ladder_step(tmp_path) == ("Ask your agent about this repo", "Restart it.")
+    pointer = {"title": "See what is worth doing", "impact": "x", "command": "repowise next"}
+    monkeypatch.setattr(next_cmd, "next_pointer", lambda _root: pointer)
+    assert _ladder_step(tmp_path) == ("repowise next", "see what is worth doing")
+    monkeypatch.setattr(next_cmd, "next_pointer", lambda _root: None)
+    assert _ladder_step(tmp_path) is None

@@ -178,6 +178,10 @@ def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
     assert action.command == "repowise config set provider <provider>"
     assert [c.cli for c in action.commands] == ["repowise config explain provider"]
     assert action.done_when == "A model provider is configured."
+    # One colon: `repowise next` prints it as "model found: <value>".
+    assert [(w.label, w.value) for w in action.why] == [
+        ("model found", "none (no key, local model or signed-in agent CLI)")
+    ]
     assert RULE_RUNG["provider_none"] == RUNGS["answers"]
     assert RULE_VIEW["provider_none"] == "repo.chat"
 
@@ -791,3 +795,47 @@ def test_the_running_system_is_done_once_connected_not_while_nothing_asks() -> N
     assert 5 in rank_actions(ruled, {}, now=NOW, setup=synced)["setup"]["rungs_done"]
     kept = replace(quiet, rungs_done=frozenset(RUNGS.values()))
     assert 5 in rank_actions(ruled, {}, now=NOW, setup=kept)["setup"]["rungs_done"]
+
+
+def test_a_reached_rung_with_a_step_open_now_is_not_counted_done() -> None:
+    from repowise.core.analysis.actions.setup import setup_block
+
+    # Coverage did not apply under 20 production files, so rung 4 was reached;
+    # past 20 its step opens. It shows quietly (no new offer) but is not done.
+    week = {"week": {"by_tier": {"improve_signal": 1}}}
+    reached = replace(DONE, rungs_done=frozenset({1, 2, 3, 4, 6, 7}))
+    block = setup_block(week, reached, False, pending_rungs=[4])
+    assert block["rungs_open"] == [4]
+    assert 4 not in block["rungs_done"] and 4 in block["rungs_reached"]
+    assert block["completed"] is True and block["offer"] is None
+
+
+def test_the_agent_rung_is_done_only_after_the_first_call() -> None:
+    from repowise.core.analysis.actions.setup import setup_block
+
+    none = replace(DONE, agent_calls=0, claude_code_calls=0, first_call_at=None)
+    block = setup_block({}, none, False)
+    assert RUNGS["agent"] not in block["rungs_done"]
+    assert block["agent"]["state"] == "none"
+    assert RUNGS["agent"] in setup_block({}, DONE, False)["rungs_done"]
+
+
+@pytest.mark.parametrize(
+    ("missing", "says"),
+    [
+        (
+            [{"key": "REPOWISE_PLUGIN_FORGE_TOKEN", "fix": "x"}],
+            "It still needs REPOWISE_PLUGIN_FORGE_TOKEN, a secret only the person has",
+        ),
+        (
+            [{"key": "plugins.postgres.schema", "fix": "x"}, {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"}],
+            "It still needs plugins.postgres.schema. It also needs REPOWISE_PLUGIN_POSTGRES_URL, a secret",
+        ),
+    ],
+)
+def test_a_plugin_row_names_each_missing_setting_once(missing, says) -> None:
+    row = _plugin("forge", "needs_settings", "remote on github.com", missing=missing)
+    impact = rules.plugin_suggested(replace(FRESH, plugins=(row,))).actions[0].impact
+    assert says in impact
+    for m in missing:
+        assert impact.count(m["key"]) == 1

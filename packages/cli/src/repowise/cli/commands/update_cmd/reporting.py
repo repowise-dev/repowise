@@ -363,12 +363,15 @@ def show_index_only_completion(
     template_wiki: bool = False,
     changed_paths: list[str] | None = None,
     upgrade_command: str | None = None,
+    ladder_step: tuple[str, str] | None = None,
 ) -> None:
     """Render the completion panel for an index-only update (no LLM regen).
 
     *pages_rendered* is non-zero on a repo whose wiki was rendered from
     templates: those pages are re-rendered here for free, so the panel says so
-    rather than leaving the user to assume the wiki went stale.
+    rather than leaving the user to assume the wiki went stale. *ladder_step*
+    is the setup ladder's next step (``next_cmd.next_pointer``), which leads
+    the steps when it could be read, as it ends ``init`` and every setup command.
     """
     render_degraded(degraded)
     graph = graph_builder.graph()
@@ -388,7 +391,9 @@ def show_index_only_completion(
     next_steps = [
         serve_step(),
     ]
-    if template_wiki:
+    if ladder_step is not None:
+        next_steps.insert(0, ladder_step)
+    elif template_wiki:
         # The scoped, cost-gated upgrade path — a coverage, a directory or one
         # page at a time — not the all-or-nothing `update --full`.
         next_steps.append(

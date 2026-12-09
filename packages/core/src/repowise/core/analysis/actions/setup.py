@@ -10,8 +10,9 @@ same ranking.
 Every row belongs to a rung of the setup ladder (``model.RULE_RUNG``), and
 setup completes per rung: a rung is done once a read that saw every fact
 shows no open and no snoozed row on it (the running system also needs an
-evidence run or a synced source stored), and stays done
-(``.repowise/setup.json`` ``rungs_done``). The finish-setup pass is offered
+evidence run or a synced source stored), and stays reached
+(``.repowise/setup.json`` ``rungs_reached``); it counts as done while no
+step is open on it (``rungs_done``). The finish-setup pass is offered
 from the first agent call while a rung not done yet has a row, until the
 person dismisses it (``repowise next --dismiss setup``), which holds until
 they take it back. A row that appears later on a done rung (a depth row usage unlocked)
@@ -147,11 +148,29 @@ RUNGS_WITH_ROWS = frozenset(RULE_RUNG.values())
 
 
 def stored_rungs_done(state: Mapping[str, Any]) -> frozenset[int]:
-    """The rungs a ``.repowise/setup.json`` answer counts done (see :data:`LEGACY_RUNGS_DONE`)."""
-    done = state.get("rungs_done")
-    if isinstance(done, list):
-        return frozenset(r for r in done if isinstance(r, int))
+    """The rungs a ``.repowise/setup.json`` answer has reached (see :data:`LEGACY_RUNGS_DONE`).
+
+    Sticky: ``rungs_reached``, else ``rungs_done`` from an answer written
+    before the two were split (it was the sticky set then).
+    """
+    for key in ("rungs_reached", "rungs_done"):
+        done = state.get(key)
+        if isinstance(done, list):
+            return frozenset(r for r in done if isinstance(r, int))
     return LEGACY_RUNGS_DONE if state.get("completed") else frozenset()
+
+
+def rungs_done_now(
+    reached: Collection[int], rungs_open: Collection[int], agent_called: bool
+) -> list[int]:
+    """The rungs done as of this read, for every surface that counts them.
+
+    *reached* is sticky, so a row that appears later on a reached rung shows
+    quietly; but a rung with an open step now (coverage once it applies) is
+    not done, and the agent rung is done only once an agent has called.
+    """
+    left = set(rungs_open) | (set() if agent_called else {RUNGS["agent"]})
+    return sorted(set(reached) - left)
 
 
 def agent_usage(root: str | Path) -> dict[str, Any]:
@@ -202,7 +221,8 @@ def setup_block(
     while every pending rung is done; a step on a rung not done yet opens it
     again. ``rungs_open`` names the pending rungs, so a stale answer written
     after a newer one cannot reopen a rung that answer closed
-    (``setup_state.record_setup``).
+    (``setup_state.record_setup``). ``rungs_reached`` is that sticky set;
+    ``rungs_done`` is what every surface counts (:func:`rungs_done_now`).
     """
     week = horizons.get("week") or {}
     left = int((week.get("by_tier") or {}).get("improve_signal", 0))
@@ -220,8 +240,9 @@ def setup_block(
         "offer": FINISH_SETUP_OFFER if offered else None,
         "dismissed": dismissed,
         "completed": completed,
-        "rungs_done": sorted(done),
+        "rungs_done": rungs_done_now(done, pending_rungs, bool(setup.agent_calls)),
         "rungs_open": sorted(pending_rungs),
+        "rungs_reached": sorted(done),
         "agent": agent_fact(setup),
         "agent_calls": setup.agent_calls,
         "claude_code_calls": setup.claude_code_calls,
@@ -415,6 +436,7 @@ __all__ = [
     "agent_usage",
     "onboarding_step",
     "onboarding_step_at",
+    "rungs_done_now",
     "setup_block",
     "step_fields",
     "stored_rungs_done",

@@ -330,9 +330,26 @@ def test_status_says_no_agent_has_called_with_the_connect_command(tmp_path: Path
     line = status_cmd._agent_line(tmp_path, configured)
     assert "Restart it" in line and "Codex" in line and "repowise agents add" not in line
 
-    called = _view([], [], setup={"agent_calls": 3, "agent": {"state": "called"}})
-    assert status_cmd._agent_line(tmp_path, called) is None
+    called = _view(
+        [], [], setup={"agent_calls": 3, "first_call_at": "2026-12-09T14:14:35Z", "agent": {"state": "called"}}
+    )
+    assert status_cmd._agent_line(tmp_path, called) == "[dim]Agent: 3 calls, the first on 2026-12-09[/dim]"
     assert status_cmd._agent_line(tmp_path, None) is None
+
+
+def test_status_names_the_running_system_rung() -> None:
+    sentry = {
+        "rule": "plugin_suggested", "tier": "improve_signal", "rung": 5,
+        "title": "Connect production errors from Sentry", "command": "repowise plugins add sentry",
+    }
+    line = status_cmd._running_line(_view([sentry], []))
+    assert line == (
+        "Running system: Connect production errors from Sentry ([bold]repowise plugins add sentry[/bold])"
+    )
+    done = _view([], [], setup={"rungs_done": [1, 2, 5]})
+    assert status_cmd._running_line(done) == "[dim]Running system: connected[/dim]"
+    assert status_cmd._running_line(_view([], [])) is None
+    assert status_cmd._running_line(None) is None
 
 
 def test_status_suggests_settings_only_once_unlocked(tmp_path: Path, monkeypatch) -> None:

@@ -7,7 +7,8 @@ again in each session while the pass is offered) stores the answer here,
 and the readers that cannot afford that read (the SessionStart hook, the
 MCP handshake) take it from here. It is the last answer, not a live one:
 a step done since shows until the next full read. Next to the answer it
-keeps the setup rungs done so far (``rungs_done``), whether an agent has
+keeps the setup rungs reached so far (``rungs_reached``) and done now
+(``rungs_done``), whether an agent has
 called the index (``agent``) and which depth rows usage unlocked (``unlocks``).
 """
 
@@ -118,30 +119,37 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     """Store what the hook and the handshake read from a full ``setup`` block.
 
     Written only when the answer changed, so a read that finds the same steps
-    touches no file. ``rungs_done`` is sticky: a rung once done stays done,
-    and ``completed`` goes false again only while a rung not done yet has a
-    step (``rungs_open``), which re-offers the pass. Checked against the done
+    touches no file. ``rungs_reached`` is sticky: a rung once done stays
+    reached, and ``completed`` goes false again only while a rung not reached
+    yet has a step (``rungs_open``), which re-offers the pass. ``rungs_done``
+    is the count every surface reads: reached, less any rung with an open step
+    and the agent rung before the first call. Checked against the done
     rungs stored here too, so a slower read cannot reopen what a newer one
     closed. ``agent`` is the agent fact the block carries (called,
     configured or none), ``unlocks`` the depth rows usage has unlocked.
     """
     if not root:
         return
+    from repowise.core.analysis.actions.setup import rungs_done_now, stored_rungs_done
+
     last = read_setup_state(root)
-    stored = last.get("rungs_done")
-    rungs = [*(block.get("rungs_done") or ()), *(stored if isinstance(stored, list) else ())]
-    done = {r for r in rungs if isinstance(r, int)}
+    block_reached = block.get("rungs_reached", block.get("rungs_done"))
+    done = {r for r in [*(block_reached or ()), *stored_rungs_done(last)] if isinstance(r, int)}
     opened = block.get("rungs_open")
     completed = bool(block.get("completed")) or (
         isinstance(opened, list) and bool(done) and set(opened) <= done
     )
+    opened = opened if isinstance(opened, list) else []
+    agent = block.get("agent") or last.get("agent")
+    called = isinstance(agent, Mapping) and agent.get("state") == "called"
     answer = {
         "open": block.get("open", 0),
         "offer": None if completed else block.get("offer"),
         "dismissed": bool(block.get("dismissed")),
         "completed": completed,
-        "rungs_done": sorted(done),
-        "rungs_open": opened if isinstance(opened, list) else [],
+        "rungs_done": rungs_done_now(done, opened, called),
+        "rungs_open": opened,
+        "rungs_reached": sorted(done),
     }
     for key in ("agent", "unlocks"):
         if block.get(key) is not None:

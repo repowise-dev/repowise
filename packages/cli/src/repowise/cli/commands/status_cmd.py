@@ -168,6 +168,12 @@ def _refresh_git_history_coverage(
         return False
     stored_count = coverage[count_key]
     coverage[count_key] = live_count
+    for key in ("files_eligible", "eligible_files"):
+        eligible = coverage.get(key)
+        if isinstance(eligible, int) and not isinstance(eligible, bool) and live_count > eligible:
+            # Every file with history is eligible: files added since the stamp
+            # raise both counts, never "21/17 files".
+            coverage[key] = live_count
     return (
         isinstance(stored_count, int)
         and not isinstance(stored_count, bool)
@@ -681,7 +687,8 @@ def _load_actions(repo_path: Path) -> dict | None:
     try:
         from repowise.cli.commands.next_cmd import load_view
 
-        return load_view(repo_path)
+        # Every setup step, past the cap, so the running-system line finds its row.
+        return load_view(repo_path, keep_setup=True)
     except Exception:
         return None
 
@@ -1269,7 +1276,8 @@ def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -
     else:
         view = _load_actions(repo_path)
         lines = _next_actions_lines(view)
-        lines += [t for t in (_agent_line(repo_path, view), _setup_tail(repo_path, view)) if t]
+        ladder = (_agent_line(repo_path, view), _running_line(view), _setup_tail(repo_path, view))
+        lines += [t for t in ladder if t]
     if suggestions_unlocked(repo_path, view):
         settings_line = suggested_line(len(suggested_for(repo_path)), path)
         if settings_line:
@@ -1278,15 +1286,41 @@ def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -
 
 
 def _agent_line(repo_path: Path, view: dict | None) -> str | None:
-    """While no agent has called the index: connect one, or restart the configured one and ask."""
+    """The agent rung: its calls once one has called, else connect one or restart it and ask."""
     if view is None:
         return None
     from rich.markup import escape
 
     from repowise.core.analysis.actions.setup import view_onboarding
 
+    setup = view.get("setup") or {}
+    calls = setup.get("agent_calls")
+    if calls:
+        first = setup.get("first_call_at")
+        when = f", the first on {first[:10]}" if isinstance(first, str) else ""
+        return f"[dim]Agent: {calls:,} calls{when}[/dim]"
     step = view_onboarding(view, repo_path)
     if step is None or step["stage"] != "connect_agent":
         return None
     command = f" [bold]{escape(step['command'])}[/bold]" if step["command"] else ""
     return f"{escape(step['impact'])}{command}"
+
+
+def _running_line(view: dict | None) -> str | None:
+    """The running-system rung: connected, or its first step as ``repowise next`` lists it."""
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.model import RUNGS
+
+    rung = RUNGS["running_system"]
+    setup = (view or {}).get("setup") or {}
+    if rung in (setup.get("rungs_done") or ()):
+        return "[dim]Running system: connected[/dim]"
+    step = next(
+        (a for h in (view or {}).get("horizons", {}).values() for a in h["actions"] if a.get("rung") == rung),
+        None,
+    )
+    if step is None:
+        return None
+    command = f" ([bold]{escape(step['command'])}[/bold])" if step.get("command") else ""
+    return f"Running system: {escape(step['title'])}{command}"

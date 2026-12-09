@@ -314,14 +314,22 @@ def _state_line(row: Any) -> str:
     from repowise.core.plugins.catalog import missing_settings
 
     missing = missing_settings(row)
-    if row.state == "not_installed" and item.package:
+    plain = ", ".join(m["key"] for m in missing if not m["secret"])
+    secrets = ", ".join(m["key"] for m in missing if m["secret"])
+    installing = row.state == "not_installed" and bool(item.package)
+    if installing:
         line = f"Install {item.package} where repowise runs, then give it its settings."
     else:
-        line = f"It still needs {', '.join(m['key'] for m in missing)}."
-    secrets = [m["key"] for m in missing if m["secret"]]
+        line = f"It still needs {plain}." if plain else ""
     if secrets:
+        # Named once: before install as the setting it asks for, after it as what is left.
+        who = (
+            f"{secrets} is a secret"
+            if installing
+            else f"It {'also' if plain else 'still'} needs {secrets}, a secret"
+        )
         line += (
-            f" {', '.join(secrets)} is a secret only the person has, so they save it "
+            f" {who} only the person has, so they save it "
             "themselves with `repowise config set-secret` in their own terminal."
         )
     if item.id == "sentry":
@@ -473,7 +481,7 @@ def provider_none(facts: SetupFacts) -> RuleOutcome:
             "With a model, get_answer explains how and why, not only which files match. "
             "It needs a model key or a local model, and a key may cost money, so ask first."
         ),
-        why=(WhyFact("model found", "none: no key, local model or signed-in agent CLI"),),
+        why=(WhyFact("model found", "none (no key, local model or signed-in agent CLI)"),),
         surface="setup",
         done_when="A model provider is configured.",
         command="repowise config set provider <provider>",

@@ -459,6 +459,12 @@ function modelRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   // it takes the detail line; it is a note only beside a provider in use.
   const readyLine = ready ? msg("model.ready", { source: ready }) : null;
   const readyAsDetail = readyLine !== null && s.model_available && !s.model.active_provider;
+  // The rung's served step names the command `repowise next` gives for it
+  // (set a provider when nothing here can write); generate is the fallback.
+  const step = (["docs_model_ready", "provider_missing", "provider_none"] as const)
+    .map((rule) => setupStep(s, rule))
+    .find((a) => a?.command);
+  const command = step?.command ?? "repowise generate";
   return {
     id: "model",
     anchors: ["docs_model_ready", "provider_missing", "provider_none"],
@@ -468,12 +474,12 @@ function modelRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     detail: readyAsDetail ? readyLine : detail,
     ...(readyLine && !readyAsDetail ? { note: readyLine } : {}),
     action: { kind: "model", hasModel: llm },
-    command: "repowise generate",
+    command,
     prompt: {
       repoName: o.repoName,
       title: "A model for docs, chat and answers",
       state: modelPromptState(s, llm),
-      command: "repowise generate",
+      command,
       verify: "status",
     },
   };
