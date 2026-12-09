@@ -259,7 +259,11 @@ def _available(root: Path, environ: dict[str, str]) -> list[dict]:
     the config or a source breaks the catalog, so the plugins still list."""
     from repowise.core.plugins.catalog import catalog_rows
 
-    signals, errors_stored = _signals_here(root)
+    try:
+        signals, errors_stored = _signals_here(root)
+    except Exception as exc:  # a store it cannot read: list the catalog with no reasons
+        logging.getLogger("repowise.plugins").warning("signals not read: %s", type(exc).__name__)
+        signals, errors_stored = {}, False
     try:
         rows = catalog_rows(root, signals=signals, environ=environ, errors_stored=errors_stored)
     except Exception as exc:  # an unreadable config or a broken source
@@ -559,6 +563,10 @@ def _catalog_row(item):
 def _report_added(item, status: str, fmt: str, *, version: str | None = None, plan=None) -> None:
     """The outcome and the steps left: settings, the verify command, the MCP restart."""
     row = _catalog_row(item)
+    if status == "installed" and row is not None and row.state == "not_installed":
+        # Plugins loaded in this process before the install: its row cannot see
+        # the new one, and the verify command, a new process, names what is left.
+        row = None
     payload = {
         "status": status,
         "plugin": item.id,
@@ -599,6 +607,11 @@ def _print_added(item, payload: dict) -> None:
     if payload.get("keep_command"):
         keep = escape(payload["keep_command"])
         console.print(f"  [dim]To keep it across uv tool upgrades: {keep}[/dim]")
+    elif payload.get("method") == "uv tool":
+        console.print(
+            f"  [dim]To keep it across uv tool upgrades, add --with {escape(item.package)} "
+            "to the uv tool install line repowise was installed with.[/dim]"
+        )
     _print_steps(item, payload)
 
 

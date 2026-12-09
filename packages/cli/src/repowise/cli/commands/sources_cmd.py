@@ -200,7 +200,7 @@ def _refuse_unknown_source(repo_path: Path, only: str, fmt: str) -> None:
     item = entry(only)
     rows = catalog_rows(repo_path, signals={}, environ=repo_environ(repo_path)) if item else []
     row = next((r for r in rows if r.entry is item), None)
-    if row is None or row.next_command is None:
+    if row is None or row.next_command in (None, f"repowise sources sync --source {only}"):
         emit_refusal(
             "unknown_source",
             f"No source named {only} is registered.",

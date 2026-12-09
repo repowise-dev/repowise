@@ -254,3 +254,31 @@ def test_a_text_run_with_no_terminal_prints_the_plan(repo, monkeypatch) -> None:
     assert code == 0 and repo["ran"] == []
     assert f"Installs repowise-sentry with: {PY} -m pip install repowise-sentry" in text
     assert "Next: repowise plugins add sentry --yes" in text
+
+
+def test_plugins_loaded_before_the_install_never_say_to_add_it_again(repo, monkeypatch) -> None:
+    _method(monkeypatch, extras.VENV)
+    # The process loaded its plugins before the install, so its row still reads not installed.
+    code, out = _add("sentry", "--yes", "--format", "json")
+    assert code == 0 and out["status"] == "installed"
+    assert out["state"] is None and out["missing"] == []
+    assert out["next_command"] == "repowise sources sync --source sentry"
+
+
+def test_a_store_that_cannot_be_read_still_lists_the_catalog(repo, monkeypatch) -> None:
+    def broken(root):
+        raise RuntimeError("no loop")
+
+    monkeypatch.setattr(plugins_cmd, "_signals_here", broken)
+    out = CliRunner().invoke(plugins_cmd.plugins_command, ["--format", "json"])
+    assert out.exit_code == 0
+    assert [a["signal"] for a in json.loads(out.output)["available"]] == [None] * 5
+
+
+def test_a_uv_tool_install_with_no_receipt_line_still_says_how_to_keep_it(
+    repo, monkeypatch
+) -> None:
+    _method(monkeypatch, extras.UV_TOOL, prefix=Path.cwd())
+    code, text = _add("sentry", "--yes")
+    assert code == 0, text
+    assert "add --with repowise-sentry to the uv tool install line" in text
