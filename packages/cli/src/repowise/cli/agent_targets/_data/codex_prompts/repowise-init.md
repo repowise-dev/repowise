@@ -281,3 +281,8 @@ After init exits with `0` or `2`, from the summary line:
 4. Offer the decision check in one line: "I can check the decisions mined from
    this repository's history on its busiest files, and keep the real ones. Want
    me to?" On yes, run `repowise decision discover` and follow what it prints.
+5. Close by offering the rest of setup in one line: "I can walk through the
+   rest of setup (coverage, runtime evidence, settings) so answers rest on
+   more of what this code does. Want me to?" On yes, run `repowise next
+   --prompt setup` and follow what it prints. On no, run `repowise next
+   --dismiss setup` so it is not offered again. Offer it once.

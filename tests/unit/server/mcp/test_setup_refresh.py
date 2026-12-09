@@ -96,7 +96,7 @@ async def test_a_first_core_call_records_the_offer_for_the_next_handshake(
     assert state["offer"] == FINISH_SETUP_OFFER and state["open"] >= 1
     assert _server._setup_extra(str(root)) == [MCP_SETUP_LINE]
 
-    # Once per process: a later call reads nothing and starts nothing.
+    # Once per session: a later call in it reads nothing and starts nothing.
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
     assert not _setup_refresh._tasks
 
@@ -145,9 +145,8 @@ async def test_the_next_core_session_is_sent_the_setup_line(indexed, monkeypatch
     [
         {"open": 3, "offer": None, "dismissed": False, "completed": True},
         {"open": 3, "offer": None, "dismissed": True, "completed": False},
-        {"open": 3, "offer": FINISH_SETUP_OFFER, "dismissed": False, "completed": False},
     ],
-    ids=["completed", "dismissed", "already-offered"],
+    ids=["completed", "dismissed"],
 )
 async def test_no_refresh_when_the_answer_cannot_change(indexed, monkeypatch, last) -> None:
     root, factory = indexed
@@ -226,10 +225,13 @@ async def test_a_failed_refresh_is_retried_on_a_later_session(indexed, monkeypat
     await _settle()
     assert read_setup_state(root)["offer"] == FINISH_SETUP_OFFER
 
-    # Settled: a third session starts nothing.
+    # The success cleared the failures: an offering answer is refreshed again
+    # by a third session, once.
     _as_agent_call(monkeypatch, "s3")
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
-    assert not _setup_refresh._tasks
+    assert len(_setup_refresh._tasks) == 1
+    await _settle()
+    assert _setup_refresh._attempts[str(root)][0] == 0
 
 
 async def test_unreadable_setup_facts_are_retried_too(indexed, monkeypatch) -> None:
@@ -377,3 +379,42 @@ async def test_an_undone_dismissal_offers_again_on_a_full_read(indexed, monkeypa
 
     state = read_setup_state(root)
     assert state["dismissed"] is False and state["offer"] == FINISH_SETUP_OFFER
+
+
+async def test_an_offering_answer_is_refreshed_once_in_each_later_session(
+    indexed, monkeypatch
+) -> None:
+    """Steps done with single commands lower the count the handshake and hooks read."""
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=99, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    fresh = read_setup_state(root)
+    assert fresh["offer"] == FINISH_SETUP_OFFER and 1 <= fresh["open"] < 99
+    assert not _setup_refresh._settled
+
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert not _setup_refresh._tasks  # the same session does not read again
+
+    write_setup_state(root, open=99)
+    _as_agent_call(monkeypatch, "s2")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert read_setup_state(root)["open"] == fresh["open"]
+
+
+async def test_a_refresh_that_ends_the_offer_settles_the_checkout(indexed, monkeypatch) -> None:
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+    await _dismiss_like_the_cli(root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert read_setup_state(root)["offer"] != FINISH_SETUP_OFFER
+    assert str(root) in _setup_refresh._settled

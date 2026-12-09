@@ -69,7 +69,7 @@ codex mcp list
 
 Repowise writes hooks to `.codex/hooks.json`, not inline `[hooks]` tables. The default hooks call the import-isolated `repowise-augment` entry point for:
 
-- `SessionStart` to add Repowise MCP workflow guidance and the standing decisions relevant to the session.
+- `SessionStart` to add Repowise MCP workflow guidance, the setup line while the finish-setup pass is offered, and the standing decisions relevant to the session.
 - `PostToolUse` for `Bash|shell_command` to detect git operations that make the wiki stale. On current Codex the shell calls arrive as `shell_command`; `Bash` is kept in the set for older and future builds. See [HOOKS.md](HOOKS.md) for why `exec` is deliberately excluded.
 - `PostToolUse` for `apply_patch`, `Edit`, and `Write` to remind Codex after edits.
 
