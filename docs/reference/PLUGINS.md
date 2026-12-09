@@ -24,9 +24,10 @@ The map shows how your code fits together. Connected to production, repowise
 also shows what it does when it runs, and your agent answers with it.
 `repowise plugins` lists these under Available, the ones this repository gives
 a reason for first, with the reason (`sentry-sdk in requirements.txt`).
-`repowise next` lists the suggested ones not yet connected on the running
-system rung of the setup ladder, and the setup pass it hands your agent (`repowise next --prompt
-setup`) walks through them.
+`repowise next` and the dashboard's Setup page list the suggested ones not yet
+connected on the running system step of the setup ladder, each with what it
+unlocks and its command, and the setup pass `repowise next --prompt setup`
+hands your agent walks through them.
 
 | Connect | What you get | Suggested when | Install |
 |---|---|---|---|

@@ -164,9 +164,10 @@ Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
 After a first index, the dashboard opens on a three-step welcome: what stood
 out in your repo, connecting your agent, and what to add next. Setup
 (Settings > Setup) keeps the list for later, in the order `repowise next`
-gives it: the index, your agent and sync, then a model for written answers,
-test coverage and production evidence, then what your usage suggests. Each
-row has a prompt you can copy to your agent. The free index stays the
+takes it: map the code (the index and its sync), connect your agent, written
+answers, test coverage and the running system, with a row for each plugin this
+repository gives a reason for, then tuning. Each row has a prompt you can copy
+to your agent. The free index stays the
 default. Add a model whenever you like from the dashboard or with
 `repowise generate`.
 
@@ -179,7 +180,9 @@ setup` prints one prompt that hands the whole list to your agent.
 
 - **Written answers.** A model writes the documentation and answers your
   agent's questions in prose. `repowise generate --dry-run` shows the pages
-  and the cost first and spends nothing.
+  and the cost first and spends nothing. With no model set up yet,
+  `repowise next` offers `repowise config set provider <provider>`, and
+  `repowise config explain provider` lists the choices.
   [Modes, costs and providers](MODES.md) compares the providers.
 - **Coverage.** `repowise coverage setup` prints how to collect coverage for
   this repository's tests, and `repowise coverage add` stores the report, so
@@ -187,7 +190,8 @@ setup` prints one prompt that hands the whole list to your agent.
 - **The running system.** Plugins connect production: each error placed on
   the function that raised it, each function's database time, and the bugs
   your issue tracker records. `repowise plugins` lists the ones this
-  repository gives a reason for first, with the reason:
+  repository gives a reason for first, with the reason, and the dashboard's
+  Setup page gives each of those a row on its running system step:
 
   ```bash
   repowise plugins                               # Available, with the reason
@@ -219,8 +223,9 @@ Read https://docs.repowise.dev/setup.md and set up Repowise in this repository.
 ```
 
 That runbook follows the steps below. An agent can also follow them directly.
-They run in the order `repowise next` lists setup in: the index, the agent,
-sync, written answers, coverage, the running system, then depth.
+They follow the setup ladder `repowise next` and the Setup page use: map the
+code (the index and its sync), the agent, written answers, coverage, the
+running system, then depth.
 
 1. **Install** with the first installer that exists: `uv tool install
    repowise`, then `pipx install repowise`, then `python3 -m pip install
@@ -258,13 +263,13 @@ sync, written answers, coverage, the running system, then depth.
    ends on a summary line: `restart_hosts`, `first_prompt`, `findings`,
    `mcp_tools`, `connect` (installed hosts it did not wire, with the command),
    plus the status, mode, spend, warnings, files written and next commands.
-5. **Verify.** `repowise doctor` checks that the MCP server starts (the `MCP
+5. **Sync on commit.** `init --yes` installs the post-commit hook that keeps
+   the index current. If it was skipped, `repowise hook install`.
+6. **Verify.** `repowise doctor` checks that the MCP server starts (the `MCP
    server responds` row). MCP tools appear only after the host restarts, or
    after `/mcp` in Claude Code, so ask once for a restart of the hosts in
    `restart_hosts`. Then call `get_answer` with the summary's `first_prompt`
    (every client lists `get_answer`). Any answer means the setup works.
-6. **Sync on commit.** `init --yes` installs the post-commit hook that keeps
-   the index current. If it was skipped, `repowise hook install`.
 7. **Documentation from a model, never spend unasked.** Show the estimate
    first: `repowise generate --provider claude_cli --dry-run` for a signed-in
    CLI (`codex_cli` and `copilot_cli` likewise), or `repowise generate

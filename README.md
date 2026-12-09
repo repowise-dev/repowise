@@ -80,8 +80,9 @@ If `repowise` is not found after installing, run `uv tool update-shell` (or `pip
 and open a new shell.
 
 `serve` opens the dashboard in your browser. After a first index it starts with a short
-guided tour, and Setup is where you connect your agent, turn on sync, then add a model,
-coverage and production evidence, in the order `repowise next` lists them.
+guided tour, and Setup lists the steps in the order `repowise next` takes them: map the
+code and keep it in sync, connect your agent, then written answers, coverage and the
+running system, with a row for each plugin your repository gives a reason for.
 
 Restart Claude Code or run `/mcp`, then ask *"What breaks if I change
 `src/auth.py`?"* or *"Use Repowise `get_overview` to summarize this repository."*
