@@ -1577,6 +1577,7 @@
       "emptyBody": "还没有页面。为这个仓库建立索引会根据代码生成文档。若想让模型写出原理和缘由，请添加 API 密钥、登录 Claude Code、Codex 或 OpenCode，或运行本地模型。",
       "hideTree": "隐藏页面树",
       "showTree": "显示页面树",
+      "pagesToggle": "页面",
       "askQuestion": "结合源码解释「{title}」，并列出它所依赖的文件。",
       "askLabel": "就 {title} 提问",
       "askPlaceholder": "就本页提问",

@@ -48,6 +48,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  // The sidebar keeps a toggled width in storage; one test's collapse must
+  // not carry into the next.
+  localStorage.clear();
 });
 
 describe("Setup entry in the desktop sidebar", () => {

@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import useSWR from "swr";
 import { useSearchParams, useRouter } from "next/navigation";
-import { BookOpen, PanelLeftClose, PanelLeft, Search } from "lucide-react";
+import { BookOpen, Search } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { usePages } from "@/lib/hooks/use-pages";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
@@ -21,6 +21,7 @@ import {
   personaFilteringApplies,
 } from "@repowise-dev/ui/docs/reader-persona";
 import { DocsHeader } from "./docs-header";
+import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
 import { AskAboutThis, AskAboutThisField } from "@repowise-dev/ui/chat";
 import {
@@ -47,6 +48,8 @@ interface DocsExplorerProps {
   repoId: string;
 }
 
+
+
 export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const t = useTranslations("docs");
   const tc = useTranslations("common");
@@ -66,20 +69,9 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     // and retrying a 404 just delays the empty state.
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
-  // Both panels default to whether the layout can afford them, not to `true`:
-  // the tree from md, the rail from the 2xl breakpoint the reader uses to place
-  // its sections. A manual toggle wins from then on, same contract as the app
-  // sidebar's route-based collapse. The server cannot see the viewport, so the
-  // default is CSS until hydration: `null` renders the tree hidden below md and
-  // as a column from md (the rail is already `hidden 2xl:block`), and a phone
-  // never paints an open drawer. The layout effect then takes the breakpoint
-  // as state before paint; reading it during render failed hydration.
-  const [treePanelOpen, setTreePanelOpen] = useState<boolean | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  useLayoutEffect(() => {
-    setTreePanelOpen(window.matchMedia("(min-width: 768px)").matches);
-    setSidebarOpen(window.matchMedia("(min-width: 1536px)").matches);
-  }, []);
+  const { treePanelOpen, treeDrawerOpen, setTreeOpen, sidebarOpen, setSidebarOpen } =
+    useDocsPanels();
+  const treeToggleRef = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const searchParams = useSearchParams();
@@ -287,17 +279,14 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     // No right border. Tree, reading column and rail sit on one plane and are
     // separated by space; a rule on each side of the reading column made it
     // read as a trench between two panels.
-    // Below md the tree is a drawer over the reader, not a column beside it.
-    // As a column it would claim the full width and starve the header column
-    // it now sits next to, squashing the view switch into a few pixels.
+    // Below lg the tree is a drawer over the reader, not a column beside it:
+    // it shares the reader's grid cell, under the docs bar, so the toggle that
+    // closes it stays in view. From lg it is a column spanning both rows.
     <div
+      id="docs-pages-tree"
       className={cn(
-        "bg-[var(--color-bg-surface)] transition-all duration-200 shrink-0 overflow-y-auto",
-        treePanelOpen === null
-          ? "absolute inset-y-0 left-0 z-30 w-full hidden md:static md:block md:w-[288px]"
-          : treePanelOpen
-            ? "absolute inset-y-0 left-0 z-30 w-full md:static md:w-[288px]"
-            : "w-0 overflow-hidden",
+        "z-30 col-start-1 row-start-2 min-h-0 overflow-y-auto bg-[var(--color-bg-surface)] lg:row-span-2 lg:row-start-1 lg:w-[288px]",
+        treePanelOpen === null ? "hidden lg:block" : treePanelOpen ? "block" : "hidden",
       )}
     >
       {isLoading ? (
@@ -319,8 +308,11 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           selectedPageId={selectedPageId}
           onSelectPage={(p) => {
             handleSelectPage(p);
-            if (typeof window !== "undefined" && !window.matchMedia("(min-width: 768px)").matches) {
-              setTreePanelOpen(false);
+            // A drawer closes on a pick; the focused row goes with it, so
+            // focus goes back to the toggle that opened it.
+            if (treeDrawerOpen) {
+              setTreeOpen(false);
+              treeToggleRef.current?.focus();
             }
           }}
         />
@@ -381,40 +373,27 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // that much of the list for a bar that says "Documentation" on a page whose
   // route is already /docs. The tree now starts at the top and the bar sits to
   // the right of it, over the reading column it actually acts on.
+  const treeToggle = (
+    <TreeToggle
+      ref={treeToggleRef}
+      open={treePanelOpen}
+      onToggle={() => setTreeOpen(!(treePanelOpen ?? window.matchMedia(TREE_COLUMN).matches))}
+    />
+  );
+
   return (
-    <div className="relative flex h-full">
-      {treePanel}
-
-      <button
-        onClick={() => setTreePanelOpen((o) => !o)}
-        aria-label={treePanelOpen ? t("explorer.hideTree") : t("explorer.showTree")}
-        aria-expanded={treePanelOpen ?? undefined}
-        className={cn(
-          "absolute top-3.5 z-20 rounded-md p-1 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)] transition-colors",
-          treePanelOpen === null
-            ? "left-1 md:left-[292px]"
-            : treePanelOpen
-              ? "hidden md:block left-[292px]"
-              : "left-1",
-        )}
-      >
-        {treePanelOpen === null ? (
-          <>
-            <PanelLeft className="h-3.5 w-3.5 md:hidden" />
-            <PanelLeftClose className="hidden h-3.5 w-3.5 md:block" />
-          </>
-        ) : treePanelOpen ? (
-          <PanelLeftClose className="h-3.5 w-3.5" />
-        ) : (
-          <PanelLeft className="h-3.5 w-3.5" />
-        )}
-      </button>
-
-      <div className="flex flex-1 min-w-0 flex-col">
+    // One grid for both layouts. Below lg: bar on row 1, and the reader and
+    // the tree drawer share row 2. From lg: the tree is column 1 across both
+    // rows (an `auto` track, so a closed tree takes no width), and the bar and
+    // reader sit in column 2.
+    // The tree follows the bar in DOM order, so Tab moves from its toggle
+    // straight into it; the grid, not the order, places it.
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[auto_minmax(0,1fr)]">
+      <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2">
         {/* Reading, searching and the one bulk model action stay in the bar;
             the rest is in More. The page's own model action and its freshness
             live in the reader's metadata row, under the title they act on. */}
-        <DocsHeader menuGroups={menuGroups} menuBusy={isExporting}>
+        <DocsHeader leading={treeToggle} menuGroups={menuGroups} menuBusy={isExporting}>
           {personaHasEffect && (
             <ReaderLevelControl
               persona={persona}
@@ -446,7 +425,15 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             />
           )}
         </DocsHeader>
+      </div>
 
+      {treePanel}
+
+      {/* Covered by the drawer below lg: out of the tab order until it closes. */}
+      <div
+        className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col lg:col-start-2"
+        inert={treeDrawerOpen}
+      >
         <BulkGenerateDialogs flow={bulk} repoId={repoId} onGenerated={handleGenerated} />
 
         {selectedPage?.page_type === "repo_overview" && (
