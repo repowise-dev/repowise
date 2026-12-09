@@ -221,10 +221,9 @@ def maybe_generate_claude_md(
     if not _claude_md_enabled(repo_path):
         return None
 
+    from repowise.cli.editor_files import file_bytes
     from repowise.cli.ui.brand import OK, WARN
     from repowise.cli.ui.mascot import owl_status
-
-    from repowise.cli.editor_files import file_bytes
 
     before = file_bytes(repo_path / ".claude" / "CLAUDE.md")
     try:
