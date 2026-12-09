@@ -35,6 +35,8 @@ async def indexed(tmp_path: Path, monkeypatch: Any):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     monkeypatch.setattr(_setup_refresh, "_settled", set())
     monkeypatch.setattr(_setup_refresh, "_attempts", {})
+    monkeypatch.setattr(_setup_refresh, "_sessions", {})
+    monkeypatch.setattr(_setup_refresh, "_running", set())
     root = (tmp_path / "repo").resolve()
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -231,7 +233,7 @@ async def test_a_failed_refresh_is_retried_on_a_later_session(indexed, monkeypat
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
     assert len(_setup_refresh._tasks) == 1
     await _settle()
-    assert _setup_refresh._attempts[str(root)][0] == 0
+    assert _setup_refresh._attempts[str(root)] == 0
 
 
 async def test_unreadable_setup_facts_are_retried_too(indexed, monkeypatch) -> None:
@@ -440,3 +442,40 @@ async def test_a_default_repo_elsewhere_settles_an_offering_root(
     await _settle()
     assert str(root) in _setup_refresh._settled
     assert read_setup_state(root)["open"] == 2
+
+
+async def test_a_session_seen_before_or_a_running_refresh_starts_nothing(
+    indexed, monkeypatch
+) -> None:
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    _as_agent_call(monkeypatch, "a")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    _as_agent_call(monkeypatch, "b")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert len(_setup_refresh._tasks) == 1  # b waits for a later call: a is running
+    await _settle()
+
+    _as_agent_call(monkeypatch, "a")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert not _setup_refresh._tasks  # a already refreshed in its session
+    _as_agent_call(monkeypatch, "b")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert len(_setup_refresh._tasks) == 1
+    await _settle()
+
+
+async def test_an_answer_that_did_not_land_counts_as_a_failure(indexed, monkeypatch) -> None:
+    from repowise.core import setup_state
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    monkeypatch.setattr(setup_state, "write_setup_state", lambda *_a, **_k: None)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert not _setup_refresh._settled
+    assert _setup_refresh._attempts[str(root)] == 1

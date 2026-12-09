@@ -8,7 +8,8 @@ first successful call now runs the same full read in the background, and the
 offer reaches the handshake of its next session.
 
 The refresh never touches the response: it runs as its own task after the
-call returns and swallows every failure. It runs at most once per session.
+call returns and swallows every failure. It runs at most once per session,
+and never while another refresh of the same checkout is running.
 While the last answer offers the pass it runs again in each later session, so
 the step count the handshake and the SessionStart hooks read follows steps
 done with single commands, and the offer drops once setup is done. A served
@@ -41,9 +42,14 @@ MAX_ATTEMPTS = 3
 #: Checkouts whose refresh succeeded or was not needed: one set lookup per call.
 _settled: set[str] = set()
 
-#: Per checkout, refreshes started since the last success, and the session
-#: that started the last one.
-_attempts: dict[str, tuple[int, str]] = {}
+#: Per checkout, refreshes started since the last success.
+_attempts: dict[str, int] = {}
+
+#: Per checkout, the sessions that already started a refresh.
+_sessions: dict[str, set[str]] = {}
+
+#: Checkouts with a refresh running, so two never race on one setup.json.
+_running: set[str] = set()
 
 #: Strong references to running refreshes, so none is collected mid-run.
 _tasks: set[asyncio.Task[None]] = set()
@@ -89,12 +95,14 @@ def schedule_setup_refresh(result: Any) -> None:
         return
     root = _state.served_path()
     # Checked before any file read, so later calls pay a set and a dict lookup.
-    if not root or root in _settled:
+    if not root or root in _settled or root in _running:
         return
-    tried, last_session = _attempts.get(root, (0, ""))
-    if tried >= MAX_ATTEMPTS or last_session == live.session_id:
+    seen = _sessions.setdefault(root, set())
+    tried = _attempts.get(root, 0)
+    if tried >= MAX_ATTEMPTS or live.session_id in seen:
         return
-    _attempts[root] = (tried + 1, live.session_id)
+    seen.add(live.session_id)
+    _attempts[root] = tried + 1
     if not has_repo_index(root) or not _needed(root):
         _settled.add(root)
         return
@@ -102,6 +110,9 @@ def schedule_setup_refresh(result: Any) -> None:
     context = contextvars.copy_context()
     context.run(interaction._CURRENT.set, None)
     task = asyncio.get_running_loop().create_task(_refresh(root), context=context)
+    # Marked after the task exists (it cannot start before this returns), so a
+    # failed start never leaves the checkout marked running.
+    _running.add(root)
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
@@ -120,9 +131,11 @@ async def _refresh(root: str) -> None:
     except Exception:  # best-effort: the handshake keeps the last answer
         logger.debug("setup refresh failed", exc_info=True)
         return
+    finally:
+        _running.discard(root)
     if not done:
         return
-    _attempts[root] = (0, _attempts.get(root, (0, ""))[1])
+    _attempts[root] = 0
     if not _offering(root):
         _settled.add(root)
 
@@ -173,6 +186,10 @@ async def _read_and_record(root: str) -> bool:
     if read_setup_state(setup.root) != last:
         return True
     record_setup(setup.root, block)
+    # The write is best-effort and silent: an answer that did not land is a
+    # failure, retried like one.
+    if read_setup_state(setup.root).get("open") != block.get("open", 0):
+        return False
     # A fact that could not be read still yields an answer worth storing, but
     # a later session reads them all again.
     return not setup.unavailable

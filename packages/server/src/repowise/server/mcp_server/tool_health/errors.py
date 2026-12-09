@@ -87,7 +87,14 @@ async def _no_error_runs(session: Any, repo_id: str) -> dict[str, Any]:
     from repowise.core.evidence.runtime_setup import error_reporters
     from repowise.core.evidence.setup import SETUP_COMMAND, errors_reporter
 
-    reporter = errors_reporter(await error_reporters(session, repo_id))
+    try:
+        # Its own savepoint: an index older than a column it reads keeps the
+        # empty state instead of losing the block.
+        async with session.begin_nested():
+            reporter = errors_reporter(await error_reporters(session, repo_id))
+    except Exception:
+        _log.debug("get_health: error tracker read failed", exc_info=True)
+        reporter = None
     if reporter is None:
         return {"status": NO_ERROR_RUNS}
     return {"status": NO_ERROR_RUNS, "connect": {"source": reporter[0], "command": SETUP_COMMAND}}
