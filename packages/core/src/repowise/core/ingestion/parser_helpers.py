@@ -534,13 +534,25 @@ def _csharp_type_parameter_count(def_node: Node) -> int | None:
     return 0
 
 
-def _csharp_explicit_interface(def_node: Node, language: str) -> str | None:
-    """``IEnumerable`` for ``IEnumerator IEnumerable.GetEnumerator()``: the interface as written."""
-    if language != "csharp":
+def _explicit_interface(def_node: Node, language: str) -> str | None:
+    """The interface or trait a member implements by name, as written.
+
+    C#: ``IEnumerable`` for ``IEnumerator IEnumerable.GetEnumerator()``. Rust:
+    ``Store`` for a ``fn`` written directly in ``impl Store for Mem { .. }``,
+    which is what tells it from a same-named inherent method of ``Mem``.
+    """
+    if language == "csharp":
+        for child in def_node.children:
+            if child.type == "explicit_interface_specifier" and child.named_children:
+                return child.named_children[0].text.decode("utf-8", "replace")
         return None
-    for child in def_node.children:
-        if child.type == "explicit_interface_specifier" and child.named_children:
-            return child.named_children[0].text.decode("utf-8", "replace")
+    if language == "rust" and def_node.type == "function_item":
+        body = def_node.parent
+        impl = body.parent if body is not None and body.type == "declaration_list" else None
+        if impl is not None and impl.type == "impl_item":
+            trait = impl.child_by_field_name("trait")
+            if trait is not None:
+                return trait.text.decode("utf-8", "replace")
     return None
 
 
