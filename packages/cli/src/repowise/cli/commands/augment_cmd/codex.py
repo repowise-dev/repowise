@@ -1,8 +1,9 @@
 """Codex lifecycle hooks: SessionStart context + post-edit staleness.
 
-SessionStart delivers a short MCP-usage context block plus the same
-relevance-ranked standing-decisions block that Claude Code receives
-(see :mod:`.decision_inject`), so decisions follow the user across agents.
+SessionStart delivers a short MCP-usage context block, the same setup line
+Claude Code's SessionStart carries while the finish-setup pass is offered, and
+the same relevance-ranked standing-decisions block (see :mod:`.decision_inject`),
+so setup and decisions follow the user across agents.
 
 ``UserPromptSubmit`` is still *answered* here but is no longer *registered* by
 anything we install — see ``_RETIRED_EVENTS`` in the Codex target. Nothing that
@@ -25,6 +26,7 @@ from .decision_inject import (
 )
 from .fast_lookup import index_locked
 from .read_state import _load_session_state, _save_session_state
+from .session_start import _setup_line
 
 _MCP_CONTEXT = (
     "[repowise] This repository has a local codebase wiki and graph index. "
@@ -77,14 +79,15 @@ def _handle_codex_context_event(event: str, cwd: str, session_id: str = "") -> s
     if event == "UserPromptSubmit":
         return context
 
-    # SessionStart: base context + relevance-ranked standing decisions.
+    # SessionStart: base context, the setup line while the pass is offered
+    # (Codex's brief MCP handshake drops it), relevance-ranked standing decisions.
     decisions = None
     if not index_locked(repo_path):
         try:
             decisions = _session_decision_block(repo_path, session_id, checkout)
         except Exception:
             decisions = None
-    return f"{context}\n{decisions}" if decisions else context
+    return "\n".join(line for line in (context, _setup_line(repo_path), decisions) if line)
 
 
 def _handle_post_edit_use(
