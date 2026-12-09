@@ -67,6 +67,17 @@ Source details:
   files reach the library through while few import it directly. Go and Java
   are counted by package. Up to 10 per index.
 
+## Rationale comments without a record
+
+When no record answers, `get_why` serves comments from the source as evidence,
+never as a decision. A question naming no file reads the repository harvest
+(`rationale_harvest.py`), refreshed per git blob into
+`.repowise/rationale_harvest.json` on each index write. Marker mode takes up to
+three comments per file that carry a causal cue; plain mode, used while no
+decision is accepted, takes every production comment. A vendored or generated
+file (`core.code_origin`, read with the repo root) serves neither mode: its
+comments explain someone else's code.
+
 ## Evidence verification
 
 Every produced field (`decision`, `rationale`, `source_quote`) is checked

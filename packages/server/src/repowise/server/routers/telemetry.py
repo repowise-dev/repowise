@@ -72,3 +72,10 @@ async def view_opened(body: ViewOpenedRequest) -> Response:
         raise HTTPException(status_code=422, detail="Unknown view.")
     telemetry.record_event("view_opened", {"view": body.view})
     return Response(status_code=204)
+
+
+@router.post("/upgrade-notice", status_code=204)
+async def upgrade_notice_shown() -> Response:
+    """Record that the web upgrade banner was shown. It carries nothing but the surface."""
+    telemetry.record_event("update_notice_shown", {"surface": "web"})
+    return Response(status_code=204)

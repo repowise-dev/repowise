@@ -314,3 +314,44 @@ async def test_index_repo_shows_the_history_walk_as_it_reads(tmp_path) -> None:
     assert history[-1] == ("done", "git.history", None)
     phases = {phase for _, phase, _ in progress.events}
     assert phases <= {"git.history", "git.blame_index"}
+
+
+@pytest.mark.asyncio
+async def test_commit_rows_count_the_files_repowise_risk_counts(tmp_path) -> None:
+    """A stored row and ``repowise risk <sha>`` leave the same ``.riskignore`` paths out."""
+    import git as gitpython
+
+    from repowise.core.analysis.change_risk import score_live_change
+
+    repo = gitpython.Repo.init(tmp_path)
+    (tmp_path / ".riskignore").write_text("docs/plans/**\n")
+    repo.index.add([".riskignore"])
+    repo.index.commit("chore: riskignore")
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / "docs" / "plans" / "plan.md").write_text("line\n" * 50)
+    repo.index.add(["docs/plans/plan.md"])
+    docs = repo.index.commit("docs: plan").hexsha
+    (tmp_path / "docs" / "plans" / "plan.md").write_text("line\n" * 60)
+    (tmp_path / "app.py").write_text("x = 1\ny = 2\n")
+    repo.index.add(["docs/plans/plan.md", "app.py"])
+    mixed = repo.index.commit("feat: app and plan").hexsha
+
+    idx = GitIndexer(tmp_path, tier=GitIndexTier.FULL)
+    summary, _results = await idx.index_repo("repo1")
+    rows = {r["sha"]: r for r in summary.commit_rows}
+
+    for sha in (docs, mixed):
+        live = score_live_change(str(tmp_path), sha, baseline=0).features
+        assert (rows[sha]["lines_added"], rows[sha]["files_changed"]) == (live.la, live.nf)
+    assert (rows[docs]["lines_added"], rows[docs]["files_changed"]) == (0, 0)
+    assert (rows[mixed]["lines_added"], rows[mixed]["files_changed"]) == (2, 1)
+
+    # An update captures new commits under the same rule.
+    (tmp_path / "docs" / "plans" / "plan.md").write_text("line\n" * 90)
+    repo.index.add(["docs/plans/plan.md"])
+    newer = repo.index.commit("docs: grow the plan").hexsha
+    since = repo.commit(mixed).committed_date
+    known = {c.hexsha for c in repo.iter_commits(mixed)}
+    (new_row,) = idx.capture_new_commit_rows(since_ts=since, known_shas=known)
+    assert new_row["sha"] == newer
+    assert (new_row["lines_added"], new_row["files_changed"]) == (0, 0)

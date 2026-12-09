@@ -14,6 +14,7 @@ import {
   ListChecks,
 } from "lucide-react";
 import { Button } from "@repowise-dev/ui/ui/button";
+import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@repowise-dev/ui/ui/sheet";
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
 import { Separator } from "@repowise-dev/ui/ui/separator";
@@ -206,9 +207,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                             <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                               <Circle className="h-2 w-2 fill-[var(--color-text-tertiary)] text-[var(--color-text-tertiary)]" />
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-left">
-                              {repo.name}
-                            </span>
+                            <MiddleTruncate text={repo.name} className="flex-1 text-left" />
                             {isExpanded ? (
                               <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-40" />
                             ) : (

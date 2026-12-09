@@ -48,6 +48,7 @@ from pathlib import PurePosixPath
 
 import pathspec
 
+from ..code_origin import is_migration_path
 from ..ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from ..support_paths import DOC_EXTENSIONS, TEMPLATE_EXTENSIONS
 from ..test_paths import is_test_related_path
@@ -136,8 +137,10 @@ _OWNED = frozenset(
 )
 # Prose that needs no tests when nothing names it and no package holds it, as
 # under ``docs/``. Not ``.txt``: outside docs it is mostly data read by
-# convention or a glob (a Spring ``banner.txt``, a dependency baseline).
-_PROSE = (DOC_EXTENSIONS - {".txt", ".mdx"}) | {".markdown"}
+# convention or a glob (a Spring ``banner.txt``, a dependency baseline). MDX
+# counts: the components it imports are code with their own tests, and a page
+# no code names is read only by the site build.
+_PROSE = (DOC_EXTENSIONS - {".txt"}) | {".markdown"}
 # Assets only a naming file stands for: a test may glob a query or data file.
 # Data only below the root: a root-level ``*.yaml`` or ``*.json`` configures a tool.
 _NAMED_ONLY = frozenset({".scm", ".graphql", ".gql", ".sql"})
@@ -425,9 +428,14 @@ def _named_scope(path: str, tree: _Tree, namers: tuple[str, ...]) -> Scope | Non
     if too_many := _too_many(namers):
         return Scope(f"it is named by {_some(namers)}", "named-by", run_all=too_many)
     owner = tree.owner(path)
-    if not namers and owner is None and _suffix(path) in _PROSE and not tree.beside_code(path):
-        # Ceiling: a test globbing prose away from code is not seen, as under docs/.
-        return Scope("prose no code names and no package holds", NO_TESTS_NEEDED)
+    if not namers and owner is None and not tree.beside_code(path):
+        # Ceiling: a test globbing prose or migrations away from code is not
+        # seen, as under docs/. A migration beside code (a runner embedding its
+        # directory) keeps its rule.
+        if _suffix(path) in _PROSE:
+            return Scope("prose no code names and no package holds", NO_TESTS_NEEDED)
+        if is_migration_path(path):
+            return Scope("a migration no code names and no package holds", NO_TESTS_NEEDED)
     if namers and (owner is None or any(_is_under(n, owner) for n in namers)):
         return Scope(f"it is named by {_some(namers)}", "named-by", namers=namers)
     if owner is None or not (namers or _suffix(path) in _OWNED):

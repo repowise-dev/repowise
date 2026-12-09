@@ -209,8 +209,11 @@ async def test_the_review_is_absent_with_its_reason_when_git_cannot_read_the_cha
 ):
     from tests.unit.server.conftest import create_test_repo
 
+    # A checkout whose git is empty (no commit yet): the change resolves, the
+    # score cannot be read.
+    (tmp_path / "test-repo").mkdir()
+    _git(tmp_path / "test-repo", "init", "-q")
     repo = await create_test_repo(client, tmp_path)
-    # A checkout whose git is empty: the change resolves, the score cannot be read.
     resp = await client.post(
         f"/api/repos/{repo['id']}/blast-radius/change", json={"change_id": "working-tree"}
     )
@@ -232,7 +235,7 @@ async def test_a_failing_review_keeps_the_blast_radius(client, tmp_path, monkeyp
 
     _git_repo(tmp_path)
     repo = await create_test_repo(client, tmp_path)
-    monkeypatch.setattr(_test_selection, "scored_change_tests", _raise)
+    monkeypatch.setattr(_test_selection, "change_tests_block", _raise)
     resp = await client.post(
         f"/api/repos/{repo['id']}/blast-radius/change", json={"change_id": "branch:feat/x"}
     )
@@ -281,3 +284,38 @@ def test_a_failing_command_lookup_keeps_the_review(tmp_path, monkeypatch) -> Non
     assert body["review"] is not None
     assert body["review"]["tests"]["tests_to_run"]
     assert body["review"]["test_commands"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_commit_selects_its_tests_while_it_is_scored(client, tmp_path, monkeypatch):
+    """A committed change's tests need nothing from its score, so the two overlap."""
+    import threading
+
+    from repowise.core.analysis import change_risk
+    from repowise.server.mcp_server import _test_selection
+    from tests.unit.server.conftest import create_test_repo
+    from tests.unit.server.test_blast_radius_changes import _git_repo
+
+    selecting = threading.Event()
+    real_block = _test_selection.change_tests_block
+    real_score = change_risk.score_live_change
+
+    async def block(*args, **kwargs):
+        selecting.set()
+        return await real_block(*args, **kwargs)
+
+    def score(*args, **kwargs):
+        # Scoring waits for the selection to start: run in turn, this would time out.
+        assert selecting.wait(timeout=10)
+        return real_score(*args, **kwargs)
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    monkeypatch.setattr(_test_selection, "change_tests_block", block)
+    monkeypatch.setattr(change_risk, "score_live_change", score)
+    resp = await client.post(
+        f"/api/repos/{repo['id']}/blast-radius/change", json={"change_id": "branch:feat/x"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["review"] is not None, resp.json()["review_unavailable"]

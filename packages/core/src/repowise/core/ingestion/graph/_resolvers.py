@@ -17,7 +17,8 @@ from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from ..models import REGISTRATION_HINT, CallSite, ParsedFile
-from ..resolution_containment import resolve_contained
+from ..resolution_containment import Failure, resolve_contained
+from ..resolved_call import ResolvedCall
 from ..symbol_identity import make_symbol_id
 
 log = structlog.get_logger(__name__)
@@ -186,7 +187,9 @@ class ResolveMixin:
             texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
             if scope is not None:
                 texts = {path: text for path, text in texts.items() if path in scope}
-            added = resolve_jvm_same_package_refs(self._graph, jvm_index, texts)
+            added = resolve_jvm_same_package_refs(
+                self._graph, jvm_index, texts, build_units=self.build_units
+            )
             log.info("same_package_edges", added=added)
         except Exception as exc:
             log.warning("jvm_same_package_failed", error=str(exc))
@@ -680,6 +683,11 @@ class ResolveMixin:
         the build already made, so the call resolver does not make another;
         *rails_index* is the Zeitwerk index, on the same terms.
         """
+        sites = self._registration_sites() if registrations else None
+        if scope is not None and not scope and not sites and self._seeded_pairings is not None:
+            self._skip_call_resolution(scope, registrations)
+            return
+
         from ..call_resolver import CallResolver
 
         resolver = CallResolver(
@@ -710,6 +718,11 @@ class ResolveMixin:
         # Package calls are kept beside the graph, never in it, so no metric moves.
         external_sites: dict[str, list[ExternalCallSite]] = {}
         self.external_call_sites, self.external_call_scope = external_sites, scope
+        # Each file's references are resolved right after its calls, while the
+        # resolver's per-file caches still hold that file; a second sweep found
+        # them evicted and rescanned every file. Their edges are still added
+        # after every call edge, in file order, so the graph is built the same.
+        early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
         for path, parsed in files_with_calls:
@@ -783,6 +796,8 @@ class ResolveMixin:
                     existing["supplied_props"] = None
                 else:
                     existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
+            if parsed.references:
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
             check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
@@ -801,13 +816,38 @@ class ResolveMixin:
             non_invoking=total_referenced,
         )
 
-        self._add_reference_edges(resolver, scope)
+        self._add_reference_edges(resolver, scope, early_references)
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.
-            self._add_registration_edges(resolver)
+            self._add_registration_edges(resolver, sites or [])
 
-    def _add_reference_edges(self, resolver: Any, scope: frozenset[str] | None = None) -> None:
+    def _skip_call_resolution(self, scope: frozenset[str], registrations: bool) -> None:
+        """Finish the call pass of a patch that re-resolves no file, without a resolver.
+
+        The resolver's index over every symbol is the pass's cost, and here it
+        would answer no call site and no registration. Its one whole-repo
+        output, the declaration pairing, reads only the parses and the import
+        targets, which a patch that re-resolves and removes no file leaves as
+        the snapshot's (the seed keeps no stamps when it drops files): so the
+        snapshot's stamps are the ones it would make.
+        """
+        assert self._seeded_pairings is not None
+        for decl_id, def_id in self._seeded_pairings.items():
+            if decl_id in self._graph:
+                self._graph.nodes[decl_id]["defined_by"] = def_id
+        self.external_call_sites, self.external_call_scope = {}, scope
+        self.external_calls_complete = True
+        log.info("Call edges resolved", total=0, non_invoking=0, resolver="skipped")
+        if registrations:
+            log.info("Registration edges resolved", total=0)
+
+    def _add_reference_edges(
+        self,
+        resolver: Any,
+        scope: frozenset[str] | None = None,
+        resolved_early: dict[str, tuple[list[ResolvedCall], list[Failure]]] | None = None,
+    ) -> None:
         """Emit ``references`` edges for functions named but never called.
 
         Shares the ``CallResolver`` built for calls: resolving "which symbol
@@ -842,35 +882,63 @@ class ResolveMixin:
         like ``output`` to an unrelated file's function. A real dispatch table
         names something in its own file or in a header it includes, which the
         earlier tiers cover.
+
+        *resolved_early* holds files the call pass already resolved
+        (:meth:`_reference_candidates`); their failures are recorded here, in
+        file order, as if resolved now.
         """
         total = 0
+        early = resolved_early or {}
         for path, parsed in self._scoped_items(scope):
             if not parsed.references:
                 continue
-            bare = [r for r in parsed.references if not r.receiver_name]
-            qualified = [r for r in parsed.references if r.receiver_name]
-            bare_kinds = (
-                _BINDING_REFERENCE_KINDS
-                if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
-                else _BARE_REFERENCE_KINDS
-            )
-            batches = (
-                (bare, bare_kinds),
-                (qualified, _QUALIFIED_REFERENCE_KINDS),
-            )
-            for resolved, allowed_kinds in self._resolve_reference_batches(resolver, path, batches):
-                for rc in resolved:
-                    if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
-                        continue
-                    if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
-                        continue
-                    if self._graph.nodes[rc.callee_id].get("kind") not in allowed_kinds:
-                        continue
-                    total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
+            found = early.pop(path, None)
+            candidates, failures = found or self._reference_candidates(resolver, path, parsed)
+            self.resolve_failures.extend(failures)
+            for rc in candidates:
+                total += self._add_reference_edge(rc.caller_id, rc.callee_id, rc)
         log.info("Reference edges resolved", total=total)
 
+    def _reference_candidates(
+        self, resolver: Any, path: str, parsed: ParsedFile
+    ) -> tuple[list[ResolvedCall], list[Failure]]:
+        """One file's reference sites that may become edges, and the failures resolving them.
+
+        Every filter here reads only node attributes, which no edge pass
+        changes; whether the pair already has an edge is asked when adding.
+        """
+        bare = [r for r in parsed.references if not r.receiver_name]
+        qualified = [r for r in parsed.references if r.receiver_name]
+        bare_kinds = (
+            _BINDING_REFERENCE_KINDS
+            if parsed.file_info.language in _BINDING_REFERENCE_LANGUAGES
+            else _BARE_REFERENCE_KINDS
+        )
+        batches = (
+            (bare, bare_kinds),
+            (qualified, _QUALIFIED_REFERENCE_KINDS),
+        )
+        failures: list[Failure] = []
+        candidates = []
+        for resolved, allowed_kinds in self._resolve_reference_batches(
+            resolver, path, batches, failures
+        ):
+            for rc in resolved:
+                if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
+                    continue
+                if rc.caller_id not in self._graph or rc.callee_id not in self._graph:
+                    continue
+                if self._graph.nodes[rc.callee_id].get("kind") not in allowed_kinds:
+                    continue
+                candidates.append(rc)
+        return candidates, failures
+
     def _resolve_reference_batches(
-        self, resolver: Any, path: str, batches: Iterable[tuple[list[CallSite], frozenset[str]]]
+        self,
+        resolver: Any,
+        path: str,
+        batches: Iterable[tuple[list[CallSite], frozenset[str]]],
+        failures: list[Failure],
     ) -> list[tuple[list[Any], frozenset[str]]]:
         """Every batch resolved, or none: a raise in one adds none of the file's edges."""
         out = []
@@ -878,7 +946,7 @@ class ResolveMixin:
             if not sites:
                 continue
             resolved = resolve_contained(
-                self.resolve_failures, "references", path, resolver.resolve_file, path, sites
+                failures, "references", path, resolver.resolve_file, path, sites
             )
             if resolved is None:
                 return []
@@ -903,27 +971,40 @@ class ResolveMixin:
         )
         return 1
 
-    def _add_registration_edges(self, resolver: Any) -> None:
-        """Link each registering decorator to the functions it decorates.
-
-        The decorated function is reached through the registry, never by name.
-        A mention, not a call: running the decorator does not run the function.
-        """
-        registrar_ids = {
+    def _registrar_ids(self) -> set[str]:
+        return {
             make_symbol_id(path, name)
             for path, parsed in self._parsed_files.items()
             for name in parsed.registrars
         }
+
+    def _registration_sites(self) -> list[tuple[str, list[CallSite]]]:
+        """``(file, decorator sites)`` that may name a registrar, empty when none can."""
+        registrar_ids = self._registrar_ids()
         if not registrar_ids:
-            return
+            return []
         names = {node_id.rsplit("::", 1)[1] for node_id in registrar_ids}
-        total = 0
+        found = []
         for path, parsed in self._parsed_files.items():
             sites = _decorator_sites(parsed, names)
-            if not sites:
-                continue
+            if sites:
+                found.append((path, sites))
+        return found
+
+    def _add_registration_edges(
+        self, resolver: Any, sites: list[tuple[str, list[CallSite]]]
+    ) -> None:
+        """Link each registering decorator to the functions it decorates.
+
+        The decorated function is reached through the registry, never by name.
+        A mention, not a call: running the decorator does not run the function.
+        *sites* are :meth:`_registration_sites`.
+        """
+        registrar_ids = self._registrar_ids() if sites else set()
+        total = 0
+        for path, file_sites in sites:
             resolved = resolve_contained(
-                self.resolve_failures, "registrations", path, resolver.resolve_file, path, sites
+                self.resolve_failures, "registrations", path, resolver.resolve_file, path, file_sites
             )
             for rc in resolved or ():
                 if rc.confidence < _MIN_REFERENCE_CONFIDENCE or rc.callee_id not in registrar_ids:

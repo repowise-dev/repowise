@@ -106,7 +106,7 @@ def run_reindex(monkeypatch, tmp_path: Path):
         monkeypatch.setattr("repowise.core.persistence.database.init_db", _noop)
         monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", sessionmaker)
         monkeypatch.setattr(
-            "repowise.core.persistence.vector_store.LanceDBVectorStore",
+            "repowise.core.persistence.vector_store.NumpyVectorStore",
             lambda *a, **kw: store,
         )
 

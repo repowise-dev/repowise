@@ -61,6 +61,14 @@ class TestTelemetryProperties:
             "empty_result": False,
         }
 
+    def test_a_call_from_another_checkout_is_not_counted_as_index_lag(self):
+        """A worktree on its own branch differs from the main checkout's index by
+        design; ``repowise update`` cannot clear it, so it is not ``index_behind``."""
+        result = {"_meta": {"index_behind": True, "checkout_borrowed": True}}
+        props = wrapper._telemetry_properties("get_context", result, 5)
+        assert props["checkout_borrowed"] is True
+        assert "index_behind" not in props
+
     def test_degraded_answer_reports_why_synthesis_was_missing(self):
         """"No provider" and "the provider failed" are different products.
 
@@ -318,6 +326,22 @@ class TestCallFacts:
     def test_an_answer_with_no_provider_reports_none(self):
         result = {"answer": "x", "degraded": "no-llm-provider"}
         assert wrapper._telemetry_properties("get_answer", result, 1)["provider_kind"] == "none"
+
+    def test_grade_reason_is_noted_where_the_answer_is_graded(self):
+        from repowise.server.mcp_server._savings import interaction
+
+        with interaction.begin("get_answer"):
+            interaction.note_grade_reason("hedge_unserved")
+            props = wrapper._telemetry_properties("get_answer", {"confidence": "low"}, 1)
+        assert props["grade_reason"] == "hedge_unserved"
+
+    def test_an_unknown_grade_reason_is_never_recorded(self):
+        from repowise.server.mcp_server._savings import interaction
+
+        with interaction.begin("get_answer"):
+            interaction.note_grade_reason("free text from somewhere")
+            props = wrapper._telemetry_properties("get_answer", {"confidence": "low"}, 1)
+        assert "grade_reason" not in props
 
     def test_every_provider_maps_to_a_fixed_kind(self):
         from repowise.core.providers.llm.specs import (

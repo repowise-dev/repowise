@@ -223,9 +223,9 @@ def test_gap_analysis_needs_no_file_when_the_average_is_at_target():
     gap = _gap_analysis(
         [SimpleNamespace(score=7.0, nloc=10), SimpleNamespace(score=9.0, nloc=100)]
     )
-    assert gap["weighted_gap_points"] == 0
-    assert gap["files_to_reach_target"] == 0
-    assert gap["files_for_half_gap"] == 0
+    assert gap["target_met"] is True
+    assert "files_to_reach_target" not in gap
+    assert "weighted_gap_points" not in gap
     assert gap["files_below_target"] == 1
     assert gap["weighted_gross_gap_points"] == 10
 
@@ -638,7 +638,9 @@ async def test_get_health_dashboard_leads_with_fix_first(setup_mcp, health_data)
 
     full = await get_health(fix_id=lead["id"])
     assert full["mode"] == "fix_item" and full["found"] is True
-    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["steps"]
+    assert full["item"]["id"] == lead["id"] and full["item"]["action"]["summary"]
+    # No stored plan covers authenticate, so it names the function and shows no step.
+    assert not full["item"]["action"]["steps"]
     missing = await get_health(fix_id="fix1_00000000000000000000")
     assert missing["found"] is False and missing["item"] is None
     assert "fix1_" in missing["next_action"] and "act_" in missing["next_action"]
@@ -785,7 +787,7 @@ async def test_high_leverage_rows_sum_to_100_with_negative_net_gap(session, setu
     # Gross deficits: (8-6)*400=800, (8-7)*200=200, (8-7.5)*100=50 → 1050.
     assert gap["weighted_gross_gap_points"] == 1050
     # Net gap is negative: 8*1900 - (6*400+7*200+7.5*100+9*1200) = 15200 - 15350.
-    assert gap["weighted_gap_points"] == 0
+    assert gap["target_met"] is True
     # Rows are distinct (ranking survives) and bounded, summing to 100%.
     shares = {r["file_path"]: r["share_of_repo_gap_pct"] for r in rows}
     assert shares == pytest.approx(
@@ -2366,6 +2368,26 @@ async def test_a_row_the_projection_cannot_read_is_not_reported_as_unindexed(
     result = await get_health(targets=["src/auth/service.py"], counts="code_shape")
     reasons = {row["target"]: row["reason"] for row in result.get("unresolved", [])}
     assert reasons.get("src/auth/service.py") == "not_measured"
+
+
+@pytest.mark.asyncio
+async def test_a_target_the_scope_leaves_out_says_so(setup_mcp, session, populated_db):
+    """An indexed test file named under ``scope="production"`` is out of scope;
+    ``not_indexed`` would send the caller to an update that changes nothing."""
+    from repowise.core.persistence.crud import save_health_metrics
+    from repowise.server.mcp_server import get_health
+
+    await save_health_metrics(
+        session,
+        populated_db,
+        [{"file_path": "tests/test_auth.py", "score": 5.0, "nloc": 100, "is_test": True}],
+    )
+    result = await get_health(targets=["tests/test_auth.py"], scope="production")
+    reasons = {row["target"]: row["reason"] for row in result.get("unresolved", [])}
+    assert reasons.get("tests/test_auth.py") == "out_of_scope"
+
+    everything = await get_health(targets=["tests/test_auth.py"])
+    assert "unresolved" not in everything
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -481,7 +482,9 @@ class GitIndexer:
         # History-tier rows take none of the code signals.
         code_results = [meta for meta in results if meta["file_path"] not in history_files]
         merge_code_signals(code_results, walk, prior_defects, trace_index)
-        commit_rows, commit_file_rows = build_commit_tables(commit_sink, self._scope_prefix(repo))
+        commit_rows, commit_file_rows = build_commit_tables(
+            commit_sink, self._scope_prefix(repo), self._risk_excludes()
+        )
 
         duration = time.monotonic() - start
         hotspots = sum(1 for m in results if m.get("is_hotspot", False))
@@ -542,14 +545,14 @@ class GitIndexer:
         if not tracked_files:
             return _IndexSetup(outcome="no_tracked")
 
-        # Started first: the per-file pass waits for it, it reads only the
-        # object store, and on a long history it is the slowest step here.
-        graph_job = self._start_blame_graph(repo, timings, progress)
         # Two tiers. Code files get the full per-file pass (blame, churn
         # signals, the per-file fallback walk). Every other tracked file that
         # is not vendored, a lockfile or binary gets its history tier (counts,
         # span, authors) from the shared repo-wide walk only.
         indexable_files = [fp for fp in tracked_files if not _should_skip_index(fp)]
+        # Started next: the per-file pass waits for it, it reads only the
+        # object store, and on a long history it is the slowest step here.
+        graph_job = self._start_blame_graph(repo, len(indexable_files), timings, progress)
         history_files = _history_tier_files(
             self.repo_path, tracked_files, extra_exclude_patterns=self._exclude_patterns
         )
@@ -602,9 +605,9 @@ class GitIndexer:
         )
 
     def _start_blame_graph(
-        self, repo: Any, timings: Any | None, progress: Any | None = None
+        self, repo: Any, files: int, timings: Any | None, progress: Any | None = None
     ) -> Future[BlameGraph] | None:
-        """Write the per-file pass's :class:`BlameGraph` on a thread, when that pass blames."""
+        """Prepare the per-file pass's :class:`BlameGraph` on a thread, when that pass blames."""
         if not self.tier.includes_blame:
             return None
         target = BlameGraph.target(repo)
@@ -617,7 +620,9 @@ class GitIndexer:
         def _write() -> BlameGraph:
             with timed(timings, "git.blame_graph"), _step(progress, "git.blame_index") as on_count:
                 on_count(0, None)
-                return BlameGraph.write(*target)
+                return BlameGraph.prepare(
+                    *target, files=files, in_repo=BlameGraph.allowed_in_repo(self.repo_path)
+                )
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-graph")
         try:
@@ -775,8 +780,9 @@ class GitIndexer:
         fallback_note_agents = fallback_note_agents_for(repo, fallback_files, changed_file_paths)
         as_of_ts = self._resolve_as_of_ts(repo)
         people = _repo_people_or_none(repo)
+        graph = await self._changed_blame_graph(repo, len(changed_file_paths), timings)
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-idx")
-        get_thread_repo, close_thread_repos = self._thread_repo_pool()
+        get_thread_repo, close_thread_repos = self._thread_repo_pool(graph.env)
         executor_closed = False
 
         def _cleanup_executor(_task: asyncio.Task | None = None) -> None:
@@ -786,6 +792,7 @@ class GitIndexer:
             executor_closed = True
             executor.shutdown(wait=False, cancel_futures=True)
             close_thread_repos()
+            graph.close()
 
         def _abort() -> None:
             _cleanup_executor()
@@ -876,6 +883,21 @@ class GitIndexer:
         _cleanup_executor()
         repo.close()
         return results
+
+    async def _changed_blame_graph(self, repo: Any, files: int, timings: Any) -> BlameGraph:
+        """The :class:`BlameGraph` an update's *files* blames read (written only when it pays)."""
+        if not self.tier.includes_blame:
+            return BlameGraph()
+        target = BlameGraph.target(repo)
+        if target is None:
+            return BlameGraph()
+        from repowise.core.pipeline.phase_timing import timed
+
+        with timed(timings, "rebuild.git.blame_graph"):
+            in_repo = BlameGraph.allowed_in_repo(self.repo_path)
+            return await asyncio.to_thread(
+                BlameGraph.prepare, *target, files=files, in_repo=in_repo
+            )
 
     def _wants_idle_refresh(
         self, idle_decay_sink: dict[str, dict] | None, all_files: set[str] | None
@@ -1150,7 +1172,7 @@ class GitIndexer:
                 known_shas=known_shas,
                 provenance_classifier=self._provenance_classifier(),
             )
-            rows = build_commit_rows(sink)
+            rows = build_commit_rows(sink, self._risk_excludes())
             files = build_commit_file_rows(sink, self._scope_prefix(repo))
             # Only after both succeed: the sink is the caller's list, and a
             # partial extend would outlive the failure that caused it.
@@ -1647,6 +1669,20 @@ class GitIndexer:
         if os.environ.get("REPOWISE_GIT_SCOPE", "module").strip().lower() == "repo":
             return ""
         return self._module_prefix(repo)
+
+    def _risk_excludes(self) -> tuple[str, ...]:
+        """The paths ``repowise risk`` leaves out of a score, for the commit rows.
+
+        The repository's ``.riskignore`` and repowise's own paths, read through
+        the same helper the live score uses. A read that fails excludes nothing:
+        the rows then count every file, as they did before ``.riskignore`` was read.
+        """
+        from ...analysis.change_risk.service import riskignore_patterns
+
+        try:
+            return riskignore_patterns(str(self.repo_path))
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            return ()
 
     # ------------------------------------------------------------------
     # Backward-compatible instance shims

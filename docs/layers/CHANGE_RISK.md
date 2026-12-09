@@ -30,7 +30,8 @@ From an agent: `get_change_risk()` scores the working tree or HEAD,
 `get_risk(changed_files=["src/api/routes.ts", "src/middleware/cors.ts"])` runs PR mode.
 `get_change_risk` leads with what the change newly made worse: it compares the health of
 both revisions and keeps diff shape as supporting context. In the dashboard, the Commits
-page leads its table with review priority.
+page leads each row with what the commit did to code health; size and spread is the
+last column.
 
 ### What gets scored
 
@@ -89,7 +90,11 @@ and names the issue.
 ### The diff-shape score
 
 The score is a plain logistic over Kamei-style change metrics: lines added and deleted
-(`la`, `ld`), files touched (`nf`), directories and top-level subsystems touched (`nd`,
+(`la`, `ld`), counted by where each file comes from: production, build and tooling lines
+in full, test lines at a quarter, and prose docs, lockfiles, generated, vendored, docs
+example and data lines not at all (`features.lines_set_aside` names what was left out).
+The same rule scores the change and every commit it is ranked against, so a README
+rewrite or a lockfile bump ranks as the small change it is. Then files touched (`nf`), directories and top-level subsystems touched (`nd`,
 `ns`), the entropy of churn across files, and the author's prior commit count (`exp`,
 `null` and contributing nothing when the author cannot be resolved). Each driver's push
 is exact. Drivers are stated relative to the model's baseline commit, not to this repo,
@@ -103,8 +108,9 @@ in every payload.
 
 ### What the sample is anchored to
 
-`repowise risk` samples recent commits live (`--baseline`, default 200). The web UI uses
-the indexed commit history.
+`repowise risk` samples recent commits live (`--baseline`, default 200). The Commits page
+ranks each indexed commit against the 200 indexed commits before it, and leaves one with
+fewer than 8 before it unranked, as a live change is.
 
 | Subject | Sample runs back from |
 |---|---|
@@ -129,8 +135,8 @@ from it. The response opens with a `directive` block:
 | `tests_to_run`, `tests_to_run_basis` | Which tests to run, from the same selection `repowise impacted-tests` makes; `measured` when coverage decided a changed file, else `inferred`. `tests_run_all` says when every test must run (also when the selection holds over half of a suite of 10 or more test files), `tests_to_run_why` why each listed test is in. `include=["tests"]` adds the typed `test_recommendations` rows |
 | `missing_tests` | Changed files with a test gap; present only when coverage can back it |
 | `coverage` | `{status, reason}` when there is no per-test coverage map |
-| `tests_to_update` | Up to three test files the change will probably need edited, with why: `name_pair`, `imports` or `co_change`; empty when none qualify |
-| `reach` | `localized`, `moderate` or `broad`: the band of the structural heuristic below; `null` when no score was computed |
+| `tests_to_update` | Up to three test files the change will probably need edited, with why: `imports`, `name_pair` (only for a changed file no test imports) or `co_change`; empty when none qualify |
+| `reach` | `localized`, `moderate` or `broad`: the band of the structural heuristic below, at least `moderate` past 25 `may_break` files and `broad` past 200; `null` when no score was computed |
 | `next_calls` | What to call next |
 | `summary` | One sentence over all of the above |
 
@@ -209,7 +215,11 @@ nothing overlaps or the branch scan times out.
 - `--exclude` / `-x PATTERN` (repeatable, gitignore-style) omits files. The same filter
   applies to the sampled commits, so the comparison stays like for like.
 - `.riskignore` at the repository root holds project-wide, risk-only patterns. They
-  apply automatically and combine with `-x`.
+  apply automatically and combine with `-x`. The indexed commit rows behind the
+  Commits page and review priority leave the same files out, so a commit that
+  touches only those paths ranks as size zero there too. The files stay indexed for
+  search, docs and chat. After an edit to `.riskignore`, the next `repowise update`
+  re-scores the stored commits.
 - `--ext` counts only the listed suffixes.
 - `--baseline N` sets the sample size; `0` turns ranking off and leaves only
   `fallback_band`.
@@ -270,7 +280,8 @@ Method, calibration and every public scale:
 
 - **CLI**: `repowise risk` (a change, or `--target` for files) and `repowise overlap`.
 - **MCP**: `get_change_risk` for a change; `get_risk(changed_files=[...])` for PR mode.
-- **Dashboard**: the Commits page leads its table with review priority.
+- **Dashboard**: the Commits page leads each commit with its health delta; size and
+  spread is a supporting column.
 - **REST**: `GET /api/repos/{repo_id}/risk/range`.
 - **CI**: the `risk` gate in the GitHub Action and the `repowise-risk` GitLab job (see
   [In CI](#in-ci)).

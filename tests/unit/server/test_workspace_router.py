@@ -278,7 +278,8 @@ def _create_workspace_repo_db(
             INSERT INTO wiki_symbols (id) VALUES ('sym-foo'), ('sym-bar'), ('sym-baz');
             INSERT INTO wiki_pages (id, confidence, freshness_status) VALUES
                 ('page-a', 0.8, 'fresh'),
-                ('page-b', 0.6, 'stale');
+                ('page-b', 0.6, 'stale'),
+                ('page-gone', 0.0, 'tombstone');
             INSERT INTO git_metadata (id, churn_percentile, is_hotspot) VALUES
                 ('src/a.py', 0.95, 1),
                 ('src/b.py', 0.10, 0);
@@ -334,7 +335,9 @@ class TestGetWorkspace:
 
     @pytest.mark.asyncio
     async def test_repo_entry_counts_fresh_pages(self, tmp_path: Path) -> None:
-        """Freshness comes from page status; doc_coverage_pct is mean confidence."""
+        """Freshness comes from page status; doc_coverage_pct is mean confidence.
+
+        Both over the pages the wiki holds: the tombstone is not a page."""
         _create_workspace_repo_db(tmp_path, "backend")
         app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
         transport = ASGITransport(app=app)
@@ -343,6 +346,30 @@ class TestGetWorkspace:
         backend = next(r for r in resp.json()["repos"] if r["alias"] == "backend")
         assert (backend["page_count"], backend["fresh_page_count"]) == (2, 1)
         assert backend["doc_coverage_pct"] == 70.0
+
+    @pytest.mark.asyncio
+    async def test_member_stats_are_read_again_only_after_the_index_moves(
+        self, tmp_path: Path
+    ) -> None:
+        """A live read is kept while the member's wiki.db and state file stay put."""
+        _create_workspace_repo_db(tmp_path, "backend")
+        db = tmp_path / "backend" / ".repowise" / "wiki.db"
+        reads: list[Path] = []
+
+        def read(path: Path) -> dict:
+            reads.append(path)
+            return query_repo_stats(path)
+
+        ws_config = _make_ws_config()
+        first = workspace._member_stats(ws_config, tmp_path, read)
+        assert workspace._member_stats(ws_config, tmp_path, read) == first
+        assert reads.count(db.resolve()) == 1
+
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("INSERT INTO wiki_pages VALUES ('p9', 0.5, 'fresh')")
+        again = workspace._member_stats(ws_config, tmp_path, read)
+        assert reads.count(db.resolve()) == 2
+        assert again["backend"]["page_count"] == first["backend"]["page_count"] + 1
 
     @pytest.mark.asyncio
     async def test_cross_repo_summary(self, tmp_path: Path) -> None:

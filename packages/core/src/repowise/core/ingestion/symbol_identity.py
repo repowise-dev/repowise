@@ -12,6 +12,10 @@ gains a discriminator:
   ``StringUtil.java::StringUtil::append#1(String)``, so an inserted overload
   never renames its siblings. C# members those types still join spell each
   generic type with its arity, ``When#2(Func`2)`` beside ``When#2(Func`3)``.
+  C# members equal even there append what the CLR still tells apart: a
+  generic method its type-parameter count, ``Run#1(Func`1)`1`` beside
+  ``Run#1(Func`1)``, and an explicit interface implementation its interface,
+  ``GetEnumerator#0()@IEnumerable``. Only the member with the trait takes it.
   A Kotlin extension's receiver leads its types, as it leads the JVM
   signature it compiles to: ``Byte.toHexString()`` is
   ``Util.kt::toHexString#0(Byte)``, beside ``toHexString#0(Int)``.
@@ -19,7 +23,9 @@ gains a discriminator:
   differ only in their constraints) append their template parameters,
   compacted: ``write#2(OutputIt,T)<Char,T,FMT_ENABLE_IF(is_integral<T>)>``.
   Ones equal even there take ``~<n>``, their place among the equal ones,
-  the first keeping none.
+  the first keeping none. A C++ ``const`` member function still sharing its
+  key with a non-const twin appends ``@const``, ``getTile#1@const`` beside
+  ``getTile``: only the const twin is suffixed, so the other keeps its id.
 - ``#<tag>(<predicate>)`` on the last segment: one build variant of a symbol
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
   mean any variant.
@@ -50,7 +56,9 @@ from .type_names import strip_type_arguments, type_argument_count
 
 # The payload after ``#``: a parameter count with optional parameter types, or
 # a build-variant predicate.
-_PAYLOAD = re.compile(r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?|[A-Za-z_]\w*\(.*\)")
+_PAYLOAD = re.compile(
+    r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?(?:`\d+)?(?:@\w+(?:`\d+)?)?|[A-Za-z_]\w*\(.*\)"
+)
 _COUNT = re.compile(r"\d+")
 _GENERIC_ARITY = re.compile(r"`\d+$")
 
@@ -132,6 +140,19 @@ def module_symbol_id(path: str) -> str:
 def file_of_symbol(symbol_id: str) -> str:
     """The file path an id starts with: ``A.java::A::m`` -> ``A.java``; a file id is itself."""
     return symbol_id.partition(SYMBOL_SEP)[0]
+
+
+def constructed_class(symbol_id: str) -> str | None:
+    """``path::Foo`` for a Python constructor ``path::Foo::__init__``, else None."""
+    owner, sep, name = symbol_id.rpartition("::")
+    if not sep or name != "__init__" or "::" not in owner:
+        return None
+    return owner if file_of_symbol(symbol_id).endswith((".py", ".pyi")) else None
+
+
+def constructs_label(class_id: str) -> str:
+    """``constructs Foo``: how a caller reaching ``Foo.__init__`` through ``Foo(...)`` is labelled."""
+    return f"constructs {id_segment_name(class_id.rpartition('::')[2])}"
 
 
 def local_symbol_id(symbol_id: str) -> str:
@@ -482,11 +503,15 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
         if language == "cpp":
-            keyed = _split_template_overloads(keyed)
-        if len({key for _, key in keyed if key is not None}) < 2:
-            continue
+            # Whether the set splits is decided blind to constness, so a
+            # non-const twin keeps its id.
+            blind = _split_template_overloads(keyed, by_constness=False)
+            split = len({key for _, key in blind if key is not None}) > 1
+            keyed = _split_const_twins(_split_template_overloads(keyed))
+        else:
+            split = len({key for _, key in keyed if key is not None}) > 1
         for symbol, key in keyed:
-            if key is not None:
+            if key is not None and (split or key.endswith(_CONST_SUFFIX)):
                 symbol.id = f"{base}#{key}"
 
 
@@ -519,6 +544,39 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)
+    return out
+
+
+_CONST_SUFFIX = "@const"
+
+
+def _is_const_member(symbol: Symbol) -> bool:
+    return "const" in symbol.modifiers
+
+
+def non_const_twin_ids(symbol_id: str) -> tuple[str, str] | None:
+    """Where the non-const twin of a ``@const`` id may sit: ``(f#1(int), f)``; None for another id.
+
+    The twin keeps its typed id inside a split set, else the plain one.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or not payload.endswith(_CONST_SUFFIX):
+        return None
+    return f"{base}#{payload[: -len(_CONST_SUFFIX)]}", base
+
+
+def _split_const_twins(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
+    """Append ``@const`` to each C++ const member that shares its key with a non-const one."""
+    by_key: dict[str, list[int]] = defaultdict(list)
+    for index, (_symbol, key) in enumerate(keyed):
+        if key is not None:
+            by_key[key].append(index)
+    out = list(keyed)
+    for key, indices in by_key.items():
+        const = [i for i in indices if _is_const_member(keyed[i][0])]
+        if const and len(const) < len(indices):
+            for i in const:
+                out[i] = (keyed[i][0], key + _CONST_SUFFIX)
     return out
 
 
@@ -571,14 +629,15 @@ def template_head(symbol: Symbol) -> str:
 
 
 def _split_template_overloads(
-    keyed: list[tuple[Symbol, str | None]],
+    keyed: list[tuple[Symbol, str | None]], *, by_constness: bool = True
 ) -> list[tuple[Symbol, str | None]]:
     """Tell apart the C++ template definitions that still share a key.
 
     Where their template heads differ, every member of the key appends its
     own head, so a declaration stays with the definition writing the same
     head. Template definitions equal even there append ``~<n>``, their place
-    among the equal ones; the first keeps none.
+    among the equal ones; the first keeps none. A const and a non-const
+    twin are not equal: ``@const`` tells them apart, never an ordinal.
     """
     by_key: dict[str, list[int]] = defaultdict(list)
     for index, (_symbol, key) in enumerate(keyed):
@@ -586,24 +645,25 @@ def _split_template_overloads(
             by_key[key].append(index)
     out = list(keyed)
     for key, indices in by_key.items():
-        for index, suffix in _template_suffixes([keyed[i][0] for i in indices]).items():
+        for index, suffix in _template_suffixes([keyed[i][0] for i in indices], by_constness).items():
             out[indices[index]] = (keyed[indices[index]][0], key + suffix)
     return out
 
 
-def _template_suffixes(members: list[Symbol]) -> dict[int, str]:
+def _template_suffixes(members: list[Symbol], by_constness: bool) -> dict[int, str]:
     """``{position: suffix}`` for the *members* of one key that need a head or ordinal."""
     heads = [template_head(member) for member in members]
     defined = [i for i, member in enumerate(members) if not member.is_declaration]
     if len(defined) < 2:
         return {}
     split = len({heads[i] for i in defined}) > 1
-    seen: Counter[str] = Counter(heads[i] for i in defined if heads[i])
+    equal = [(heads[i], by_constness and _is_const_member(members[i])) for i in range(len(members))]
+    seen: Counter[tuple[str, bool]] = Counter(equal[i] for i in defined if heads[i])
     ordinals: dict[int, str] = {}
     for i in reversed(defined):
         if heads[i]:
-            ordinals[i] = f"~{seen[heads[i]]}" if seen[heads[i]] > 1 else ""
-            seen[heads[i]] -= 1
+            ordinals[i] = f"~{seen[equal[i]]}" if seen[equal[i]] > 1 else ""
+            seen[equal[i]] -= 1
     suffixes = {i: (heads[i] if split else "") + ordinals.get(i, "") for i in range(len(members))}
     return {i: suffix for i, suffix in suffixes.items() if suffix}
 
@@ -616,10 +676,26 @@ def _split_by_generic_arity(
     Only the members that collide change; a sibling that does not keeps its id.
     """
     seen = Counter(by_index.values())
-    return {
+    respelled = {
         index: f"{count}{_clr_parameter_types(keyed[index][0])}" if seen[key] > 1 else key
         for index, key in by_index.items()
     }
+    still = Counter(respelled.values())
+    return {
+        index: key + _clr_traits(keyed[index][0]) if still[key] > 1 else key
+        for index, key in respelled.items()
+    }
+
+
+def _clr_traits(symbol: Symbol) -> str:
+    """`` `1@IHook`1``: a C# method's own type-parameter count and its explicit interface."""
+    arity = f"`{symbol.type_parameter_count}" if symbol.type_parameter_count else ""
+    interface = symbol.explicit_interface
+    if interface is None:
+        return arity
+    name = strip_type_arguments(interface).rpartition(".")[2].strip()
+    interface_arity = type_argument_count(interface)
+    return f"{arity}@{name}" + (f"`{interface_arity}" if interface_arity else "")
 
 
 # The array, pointer and nullable marks that may follow an erased type's name.
@@ -647,13 +723,19 @@ def parameter_type_arity(parameter: str) -> int:
 
 
 def same_parameters(declared: Symbol, defined: Symbol) -> bool:
-    """Do both declare one parameter list, by count and erased types?"""
-    count = _parameter_count(declared)
+    """Do both declare one parameter list, by count, erased types and C++ constness?"""
+    count = _pairing_count(declared)
     return (
         count is not None
-        and count == _parameter_count(defined)
+        and count == _pairing_count(defined)
         and _parameter_types(declared) == _parameter_types(defined)
     )
+
+
+def _pairing_count(symbol: Symbol) -> str | None:
+    """The parameter count, marked when the member is C++ ``const``: a const twin pairs only with const."""
+    count = _parameter_count(symbol)
+    return count + _CONST_SUFFIX if count is not None and _is_const_member(symbol) else count
 
 
 def pair_overloads(declared: list[Symbol], defined: list[Symbol]) -> dict[str, str]:
@@ -664,13 +746,13 @@ def pair_overloads(declared: list[Symbol], defined: list[Symbol]) -> dict[str, s
     """
     by_key: dict[str | None, dict[str, str]] = defaultdict(dict)
     for symbol in defined:
-        by_key[_parameter_count(symbol)].setdefault(_parameter_types(symbol), symbol.id)
+        by_key[_pairing_count(symbol)].setdefault(_parameter_types(symbol), symbol.id)
     pairs: dict[str, str] = {}
     left: dict[str | None, list[Symbol]] = defaultdict(list)
     for symbol in declared:
-        target = by_key[_parameter_count(symbol)].get(_parameter_types(symbol))
+        target = by_key[_pairing_count(symbol)].get(_parameter_types(symbol))
         if target is None:
-            left[_parameter_count(symbol)].append(symbol)
+            left[_pairing_count(symbol)].append(symbol)
         else:
             pairs[symbol.id] = target
     pairs.update(_pair_by_count(left, by_key, set(pairs.values())))
@@ -699,7 +781,7 @@ def _split_generic_types(symbols: list[Symbol]) -> None:
     """
     types: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
-        if symbol.type_parameter_count is not None:
+        if symbol.type_parameter_count is not None and symbol.kind not in _CALLABLE_KINDS:
             types[symbol.id].append(symbol)
     for siblings in types.values():
         if len({s.type_parameter_count for s in siblings}) < 2:
@@ -739,6 +821,7 @@ __all__ = [
     "local_symbol_id",
     "make_symbol_id",
     "module_symbol_id",
+    "non_const_twin_ids",
     "outer_scope",
     "overload_sets",
     "overload_signature",

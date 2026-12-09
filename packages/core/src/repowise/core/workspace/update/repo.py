@@ -300,6 +300,8 @@ async def _incremental_repo_update(
         )
 
     # A full walk is stamped only when its rows reached the store.
+    from ...pipeline.incremental.graph import persisted_paths
+
     failed_steps: list[str] = []
     await persist_incremental_index(
         repo_path,
@@ -307,7 +309,9 @@ async def _incremental_repo_update(
         git_meta_map,
         dead_code_report,
         partial_health_report,
-        [fd.path for fd in file_diffs],
+        persisted_paths(file_diffs, graph_builder),
+        # The pass always runs here, so no report means it raised.
+        dead_code_failed=dead_code_report is None,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.

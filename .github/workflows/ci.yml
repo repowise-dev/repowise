@@ -150,6 +150,15 @@ jobs:
         if: startsWith(matrix.shard, '1/')
         run: uv run pytest tests/providers/ -v --tb=short
 
+      # First-party plugins in plugins/ install on their own; each keeps its
+      # tests (and its pytest settings) in its package. Seconds long.
+      - name: Run first-party plugin tests
+        if: startsWith(matrix.shard, '1/')
+        run: |
+          uv run --with "psycopg[binary]>=3.1,<4" pytest plugins/repowise-postgres -v --tb=short
+          uv run pytest plugins/repowise-linear -v --tb=short
+          uv run pytest plugins/repowise-sentry -v --tb=short
+
       # One worker per core. loadfile keeps each module on one worker, so a
       # module-scoped fixture (an indexed sample repo, say) is built once, not
       # once per worker that draws a test from it.
@@ -708,6 +717,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         if: needs.test-python.result != 'skipped' && github.event_name != 'schedule'
+        with:
+          fetch-depth: 2   # HEAD^1, the base side of a pull request's merge commit
 
       - uses: actions/download-artifact@v8
         id: coverage-data
@@ -762,6 +773,14 @@ jobs:
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=repowise" | jq -r '.value // empty' || true)
             [ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
+          fi
+          # A fork pull request gets no OIDC token, so the 5 MB cap applies: send only the changed files.
+          if [ ${#auth[@]} -eq 0 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            include=$(git diff --name-only HEAD^1 HEAD -- '*.py' | paste -sd, -)
+            if [ -z "$include" ] || ! uvx coverage xml --rcfile="$RUNNER_TEMP/coveragerc" --include="$include" -o coverage-pr.xml; then
+              echo "::warning::Repowise: no measured Python file changed, or the trimmed report failed (see above); upload skipped."; exit 0
+            fi
+            files=(-F "report=@coverage-pr.xml")
           fi
           curl -sS --fail-with-body --max-time 60 "${auth[@]}" "${files[@]}" \
             -F "repository=$GITHUB_REPOSITORY" -F "head_sha=$HEAD_SHA" -F "pr_number=$PR_NUMBER" \

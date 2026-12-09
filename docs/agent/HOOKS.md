@@ -37,11 +37,13 @@ Each agent hook records what it said and whether the agent acted on it. See
 
 ---
 
-## Git hook: post-commit auto-sync
+## Git hooks: auto-sync on commit, pull and rebase
 
 The wiki, graph and health scores are only as current as your last index. After
-every commit this hook runs `repowise update` in the background, so docs,
+every commit (`post-commit`), pull or merge (`post-merge`), and rebase or amend
+(`post-rewrite`), these hooks run `repowise update` in the background, so docs,
 dependency edges and health follow your code. Your terminal is never blocked.
+A branch switch does not start an update.
 
 ```bash
 repowise hook install              # current repo
@@ -50,8 +52,8 @@ repowise hook status
 repowise hook uninstall
 ```
 
-The hook is marker-delimited, so it coexists with other tools' hooks in the same
-`post-commit` file: repowise only touches the block between its own markers. See
+Each hook is marker-delimited, so it coexists with other tools' hooks in the same
+file: repowise only touches the block between its own markers. See
 [Keeping the index fresh](../scale/AUTO_SYNC.md) for every sync method, and
 [WORKTREES.md](../scale/WORKTREES.md) for how worktrees seed from the base checkout.
 
@@ -75,9 +77,11 @@ and the pinned one is gone, the hook is repointed. `repowise doctor` warns
 be found. That covers these hooks, the plugin's, and the repo's own
 `.claude/settings.local.json` and `.codex/hooks.json` hooks. `repowise agents
 refresh` repoints the hooks in `~/.claude/settings.json` at the install you run
-it from. The plugin and repo-local hooks keep the bare name, since a plugin
-ships without the CLI and repo files may be committed, so for those the fix is
-to put the install's scripts directory on PATH.
+it from. The plugin and the repo's `.claude/settings.local.json` hooks keep
+the bare name, since a plugin ships without the CLI and repo files may be
+committed, so for those the fix is to put the install's scripts directory on
+PATH. The repo's `.codex/hooks.json` uses the bare name only when it is on PATH
+and the absolute path otherwise, the same rule as the repo MCP entries.
 The Codex and Cursor rewrite hooks pin the same way.
 
 `repowise init --no-editor-setup` skips this group, along with the MCP server

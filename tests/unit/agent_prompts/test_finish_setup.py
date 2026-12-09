@@ -45,6 +45,10 @@ def test_the_prompt_runs_the_next_loop_and_asks_at_most_once(flavor: str) -> Non
     assert "ask me one question, once" in prompt
     assert "at most six lines" in prompt
     assert "`repowise next --dismiss setup`" in prompt
+    # The evidence and coverage rows print a plan as their `command`: the pass runs their
+    # JSON form, follows its `next_call` and fills `<args>`, or it would stall on them.
+    assert "has a `cli` ending in `--format json`" in prompt and "run that `cli` instead" in prompt
+    assert "`<args>`" in prompt and "`next_call.fallback`" in prompt
     for stack_command in ("pytest", "npm", "--cov"):
         assert stack_command not in prompt
 

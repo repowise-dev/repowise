@@ -15,6 +15,9 @@ export const HIGH_SIZE_AND_SPREAD_LABEL = "High size and spread";
 export const LIMITS =
   "The rank is a diff-size statistic: it barely beats churn alone and cannot rank danger.";
 
+/** A commit with too few scored commits before it has no rank. */
+export const NOT_RANKED = "Not ranked";
+
 export const TERCILES: Record<string, string> = {
   high: "sits in the top third of this repo's own diff-shape distribution by size and spread",
   moderate:
@@ -34,10 +37,10 @@ export function formatSizeSentence(reviewPriority?: string | null): string {
  * without printing a secondary percentile for fix history.
  */
 export function reconcileSizeAndFixHistory(
-  riskPercentile: number,
+  riskPercentile: number | null,
   fixPercentile: number | null,
 ): string | null {
-  if (fixPercentile == null) return null;
+  if (riskPercentile == null || fixPercentile == null) return null;
   const gap = fixPercentile - riskPercentile;
   if (Math.abs(gap) < 25) return null;
   return gap > 0

@@ -25,7 +25,7 @@ def restore_mcp_state():
         mcp_mod._vector_store,
         _server._state._decision_store,
         _server._state._repo_path,
-        _server._state._lancedb_ready,
+        _server._state._converter_import_ready,
         _server._state._vector_store_ready,
     )
     yield
@@ -38,7 +38,7 @@ def restore_mcp_state():
         mcp_mod._vector_store,
         _server._state._decision_store,
         _server._state._repo_path,
-        _server._state._lancedb_ready,
+        _server._state._converter_import_ready,
         _server._state._vector_store_ready,
     ) = saved
 
@@ -99,14 +99,14 @@ def _install_workspace(
         async def close(self):
             self.closed = True
 
-    async def idle_task() -> None:
+    async def idle_task(*_args) -> None:
         try:
             await asyncio.Event().wait()
         finally:
             cancelled_tasks.append(True)
 
     monkeypatch.setattr(_server, "_detect_workspace", lambda _path: (tmp_path, WorkspaceConfig(), None))
-    monkeypatch.setattr(_server, "_warm_lancedb", idle_task)
+    monkeypatch.setattr(_server, "_warm_store_converter", idle_task)
     monkeypatch.setattr(_server, "_watch_server_currency", idle_task)
     monkeypatch.setattr("repowise.core.workspace.registry.RepoRegistry", Registry)
     return SimpleNamespace(registries=registries, cancelled_tasks=cancelled_tasks)
@@ -159,7 +159,7 @@ async def test_failed_startup_can_be_retried(tmp_path: Path, monkeypatch: pytest
         await failed_session.__aenter__()
 
     assert mcp_mod._registry is None
-    assert _server._state._lancedb_ready is None
+    assert _server._state._converter_import_ready is None
     assert len(workspace.cancelled_tasks) == 2
 
     retry_session = _server.mcp._mcp_server.lifespan(_server.mcp._mcp_server)

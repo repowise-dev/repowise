@@ -426,8 +426,11 @@ class HealthAnalyzer:
         # this pass never reads still count. ``clone_source`` says where the
         # last pass's clones came from: "index", "analyzed_files" (only among
         # the files it read), or None when duplication did not run.
+        # ``clone_coverage`` is the index's coverage when the source is
+        # "index" (``budget_cut.index_coverage``), else None.
         self.clone_index_dir = clone_index_dir
         self.clone_source: str | None = None
+        self.clone_coverage: dict[str, Any] | None = None
         # Dependents counts to gate centrality on instead of this graph's. A
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
@@ -477,7 +480,7 @@ class HealthAnalyzer:
 
         Read off disk when a ``repo_root`` is known, because the analyzed file
         list only carries manifests the traverser could language-detect, and it
-        drops ``go.mod``, ``pom.xml``, ``build.gradle``, ``Gemfile``,
+        drops ``go.mod``, ``pom.xml``, ``build.gradle``,
         ``build.sbt`` and a dozen more. Falls back to the file list otherwise
         (in-memory callers and tests), which is the previous behaviour.
         """
@@ -630,6 +633,7 @@ class HealthAnalyzer:
         from repowise.core.pipeline.phase_timing import timed
 
         self.clone_source = None
+        self.clone_coverage = None
         # An empty splice set: no file whose clone list a biomarker reads changed.
         if self._duplication_off(run) or changed == set():
             return DuplicationReport()
@@ -637,6 +641,7 @@ class HealthAnalyzer:
             report = self._clones_against_index()
             if report is not None:
                 self.clone_source = "index"
+                self.clone_coverage = report.coverage
                 return report
         self.clone_source = "analyzed_files"
         try:
@@ -1132,24 +1137,7 @@ class HealthAnalyzer:
                 symbol = index.resolve_function(path, fc.start_line, func_end=fc.end_line)
                 if symbol is None:
                     continue
-                facts = fc.facts
-                rows.append(
-                    {
-                        "symbol_id": symbol,
-                        "awaits": facts.awaits if facts else None,
-                        "is_generator": facts.is_generator if facts else None,
-                        "uses_receiver": facts.uses_receiver if facts else None,
-                        "receiver_assigns": facts.receiver_assigns if facts else None,
-                        "receiver_assigns_known": (
-                            facts.receiver_assigns is not None if facts else None
-                        ),
-                        "early_exits": facts.early_exits if facts else None,
-                        **fc.stored_metrics(),
-                        "body_digest": fc.body_digest,
-                        "body_tokens": fc.body_tokens,
-                        "eager_defaults": fc.eager_defaults,
-                    }
-                )
+                rows.append(fc.fact_row(symbol))
         return rows
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:

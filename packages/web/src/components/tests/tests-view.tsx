@@ -15,6 +15,7 @@ import {
   type CodeHealthAdapter,
   type CoverageViewCopy,
 } from "@repowise-dev/ui/health";
+import { COVERAGE_ADD_COMMAND } from "@repowise-dev/ui/overview";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
 import {
@@ -54,9 +55,11 @@ export function TestsView({ repoId: id }: { repoId: string }) {
       unreachedTitle: t("unreachedTitle"),
       unavailableTitle: t("unavailableTitle"),
       unavailableBody: t("unavailableBody"),
+      loading: t("loading"),
     }),
     [t],
   );
 
-  return <CoverageView adapter={adapter} copy={copy} />;
+  // A local index takes its report from the CLI, so the reader is shown it.
+  return <CoverageView adapter={adapter} copy={copy} coverageCommand={COVERAGE_ADD_COMMAND} />;
 }

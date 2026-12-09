@@ -42,6 +42,9 @@ from every host are recognised on every repository, since history can predate
 a move between hosts. Remote URLs shown in the dashboard and returned by the
 server have their credentials removed.
 
+A Perforce depot is read through a git-p4 or p4-fusion mirror; see
+[PERFORCE.md](PERFORCE.md).
+
 ## Issue links
 
 repowise can read which issues each commit closed from GitHub and GitLab, so
@@ -55,7 +58,9 @@ repowise sources sync --source forge
 ```
 
 After that, `repowise update` syncs it first. GitHub Enterprise and
-self-managed GitLab work once their host is mapped below. Azure Boards
+self-managed GitLab work once their host is declared in `REPOWISE_FORGE_HOSTS`
+(below). The token goes only to github.com, gitlab.com and hosts declared that
+way: a `forges.hosts` entry in the repository's own config never receives it. Azure Boards
 (`AB#12`) and Bitbucket issues are not read. Details, including which labels
 count as bugs, are in
 [the plugin reference](../reference/PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
@@ -145,6 +150,7 @@ again.
 ## See also
 
 - [CI.md](CI.md) for the gates and the GitHub Action and GitLab templates
+- [PERFORCE.md](PERFORCE.md) for a Perforce depot through a git mirror
 - [AUTO_SYNC.md](../scale/AUTO_SYNC.md) for webhook setup
 - [SECURITY.md](../layers/SECURITY.md) for the `gitlab_token`,
   `azure_devops_pat` and `git_url_credentials` secret kinds

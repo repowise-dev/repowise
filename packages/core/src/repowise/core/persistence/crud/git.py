@@ -959,21 +959,26 @@ async def get_git_commit(session: AsyncSession, repository_id: str, sha: str) ->
     return result.scalars().first()
 
 
-async def get_commit_risk_scores(session: AsyncSession, repository_id: str) -> list[float]:
-    """Return every persisted ``change_risk_score`` for a repository (unsorted).
+async def get_commit_risk_history(
+    session: AsyncSession, repository_id: str
+) -> list[tuple[str, float]]:
+    """Every scored commit as ``(sha, change_risk_score)``, oldest first.
 
-    Used to build a repo-relative :class:`~repowise.core.analysis.change_risk.
-    RiskNormalizer` so the commits surface can rank a commit against its own
-    repo's distribution rather than the absolute calibration band. Bounded by
-    the indexer's ``commit_limit``, so the full pull is cheap.
+    The input to :func:`~repowise.core.analysis.change_risk.ranks_before`, so
+    the commits surface ranks each commit against the ones before it rather
+    than the absolute calibration band. Ties on the commit time fall back to
+    the sha, so every read sees one order. Bounded by the indexer's
+    ``commit_limit``, so the full pull is cheap.
     """
     result = await session.execute(
-        select(GitCommit.change_risk_score).where(
+        select(GitCommit.sha, GitCommit.change_risk_score)
+        .where(
             GitCommit.repository_id == repository_id,
             GitCommit.change_risk_score.is_not(None),
         )
+        .order_by(GitCommit.committed_at.asc().nulls_first(), GitCommit.sha.asc())
     )
-    return [float(s) for s in result.scalars().all() if s is not None]
+    return [(sha, float(score)) for sha, score in result.all()]
 
 
 async def get_git_commits(

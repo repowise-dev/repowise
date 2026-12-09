@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useTheme } from "next-themes";
 import { HelpCircle } from "lucide-react";
-import { Skeleton } from "../ui/skeleton";
+import { CanvasSkeleton } from "../shared/loading-skeletons";
 import { EmptyState } from "../shared/empty-state";
 import { type Signal } from "./context";
 import { type FileNodeData, type ModuleNodeData } from "./elk-layout";
@@ -88,7 +88,16 @@ export interface GraphFlowCopy {
   /** Appended to {@link insideCommunity} when files open on double-click. */
   openFileHint: string;
   communityFallback: (id: number) => string;
+  /** Shown over the canvas while the graph is fetched and built. Optional so a
+   *  host that builds the whole copy object keeps compiling; English default. */
+  loading?: string | undefined;
+  /** Under {@link loading}. Names no duration: the wait grows with the repository. */
+  loadingHint?: string | undefined;
 }
+
+const LOADING = "Drawing the dependency map…";
+const LOADING_HINT =
+  "Reading the files and the links between them. The larger the repository, the longer this takes.";
 
 export const GRAPH_FLOW_COPY: GraphFlowCopy = {
   allCommunities: "All communities",
@@ -1321,11 +1330,33 @@ export function GraphFlow(props: GraphFlowProps) {
   }, [communitySlice]);
 
   // No hooks below this line.
+  //
+  // The header stays up while the graph loads, so the scope switcher works and
+  // the page reads as this page. The wait itself says what it is waiting for:
+  // a bare full-bleed placeholder here looked like an empty page for as long
+  // as a large repository took to fetch and lay out.
   if (
     (isLoading || isAwaitingAsyncBuild || isBuildingGraph) &&
     !displayGraph
   )
-    return <Skeleton className="h-full w-full rounded-lg" />;
+    // Same provider, shell and title-row wrapper as the loaded return below,
+    // so React keeps the header controls mounted across the switch and a
+    // focused scope button keeps its focus when the graph lands.
+    return (
+      <CommunityColorContext.Provider value={colorSlots}>
+        <GraphCanvasShell
+          description={description}
+          titleActions={
+            <div className="flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
+          }
+        >
+          <CanvasSkeleton
+            title={copy.loading ?? LOADING}
+            hint={copy.loadingHint ?? LOADING_HINT}
+          />
+        </GraphCanvasShell>
+      </CommunityColorContext.Provider>
+    );
 
   const showOverlayCounts =
     !!displayGraph && displayGraph.order > 0 && (isDeadView || isHotView);

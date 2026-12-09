@@ -466,6 +466,47 @@
   arguments: (argument_list) @call.arguments
 ) @call.site
 
+; Constructions written without a call expression: ``new T(..)``, ``new T{..}``,
+; ``T{..}``, ``T v(..)``, ``T v{..}``. The type name is the target, so each binds
+; the way ``T(..)`` does (``call_cpp_constructions``). Only a plain or qualified
+; type name: a template, a builtin or ``auto`` is no capture. A declaration
+; must declare a plain variable, so ``T *p(x)`` is not one, and the function
+; declaration ``T v();`` is a ``function_declarator`` that never matches.
+(new_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  ; ``new T[n]{..}`` initialises n elements, not one constructor call.
+  !declarator
+  arguments: [(argument_list) (initializer_list)] @call.arguments
+) @call.site
+
+(compound_literal_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  value: (initializer_list) @call.arguments
+) @call.site
+
+(declaration
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  declarator: (init_declarator
+    declarator: (identifier)
+    value: [(argument_list) (initializer_list)] @call.arguments
+  ) @call.site
+)
+
 ; Chained call: obj.method1().method2(args)
 (call_expression
   function: (field_expression

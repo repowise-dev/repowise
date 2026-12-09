@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from repowise.core.report.render import _code, html_page, report_renderers
 
-from .model import SECTION_CAP
+from .model import section_cap
 from .text import top_items_summary
 
 #: Renderer names on the ``report-renderer`` seam. They read a first-look
@@ -149,7 +149,8 @@ def progress_text(doc: Mapping[str, Any]) -> str | None:
 
 def _shown(section: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], int]:
     items = section.get("items") or []
-    return items[:SECTION_CAP], max(len(items) - SECTION_CAP, 0)
+    cap = section_cap(section["key"])
+    return items[:cap], max(len(items) - cap, 0)
 
 
 def _prose(doc: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -343,12 +344,12 @@ def _md_tail(doc: Mapping[str, Any]) -> list[str]:
 
 _LIGHT = """--bg: #fbf6f1; --surface: #ffffff; --inset: #f0ebe6;
   --line: rgba(88, 67, 108, 0.12); --line-hover: rgba(88, 67, 108, 0.22);
-  --ink: #241b2c; --ink-2: #5e5360; --ink-3: #8c7f88; --inverse: #ffffff;
+  --ink: #241b2c; --ink-2: #5e5360; --ink-3: #74676f; --inverse: #ffffff;
   --accent: #a16215; --action: #241b2c; --soft: rgba(36, 27, 44, 0.06);
   --error: #b23a2e; --warning: #856700; color-scheme: light;"""
 _DARK = """--bg: #0e0e0f; --surface: #141416; --inset: #0a0a0b;
   --line: rgba(255, 255, 255, 0.07); --line-hover: rgba(255, 255, 255, 0.15);
-  --ink: #f2f2f3; --ink-2: #b4b4b9; --ink-3: #7c7c82; --inverse: #0e0e0f;
+  --ink: #f2f2f3; --ink-2: #b4b4b9; --ink-3: #87878d; --inverse: #0e0e0f;
   --accent: #f59520; --action: #f2f2f3; --soft: rgba(255, 255, 255, 0.08);
   --error: #e06a5a; --warning: #e8b339; color-scheme: dark;"""
 

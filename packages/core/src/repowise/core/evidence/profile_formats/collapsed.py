@@ -11,7 +11,10 @@ tool put in the frame text. Two spellings carry them:
 A JVM frame (async-profiler ``-o collapsed``, jfrconv) names a class and a
 method, ``com/acme/Cache.get:42_[j]`` with ``lines`` or ``(Ljava/lang/String;)V``
 with ``sig``: it is tagged ``java`` and placed on its class's file at
-conversion (:func:`repowise.core.frame_resolver.place_jvm_frames`).
+conversion (:func:`repowise.core.frame_resolver.place_jvm_frames`). A C++
+frame (``perf script | stackcollapse-perf.pl``) names ``ns::Class::method``:
+it is tagged ``cpp`` and placed on its definition by name
+(:func:`repowise.core.frame_resolver.place_cpp_frames`).
 
 A frame with a path and line is resolved on its qualified name, the second
 signal for Python. A frame with a path but no line has nothing to check
@@ -96,8 +99,10 @@ def read(data: bytes) -> ProfileRun:
     )
 
 
-# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``.
-_RETURN_RE = re.compile(r"\[*(?:L[^;()]*;|[BCDFIJSZV])")
+# A JVM descriptor's return type after ``)``: ``V``, ``[I``, ``Ljava/lang/String;``,
+# or ``Ljava/lang/String|`` as async-profiler writes it (``|`` for the ``;`` that
+# would split its frames), which never runs into the next frame.
+_RETURN_RE = re.compile(r"\[*(?:L[^;()|]*[;|]|[BCDFIJSZV])")
 
 
 def _split_stack(stack: str) -> list[str]:

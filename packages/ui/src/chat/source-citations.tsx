@@ -21,6 +21,180 @@ export interface SourceReference {
   toolName: string;
 }
 
+interface SourceCollector {
+  seen: Set<string>;
+  sources: SourceReference[];
+  pushFile: (toolCallId: string, toolName: string, filePath: unknown) => void;
+}
+
+function sourcesFromSearch(tc: ChatUIToolCall, { seen, sources }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const results = (result.results as Array<Record<string, unknown>>) ?? [];
+  for (const r of results) {
+    // `page_id` is `${page_type}:${symbol_id ?? path}`, and the tool omits
+    // it (and a structural `title`) wherever those rebuild it. Derive rather
+    // than skip, or the row and its citation would vanish. A page's
+    // `target_path` is also dropped where it equals `path`, so fall back to
+    // `path`, the same way the server builds the id it compares against.
+    const pageType = r.page_type as string | undefined;
+    const symbolId = r.symbol_id as string | undefined;
+    const targetPath =
+      (r.target_path as string | undefined) || (r.path as string | undefined);
+    const idTarget =
+      pageType === "symbol_spotlight" && symbolId ? symbolId : targetPath;
+    const pageId =
+      (r.page_id as string | undefined) ??
+      (pageType && idTarget ? `${pageType}:${idTarget}` : "");
+    if (!pageId || seen.has(pageId)) continue;
+    seen.add(pageId);
+    sources.push({
+      id: `${tc.id}:${pageId}`,
+      pageId,
+      title:
+        (r.title as string | undefined) ??
+        symbolId ??
+        targetPath?.split("/").pop() ??
+        pageId,
+      pageType: (r.page_type as string) ?? "file_page",
+      targetPath: targetPath ?? "",
+      confidence: r.confidence_score as number | undefined,
+      toolName: tc.name,
+    });
+  }
+}
+
+function sourcesFromContext(tc: ChatUIToolCall, { seen, sources }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const targets = result.targets as Record<string, Record<string, unknown>> | undefined;
+  if (targets) {
+    for (const [target, info] of Object.entries(targets)) {
+      const docs = info.docs as Record<string, unknown> | undefined;
+      if (!docs) continue;
+      const pageId = (docs.page_id as string) ?? filePageId(target);
+      if (seen.has(pageId)) continue;
+      seen.add(pageId);
+      sources.push({
+        id: `${tc.id}:${pageId}`,
+        pageId,
+        title: (docs.title as string) ?? target.split("/").pop() ?? target,
+        pageType: (docs.page_type as string) ?? "file_page",
+        targetPath: target,
+        toolName: tc.name,
+      });
+    }
+  }
+}
+
+function sourcesFromOverview(tc: ChatUIToolCall, { seen, sources }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const title = result.title as string;
+  if (title) {
+    const pageId = "repo_overview:";
+    if (!seen.has(pageId)) {
+      seen.add(pageId);
+      sources.push({
+        id: `${tc.id}:overview`,
+        pageId,
+        title: title ?? "Repository Overview",
+        pageType: "repo_overview",
+        targetPath: "",
+        toolName: tc.name,
+      });
+    }
+  }
+}
+
+function sourcesFromRisk(tc: ChatUIToolCall, { pushFile }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const targets = result.targets as Record<string, unknown> | unknown[] | undefined;
+  if (Array.isArray(targets)) {
+    for (const row of targets.slice(0, 8)) {
+      const r = row as Record<string, unknown>;
+      pushFile(tc.id, tc.name, r.file_path ?? r.target);
+    }
+  } else if (targets && typeof targets === "object") {
+    for (const key of Object.keys(targets).slice(0, 8)) pushFile(tc.id, tc.name, key);
+  }
+  const fixHistory = result.fix_history as { files?: Array<{ path?: string }> } | undefined;
+  for (const f of (fixHistory?.files ?? []).slice(0, 5)) pushFile(tc.id, tc.name, f.path);
+}
+
+function sourcesFromHealth(tc: ChatUIToolCall, { pushFile }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const findings = (result.findings as Array<Record<string, unknown>>) ?? [];
+  for (const f of findings.slice(0, 8)) pushFile(tc.id, tc.name, f.file_path);
+  const opportunities =
+    (result.refactoring_opportunities as Array<Record<string, unknown>>) ?? [];
+  for (const o of opportunities.slice(0, 5)) pushFile(tc.id, tc.name, o.file_path);
+  const targets = (result.targets as unknown[]) ?? [];
+  for (const t of targets.slice(0, 8)) pushFile(tc.id, tc.name, t);
+}
+
+function sourcesFromDeadCode(tc: ChatUIToolCall, { pushFile }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const tiers = (result.tiers as Record<string, { findings?: Array<Record<string, unknown>> }>) ?? {};
+  const lookup = result.finding as Record<string, unknown> | null | undefined;
+  const rows = [
+    ...(lookup ? [lookup] : []),
+    ...(tiers.high?.findings ?? []),
+    ...(tiers.medium?.findings ?? []),
+  ];
+  for (const r of rows.slice(0, 10)) pushFile(tc.id, tc.name, r.file_path);
+}
+
+function sourcesFromSymbol(tc: ChatUIToolCall, { pushFile }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  pushFile(tc.id, tc.name, result.file);
+}
+
+function sourcesFromWhy(tc: ChatUIToolCall, { seen, sources }: SourceCollector): void {
+  const result = tc.result;
+  if (!result) return;
+  const decisions = (result.decisions as Array<Record<string, unknown>>)
+    ?? (result.matching_decisions as Array<Record<string, unknown>>)
+    ?? [];
+  const stale = (result.stale_decisions as Array<Record<string, unknown>>) ?? [];
+  const rows = [...decisions, ...stale];
+  for (const d of rows) {
+    const affectedFiles = (d.affected_files as string[]) ?? [];
+    for (const filePath of affectedFiles.slice(0, 3)) {
+      const pageId = filePageId(filePath);
+      if (seen.has(pageId)) continue;
+      seen.add(pageId);
+      sources.push({
+        id: `${tc.id}:${pageId}`,
+        pageId,
+        title: filePath.split("/").pop() ?? filePath,
+        pageType: "file_page",
+        targetPath: filePath,
+        toolName: tc.name,
+      });
+    }
+  }
+}
+
+const TOOL_SOURCE_READERS: Record<
+  string,
+  (tc: ChatUIToolCall, ctx: SourceCollector) => void
+> = {
+  search_codebase: sourcesFromSearch,
+  get_context: sourcesFromContext,
+  get_overview: sourcesFromOverview,
+  get_risk: sourcesFromRisk,
+  get_change_risk: sourcesFromRisk,
+  get_health: sourcesFromHealth,
+  get_dead_code: sourcesFromDeadCode,
+  get_symbol: sourcesFromSymbol,
+  get_why: sourcesFromWhy,
+};
+
 export function extractSources(
   toolCalls: ChatUIToolCall[],
   _repoId: string,
@@ -46,149 +220,13 @@ export function extractSources(
     });
   };
 
+  const ctx: SourceCollector = { seen, sources, pushFile };
+
   for (const tc of toolCalls) {
     if (tc.status !== "done" || !tc.result) continue;
-
-    const result = tc.result;
-
-    if (tc.name === "search_codebase") {
-      const results = (result.results as Array<Record<string, unknown>>) ?? [];
-      for (const r of results) {
-        // `page_id` is `${page_type}:${symbol_id ?? path}`, and the tool omits
-        // it (and a structural `title`) wherever those rebuild it. Derive rather
-        // than skip, or the row and its citation would vanish. A page's
-        // `target_path` is also dropped where it equals `path`, so fall back to
-        // `path`, the same way the server builds the id it compares against.
-        const pageType = r.page_type as string | undefined;
-        const symbolId = r.symbol_id as string | undefined;
-        const targetPath =
-          (r.target_path as string | undefined) || (r.path as string | undefined);
-        const idTarget =
-          pageType === "symbol_spotlight" && symbolId ? symbolId : targetPath;
-        const pageId =
-          (r.page_id as string | undefined) ??
-          (pageType && idTarget ? `${pageType}:${idTarget}` : "");
-        if (!pageId || seen.has(pageId)) continue;
-        seen.add(pageId);
-        sources.push({
-          id: `${tc.id}:${pageId}`,
-          pageId,
-          title:
-            (r.title as string | undefined) ??
-            symbolId ??
-            targetPath?.split("/").pop() ??
-            pageId,
-          pageType: (r.page_type as string) ?? "file_page",
-          targetPath: targetPath ?? "",
-          confidence: r.confidence_score as number | undefined,
-          toolName: tc.name,
-        });
-      }
-    }
-
-    if (tc.name === "get_context") {
-      const targets = result.targets as Record<string, Record<string, unknown>> | undefined;
-      if (targets) {
-        for (const [target, info] of Object.entries(targets)) {
-          const docs = info.docs as Record<string, unknown> | undefined;
-          if (!docs) continue;
-          const pageId = (docs.page_id as string) ?? filePageId(target);
-          if (seen.has(pageId)) continue;
-          seen.add(pageId);
-          sources.push({
-            id: `${tc.id}:${pageId}`,
-            pageId,
-            title: (docs.title as string) ?? target.split("/").pop() ?? target,
-            pageType: (docs.page_type as string) ?? "file_page",
-            targetPath: target,
-            toolName: tc.name,
-          });
-        }
-      }
-    }
-
-    if (tc.name === "get_overview") {
-      const title = result.title as string;
-      if (title) {
-        const pageId = "repo_overview:";
-        if (!seen.has(pageId)) {
-          seen.add(pageId);
-          sources.push({
-            id: `${tc.id}:overview`,
-            pageId,
-            title: title ?? "Repository Overview",
-            pageType: "repo_overview",
-            targetPath: "",
-            toolName: tc.name,
-          });
-        }
-      }
-    }
-
-    // `targets` is a path-keyed object on the MCP wire and an array on legacy
-    // fixtures; both shapes appear in stored conversations.
-    if (tc.name === "get_risk" || tc.name === "get_change_risk") {
-      const targets = result.targets as Record<string, unknown> | unknown[] | undefined;
-      if (Array.isArray(targets)) {
-        for (const row of targets.slice(0, 8)) {
-          const r = row as Record<string, unknown>;
-          pushFile(tc.id, tc.name, r.file_path ?? r.target);
-        }
-      } else if (targets && typeof targets === "object") {
-        for (const key of Object.keys(targets).slice(0, 8)) pushFile(tc.id, tc.name, key);
-      }
-      const fixHistory = result.fix_history as { files?: Array<{ path?: string }> } | undefined;
-      for (const f of (fixHistory?.files ?? []).slice(0, 5)) pushFile(tc.id, tc.name, f.path);
-    }
-
-    if (tc.name === "get_health") {
-      const findings = (result.findings as Array<Record<string, unknown>>) ?? [];
-      for (const f of findings.slice(0, 8)) pushFile(tc.id, tc.name, f.file_path);
-      const opportunities =
-        (result.refactoring_opportunities as Array<Record<string, unknown>>) ?? [];
-      for (const o of opportunities.slice(0, 5)) pushFile(tc.id, tc.name, o.file_path);
-      const targets = (result.targets as unknown[]) ?? [];
-      for (const t of targets.slice(0, 8)) pushFile(tc.id, tc.name, t);
-    }
-
-    if (tc.name === "get_dead_code") {
-      const tiers = (result.tiers as Record<string, { findings?: Array<Record<string, unknown>> }>) ?? {};
-      const lookup = result.finding as Record<string, unknown> | null | undefined;
-      const rows = [
-        ...(lookup ? [lookup] : []),
-        ...(tiers.high?.findings ?? []),
-        ...(tiers.medium?.findings ?? []),
-      ];
-      for (const r of rows.slice(0, 10)) pushFile(tc.id, tc.name, r.file_path);
-    }
-
-    // get_symbol names the file it verified as `file`, not `file_path`.
-    if (tc.name === "get_symbol") {
-      pushFile(tc.id, tc.name, result.file);
-    }
-
-    if (tc.name === "get_why") {
-      const decisions = (result.decisions as Array<Record<string, unknown>>)
-        ?? (result.matching_decisions as Array<Record<string, unknown>>)
-        ?? [];
-      const stale = (result.stale_decisions as Array<Record<string, unknown>>) ?? [];
-      const rows = [...decisions, ...stale];
-      for (const d of rows) {
-        const affectedFiles = (d.affected_files as string[]) ?? [];
-        for (const filePath of affectedFiles.slice(0, 3)) {
-          const pageId = filePageId(filePath);
-          if (seen.has(pageId)) continue;
-          seen.add(pageId);
-          sources.push({
-            id: `${tc.id}:${pageId}`,
-            pageId,
-            title: filePath.split("/").pop() ?? filePath,
-            pageType: "file_page",
-            targetPath: filePath,
-            toolName: tc.name,
-          });
-        }
-      }
+    const reader = TOOL_SOURCE_READERS[tc.name];
+    if (reader) {
+      reader(tc, ctx);
     }
   }
 

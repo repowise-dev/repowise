@@ -551,6 +551,28 @@ class TestImportedUrlBuilders:
             ("axios", "POST", "/api/orgs/{param}/users/{param}"),
         }
 
+    def test_object_members_beside_an_inline_source_map(self):
+        from repowise.core.workspace.extractors.http.url_builders import url_builder_mounts
+
+        # A 300k-character word: tried at every character it took minutes.
+        source_map = "//# sourceMappingURL=data:application/json;base64," + "eyJ2" * 75_000
+        # A long run of digits: stepped over in one go, holding no state per digit.
+        digits = "const big = '" + "9" * 2_000_000 + "';"
+        content = (
+            "export default {\n"
+            "  user: () => '/api/user',\n"
+            "  conv: (id) => `/api/conv/${id}`,\n"
+            "  $org: () => '/api/org',\n"
+            "};\n" + digits + "\n" + source_map + "\n"
+        )
+        mounts = url_builder_mounts(ScanContext("web", "src/endpoints.ts", ".ts", content))
+        assert mounts == {
+            "url-builder:endpoints:user": "/api/user",
+            "url-builder:endpoints:conv": "/api/conv/{param}",
+            "url-builder:endpoints:$org": "/api/org",
+            "url-builders-present": "",
+        }
+
     def test_branching_builder_is_unresolved(self, tmp_path):
         files = {
             "src/endpoints.ts": (

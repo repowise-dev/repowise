@@ -2,6 +2,7 @@
 
 from ..spec import LanguageSpec
 from ._lockfiles import NODE_LOCK_FILES
+from .typescript import BUILTIN_METHODS as _TS_BUILTIN_METHODS
 from .typescript import BUILTIN_TYPES as _TS_BUILTIN_TYPES
 
 SPEC = LanguageSpec(
@@ -14,6 +15,8 @@ SPEC = LanguageSpec(
     scm_file="javascript.scm",
     heritage_node_types=frozenset({"class_declaration"}),
     entry_point_patterns=("index.js", "main.js", "app.js", "server.js"),
+    # A bundler's ``entry.js``, as for TypeScript.
+    entry_flag_stems=("entry",),
     manifest_files=("package.json",),
     lock_files=NODE_LOCK_FILES,
     generated_suffixes=("_pb.js",),
@@ -76,5 +79,6 @@ SPEC = LanguageSpec(
     # Same TS extractor and type grammar as typescript.py, so the same
     # builtin set applies.
     builtin_types=_TS_BUILTIN_TYPES,
+    builtin_methods=_TS_BUILTIN_METHODS,
     color_hex="#F1E05A",
 )

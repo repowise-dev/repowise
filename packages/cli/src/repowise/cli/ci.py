@@ -10,6 +10,7 @@ the workflow-command strings come from :mod:`repowise.core.ci.github`.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -63,7 +64,9 @@ def cannot_evaluate(fmt: str, code: str, message: str) -> NoReturn:
         click.echo("[]")
     if fmt != "json":
         err_console.print(f"[red]{escape(message)}[/red]")
-    raise click.exceptions.Exit(EXIT_CANNOT_EVALUATE)
+    from repowise.cli.errors import with_reason
+
+    raise with_reason(click.exceptions.Exit(EXIT_CANNOT_EVALUATE), code)
 
 
 class CannotEvaluateError(Exception):
@@ -97,13 +100,33 @@ def ci_revspec(root: str, revspec: str | None) -> str:
 
 
 def named_revspec(root: str, revspec: str) -> str:
-    """*revspec* with a Perforce changelist read as its commit (``changelist.resolve_revspec``)."""
+    """*revspec* as the change it names; every command's REVSPEC goes through here.
+
+    A Perforce changelist reads as its commit (``changelist.resolve_revspec``),
+    and ``base..head`` whose base has moved past the fork reads as ``base...head``
+    (``git_refs.branch_change_range``), with a note on stderr.
+    """
+    from repowise.core import git_refs
     from repowise.core.changelist import RevisionError, resolve_revspec
 
     try:
-        return resolve_revspec(root, revspec)
+        resolved = resolve_revspec(root, revspec)
     except RevisionError as exc:
         raise CannotEvaluateError("change_unreadable", str(exc)) from exc
+    resolved, note = git_refs.branch_change_range(root, resolved)
+    if note:
+        _note_once(note)
+    return resolved
+
+
+@functools.cache
+def _note_once(note: str) -> None:
+    """Print *note* to stderr once: a command may resolve the same REVSPEC twice."""
+    from rich.markup import escape
+
+    from repowise.cli.helpers import err_console
+
+    err_console.print(f"[dim]{escape(note)}[/dim]")
 
 
 def change_lines(

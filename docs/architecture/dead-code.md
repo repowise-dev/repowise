@@ -17,6 +17,7 @@ a path says otherwise.
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
+| `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
@@ -169,7 +170,7 @@ scripts are run, not imported.
 
 `never_flag_path` and `_NEVER_FLAG_PATTERNS` in `constants.py` cover: entry
 points (`__init__.py`, `__main__.py`, `conftest.py`, `manage.py`, `wsgi.py`,
-`asgi.py`, `setup.py`, `main.go`), build files (Gradle, Maven, CMake,
+`asgi.py`, `setup.py`, `main.go`), build files (Gradle and its `buildSrc/`, Maven, CMake,
 Makefiles, Meson, Bazel, MSBuild, `build.rs`, bundler configs), shell scripts,
 files a CI workflow, task file, manifest or script names by path, framework
 routes with no manifest signal (Remix entry files, ASP.NET minimal APIs,
@@ -202,3 +203,20 @@ file another repo's package imports reach (`package_link_reaches` in
 `workspace/package_reach.py`, the rule get_risk's `affected_repos` also uses),
 keep the confidence. Each adds a
 `cross_repo_note` and withdraws `safe_to_delete`.
+
+Runtime evidence acts on the stored rows instead, so every reader, not only
+`serve_findings`, sees it. `withhold_ran_findings` reads the symbol ids an
+`evidence_symbol_costs` row of a `production`, `entry_point` or `load_test`
+profile names when its `body_digest` equals the current `function_facts` one
+(same id, same body; no lineage), and the `raised_symbol_id` and
+`frames_json` ids of production `evidence_error_groups`. It looks each up in
+`graph_nodes` and matches an open finding by its node's file, name and start
+line (or an enclosing node, the file, or a folder for a zombie package); a key
+two nodes share is never matched. A matched row gets confidence `* 0.3`,
+`safe_to_delete = False` and one evidence line, which a lookup by id serves as
+`ran`; a row already carrying it is left alone. It runs after every
+`symbol_hotness` rebuild (profile ingest, and the health step of an index or
+update, after `function_facts` are written), after the dead-code write of a
+full `update` (whose health step comes first) and after an `error_event` run is
+stored. An index that runs no health step does not re-check the rows it
+writes until the next of those.

@@ -144,6 +144,9 @@ class GraphBuilder(
         self.external_call_sites: dict[str, list[ExternalCallSite]] | None = None
         self.external_call_scope: frozenset[str] | None = None
         self.external_calls_complete = True
+        # {declaration id: definition id} the seed snapshot stamped, for a
+        # patch that re-resolves no file (``_resolve_calls``). None unseeded.
+        self._seeded_pairings: dict[str, str] | None = None
         # {(file, partial type's bare name): every file declaring a fragment
         # of that type}, filled by ``_resolve_dotnet_partials`` so the call
         # resolver can treat the fragments as the one class scope they are.
@@ -226,6 +229,8 @@ class GraphBuilder(
         # {path: the targets each of its imports resolved to, in order}. A
         # patch compares these to decide which files an edit re-routes.
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
+        # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
+        self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).
         self.resolve_failures: list[Failure] = []
         # ``co_changes`` edges a refreshing patch set aside; see
@@ -747,6 +752,7 @@ class GraphBuilder(
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
         )
+        self._seeded_pairings = None  # read once: the next build seeds again or resolves
 
         # --- Pascal property -> the read/write methods it runs ---
         self._resolve_pascal_property_accessors()

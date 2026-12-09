@@ -27,14 +27,19 @@ from repowise.server.mcp_server import _code_drift, _state
 
 logger = logging.getLogger(__name__)
 
-# Ceiling on how long a tool call waits for the deferred `import lancedb` to
-# finish. The import is seconds, not minutes; the bound exists only so a
-# pathological environment degrades to a slow answer rather than a stuck one.
+# Ceiling on how long a tool call waits for the deferred `import lancedb` (the
+# one-time LanceDB store conversion) to finish. The import is seconds, not
+# minutes; the bound exists only so a pathological environment degrades to a slow answer rather than a stuck one.
 _WARMUP_TIMEOUT_S = 60.0
 
-# _get_repo raises LookupError with these two message shapes; matching on the
-# message keeps _helpers.py free of any import back-reference to this module.
+# _get_repo raises LookupError with these message shapes, and a workspace
+# member's store with no row for its repository says "No repository ...";
+# matching on the message keeps _helpers.py free of any import back-reference
+# to this module. Any other LookupError (a KeyError or IndexError inside a
+# tool) is a bug, not an unknown repo, and is shaped as one.
 _NOT_INDEXED_MARKER = "No repositories found"
+_NO_REPOSITORY_ROW_PREFIX = "No repository "
+_UNKNOWN_REPO_PREFIX = "Repository not found"
 
 # SQLite's wording when the ORM selects a column or table the store does not
 # have. Matched on the message rather than on an exception class so this module
@@ -47,6 +52,8 @@ def _shape_not_indexed() -> dict[str, Any]:
     whose index store would not open."""
     if _state._store_error is not None:
         return _shape_store_unavailable(_state._store_error)
+    from repowise.core.setup_state import SETUP_RUNBOOK_URL
+
     return {
         "error": "This repository has no repowise index yet.",
         "remedy": (
@@ -55,13 +62,16 @@ def _shape_not_indexed() -> dict[str, Any]:
             "the documentation is built from code. Suggest --no-editor-setup "
             "too if this is a scratch clone, fixture, or worktree, so init "
             "leaves their global MCP config pointed where it is. Indexing is "
-            "the user's decision: suggest it once, do not run it yourself."
+            "the user's decision: suggest it once, do not run it yourself. "
+            f"For the whole setup, follow {SETUP_RUNBOOK_URL} with them."
         ),
         "guidance": (
             "Until an index exists, every repowise tool will return this "
-            "notice. Answer questions about this repo with your own "
-            "file-reading and searching tools, whatever they are called, "
-            "for the rest of the session."
+            "notice: answer questions about this repo with your own "
+            "file-reading and searching tools, whatever they are called. "
+            "Once the user has run init and restarted the repowise MCP server "
+            "(in Claude Code, /mcp reconnects it), call repowise again in "
+            "this session."
         ),
     }
 
@@ -225,7 +235,10 @@ def _shape_internal_error(tool: str, exc: Exception) -> dict[str, Any]:
 def _exception_reason(exc: Exception) -> str:
     """The coarse telemetry reason for a shielded exception: a fixed slug."""
     if isinstance(exc, LookupError):
-        return "no_index" if _NOT_INDEXED_MARKER in str(exc) else "not_found"
+        if _NOT_INDEXED_MARKER in str(exc) or str(exc).startswith(_NO_REPOSITORY_ROW_PREFIX):
+            return "no_index"
+        if str(exc).startswith(_UNKNOWN_REPO_PREFIX):
+            return "not_found"
     # Workspace mode raises ValueError("Unknown repo '<alias>'. Available:
     # [...]") from the registry — same expected condition, different type.
     if isinstance(exc, ValueError) and str(exc).startswith("Unknown repo"):
@@ -264,7 +277,9 @@ def _shape_exception(tool: str, exc: Exception, *, long_running: bool = True) ->
 async def _await_import_warmup(tool: str) -> None:
     """Hold a tool call until the deferred ``import lancedb`` has finished.
 
-    That import runs on a worker thread so the loop keeps answering while it
+    It runs only when a served repo's LanceDB store still needs converting
+    (see ``_server._warm_store_converter``); otherwise the event is set at
+    once. That import runs on a worker thread so the loop keeps answering while it
     proceeds. But an import on a worker thread holds Python's import locks, and
     every tool body lazily imports something: when the two overlap they block
     each other and the *event loop itself* stops making progress. Nothing
@@ -275,7 +290,7 @@ async def _await_import_warmup(tool: str) -> None:
     Waiting here, before any handler body runs, keeps the main thread out of
     the import machinery for the duration, which is what breaks the cycle.
     """
-    ready = _state._lancedb_ready
+    ready = _state._converter_import_ready
     if ready is None or ready.is_set():
         return
     try:
@@ -302,6 +317,13 @@ def shield(fn: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(fn)
     async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        from repowise.server.mcp_server._argument_shapes import rejected_reply
+
+        # Arguments that failed validation never reach the tool body: the
+        # reply says which argument takes what (see _RepowiseMCP.call_tool).
+        rejected = rejected_reply()
+        if rejected is not None:
+            return rejected
         try:
             await _await_import_warmup(tool)
             return await fn(*args, **kwargs)

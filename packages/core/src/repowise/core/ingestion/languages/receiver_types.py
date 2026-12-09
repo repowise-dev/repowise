@@ -60,7 +60,8 @@ def _typed_declaration(name: str) -> re.Pattern[str]:
 _TYPED_DECLARATION = _typed_declaration(r"[a-z_]\w*")
 
 _INFERRED_FROM_NEW = re.compile(
-    r"(?<![\w.])var\s+(?P<name>[a-z_]\w*)\s*=\s*new\s+(?P<type>[A-Z]\w*(?:\.\w+)*)"
+    r"(?<![\w.])var\s+(?P<name>[a-z_]\w*)\s*=\s*new\s+"
+    r"(?P<type>[A-Z]\w*(?:\.\w+)*(?:<(?:[^<>]|<[^<>]*>)*>)?)"
 )
 
 # A C# property (``Foo Name { get; }``, ``Foo Name => _foo;``) or PascalCase
@@ -179,33 +180,54 @@ _GO_SHORT_DECL = re.compile(
 # ``var x Foo`` / ``var x *Foo``: rare, but no pattern above reaches it.
 _GO_VAR_DECL = re.compile(rf"(?<![\w.])var\s+(?P<name>{_GO_NAME})\s+\*?(?P<type>{_GO_TYPE})")
 
-# A struct field is the rest of its line: a type, its type arguments (two levels,
+# A struct field is the rest of its line, or up to the struct's closing ``}``
+# on a single line: a type, its type arguments (two levels,
 # the ``_TYPE`` ceiling) and a tag. A field is typed only as ``T`` or ``*T``, as
 # ``_GO_SHORT_DECL`` types a value: ``[]T``, ``map[K]T`` and ``chan T`` hold a
 # ``T`` but are not one. Exported fields are capitalised, so the name is too.
 #
-# The type is unqualified: ``fd *sftp.File`` is never the ``File`` the file
-# itself declares, and a chain hop can only look a type up in its own file.
-# Ceiling: a field typed from another repo package stays untyped until a hop
-# can follow a Go import to a package.
+# A qualified type (``e eng.Engine``) is kept whole: ``fd *sftp.File`` is never
+# the ``File`` the file itself declares, so a chain hop follows the qualifier's
+# import to its package (``_go_imported_type``) and no bare-name lookup reads it.
 _GO_FIELD_NAME = r"[A-Za-z_]\w*"
-_GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \t]*$"
+_GO_FIELD_END = r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?[ \t]*(?:`[^`\n]*`?)?[ \t]*(?:$|[;}])"
 
 # ``parent *Command``, and each name of ``a, b Foo``: a name opens the line or
-# follows a comma, and the lookahead leaves the next name unconsumed. Both field
-# shapes set ``member`` to their whole match, so they reach class scope whatever
-# closed them and never type a local: a body line such as ``return err`` matches
-# too, but lies in no struct. That holds while a Go struct span never contains a
-# function body; ``test_a_field_never_types_a_local`` guards it.
+# follows a comma, and the lookahead leaves the next name unconsumed. A field
+# may also open a single-line struct (``type C struct{ A *Api }``) or follow a
+# semicolon there, so a chain hop through it reads the field like a multi-line
+# one. A field inside a single-line anonymous struct nested in another
+# (``Cfg struct{ A *Api }``) is the inner struct's, not the outer type's:
+# ``scan_declarations`` drops it (see ``_in_nested_go_struct``). Both field
+# shapes set ``member`` to their whole match, so they reach
+# class scope whatever closed them and never type a local: a body line such as
+# ``return err`` matches too, but lies in no struct. That holds while a Go
+# struct span never contains a function body; ``test_a_field_never_types_a_local``
+# guards it.
 _GO_FIELD = re.compile(
-    rf"(?m)(?:^[ \t]*|,[ \t]*)(?P<member>(?P<name>{_GO_FIELD_NAME}))"
-    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?(?P<type>{_GO_FIELD_NAME}){_GO_FIELD_END})"
+    rf"(?m)(?:^[ \t]*|[,{{;][ \t]*)(?P<member>(?P<name>{_GO_FIELD_NAME}))"
+    rf"(?=(?:[ \t]*,[ \t]*{_GO_FIELD_NAME})*[ \t]+\*?"
+    rf"(?P<type>{_GO_FIELD_NAME}(?:\.{_GO_FIELD_NAME})?){_GO_FIELD_END})"
 )
 
 # An embedded ``Base`` or ``*Base`` is a field named ``Base``, the name
-# ``c.Base.Method()`` reads it by.
+# ``c.Base.Method()`` reads it by. It may sit in a single-line struct too
+# (``type C struct{ Base }``), like a named field.
 _GO_EMBEDDED_FIELD = re.compile(
-    rf"(?m)^[ \t]*\*?(?P<member>(?P<type>(?P<name>{_GO_FIELD_NAME}))){_GO_FIELD_END}"
+    rf"(?m)(?:^[ \t]*|[,{{;][ \t]*)\*?(?P<member>(?P<type>(?P<name>{_GO_FIELD_NAME}))){_GO_FIELD_END}"
+)
+
+# The two field shapes above, for the nested-struct skip in ``scan_declarations``.
+_GO_FIELD_PATTERNS = (_GO_FIELD, _GO_EMBEDDED_FIELD)
+
+# A ``struct{`` opener that is not a string or tag literal, and any brace, on
+# one line: the tokens ``_in_nested_go_struct`` counts to tell whether a field
+# sits inside a single-line anonymous struct nested in another.
+_GO_STRUCT_TOKEN = re.compile(r"(?<![\w\"'`])struct[ \t]*\{|[{}]")
+# A type declaration's own opener, ``type C struct{`` (type parameters
+# allowed), which opens the outer struct rather than nesting a field in it.
+_GO_TYPE_HEADER = re.compile(
+    r"[ \t]*type[ \t]+[A-Za-z_]\w*[ \t]*(?:\[[^\]\n]*\][ \t]*)?struct[ \t]*\{"
 )
 
 # ``x := f(..)``, ``x, err := pkg.New(..)``: the head of a call whose return
@@ -315,8 +337,9 @@ _CPP_KEYWORDS = (
 # Two levels of nesting: the same ceiling as ``_TYPE``.
 _CPP_TYPE = r"(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*(?:\s*<(?:[^<>]|<[^<>]*>)*>)?"
 
-# ``T name``, ``T* name``, ``T& name``, ``ns::T name``, ``W<T> name``, closed by
-# the same punctuation the C family requires plus ``{`` for brace init.
+# ``T name``, ``T* name``, ``T& name``, ``T* const name``, ``ns::T name``,
+# ``W<T> name``, closed by the same punctuation the C family requires plus
+# ``{`` for brace init.
 #
 # ``(`` is NOT a closer: ``Status doIt(int x);`` is a method declaration, the
 # commonest line in a header. ``Foo bar(args);`` is read by
@@ -324,8 +347,12 @@ _CPP_TYPE = r"(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*(?:\s*<(?:[^<>]|<[^<>]*>)*>)?
 # restart inside a type already read (``std::shared_ptr<Foo>& p``).
 _CPP_DECLARATION = re.compile(
     rf"(?<![\w.>:])(?!{_CPP_KEYWORDS}\b)(?P<type>{_CPP_TYPE})"
-    rf"(?:\s*[*&]{{1,2}}\s*|\s+)(?P<name>[a-z_]\w*)\s*(?=(?P<closer>[=;,){{]))"
+    rf"(?:\s*[*&]{{1,2}}\s*(?:const\s+)?|\s+)(?P<name>[a-z_]\w*)\s*(?=(?P<closer>[=;,){{]))"
 )
+
+# A later declarator of ``T a, *b = x;``, read from the ``,`` or ``=`` that
+# closed the one before it.
+_CPP_LATER_DECLARATOR = re.compile(r",\s*(?:[*&]{1,2}\s*(?:const\s+)?)?(?P<name>[a-z_]\w*)\s*")
 
 # ``Foo bar(args);``, a local constructed in place. The same spelling declares
 # a function (``Status doIt(int x);``, ``Foo bar(Baz);``), so
@@ -357,14 +384,31 @@ _CPP_CONSTRUCTED = re.compile(
 # Rust annotates after the name: parameters, `let x: Foo`, closure parameters.
 # A path is kept only when it starts inside the crate (`crate::`, `self::`,
 # `super::`): `std::process::Child` bares to a `Child` the repo may also
-# declare. A borrow (`&Foo`, `&'a mut Foo`) and a `Box<Foo>` still reach
-# `Foo` by auto-deref, so both are read through; `dyn`/`impl` heads are
-# lowercase and match nothing. A bare `Foo` path is still refused downstream
-# when a `use` binds it outside the repo.
+# declare. A borrow (`&Foo`, `&'a mut Foo`), a `Box<Foo>`, an `Arc<Foo>` and an
+# `Rc<Foo>` still reach `Foo` by auto-deref, so all are read through, and so is
+# a trait object or bound (`&dyn T`, `Box<dyn T + Send>`, `impl T`): a method
+# call on one names the trait's method. A bare `Foo` path
+# is still refused downstream when a `use` binds it outside the repo. A trait
+# object or bound is read only by a bare name the file declares or `use`s and
+# that is no standard trait (``_rust_file_names_trait``). Every wrapper is
+# marked ``shared``: ``RUST_SHARED_MEMBERS`` are the wrapper's own methods.
 _RUST_TYPE = r"(?:(?:crate|self|super)::(?:\w+::)*)?[A-Z]\w*"
+_RUST_STD_TRAITS = frozenset(
+    {
+        "Any", "AsMut", "AsRef", "Borrow", "BorrowMut", "BufRead", "Clone", "Debug", "Default",
+        "Deref", "DerefMut", "Display", "DoubleEndedIterator", "Drop", "Error",
+        "ExactSizeIterator", "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator",
+        "Future", "Hash", "Hasher", "Into", "IntoIterator", "Iterator", "Ord", "PartialEq",
+        "PartialOrd", "Read", "Seek", "Send", "Sync", "ToOwned", "ToString", "TryFrom",
+        "TryInto", "Unpin", "Write"
+    }
+)  # fmt: skip
+_RUST_BOUNDS = r"(?:\s*\+\s*(?:'\w+|[A-Za-z_][\w:]*))*"
 _RUST_ANNOTATED = re.compile(
-    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?(?P<box>Box<)?"
-    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?)(?(box)>)\s*(?=(?P<closer>[=,;)|]))"
+    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?"
+    rf"(?P<box>(?P<shared>Box|Arc|Rc)<)?\s*(?:(?P<object>dyn|impl)\s+)?"
+    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?){_RUST_BOUNDS}(?(box)\s*>)"
+    rf"\s*(?=(?P<closer>[=,;)|]))"
 )
 
 # `let x = Foo::new(..)` and the other constructor-named associated functions,
@@ -530,17 +574,28 @@ _PY_IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 # annotation and default do not. Ceiling: a parameter list holding
 # parentheses (a default that calls, a function type) is not read.
 _TS_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
-_TS_BINDINGS = (
+_TS_ASSIGNMENT = (
+    r"(?m)^[ \t]*(?P<name>[A-Za-z_$][\w$]*)\s*"
+    r"(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&|<<|>>>?)?{guard}=(?![=>])"
+)
+_TS_STATEMENTS = (
     re.compile(r"(?<![\w$.])(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)"),
     re.compile(r"(?<![\w$.])(?:function\*?|class)\s+(?P<name>[A-Za-z_$][\w$]*)"),
     # A lone arrow parameter; ``): Foo =>`` is a return type, not one.
     re.compile(r"(?<![\w$.:])(?<!:\s)(?P<name>[A-Za-z_$][\w$]*)\s*=>"),
-    # An assignment at the start of a statement, plain or compound.
-    re.compile(
-        r"(?m)^[ \t]*(?P<name>[A-Za-z_$][\w$]*)\s*"
-        r"(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&|<<|>>>?)?=(?![=>])"
-    ),
 )
+#: An assignment at the start of a statement, plain or compound. In a file that may hold JSX,
+#: ``cols={cols}`` on a line of its own is an attribute of a JSX element, not an assignment: a
+#: plain ``=`` that follows the name with no space and opens a string, a brace or a template is
+#: the attribute's. Ceiling: there, an assignment written so (``x={}``) is not read as one. The
+#: syntax tree that tells an attribute is gone when the call resolver reads the text, and a
+#: parsed file keeps no place of one, so the text alone is asked. A file the parser read with
+#: the plain TypeScript grammar holds no JSX, and reads every assignment.
+_TS_BINDINGS = (
+    *_TS_STATEMENTS,
+    re.compile(_TS_ASSIGNMENT.format(guard=r"(?!(?<=[\w$])=[\"'{`])")),
+)
+_TS_BINDINGS_NO_JSX = (*_TS_STATEMENTS, re.compile(_TS_ASSIGNMENT.format(guard="")))
 _TS_TARGET_LISTS = (
     # Lazy, so a pattern ends at its own bracket, not at one lines later.
     re.compile(
@@ -732,13 +787,19 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
 }
 
 
-def scan_bindings(text: str, language: str) -> tuple[tuple[int, str], ...]:
-    """Every ``(line, name)`` *text* binds, in line order."""
-    return tuple(sorted({(line, name) for line, _, name in scan_binding_positions(text, language)}))
+def scan_bindings(text: str, language: str, *, jsx: bool = True) -> tuple[tuple[int, str], ...]:
+    """Every ``(line, name)`` *text* binds, in line order. *jsx*: the parser read the file with a JSX grammar."""
+    found = scan_binding_positions(text, language, jsx=jsx)
+    return tuple(sorted({(line, name) for line, _, name in found}))
 
 
-def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, str], ...]:
+def scan_binding_positions(
+    text: str, language: str, *, jsx: bool = True
+) -> tuple[tuple[int, int, str], ...]:
     """Every ``(line, column, name)`` *text* binds, in order.
+
+    *jsx*: the parser read the file with a JSX grammar; where it did not, an attribute-shaped
+    line is an assignment.
 
     Ceiling: a block comment earlier on the same line shifts the column, since
     comments are blanked without keeping their width.
@@ -752,7 +813,7 @@ def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, st
     if local is not None:
         found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _PY_NAME, cleaned)
     elif language == "typescript":
-        found = _named_bindings(_TS_BINDINGS, cleaned)
+        found = _named_bindings(_TS_BINDINGS if jsx else _TS_BINDINGS_NO_JSX, cleaned)
         found |= _listed_bindings(_TS_TARGET_LISTS, _TS_IDENTIFIER, cleaned)
     else:
         found = _python_target_bindings(cleaned)
@@ -794,24 +855,58 @@ _CS_INVOKABLE = (
     ),
     re.compile(r"(?<![\w.])event\s+[^;{=]*?(?P<name>[A-Za-z_]\w*)\s*[;{=]"),
 )
+# VB.NET reads Event declarations and the first standard delegate declarator
+# before any parameter list or statement break. Ceiling: earlier names sharing
+# an As clause, deeply nested type arguments, and custom delegate types outside
+# Event are missed. RaiseEvent has no call-site capture.
+_VB_MEMBER_START = r"\A[^\n(:]*?(?<![\w.])"
+_VB_INVOKABLE = (
+    re.compile(
+        _VB_MEMBER_START + r"(?P<name>[a-z_]\w*)[ \t]+as[ \t]+"
+        r"(?:(?:global\.)?system\.)?(?:action|func|eventhandler)\b"
+        r"(?:[ \t]*\(\s*of\b(?:[^():=]|\([^():=]*\))*\))?(?![ \t]*[.(?])"
+    ),
+    re.compile(_VB_MEMBER_START + r"event[ \t]+(?P<name>[a-z_]\w*)\b"),
+)
+# Pascal reads known procedural type names and inline procedure of object.
+# Ceiling: custom names and aliases are missed, and known names can be shadowed.
+_PASCAL_INVOKABLE = (
+    re.compile(
+        r"(?<![\w.])property\s+(?P<name>[a-z_]\w*)\s*:\s*(?:\w+\.)*"
+        r"(?:tnotifyevent|tthreadmethod|tproc(?:edure)?|tfunc)\b(?!\.)"
+    ),
+    re.compile(
+        r"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*procedure(?:\s*\([^()]*\))?\s+of\s+object\b"
+    ),
+)
 _INVOKABLE_SHAPES = {
     "kotlin": _KT_INVOKABLE,
     "swift": (_SWIFT_INVOKABLE,),
     "csharp": _CS_INVOKABLE,
+    "vbnet": _VB_INVOKABLE,
+    "pascal": _PASCAL_INVOKABLE,
 }
 
 
 def holds_function(declaration: str, name: str, language: str) -> bool:
-    """Does Kotlin, Swift or C# *declaration* give property *name* a function value?
+    """Does *declaration* give member *name* a function value?
 
     Read with comments and string literals blanked, so text inside them never
     looks like a function type.
     """
-    code = [" "] * len(declaration)
-    quotes = "\"'" if language == "kotlin" else '"'
-    for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
-        code[index] = char
-    masked = "".join(code)
+    if language == "pascal":
+        masked = _PASCAL_NON_CODE.sub(" ", declaration)
+    else:
+        code = [" "] * len(declaration)
+        quotes = "\"'" if language == "kotlin" else '"'
+        for index, char, _ in scan_code(declaration, quotes=quotes, text_blocks=True):
+            code[index] = char
+        masked = "".join(code)
+    if language in {"vbnet", "pascal"}:
+        # Bare-name resolution still uses the original spelling at call sites.
+        masked, name = masked.lower(), name.lower()
+    if language == "vbnet":
+        masked = re.sub(r"(?m)(?:'|(?:^|:)[ \t]*rem\b)[^\n]*", "", masked)
     shapes = _INVOKABLE_SHAPES.get(language, ())
     return any(match.group("name") == name for shape in shapes for match in shape.finditer(masked))
 
@@ -1040,6 +1135,12 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "python": _HASH_COMMENT,
     "typescript": _LINE_COMMENT,
 }
+
+# Mask Pascal comments and strings together so quotes inside comments stay inert.
+_PASCAL_NON_CODE = re.compile(
+    rf"(?s:{_LANGUAGE_BLOCK_COMMENTS['pascal'].pattern})|{_LINE_COMMENT.pattern}|"
+    r"'(?:''|[^'\n])*'"
+)
 
 
 def _without_comments(text: str, language: str) -> str:
@@ -1306,6 +1407,36 @@ def _declaration_text(text: str, language: str) -> str:
     return java_code(text) if language == "java" else _without_comments(text, language)
 
 
+def _in_nested_go_struct(cleaned: str, offset: int) -> bool:
+    """Is the Go field at *offset* inside a single-line anonymous struct nested in another?
+
+    ``Cfg struct{ A *Api }`` and ``opts []struct{ A *Api }`` spell the inner
+    fields on the same line as their opener, so the line before the field
+    still holds an unclosed ``struct{``. The outer struct's own opener is the
+    type header (``type C struct{ ...``), which does not nest the field, and
+    a field after the nested struct closes (``... }; D *Real``) is not nested
+    either. A nested struct spelled multi-line opens on its own line, so its
+    fields are not caught here; that spelling already mis-attributes them on
+    main and is out of scope.
+    """
+    line_start = cleaned.rfind("\n", 0, offset) + 1
+    prefix = cleaned[line_start:offset]
+    header = _GO_TYPE_HEADER.match(prefix)
+    if header is not None:
+        prefix = prefix[header.end() :]
+    depth = 0
+    opened: list[int] = []
+    for token in _GO_STRUCT_TOKEN.finditer(prefix):
+        if token.group().startswith("struct"):
+            opened.append(depth)
+            depth += 1
+        elif token.group() == "{":
+            depth += 1
+        elif depth:
+            depth -= 1
+    return any(start < depth for start in opened)
+
+
 def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     """Every declaration *text* makes, in line order."""
     patterns = _LANGUAGE_PATTERNS.get(language)
@@ -1320,6 +1451,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     # One file writes the same type name hundreds of times, and normalising it
     # walks the string character by character. Resolve each spelling once.
     resolved: dict[str, tuple[str | None, bool]] = {}
+    named_traits: dict[str, bool] = {}
     found: list[Declaration] = []
     inside = _inside_parentheses(cleaned) if language in _PARAMETERS_AT_CLASS_SCOPE else None
     inside_type = _inside_ts_type(cleaned) if language == "typescript" else None
@@ -1332,14 +1464,18 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             keeps = _MATCH_CHECKS.get(pattern)
             if keeps is not None and not keeps(cleaned, match):
                 continue
+            if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
+                continue
             raw = match.group("type")
-            if raw not in resolved:
-                resolved[raw] = _usable_type_name(raw, language)
-                if resolved[raw][0] is None and (
-                    language in _MARKED_BUILTIN_LANGUAGES or _is_csharp_array(raw, language)
-                ):
-                    resolved[raw] = (_builtin_type_name(raw, language), False)
-            type_name, unwrapped = resolved[raw]
+            if not _reads_type(match, cleaned, named_traits):
+                continue
+            if pattern is _GO_FIELD and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
+                type_name, unwrapped = raw, False
+            else:
+                if raw not in resolved:
+                    resolved[raw] = _declared_type_name(raw, language)
+                type_name, unwrapped = resolved[raw]
             if type_name is None:
                 continue
             groups = match.groupdict()
@@ -1352,21 +1488,90 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 closer = ""
             if in_type_body is not None and not in_type_body(match.start()):
                 closer = ""
-            found.append(
-                Declaration(
-                    bisect_right(starts, match.start()),
-                    # Pascal is case-insensitive: its variable receivers arrive
-                    # folded too (languages/pascal_names.py).
-                    match.group("name").lower() if language == "pascal" else match.group("name"),
-                    type_name,
-                    closer,
-                    unwrapped,
-                    bool(groups.get("member")),
-                )
+            first = Declaration(
+                bisect_right(starts, match.start()),
+                # Pascal is case-insensitive: its variable receivers arrive
+                # folded too (languages/pascal_names.py).
+                match.group("name").lower() if language == "pascal" else match.group("name"),
+                type_name,
+                closer,
+                unwrapped or bool(groups.get("shared")),
+                bool(groups.get("member")),
             )
+            if pattern is _CPP_DECLARATION:
+                found.extend(_cpp_declarator_list(cleaned, match, first, starts))
+            else:
+                found.append(first)
 
     found.sort()
     return tuple(found)
+
+
+def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool]) -> bool:
+    """May *match*'s type be read at all, before it is normalised?
+
+    A Rust trait object or bound only when the file names its trait
+    (``_rust_file_names_trait``, cached per file in *named_traits*); a Go
+    field of another package's generic type (``eng.Inner[Actual]``) never,
+    since a hop through its parameters is not read.
+    """
+    raw = match.group("type")
+    if match.re is _RUST_ANNOTATED and match.group("object"):
+        trait = strip_type_arguments(raw).strip()
+        if trait not in named_traits:
+            named_traits[trait] = _rust_file_names_trait(cleaned, trait)
+        return named_traits[trait]
+    return not (
+        match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
+    )
+
+
+def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
+    """Does the Rust file declare *trait* or ``use`` it by name?
+
+    A trait object or bound (``&dyn T``, ``impl T``) is read only then: a glob
+    (``use std::io::*``) or the prelude brings in ``Write`` and ``IsTerminal``
+    with no line naming them, and a path (``dyn a::T``) is not looked up by
+    its tail. A standard trait is refused even when named, since the repo's
+    own trait of the name is then out of scope. Ceiling: a trait reached
+    through a parent module's glob (``use super::*``) is not read.
+    """
+    if not trait.isidentifier() or trait in _RUST_STD_TRAITS:
+        return False
+    name = re.escape(trait)
+    return bool(
+        re.search(rf"\btrait\s+{name}\b", cleaned)
+        or re.search(rf"\buse\b[^;]*\b{name}\b[^;]*;", cleaned)
+    )
+
+
+def _declared_type_name(raw: str, language: str) -> tuple[str | None, bool]:
+    """``_usable_type_name``, else the marked builtin a builtin-keeping language reads."""
+    usable = _usable_type_name(raw, language)
+    if usable[0] is None and (
+        language in _MARKED_BUILTIN_LANGUAGES or _is_csharp_array(raw, language)
+    ):
+        return _builtin_type_name(raw, language), False
+    return usable
+
+
+def _cpp_declarator_list(
+    cleaned: str, match: re.Match[str], first: Declaration, starts: list[int]
+) -> list[Declaration]:
+    """*first*, and each later declarator of its ``T a, *b;`` list, all closed by ``;``."""
+    later = _cpp_later_declarators(cleaned, match)
+    if not later:
+        return [first]
+    closer = ";" if first.closer == "," else first.closer
+    return [
+        first._replace(closer=closer),
+        *(
+            Declaration(
+                bisect_right(starts, at), name, first.type_name, closer and ";", first.unwrapped
+            )
+            for at, name in later
+        ),
+    ]
 
 
 def _builtin_type_name(raw: str, language: str) -> str | None:
@@ -1624,6 +1829,93 @@ def _top_level_arguments(text: str) -> list[str]:
             start = index + 1
     pieces.append(text[start:].strip())
     return pieces
+
+
+# How far an initializer is read for its end. A longer one (a lambda body)
+# drops the declarators after it, never the first one.
+_INITIALIZER_WINDOW = 400
+
+
+def _initializer_end(cleaned: str, index: int) -> int:
+    """Where the initializer starting at *index* ends: its top-level ``,`` or ``;``, else -1."""
+    depth = 0
+    for at in range(index, min(len(cleaned), index + _INITIALIZER_WINDOW)):
+        char = cleaned[at]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return -1
+        elif char in ",;" and not depth:
+            return at
+        elif char in "\"'<":
+            # Strings are not blanked and template arguments not matched here,
+            # so a comma in either would split the list.
+            return -1
+    return -1
+
+
+# What may stand before the type of a declaration list: specifiers, or a
+# label. Anything else (``x = a * b, c;``, ``typedef``, ``friend``, a ``for``
+# head), or a statement head further back than the window, leaves the list
+# unread.
+_STATEMENT_HEAD_WINDOW = 200
+_CPP_LIST_PREFIX = re.compile(
+    r"\s*(?:(?:const|static|mutable|volatile|constexpr|inline|thread_local|extern|"
+    r"class|struct)\s+)*"
+)
+
+
+def _cpp_starts_statement(cleaned: str, start: int) -> bool:
+    """Is the type at *start* the head of its statement, past specifiers alone?"""
+    low = max(0, start - _STATEMENT_HEAD_WINDOW)
+    opened = max(cleaned.rfind(stop, low, start) for stop in ";{}:") + 1
+    if not opened and low:
+        return False
+    return _CPP_LIST_PREFIX.fullmatch(cleaned, opened, start) is not None
+
+
+_CPP_SPACED_STAR = re.compile(r"\s[*&]{1,2}\s")
+
+
+def _cpp_later_declarators(cleaned: str, match: re.Match[str]) -> list[tuple[int, str]]:
+    """``(offset, name)`` of each declarator after the first of ``T a, *b = x, c;``.
+
+    Kept only when the list ends its statement at ``;``: anything else (a
+    parameter list, a template argument) gives none.
+    """
+    if not _cpp_opens_list(cleaned, match):
+        return []
+    at, later = match.end(), []
+    while True:
+        if cleaned.startswith("=", at):
+            at = _initializer_end(cleaned, at + 1)
+            if at < 0:
+                return []
+        if cleaned.startswith(";", at):
+            return later
+        declarator = _CPP_LATER_DECLARATOR.match(cleaned, at)
+        if declarator is None or not _closes_declarator(cleaned, declarator.end()):
+            return []
+        later.append((declarator.start("name"), declarator.group("name")))
+        at = declarator.end()
+
+
+def _closes_declarator(cleaned: str, at: int) -> bool:
+    """Does a ``,``, ``;`` or ``=`` (not ``==``) end a declarator at *at*?"""
+    return cleaned.startswith((",", ";", "="), at) and not cleaned.startswith("==", at)
+
+
+def _cpp_opens_list(cleaned: str, match: re.Match[str]) -> bool:
+    """Can the declaration *match* be the first of a list, at its statement's head?"""
+    at = match.end()
+    if not cleaned.startswith((",", "="), at) or cleaned.startswith("==", at):
+        return False
+    # ``a * b, c;`` multiplies: a declarator's star binds to one side.
+    if _CPP_SPACED_STAR.search(cleaned, match.end("type"), match.start("name")):
+        return False
+    return _cpp_starts_statement(cleaned, match.start())
 
 
 def _cpp_constructs_in_place(cleaned: str, match: re.Match[str]) -> bool:

@@ -307,7 +307,7 @@ def test_only_a_live_credential_is_critical() -> None:
             for i in range(10)
             for kind in ("performance", "shape")
         ),
-        secrets=(SecretFacts("src/config.py", "hardcoded_secret", 4, 'API_KEY = "sk_live_abc1"'),),
+        secrets=(SecretFacts("src/config.py", "stripe_key", 4, 'API_KEY = "sk_live_abc1"'),),
         fix_first=_fix_items(),
     )
     view = compose_actions(facts, now=NOW)
@@ -449,6 +449,13 @@ def test_fix_first_emits_now_and_next_and_leaves_later() -> None:
     assert len({a.action_id for a in actions}) == 2
 
 
+def test_fix_first_leaves_a_measured_hotspot_to_investigate() -> None:
+    items = _fix_items()
+    labelled = (replace(items[0], tier="investigate"), *items[1:])
+    actions = _run(code.fix_first, _facts(fix_first=labelled)).actions
+    assert [a.title for a in actions] == [items[1].title]
+
+
 def test_a_fix_first_row_reads_its_findings_severity() -> None:
     """GraphFlow's row said medium while its own severity fact said high."""
     from repowise.core.analysis.health.fix_first.model import FixFact
@@ -506,11 +513,44 @@ def test_fragile_file_does_not_repeat_a_file_fix_first_names() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_secret_in_code_is_act_now_critical() -> None:
-    s = SecretFacts("src/config.py", "hardcoded_secret", 4, 'API_KEY = "sk_live_abc"')
+def test_provider_key_in_code_is_act_now_critical() -> None:
+    s = SecretFacts("src/config.py", "stripe_key", 4, 'API_KEY = "sk_live_abc"')
     (a,) = _run(hygiene.live_secret, _facts(secrets=(s,))).actions
     assert (a.tier, a.severity) == ("act_now", "critical")
-    assert a.title == "Rotate the hard-coded secret in `src/config.py`"
+    assert a.title == "Rotate the Stripe secret key in `src/config.py`"
+    assert a.done_when == "Rotate the credential with its provider, then remove it from the file."
+
+
+def test_keyword_secret_in_code_is_a_plan_check_first() -> None:
+    """A public app key shipped on purpose reads the same as a private one, so
+    the step checks before it rotates."""
+    s = SecretFacts("plugins/catalog.py", "hardcoded_secret", 4, 'API_KEY = "rAz7UQYRao2j"')
+    (a,) = _run(hygiene.live_secret, _facts(secrets=(s,))).actions
+    assert (a.tier, a.severity) == ("plan", "high")
+    assert a.title == (
+        "Check whether the hard-coded secret in `plugins/catalog.py` is a private credential"
+    )
+    assert a.done_when == (
+        "Check whether this is a private credential; if it is, rotate it and move it out of the file."
+    )
+
+
+def test_a_provider_key_leads_a_file_that_also_holds_a_keyword_match() -> None:
+    found = (
+        SecretFacts("src/config.py", "hardcoded_password", 3, 'PASSWORD = "hunter2x9"'),
+        SecretFacts("src/config.py", "aws_access_key", 4, 'KEY = "AKIA****"'),
+    )
+    (a,) = _run(hygiene.live_secret, _facts(secrets=found)).actions
+    assert (a.tier, a.severity) == ("act_now", "critical")
+    assert a.title == "Rotate the AWS access key in `src/config.py`"
+
+
+def test_every_provider_key_format_has_a_label() -> None:
+    from repowise.core.analysis.security.paths import is_provider_key
+    from repowise.core.analysis.security.patterns import SECRET_KINDS as SCANNER_KINDS
+
+    providers = {k for k in SCANNER_KINDS if is_provider_key(k)}
+    assert providers <= set(hygiene.SECRET_KINDS)
 
 
 def test_public_env_secret_is_plan() -> None:
@@ -712,6 +752,33 @@ def test_runtime_missing_fires_only_with_something_to_run() -> None:
     assert (gone.status, gone.reason) == ("unavailable", "Not here.")
 
 
+def test_runtime_missing_stays_open_until_a_run_of_the_program_is_stored() -> None:
+    files = _many_files()
+    # Only test runs are stored and setup offers an entry point: a speed answer leads
+    # with neither, so the step stays, saying what is missing.
+    tests_only = RuntimeState("measured", ANCHOR, "head", 2, ("entry_point", "unit_test"))
+    (a,) = _run(signal.runtime_missing, _facts(files, runtime=tests_only)).actions
+    why = {w.label: (w.value, w.basis) for w in a.why}
+    assert why["runtime evidence"] == ("Tests or benchmarks only", "measured")
+    assert a.done_when == "A profile of a real run of the program is ingested."
+    assert "leads only with a run of the program" in a.impact
+    none = RuntimeState("unknown", targets=("entry_point", "unit_test"))
+    (b,) = _run(signal.runtime_missing, _facts(files, runtime=none)).actions
+    assert b.fingerprint != a.fingerprint and b.done_when == a.done_when
+    # A stale test-only run asks for the program's run, not for a refresh of the tests.
+    stale = replace(tests_only, status="stale", ingested_at=ANCHOR - timedelta(days=30))
+    assert _run(signal.runtime_missing, _facts(files, runtime=stale)).actions
+    assert _run(signal.runtime_stale, _facts(files, runtime=stale)).actions == ()
+    # A run of the program closes it; so does a repository where only tests can run.
+    led = replace(tests_only, leads=True)
+    assert _run(signal.runtime_missing, _facts(files, runtime=led)).actions == ()
+    only_tests = replace(tests_only, targets=("unit_test",))
+    assert _run(signal.runtime_missing, _facts(files, runtime=only_tests)).actions == ()
+    unknown_tests = RuntimeState("unknown", targets=("unit_test",))
+    (c,) = _run(signal.runtime_missing, _facts(files, runtime=unknown_tests)).actions
+    assert c.done_when == "A profile or benchmark run is ingested."
+
+
 def test_runtime_stale_asks_once_the_newest_run_is_old() -> None:
     old = RuntimeState("stale", ANCHOR - timedelta(days=30), "abc" * 10, 3)
     (a,) = _run(signal.runtime_stale, _facts(runtime=old)).actions
@@ -740,7 +807,7 @@ def _docs(n: int) -> tuple[DriftFacts, ...]:
 def _mixed() -> RepoFacts:
     return _facts(
         _many_files(),
-        secrets=(SecretFacts("src/config.py", "hardcoded_secret", 4, 'KEY = "sk_live_a1b2c3"'),),
+        secrets=(SecretFacts("src/config.py", "stripe_key", 4, 'KEY = "sk_live_a1b2c3"'),),
         drift=_docs(4),
         dead=tuple(DeadFacts(f"d{i}", "src/a.py", f"f{i}", 20) for i in range(3)),
     )

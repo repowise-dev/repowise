@@ -33,6 +33,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -57,6 +58,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -81,6 +83,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -106,7 +109,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/flat_match.rs": {
     "file_info": {
@@ -142,6 +146,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -166,6 +171,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -190,6 +196,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -211,7 +218,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/nested.rs": {
     "file_info": {
@@ -247,6 +255,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -271,6 +280,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -292,7 +302,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/perf_io_in_loop.rs": {
     "file_info": {
@@ -328,6 +339,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -352,6 +364,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -376,6 +389,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -400,6 +414,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -424,6 +439,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -448,6 +464,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -472,6 +489,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -496,6 +514,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -520,6 +539,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -544,6 +564,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -878,6 +899,7 @@
       }
     ],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   }
 }

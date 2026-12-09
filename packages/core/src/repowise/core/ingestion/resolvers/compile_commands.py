@@ -31,6 +31,7 @@ _MSVC_INCLUDE_OPTS = ("/external:I", "/imsvc", "/I")
 _INCLUDE_OPTS = ("-external:I", "-isystem", "-iquote", "-imsvc", "-I")
 # Nested response files deeper than this are a cycle or a broken build.
 _MAX_RSP_DEPTH = 8
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 def _driver_stem(token: str) -> str:
@@ -181,3 +182,37 @@ def entry_tokens(entry: dict, base_dir: Path) -> list[str]:
     if any(t.startswith("@") for t in tokens):
         tokens = expand_response_files(tokens, base_dir, windows=windows)
     return tokens
+
+
+def macro_settings_from_tokens(tokens: list[str]) -> dict[str, str | None]:
+    """``{name: value}`` for each ``-D`` and ``None`` for each ``-U`` in *tokens*, last wins.
+
+    ``-DNAME`` alone defines it as ``1``, as the compiler does. MSVC ``/D`` and
+    ``/U`` count for an MSVC-style command, with its ``NAME#value`` spelling. A
+    body that is no identifier (a ``/Users/..`` path under ``clang-cl``) is skipped.
+    """
+    msvc = is_msvc_style(tokens)
+    prefixes = ("-D", "-U", "/D", "/U") if msvc else ("-D", "-U")
+    settings: dict[str, str | None] = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        prefix = next((p for p in prefixes if tok.startswith(p)), None)
+        if prefix is not None:
+            body = tok[len(prefix) :]
+            if not body and i + 1 < len(tokens):
+                i += 1
+                body = tokens[i]
+            _record_setting(settings, body, undefine=prefix[1] == "U", msvc=msvc)
+        i += 1
+    return settings
+
+
+def _record_setting(
+    settings: dict[str, str | None], body: str, *, undefine: bool, msvc: bool
+) -> None:
+    """Record one ``NAME[=value]`` (or MSVC ``NAME#value``) option body."""
+    separator = re.search("[=#]" if msvc else "=", body)
+    name = body[: separator.start()] if separator else body
+    if _IDENTIFIER.fullmatch(name):
+        settings[name] = None if undefine else (body[separator.end() :] if separator else "1")

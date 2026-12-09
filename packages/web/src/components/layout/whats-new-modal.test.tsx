@@ -126,6 +126,26 @@ describe("WhatsNewModal", () => {
     expect(within(dialog).getByText(/A fix/)).toBeTruthy();
   });
 
+  it("gives a release newer than the running one the upgrade command, not links", () => {
+    render(
+      <WhatsNewModal
+        open
+        onOpenChange={() => {}}
+        version="0.57.0"
+        includeNewer
+        serverVersion="0.56.0"
+        upgradeCommand="uv tool upgrade repowise"
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("uv tool upgrade repowise").tagName).toBe("CODE");
+    expect(within(dialog).queryByRole("link", { name: /^Charts in chat/ })).toBeNull();
+    expect(within(dialog).queryByText("Open a repository to see it")).toBeNull();
+    // The installed release keeps neither the command nor the change.
+    fireEvent.click(within(dialog).getByRole("button", { name: /v0\.56\.0/ }));
+    expect(within(dialog).queryByText("uv tool upgrade repowise")).toBeNull();
+  });
+
   it("switches to an earlier release", () => {
     render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" />);
     const dialog = screen.getByRole("dialog");

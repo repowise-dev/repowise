@@ -55,6 +55,8 @@ class PlanState:
     model_embedder: str = "mock"
     #: Display names of the agents the run connects.
     agents: tuple[str, ...] = ()
+    #: ``{"id", "name"}`` for detected agents the run leaves unconnected.
+    also_installed: tuple[dict[str, str], ...] = ()
     editor_setup: bool = True
     sync: bool = True
     #: Old and new target of the global MCP entry; empty when it does not move.

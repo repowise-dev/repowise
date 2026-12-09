@@ -33,6 +33,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -57,6 +58,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -81,6 +83,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -106,7 +109,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "go"
   },
   "go/nested.go": {
     "file_info": {
@@ -142,6 +146,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -166,6 +171,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -190,7 +196,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "go"
   },
   "go/perf_io_in_loop.go": {
     "file_info": {
@@ -226,6 +233,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -250,6 +258,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -274,6 +283,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -298,6 +308,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -322,6 +333,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -346,6 +358,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -370,6 +383,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -394,6 +408,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -418,6 +433,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -735,6 +751,7 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "go"
   }
 }

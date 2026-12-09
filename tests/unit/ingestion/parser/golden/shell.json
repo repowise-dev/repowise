@@ -33,6 +33,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -57,6 +58,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -136,7 +138,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/functions.sh": {
     "file_info": {
@@ -172,6 +175,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -196,6 +200,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -220,6 +225,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -282,7 +288,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/sourcing.sh": {
     "file_info": {
@@ -318,6 +325,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -460,7 +468,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/zero_functions.sh": {
     "file_info": {
@@ -511,7 +520,8 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   },
   "shell/zshisms.zsh": {
     "file_info": {
@@ -547,6 +557,7 @@
         "is_exported_symbol": false,
         "is_declaration": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
         "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
@@ -589,6 +600,7 @@
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "shell"
   }
 }

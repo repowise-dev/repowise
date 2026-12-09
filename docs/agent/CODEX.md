@@ -47,7 +47,7 @@ startup_timeout_sec = 60
 hooks = true
 ```
 
-`required = true` makes Codex wait for the server before the first turn. Without it the first turn can start while the server is still booting, before the Repowise tools are in the tool catalog. The cost is that Codex does not start when `repowise` cannot be launched; `repowise doctor` reports that case with the fix. `startup_timeout_sec` is the ceiling for a slow cold start; a healthy server answers in a few seconds.
+`required = true` makes Codex wait for the server before the first turn. Without it the first turn can start while the server is still booting, before the Repowise tools are in the tool catalog. The cost is that Codex does not start when `repowise` cannot be launched, so `command` is the bare `repowise` only when it is on PATH; otherwise it is the absolute path of the install that wrote the entry (a virtualenv that is only active in your shell counts as not on PATH). `repowise doctor` reports an entry that cannot launch, with the fix. `startup_timeout_sec` is the ceiling for a slow cold start; a healthy server answers in a few seconds.
 
 `repowise agents add --target=codex` writes the entry in this shape and keeps any keys you added to the table.
 
@@ -149,7 +149,7 @@ Note this is the mirror image of Claude Code, where the commands come from the p
 
 ## AGENTS.md
 
-`repowise init --codex` generates a managed `AGENTS.md` by default. `repowise update` refreshes it when `editor_files.agents_md` is enabled, or when `--agents` is passed. The Repowise section is bounded by managed markers and user content outside the markers is preserved.
+`repowise init --codex` generates a managed `AGENTS.md` by default. `repowise update` refreshes an existing Repowise section in it and never creates the file unless `--agents` is passed. `editor_files.agents_md: false` turns the refresh off. The Repowise section is bounded by managed markers and user content outside the markers is preserved.
 
 `AGENTS.md` is a host-neutral convention rather than a Codex-only file: [OpenCode](OPENCODE.md) and [Hermes](HERMES.md) read the same path and manage the same section. All of them writing it is safe, because the section is idempotent. Removing one agent while another is still wired leaves the section in place and reports that it did, so the agent still using it does not silently lose its instructions.
 

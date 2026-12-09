@@ -273,3 +273,19 @@ def test_a_commit_after_the_last_head_check_is_indexed(repo, fake_repowise, tmp_
         f"the late commit was never indexed: {len(_ran(repo))} run(s)"
     )
     assert _wait_until(lambda: not (repo / _GUARD).exists(), timeout=15)
+
+
+def test_lines_after_the_block_run_without_an_index(tmp_path):
+    """The block shares the file with the user's hook: skipping itself must not end the script."""
+    repo = tmp_path / "bare"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    hook = repo / ".git" / "hooks" / "post-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n" + hooks._HOOK_SCRIPT + "echo ran > after.ran\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    subprocess.run(["sh", str(hook)], cwd=repo, check=True, timeout=30)
+    assert (repo / "after.ran").read_text(encoding="utf-8").strip() == "ran"

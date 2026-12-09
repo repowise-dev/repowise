@@ -89,21 +89,35 @@ async def collect_node_signals(
             signals[path] = existing
         return existing
 
-    # Git metadata: hotspot + churn + owner, with the file's stored origin
+    # Git metadata: hotspot + churn + owner, with the file's stored origin.
+    # Only the columns read here: a whole row carries the authors, commits and
+    # co-change JSON, which made this read several times slower.
     g, h = GitMetadata, HealthFileMetric
     git_q = (
-        select(g, h.code_origin, h.is_test)
+        select(
+            g.file_path,
+            g.is_hotspot,
+            g.churn_percentile,
+            g.primary_owner_name,
+            h.code_origin,
+            h.is_test,
+            h.id,
+        )
         .outerjoin(h, and_(h.repository_id == g.repository_id, h.file_path == g.file_path))
         .where(g.repository_id == repo_id)
     )
     if node_ids is not None:
         git_q = git_q.where(g.file_path.in_(node_ids))
-    for gm, code_origin, is_test in (await session.execute(git_q)).all():
-        s = _entry(gm.file_path)
-        s.is_hotspot = bool(gm.is_hotspot)
-        s.shown_hotspot = counts_as_hotspot(gm.is_hotspot, code_origin, is_test)
-        s.churn_percentile = gm.churn_percentile
-        s.primary_owner = gm.primary_owner_name
+    for path, is_hotspot, churn_pct, owner, code_origin, is_test, health_id in (
+        await session.execute(git_q)
+    ).all():
+        s = _entry(path)
+        s.is_hotspot = bool(is_hotspot)
+        s.shown_hotspot = counts_as_hotspot(
+            is_hotspot, code_origin, is_test, unscored_path=path if health_id is None else None
+        )
+        s.churn_percentile = churn_pct
+        s.primary_owner = owner
 
     # Dead-code findings (only open, unreachable_file)
     dead_q = select(DeadCodeFinding).where(
