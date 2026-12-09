@@ -1332,7 +1332,7 @@
       "gitlabHint": "Push events.",
       "signatureLabel": "Signature verification",
       "signatureHint": "Only pushes signed with your secret start a sync. Leave both unset while trying it locally.",
-      "serverOnly": "Set these in the server's environment, then restart it. This page cannot set them.",
+      "serverOnly": "Set each to a long random secret in the server's environment, restart the server, and give the webhook the same value. This page cannot set them.",
       "signaturePrompt": "Turn on webhook signature verification for my repowise server. Generate a random secret. Set it as REPOWISE_GITHUB_WEBHOOK_SECRET (for GitHub) or REPOWISE_GITLAB_WEBHOOK_TOKEN (for GitLab) in the environment the repowise server runs in, restart the server, then paste the same value into the webhook's Secret field in GitHub or Secret token field in GitLab."
     },
     "providerPanel": {
@@ -1448,6 +1448,7 @@
       "perRepoDefault": "Each client's default set",
       "perRepoDefaultCounts": "Each client's default, {standard} tools in Claude Code and {core} elsewhere",
       "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} set, {count, plural, one {# tool} other {# tools}}",
+      "perRepoDefaultChanged": "Each client's default, with tools added or removed",
       "perRepoCustom": "Custom list, {count, plural, one {# tool} other {# tools}}"
     },
     "provider": {
@@ -1500,6 +1501,8 @@
       }
     },
     "advanced": "Advanced",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
     "advancedHints": {
       "agents": "Which MCP tools agents get in this repository.",
       "models": "Decision capture, refactoring code generation and the docs export.",
@@ -3470,7 +3473,7 @@
       "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
       "telemetryCheckLabel": "Check whether it's on",
       "telemetryOffLabel": "Turn it off",
-      "telemetryOffHint": "Stops every usage count from this machine. Setting DO_NOT_TRACK=1 does the same.",
+      "telemetryOffHint": "Stops usage counts from repowise run by this user account. DO_NOT_TRACK=1 does the same wherever it is set.",
       "telemetryPrompt": "Turn off repowise's anonymous usage telemetry on this machine. Run repowise telemetry disable, then run repowise telemetry status and confirm it reports telemetry as disabled."
     },
     "row": {

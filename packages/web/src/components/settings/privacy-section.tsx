@@ -16,6 +16,7 @@ import { CopyLine, SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
  */
 export function PrivacySection() {
   const t = useTranslations("setup.settings");
+  const ts = useTranslations("settings");
   const tr = useTranslations("settings.registry");
   return (
     <SettingsRows>
@@ -30,6 +31,8 @@ export function PrivacySection() {
             label={tr("copyPrompt")}
             ariaLabel={`${tr("copyPrompt")}: ${t("telemetryOffLabel")}`}
             copyText={() => t("telemetryPrompt")}
+            copiedLabel={ts("copied")}
+            failedLabel={ts("copyFailed")}
           />
         </div>
       </SettingsRow>

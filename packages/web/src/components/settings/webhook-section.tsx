@@ -41,16 +41,19 @@ export function WebhookSection() {
           hint={t("webhook.signatureHint")}
         >
           {/* The server reads these from its environment, so the page can only
-              hand them over: copy each line, or copy a prompt for an agent. */}
+              hand over the names (never a placeholder value that would work as
+              a secret), or a prompt that has an agent generate and set one. */}
           <div className="flex flex-col items-start gap-2">
-            <CopyLine value="REPOWISE_GITHUB_WEBHOOK_SECRET=your-secret" copyLabel="REPOWISE_GITHUB_WEBHOOK_SECRET" className="w-full" />
-            <CopyLine value="REPOWISE_GITLAB_WEBHOOK_TOKEN=your-token" copyLabel="REPOWISE_GITLAB_WEBHOOK_TOKEN" className="w-full" />
+            <CopyLine value="REPOWISE_GITHUB_WEBHOOK_SECRET" copyLabel="REPOWISE_GITHUB_WEBHOOK_SECRET" className="w-full" />
+            <CopyLine value="REPOWISE_GITLAB_WEBHOOK_TOKEN" copyLabel="REPOWISE_GITLAB_WEBHOOK_TOKEN" className="w-full" />
             <p className="text-xs text-[var(--color-text-tertiary)]">{t("webhook.serverOnly")}</p>
             <AiPromptButton
               variant="ghost"
               label={tr("copyPrompt")}
               ariaLabel={`${tr("copyPrompt")}: ${t("webhook.signatureLabel")}`}
               copyText={() => t("webhook.signaturePrompt")}
+              copiedLabel={t("copied")}
+              failedLabel={t("copyFailed")}
             />
           </div>
         </SettingsRow>

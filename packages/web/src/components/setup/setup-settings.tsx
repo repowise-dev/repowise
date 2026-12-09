@@ -182,7 +182,7 @@ function RepoLinkRows({
   hrefFor: (repoId: string) => string;
   linkLabel: string;
   linkAria: (repo: string) => string;
-  detail?: (repoId: string) => ReactNode;
+  detail?: (repo: RepoResponse) => ReactNode;
 }) {
   const t = useTranslations("setup.settings");
   const indexed = repos.filter((r) => !r.id.startsWith("ws:") && r.workspace_status !== "needs_index");
@@ -198,7 +198,7 @@ function RepoLinkRows({
         >
           <span className="min-w-0">
             <span className="block truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
-            {detail?.(repo.id)}
+            {detail?.(repo)}
           </span>
           <Link href={hrefFor(repo.id)} className={SETTINGS_LINK} aria-label={linkAria(repo.name)}>
             {linkLabel}
@@ -231,7 +231,8 @@ export function McpToolsRepoLinks({ repos }: { repos: RepoResponse[] }) {
       hrefFor={(id) => repoSettingsHref(id, "agents")}
       linkLabel={t("chooseTools")}
       linkAria={(repo) => t("chooseToolsFor", { repo })}
-      detail={(id) => <McpToolsSummary repoId={id} />}
+      // A missing checkout has no config to read: the server would answer with defaults.
+      detail={(repo) => (repo.workspace_status === "missing_dir" ? null : <McpToolsSummary repoId={repo.id} />)}
     />
   );
 }

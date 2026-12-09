@@ -137,7 +137,7 @@ export function SettingsBlock({
   return (
     <div className="flex flex-col gap-3 border-t border-[var(--color-border-default)] py-4 first:border-t-0 first:pt-1">
       <div>
-        <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{title}</h3>
+        <h2 className="text-sm font-medium text-[var(--color-text-primary)]">{title}</h2>
         {description && (
           <p className="mt-0.5 max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
             {description}

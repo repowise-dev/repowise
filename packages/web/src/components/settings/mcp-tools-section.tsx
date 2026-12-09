@@ -32,13 +32,20 @@ export function mcpToolsSummaryText(
   surface: McpToolSurface,
   t: (key: string, values?: Record<string, string | number>) => string,
 ): string {
-  if (surface.override == null) {
+  // The same reading as core's `resolve_enabled_tools`: nothing set is each
+  // client's default, only +/- deltas change that default per client, a
+  // profile name is a set, anything else is an exact list.
+  const raw = surface.override ?? [];
+  const tokens = (Array.isArray(raw) ? raw : raw.split(/[\s,]+/)).filter(Boolean);
+  const count = surface.tools.filter((tool) => tool.enabled).length;
+  if (surface.profile) return t("perRepoProfile", { profile: surface.profile, count });
+  if (tokens.length === 0) {
     const standard = surface.profiles?.standard?.length;
     const core = surface.profiles?.core?.length;
     return standard && core ? t("perRepoDefaultCounts", { standard, core }) : t("perRepoDefault");
   }
-  const count = surface.tools.filter((tool) => tool.enabled).length;
-  return surface.profile ? t("perRepoProfile", { profile: surface.profile, count }) : t("perRepoCustom", { count });
+  if (tokens.every((tok) => tok.startsWith("+") || tok.startsWith("-"))) return t("perRepoDefaultChanged");
+  return t("perRepoCustom", { count });
 }
 
 /** The summary under a repository's row in global Agents; nothing until it loads or if it cannot. */

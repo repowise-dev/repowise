@@ -1146,7 +1146,7 @@
       "gitlabHint": "推送事件。",
       "signatureLabel": "签名校验",
       "signatureHint": "只有用你的密钥签名的推送才会触发同步。本地试用时两者都可不设置。",
-      "serverOnly": "请在服务器的运行环境中设置，然后重启服务器。本页面无法设置它们。",
+      "serverOnly": "在服务器的运行环境中把它们设为足够长的随机密钥，重启服务器，并在 webhook 中填入相同的值。本页面无法设置它们。",
       "signaturePrompt": "为我的 repowise 服务器开启 webhook 签名校验。生成一个随机密钥，在 repowise 服务器运行的环境中把它设置为 REPOWISE_GITHUB_WEBHOOK_SECRET（GitHub）或 REPOWISE_GITLAB_WEBHOOK_TOKEN（GitLab），重启服务器，然后把同一个值填入 GitHub webhook 的 Secret 字段或 GitLab webhook 的 Secret token 字段。"
     },
     "providerPanel": {
@@ -1261,7 +1261,8 @@
       "chooseToolsFor": "为 {repo} 选择工具",
       "perRepoDefault": "各客户端的默认工具集",
       "perRepoDefaultCounts": "各客户端的默认工具集：Claude Code 中 {standard} 个工具，其他客户端 {core} 个",
-      "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} 工具集，{count} 个工具",
+      "perRepoProfile": "{profile, select, core {核心} lean {精简} standard {标准} all {全部} other {{profile}}} 工具集，{count} 个工具",
+      "perRepoDefaultChanged": "各客户端的默认工具集，并增减了部分工具",
       "perRepoCustom": "自定义列表，{count} 个工具"
     },
     "provider": {
@@ -1314,6 +1315,8 @@
       }
     },
     "advanced": "高级",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
     "advancedHints": {
       "agents": "智能体在此仓库中可用的 MCP 工具。",
       "models": "决策捕获、重构代码生成和文档导出。",
@@ -3283,7 +3286,7 @@
       "telemetryDescription": "匿名使用统计从不包含代码、路径或名称，能看出修复最该用在哪里。本页面不会改变任何设置。请在本机终端中查看或关闭它。",
       "telemetryCheckLabel": "查看是否已开启",
       "telemetryOffLabel": "关闭遥测",
-      "telemetryOffHint": "停止从本机发送任何使用统计。设置 DO_NOT_TRACK=1 效果相同。",
+      "telemetryOffHint": "停止当前用户账户下运行的 repowise 发送使用统计。在任何环境中设置 DO_NOT_TRACK=1 效果相同。",
       "telemetryPrompt": "关闭本机上 repowise 的匿名使用遥测。运行 repowise telemetry disable，然后运行 repowise telemetry status，确认它显示遥测已关闭。"
     },
     "row": {

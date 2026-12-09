@@ -183,6 +183,21 @@ describe("tools per repository summary", () => {
     expect(mcpToolsSummaryText(set as never, t)).toBe('perRepoProfile:{"profile":"standard","count":1}');
   });
 
+  it("reads an empty list as each client's default", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: [] } as never, t)).toBe(
+      'perRepoDefaultCounts:{"standard":1,"core":1}',
+    );
+  });
+
+  it("says the default was changed when only +/- deltas are set", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: ["+get_dead_code"] } as never, t)).toBe(
+      "perRepoDefaultChanged:{}",
+    );
+    expect(mcpToolsSummaryText({ ...surface, override: "-get_answer" } as never, t)).toBe(
+      "perRepoDefaultChanged:{}",
+    );
+  });
+
   it("counts a custom list", () => {
     const custom = { ...surface, override: ["get_answer", "get_dead_code"], profile: null };
     expect(mcpToolsSummaryText(custom as never, t)).toBe('perRepoCustom:{"count":1}');
