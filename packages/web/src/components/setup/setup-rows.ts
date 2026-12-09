@@ -665,15 +665,21 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   }
   // A stored run counts once the `runtime_missing` step is gone: while it is open, only
   // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
-  // Connected when runs are stored, or when the server counts the running
-  // system done (a synced source such as an error tracker ranks no profile).
-  const facts = ladderFacts(s);
-  const stored =
-    (Boolean(o.evidenceStatus) && o.evidenceStatus !== "no_runtime_data") || (facts !== null && rungDone(facts, 5) === true);
-  if (stored && !setupStep(s, "runtime_missing")) {
+  if (runningSystemConnected(s, o) && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };
+}
+
+/**
+ * Runs are stored, or the server counts the running system done (a synced
+ * source such as an error tracker ranks no profile, so the status alone
+ * would read "no runtime data").
+ */
+function runningSystemConnected(s: SetupResponse, o: DeriveOptions): boolean {
+  if (o.evidenceStatus && o.evidenceStatus !== "no_runtime_data") return true;
+  const facts = ladderFacts(s);
+  return facts !== null && rungDone(facts, 5) === true;
 }
 
 /** `repowise config set-secret <VAR>`: the one step only the person can take. */
