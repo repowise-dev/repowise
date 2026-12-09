@@ -455,21 +455,21 @@ def _declare(monkeypatch, *pairs: tuple[str, str]) -> None:
     """The production code declares each ``(tracker, manifest)`` in *pairs*."""
     import repowise.core.evidence.runtime_setup as runtime_setup
 
-    async def declared(session, repo_id, label):
-        return tuple((name, f"{name}-sdk", manifest) for name, manifest in pairs)
+    async def declared(session, repo_id):
+        return tuple(pairs)
 
-    monkeypatch.setattr(runtime_setup, "production_dependencies", declared)
+    monkeypatch.setattr(runtime_setup, "error_reporters", declared)
 
 
-def _rows(monkeypatch, state: str, next_command: str | None) -> list:
-    """The catalog reads the Sentry row in *state*; returns the calls it got."""
+def _rows(monkeypatch, state: str, next_command: str | None, entry_id: str = "sentry") -> list:
+    """The catalog reads *entry_id*'s row in *state*; returns ``(root, environ)`` per call."""
     import repowise.core.plugins.catalog as catalog
 
     calls: list = []
 
     def rows(root, *, signals, environ=None, errors_stored=False):
-        calls.append(sorted(signals))
-        return [catalog.CatalogRow(catalog.entry("sentry"), state, next_command=next_command)]
+        calls.append((root, environ))
+        return [catalog.CatalogRow(catalog.entry(entry_id), state, next_command=next_command)]
 
     monkeypatch.setattr(catalog, "catalog_rows", rows)
     return calls
@@ -479,10 +479,13 @@ _PLAN = "repowise evidence setup --format json"
 
 
 @pytest.mark.asyncio
-async def test_the_empty_state_names_the_plugin_and_its_first_step(setup_mcp, monkeypatch):
+async def test_the_empty_state_names_the_plugin_and_its_first_step(
+    setup_mcp, monkeypatch, tmp_path
+):
     from repowise.core.plugins.catalog import entry
     from repowise.server.mcp_server import get_health
 
+    # Sentry wins over OpenTelemetry: its plugin syncs every window.
     _declare(monkeypatch, ("opentelemetry", "svc/go.mod"), ("sentry", "api/pyproject.toml"))
     calls = _rows(monkeypatch, "not_installed", "uv tool install repowise --with repowise-sentry")
     block = (await get_health(include=["errors"]))["errors"]
@@ -494,7 +497,38 @@ async def test_the_empty_state_names_the_plugin_and_its_first_step(setup_mcp, mo
             "command": "uv tool install repowise --with repowise-sentry",
         },
     }
-    assert calls == [["opentelemetry", "sentry"]]
+    assert [root for root, _ in calls] == [tmp_path]
+
+
+@pytest.mark.asyncio
+async def test_an_opentelemetry_tracker_names_its_own_step(setup_mcp, monkeypatch):
+    from repowise.core.plugins.catalog import entry
+    from repowise.server.mcp_server import get_health
+
+    _declare(monkeypatch, ("opentelemetry", "svc/go.mod"))
+    _rows(monkeypatch, "not_synced", entry("opentelemetry").verify, entry_id="opentelemetry")
+    block = (await get_health(include=["errors"]))["errors"]
+    assert block["connect"] == {
+        "plugin": "opentelemetry",
+        "unlocks": entry("opentelemetry").unlocks,
+        "command": "repowise evidence add traces.json",
+    }
+
+
+@pytest.mark.asyncio
+async def test_settings_resolve_from_the_served_checkouts_own_env(setup_mcp, monkeypatch, tmp_path):
+    from repowise.server.mcp_server import get_health
+
+    (tmp_path / ".repowise").mkdir(exist_ok=True)
+    (tmp_path / ".repowise" / ".env").write_text(
+        "REPOWISE_PLUGIN_SENTRY_TOKEN=from-this-checkout\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("REPOWISE_PLUGIN_SENTRY_TOKEN", raising=False)
+    _declare(monkeypatch, ("sentry", "api/pyproject.toml"))
+    calls = _rows(monkeypatch, "not_synced", "repowise sources sync --source sentry")
+    await get_health(include=["errors"])
+    [(_, environ)] = calls
+    assert environ["REPOWISE_PLUGIN_SENTRY_TOKEN"] == "from-this-checkout"
 
 
 @pytest.mark.asyncio
@@ -537,10 +571,10 @@ async def test_a_failed_tracker_read_keeps_the_empty_state(setup_mcp, monkeypatc
     import repowise.core.evidence.runtime_setup as runtime_setup
     from repowise.server.mcp_server import get_health
 
-    async def broken(session, repo_id, label):
+    async def broken(session, repo_id):
         raise RuntimeError("no such column: code_origin")
 
-    monkeypatch.setattr(runtime_setup, "production_dependencies", broken)
+    monkeypatch.setattr(runtime_setup, "error_reporters", broken)
     assert (await get_health(include=["errors"]))["errors"] == {"status": "no_error_runs"}
 
 

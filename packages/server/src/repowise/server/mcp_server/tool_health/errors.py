@@ -16,7 +16,9 @@ candidates; it never says a change caused the error.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +28,7 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.server.mcp_server._error_groups import group_brief, release_note, run_brief
 
 if TYPE_CHECKING:
-    from repowise.core.plugins.catalog import CatalogEntry, Signal
+    from repowise.core.plugins.catalog import CatalogEntry, CatalogRow
 
 _log = logging.getLogger("repowise.mcp.health")
 
@@ -39,9 +41,11 @@ SUSPECTS_PER_GROUP = 3
 
 
 async def attach_errors(
-    result: dict[str, Any], session: Any, repository: Any, req: Any, pop: Any
+    result: dict[str, Any], session: Any, repository: Any, req: Any, pop: Any, root: Path
 ) -> None:
-    """``result["errors"]`` when ``include`` asks for it; a targeted call reads its files only."""
+    """``result["errors"]`` when ``include`` asks for it; a targeted call reads its files only.
+
+    *root* is the checkout the call serves, where the empty state reads plugin state."""
     if "errors" not in req.include_set:
         return
     files = list(pop.target_paths or ()) if pop.scoped else None
@@ -49,13 +53,13 @@ async def attach_errors(
         # A savepoint: get_health reads on after this, and a failed statement
         # (a store older than the table) must not abort its transaction.
         async with session.begin_nested():
-            result["errors"] = await errors_block(session, repository, req, files)
+            result["errors"] = await errors_block(session, repository, req, files, root)
     except Exception:  # The response stands without the block.
         _log.debug("get_health: error groups read failed", exc_info=True)
 
 
 async def errors_block(
-    session: Any, repository: Any, req: Any, files: Sequence[str] | None
+    session: Any, repository: Any, req: Any, files: Sequence[str] | None, root: Path
 ) -> dict[str, Any]:
     """The ``errors`` block, or ``{"status": "no_error_runs"}`` when no error run is stored."""
     from repowise.core.persistence.crud import error_groups, function_row_tests
@@ -69,7 +73,7 @@ async def errors_block(
         limit=None if files is not None else max(req.cursor + cap, 1),
     )
     if found is None:
-        return await _no_error_runs(session, repository)
+        return await _no_error_runs(session, repository.id, root)
     ranked = sorted(found["groups"], key=most_users)
     shown = ranked[req.cursor : req.cursor + cap]
     raised = {g["raised_in"] for g in shown if g["raised_in"]}
@@ -84,46 +88,56 @@ async def errors_block(
     return _block(found, groups, shown, total, req.cursor)
 
 
-async def _no_error_runs(session: Any, repository: Any) -> dict[str, Any]:
+async def _no_error_runs(session: Any, repo_id: str, root: Path) -> dict[str, Any]:
     """The empty state, with ``connect`` when the production code reports to an
     error tracker: its catalog ``plugin``, what connecting it gives and the next
     step left. Nothing more when none is declared, so a repository with no
     tracker pays nothing."""
-    from repowise.core.plugins.catalog import CATALOG, load_signals
+    from repowise.core.evidence.runtime_setup import error_reporters
+    from repowise.core.evidence.setup import errors_reporter
+    from repowise.core.plugins.catalog import entry
 
-    root = Path(repository.local_path)
     try:
         # Its own savepoint: an index older than a column it reads keeps the
         # empty state instead of losing the block.
         async with session.begin_nested():
-            signals = await load_signals(session, repository.id, root)
+            reporter = errors_reporter(await error_reporters(session, repo_id))
     except Exception:
         _log.debug("get_health: error tracker read failed", exc_info=True)
-        return {"status": NO_ERROR_RUNS}
-    # Catalog order offers Sentry, which syncs every window, before OpenTelemetry.
-    tracker = next((e for e in CATALOG if e.id in signals and "error_event" in e.kinds), None)
+        reporter = None
+    tracker = entry(reporter[0]) if reporter is not None else None
     if tracker is None:
         return {"status": NO_ERROR_RUNS}
-    return {"status": NO_ERROR_RUNS, "connect": _connect(root, tracker, signals)}
+    return {"status": NO_ERROR_RUNS, "connect": await _connect(root, tracker)}
 
 
-def _connect(root: Path, tracker: CatalogEntry, signals: Mapping[str, Signal]) -> dict[str, Any]:
+async def _connect(root: Path, tracker: CatalogEntry) -> dict[str, Any]:
     """*tracker*'s first step left from its catalog row (install, a setting, a
     first sync) and what it unlocks; the evidence plan when the row cannot be
     read or reads synced with no run stored."""
     from repowise.core.evidence.setup import SETUP_COMMAND
-    from repowise.core.plugins.catalog import catalog_rows
 
     try:
-        # The MCP server loaded the repository's .env at start, so the process
-        # environment is what plugin settings resolve from.
-        row = next(r for r in catalog_rows(root, signals=signals) if r.entry.id == tracker.id)
+        row = await asyncio.to_thread(_catalog_row, root, tracker.id)
     except Exception:
         _log.debug("get_health: plugin catalog read failed", exc_info=True)
         row = None
     if row is None or row.next_command is None:
         return {"plugin": tracker.id, "command": SETUP_COMMAND}
     return {"plugin": tracker.id, "unlocks": tracker.unlocks, "command": row.next_command}
+
+
+def _catalog_row(root: Path, entry_id: str) -> CatalogRow | None:
+    """*entry_id*'s catalog row for the checkout at *root*."""
+    from repowise.core.plugins.catalog import catalog_rows
+    from repowise.core.repo_config import load_repo_env
+
+    # Settings resolve as a sync run in *root* would see them: the process
+    # environment over the checkout's own .env (the server loaded only the one
+    # it started in). Signals only order rows, and the tracker is chosen already.
+    environ = {**load_repo_env(root), **os.environ}
+    rows = catalog_rows(root, signals={}, environ=environ)
+    return next((r for r in rows if r.entry.id == entry_id), None)
 
 
 def _block(
