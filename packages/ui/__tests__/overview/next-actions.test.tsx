@@ -83,7 +83,8 @@ describe("NextActions", () => {
       "aria-checked",
       "true",
     );
-    expect(screen.getByText("Unknown, no report")).toBeInTheDocument();
+    // The why figures live in the drawer, not on the row.
+    expect(within(row).queryByText("Unknown, no report")).toBeNull();
   });
 
   it("switches horizon with the segmented control", () => {
@@ -149,14 +150,36 @@ describe("NextActions", () => {
     await waitFor(() => expect(screen.getByText(/Raise test coverage/)).toBeInTheDocument());
   });
 
+  it("shows the top rows first, then Show all", () => {
+    const many = [1, 2, 3, 4].map((n) => action({ id: `a${n}`, title: `Fix item ${n}`, horizons: ["week"] }));
+    render(<NextActions data={response(many, [])} hrefFor={() => null} preview={3} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 4" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  it("says so in one line when no time frame holds work, setup steps aside", () => {
+    const setupOnly = action({ id: "s1", tier: "improve_signal", horizons: ["week", "quarter"] });
+    render(
+      <NextActions
+        data={response([setupOnly], [setupOnly])}
+        hrefFor={() => null}
+        emptyLine="Nothing to do this week."
+      />,
+    );
+    expect(screen.getByText("Nothing to do this week.")).toBeInTheDocument();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
   it("renders nothing for a server that predates actions", () => {
     const { container } = render(<NextActions data={null} hrefFor={() => null} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders open with the time frame in the header by default", () => {
+  it("renders open but foldable by default, with the time frame under the summary", () => {
     const { container } = render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
-    expect(container.querySelector("details")).toBeNull();
+    expect(container.querySelector("details")?.hasAttribute("open")).toBe(true);
     expect(screen.getByRole("heading", { name: "Do next" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /This quarter/ })).toBeInTheDocument();
     expect(screen.queryByText(/suggested/)).toBeNull();
@@ -272,6 +295,23 @@ describe("the status sentence", () => {
     }
   });
 
+  it("counts setup steps beside the work in the sentence, the tab and the folded heading", () => {
+    const now = action({ id: "n", tier: "act_now", horizons: ["week"] });
+    const steps = ["s1", "s2"].map((id) =>
+      action({ id, tier: "improve_signal", rule: "sync_hook_missing", horizons: ["week"] }),
+    );
+    const { container } = render(
+      <NextActions data={response([now, ...steps], [])} hrefFor={() => null} defaultOpen={false} />,
+    );
+    expect(
+      screen.getByText(
+        "1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now · 2 setup steps.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Do next · 1 · 2 setup steps" })).toBeInTheDocument();
+    expect(within(container).getByRole("radio", { name: /This week/ })).toHaveTextContent("1 + 2");
+  });
+
   it("points to the other time frame when the open one is clear and no summary is sent", () => {
     render(<NextActions data={response([], [action()])} hrefFor={() => null} />);
     fireEvent.click(screen.getByRole("radio", { name: /This week/ }));
@@ -290,11 +330,24 @@ describe("actionHref", () => {
       actionHref(action({ surface: "performance", evidence_ids: ["perf2_x"] }), "/repos/r"),
     ).toBe("/repos/r/code-health?tab=performance&opportunity=perf2_x");
     expect(
+      actionHref(action({ surface: "performance", evidence_ids: ["perf2_x"] }), "/repos/r", {
+        performancePath: "production",
+      }),
+    ).toBe("/repos/r/production?opportunity=perf2_x");
+    expect(
+      actionHref(action({ surface: "performance", evidence_ids: [] }), "/repos/r", {
+        performancePath: "production",
+      }),
+    ).toBe("/repos/r/production");
+    expect(
       actionHref(
         action({ surface: "decisions", target: { kind: "decision", path: "d1", symbol: null } }),
         "/repos/r",
       ),
     ).toBe("/repos/r/decisions/d1");
+    expect(
+      actionHref(action({ surface: "setup", rule: "sync_hook_missing" }), "/repos/r"),
+    ).toBe("/repos/r/settings/setup#sync_hook_missing");
   });
 });
 
@@ -341,12 +394,14 @@ describe("the fix_first rule", () => {
     ],
   });
 
-  it("renders title, file:line and why on the row", () => {
+  it("keeps the row to title and file:line, and opens the why in the drawer", async () => {
     render(<NextActions data={response([fixFirst], [])} hrefFor={() => null} />);
     const row = screen.getByRole("listitem", { name: /Open Extract lines 60-122/ });
     expect(within(row).getByText("packages/cli/src/repowise/cli/ui/repo_scanner.py:60")).toBeInTheDocument();
-    expect(within(row).getByText(/CCN 15, 44 lines/)).toBeInTheDocument();
-    expect(within(row).getByText("+1.7 health on this file")).toBeInTheDocument();
+    expect(within(row).queryByText("+1.7 health on this file")).toBeNull();
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("+1.7 health on this file")).toBeInTheDocument();
   });
 
   it("hands the item to the host's prompt, and no hot-path copy remains", async () => {

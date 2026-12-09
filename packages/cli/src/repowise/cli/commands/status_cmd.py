@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import subprocess
 from datetime import UTC
@@ -37,6 +36,7 @@ from repowise.cli.ui.mode_names import (
 from repowise.cli.ui.subscription import upgrade_route
 from repowise.core.decision_lanes import lanes_label, pending_decision_lanes
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.fsutils import directory_bytes
 from repowise.core.index_scope import (
     answers_upgrade_line,
     fast_to_full_command,
@@ -49,18 +49,6 @@ from repowise.core.update_lock import stuck_update_line
 # ---------------------------------------------------------------------------
 # Workspace status
 # ---------------------------------------------------------------------------
-
-
-def _index_storage_bytes(repowise_dir: Path) -> int:
-    """Return total on-disk size of a repo's ``.repowise/`` directory."""
-    if not repowise_dir.is_dir():
-        return 0
-    total = 0
-    for path in repowise_dir.rglob("*"):
-        if path.is_file():
-            with contextlib.suppress(OSError):
-                total += path.stat().st_size
-    return total
 
 
 def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
@@ -374,7 +362,8 @@ def _answers_line(repo_path: Path, scope: dict[str, Any]) -> str | None:
 
 
 def _query_page_count(repo_path: Path) -> int:
-    """Return the number of generated wiki pages for a repo, or 0."""
+    """Return the number of wiki pages a repo holds (tombstones left out, as
+    the Docs tree and Overview count them), or 0."""
 
     async def _query() -> int:
         from sqlalchemy import func as sa_func
@@ -385,6 +374,7 @@ def _query_page_count(repo_path: Path) -> int:
             create_session_factory,
             get_session,
         )
+        from repowise.core.persistence.crud.tombstoned_pages import live_page
         from repowise.core.persistence.models import Page, Repository
 
         url = get_db_url_for_repo(repo_path)
@@ -402,7 +392,7 @@ def _query_page_count(repo_path: Path) -> int:
                 count_result = await session.execute(
                     sa_select(sa_func.count())
                     .select_from(Page)
-                    .where(Page.repository_id == repo_id)
+                    .where(Page.repository_id == repo_id, live_page())
                 )
                 return int(count_result.scalar_one() or 0)
         finally:
@@ -571,12 +561,15 @@ def _query_health_line(repo_path: Path) -> str | None:
     # the bounded /10 average trails in parens, never as a verification claim.
     perf = data.get("performance_average")
     causes = data.get("performance_causes")
-    perf_part = (
-        f" · {causes['now']} of {causes['production']} production perf causes "
-        f"worth fixing now ({format_score(perf)})"
-        if perf is not None and causes
-        else ""
-    )
+    if perf is None or not causes:
+        perf_part = ""
+    elif not causes["production"]:
+        perf_part = f" · no production perf causes ({format_score(perf)})"
+    else:
+        perf_part = (
+            f" · {causes['now']} of {causes['production']} production perf causes "
+            f"worth fixing now ({format_score(perf)})"
+        )
     # ``None`` when the repo has no hotspot files, so the segment is dropped
     # rather than printing a 10.0 that would read as "your hotspots are
     # perfect" when there are none to score.
@@ -704,6 +697,7 @@ def _next_actions_summary(view: dict | None) -> dict | None:
             for name, h in view["horizons"].items()
         },
         "unavailable": sorted(view.get("unavailable") or {}),
+        "setup": view.get("setup"),
     }
 
 
@@ -727,6 +721,41 @@ def _next_actions_lines(view: dict | None) -> list[str]:
         lines.append(f"  {render_title(top['title'])}")
         lines.append("  [dim]Run [bold]repowise next[/bold] for the list.[/dim]")
     return lines
+
+
+def _setup_tail(repo_path: Path, view: dict | None) -> str | None:
+    """The agent-pass offer, on the first status after the first agent call, once."""
+    from repowise.core.analysis.actions.rules._text import plural
+    from repowise.core.setup_state import read_setup_state, write_setup_state
+
+    setup = (view or {}).get("setup") or {}
+    if not setup.get("offer") or read_setup_state(repo_path).get("status_tail_shown"):
+        return None
+    write_setup_state(repo_path, status_tail_shown=True)
+    from repowise.cli.commands.next_cmd import PROMPT_LINE
+
+    return (
+        f"[cyan]●[/cyan] {plural(setup['open'], 'setup step')} left. "
+        f"Your agent can finish them: [bold]{PROMPT_LINE}[/bold]"
+    )
+
+
+def _evidence_freshness(repo_path: Path) -> dict | None:
+    """The block ``doctor``'s evidence rows read; ``None`` without a store.
+
+    A store that cannot be read says so under ``error`` (with ``fix`` for one
+    an older repowise wrote), so it never reads like a repository with none.
+    """
+    from repowise.cli.commands._evidence_freshness import stored_freshness
+    from repowise.cli.helpers import StaleIndexError
+    from repowise.core.evidence.setup import UPDATE_COMMAND
+
+    try:
+        return stored_freshness(repo_path)
+    except StaleIndexError as exc:
+        return {"error": exc.message, "fix": UPDATE_COMMAND}
+    except Exception as exc:  # the rest of status still answers
+        return {"error": f"{type(exc).__name__}: {exc}", "fix": None}
 
 
 def _format_relative_time(iso_timestamp: str | None) -> str:
@@ -810,7 +839,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             pages=page_count,
             docs_mode=resolve_docs_mode(repo_state),
             index_scope=resolve_index_scope(repo_state, {}),
-            storage_bytes=_index_storage_bytes(repowise_dir),
+            storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
             stale=is_stale,
             commits_behind=behind,
@@ -1011,7 +1040,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
     state = load_state(repo_path)
     scope = resolve_index_scope(state, load_config(repo_path))
-    storage_bytes = _index_storage_bytes(repowise_dir)
+    storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
     git_history_is_stale = _refresh_git_history_coverage(
@@ -1063,6 +1092,9 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "stale_pages": stale_pages,
                 "health": _query_health(repo_path),
                 "next_actions": _next_actions_summary(_load_actions(repo_path) if has_db else None),
+                # Coverage and runtime evidence: present, commit, age, fresh or stale.
+                # ``None`` without a store, as the reader opens none.
+                "evidence_freshness": _evidence_freshness(repo_path),
                 "index_scope": scope,
                 "upgrade_command": upgrade_command(scope),
                 "model_command": model_command(scope),
@@ -1171,8 +1203,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         parts = [_answers_line(repo_path, scope)]
         if scope["search"]["semantic"] != "available":
             reindex = scope["search"]["next_command"] or "repowise reindex"
-            parts.append(f"{reindex} adds semantic search")
-        console.print(f"[dim]{'; '.join(p for p in parts if p)}.[/dim]")
+            parts.append(f"{reindex} adds semantic search.")
+        console.print(f"[dim]{' '.join(p for p in parts if p)}[/dim]")
     elif upgrade_command(scope):
         console.print(
             f"[dim]Index only: no documentation yet. {upgrade_command(scope)} builds it from "
@@ -1180,10 +1212,14 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         )
 
     if stale_pages:
+        from repowise.cli.commands._page_freshness import WHOLE_WIKI_REMEDY, stale_remedy
         from repowise.cli.commands.update_cmd.catch_up import catch_up_command
 
+        remedy = (
+            WHOLE_WIKI_REMEDY if stale_remedy(state, repo_path) == "model" else "refreshes them"
+        )
         console.print(
-            f"[dim]{stale_pages} stale page(s): {catch_up_command(repo_path)} refreshes them.[/dim]"
+            f"[dim]{stale_pages} stale page(s): {catch_up_command(repo_path)} {remedy}.[/dim]"
         )
 
     if not has_db:
@@ -1225,11 +1261,32 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
 
 def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -> list[str]:
     """What to do next: resume an unfinished index, or the next actions; then settings."""
+    from repowise.core.setup_state import suggestions_unlocked
+
+    view = None
     if incomplete is not None:
         lines = [_incomplete_line(incomplete)]
     else:
-        lines = _next_actions_lines(_load_actions(repo_path))
-    settings_line = suggested_line(len(suggested_for(repo_path)), path)
-    if settings_line:
-        lines.append(f"[dim]{settings_line}[/dim]")
+        view = _load_actions(repo_path)
+        lines = _next_actions_lines(view)
+        lines += [t for t in (_agent_line(repo_path, view), _setup_tail(repo_path, view)) if t]
+    if suggestions_unlocked(repo_path, view):
+        settings_line = suggested_line(len(suggested_for(repo_path)), path)
+        if settings_line:
+            lines.append(f"[dim]{settings_line}[/dim]")
     return lines
+
+
+def _agent_line(repo_path: Path, view: dict | None) -> str | None:
+    """While no agent has called the index: connect one, or restart the configured one and ask."""
+    if view is None:
+        return None
+    from rich.markup import escape
+
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    step = view_onboarding(view, repo_path)
+    if step is None or step["stage"] != "connect_agent":
+        return None
+    command = f" [bold]{escape(step['command'])}[/bold]" if step["command"] else ""
+    return f"{escape(step['impact'])}{command}"

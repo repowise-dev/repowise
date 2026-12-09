@@ -51,7 +51,9 @@ import structlog
 
 from .cohesion import OWN_TYPE_NAME_HINT, withdraw_declaration_hint
 from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, ParsedFile
+from .resolution_containment import Failure, resolve_contained
 from .symbol_identity import file_of_symbol
+from .ts_declarations import is_declaration_file
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -741,12 +743,12 @@ def _find_unique_ambient_declaration(
     defined_names: dict[str, set[str]],
     ctx: ResolverContext,
 ) -> str | None:
-    """Resolve an unimported type from one ambient ``.d.ts`` owner."""
+    """Resolve an unimported type from one ambient declaration-file owner."""
     owners_by_name = getattr(ctx, "_ts_ambient_type_owners", None)
     if owners_by_name is None:
         owners_by_name: dict[str, list[str]] = {}
         for path, names in defined_names.items():
-            if not path.endswith(".d.ts") or not graph.has_node(path):
+            if not is_declaration_file(path) or not graph.has_node(path):
                 continue
             ambient_names = _ambient_declaration_names(path, names, ctx)
             for name in ambient_names:
@@ -980,6 +982,63 @@ def _apex_namespaces(ctx: ResolverContext) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Strategy: Ruby (Rails / Zeitwerk)
+# ---------------------------------------------------------------------------
+
+# References whose target's methods the referencing file's own bare calls can
+# reach: a superclass and a module mixed in. Any other constant mention
+# (``Foo.bar``, ``Foo::Bar.new``) records a use but brings no names into scope.
+_RUBY_SCOPE_ORIGINS = frozenset({"extends", "mixin"})
+
+
+def _resolve_ruby_type_refs(
+    parsed: ParsedFile,
+    ctx: ResolverContext,
+    graph: nx.DiGraph,
+    defined_names: dict[str, set[str]],
+) -> int:
+    """Resolve Ruby constant references through the Zeitwerk index.
+
+    Rails code names its dependencies as constants and lets Zeitwerk load
+    them, so ``ConversationFinder.new`` is the only sign the controller uses
+    ``app/finders/conversation_finder.rb``. ``Foo::BAR`` names ``Foo``: an
+    unresolved path is retried without its last segment. A repo without
+    ``config/application.rb`` has no index and gets no edges.
+    """
+    from .resolvers.ruby_rails import get_or_build_rails_index
+    from .type_names import bare_type_name, type_qualifier
+
+    if not parsed.type_refs:
+        return 0
+    index = get_or_build_rails_index(ctx)
+    if index is None:
+        return 0
+    from_path = parsed.file_info.path
+    emitted = 0
+    for ref in parsed.type_refs:
+        constant, target = ref.type_name, None
+        while target is None:
+            target = index.resolve(constant, from_path)
+            if target is None:
+                constant = type_qualifier(constant)
+                if constant.strip(":") == "":
+                    break
+        if target is None or target == from_path or not graph.has_node(target):
+            continue
+        _add_or_merge_type_use_edge(
+            graph,
+            src=from_path,
+            dst=target,
+            # The class name the target defines, as the unused-export pass reads it.
+            type_name=bare_type_name(constant),
+            origin=ref.origin,
+            widens_scope=ref.origin in _RUBY_SCOPE_ORIGINS,
+        )
+        emitted += 1
+    return emitted
+
+
+# ---------------------------------------------------------------------------
 # Strategy registry
 # ---------------------------------------------------------------------------
 
@@ -1001,6 +1060,7 @@ _STRATEGIES: dict[str, Strategy] = {
     "java": _resolve_jvm_type_refs,
     "kotlin": _resolve_jvm_type_refs,
     "apex": _resolve_apex_type_refs,
+    "ruby": _resolve_ruby_type_refs,
 }
 
 
@@ -1008,19 +1068,35 @@ def resolve_type_refs(
     parsed_files: dict[str, ParsedFile],
     ctx: ResolverContext,
     graph: nx.DiGraph,
+    failures: list[Failure] | None = None,
 ) -> dict[str, int]:
     """Dispatch each parsed file to its language's type-ref strategy.
 
-    Returns a per-language emitted-edge count for logging.
+    Returns a per-language emitted-edge count for logging. A file whose
+    strategy raises is recorded in *failures* and skipped
+    (:mod:`.resolution_containment`).
     """
     counts: dict[str, int] = {}
+    failures = [] if failures is None else failures
     defined_names = _build_defined_name_index(graph)
     for parsed in parsed_files.values():
         lang = parsed.file_info.language
         strategy = _STRATEGIES.get(lang)
         if strategy is None:
             continue
-        emitted = strategy(parsed, ctx, graph, defined_names)
+        src = parsed.file_info.path
+        had = set(graph.successors(src)) if src in graph else set()
+        emitted = resolve_contained(
+            failures, "type_refs", src, strategy, parsed, ctx, graph, defined_names
+        )
+        if emitted is None:
+            # Strategies write as they go: drop the edges this file added. A
+            # name merged into an edge it already had stays, as a fact it did read.
+            if src in graph:
+                graph.remove_edges_from(
+                    [(src, d) for d in list(graph.successors(src)) if d not in had]
+                )
+            continue
         if lang in _OWN_TYPE_FIRST_LANGUAGES:
             _mark_own_name_edges(parsed, graph)
         if emitted:

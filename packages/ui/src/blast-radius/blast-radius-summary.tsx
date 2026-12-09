@@ -5,7 +5,7 @@ interface BlastRadiusSummaryProps {
   result: BlastRadiusResponse;
 }
 
-/** Four-stat summary card sitting beside the RiskScoreCard. */
+/** Four-stat summary card: direct risks, transitive files, co-change warnings, test gaps. */
 export function BlastRadiusSummary({ result }: BlastRadiusSummaryProps) {
   const stats = [
     { label: "Direct Risks", value: result.direct_risks.length },

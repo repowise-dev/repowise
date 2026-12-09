@@ -98,7 +98,14 @@ def test_standard_run_and_first_fast_run_are_untouched() -> None:
 def _run(tmp_path: Path, **opts) -> SimpleNamespace:
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / "state.json").write_text(json.dumps(_model_state()))
-    defaults = {"run_mode": "standard", "index_only": True, "force": False, "yes": False}
+    defaults = {
+        "run_mode": "standard",
+        "index_only": True,
+        "force": False,
+        "yes": False,
+        "approve_spend": False,
+        "progress": "rich",
+    }
     return SimpleNamespace(repo_path=tmp_path, opts=SimpleNamespace(**{**defaults, **opts}))
 
 
@@ -123,3 +130,26 @@ def test_template_reinit_still_refuses_without_confirmation(tmp_path: Path, monk
 
     with pytest.raises(click.ClickException):
         _prepare._confirm_wiki_overwrite(run)
+
+
+def test_json_progress_refuses_to_replace_written_docs_without_yes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``--progress json`` turns prompts off; it is no consent to replace written pages."""
+    import click
+    import pytest
+
+    monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
+    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        click, "confirm", lambda *a, **k: pytest.fail("no prompt in --progress json")
+    )
+
+    # resolve_structural_flags folds --progress json into yes=True.
+    with pytest.raises(click.ClickException) as exc:
+        _prepare._confirm_wiki_overwrite(_run(tmp_path, yes=True, progress="json"))
+    assert exc.value.reason == "wiki_overwrite_unconfirmed"
+
+    (tmp_path / "approved").mkdir()
+    approved = _run(tmp_path / "approved", yes=True, approve_spend=True, progress="json")
+    assert _prepare._confirm_wiki_overwrite(approved) is True

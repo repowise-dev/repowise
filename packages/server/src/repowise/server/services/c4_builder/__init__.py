@@ -36,8 +36,8 @@ from repowise.core.persistence.crud import (
     get_kg_project_meta,
     get_kg_tour_steps,
 )
-from repowise.core.persistence.crud.analysis.shown import ungated
-from repowise.core.persistence.models import DeadCodeFinding, GitMetadata
+from repowise.core.persistence.crud.analysis.dead_code import dead_file_paths
+from repowise.core.persistence.models import GitMetadata
 from repowise.core.support_paths import is_support_path
 from repowise.core.test_paths import is_test_related_path
 
@@ -426,19 +426,7 @@ async def _per_file_signals(session: AsyncSession, repo_id: str) -> dict[str, di
     # louder claim than the gap it actually is.
     file_bus_factors = {row[0]: row[3] for row in git_rows if row[3]}
 
-    dead_paths = [
-        row[0]
-        for row in (
-            await session.execute(
-                select(DeadCodeFinding.file_path).where(
-                    DeadCodeFinding.repository_id == repo_id,
-                    DeadCodeFinding.status == "open",
-                    ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-                    DeadCodeFinding.kind == "unreachable_file",
-                )
-            )
-        ).all()
-    ]
+    dead_paths = sorted(await dead_file_paths(session, repo_id))
 
     # Layer membership is curated per file; a box inherits the layers of the
     # files it holds. Layer node ids carry the KG "file:" prefix, the graph
@@ -544,19 +532,7 @@ async def _annotate_container_signals(
             )
         ).all()
     }
-    dead_paths = {
-        row[0]
-        for row in (
-            await session.execute(
-                select(DeadCodeFinding.file_path).where(
-                    DeadCodeFinding.repository_id == repo_id,
-                    DeadCodeFinding.status == "open",
-                    ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-                    DeadCodeFinding.kind == "unreachable_file",
-                )
-            )
-        ).all()
-    }
+    dead_paths = await dead_file_paths(session, repo_id)
     counts = count_box_signals(file_to_container, hotspot_paths, dead_paths)
     annotated: list[Container] = []
     for c in containers:

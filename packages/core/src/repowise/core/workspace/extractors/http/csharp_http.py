@@ -285,7 +285,9 @@ def httpclient_calls(
             continue
         json_form = m.group(2) in JSON_FORMS
         origin = ContractOrigin.CLIENT_CALL if json_form else _ORIGIN
-        base = _base_for(names, mounts, m.start(), receiver_at(content, m.start())) if bases else None
+        base = (
+            _base_for(names, mounts, m.start(), receiver_at(content, m.start())) if bases else None
+        )
         if base is not None and origin is _ORIGIN:
             origin = ContractOrigin.INSTANCE_BASE  # the registration types the receiver
         yield ClientCallMatch(
@@ -327,6 +329,22 @@ def _fill(template: str, url: str) -> str:
     return template.replace(ARG, url)
 
 
+# A C# named argument (`path: x`); `global::` and a ternary's `a ? b : c` are not one.
+_NAMED_ARG_RE = re.compile(r"\s*@?[A-Za-z_]\w*\s*:(?!:)")
+
+
+def _positional(args: list[str], index: int) -> str | None:
+    """The argument bound to parameter *index* by position, else ``None``.
+
+    A call that leaves an optional parameter out has no argument there, and a
+    named argument may bind any parameter. A positional one at *index* is that
+    parameter's: C# lets a named argument before it stand only in its own place.
+    """
+    if index >= len(args) or _NAMED_ARG_RE.match(args[index]):
+        return None
+    return args[index]
+
+
 @lru_cache(maxsize=32)
 def _wrapper_call_re(methods: frozenset[str]) -> re.Pattern[str]:
     # Led by the method names, so a file pays one literal-prefixed scan.
@@ -335,9 +353,13 @@ def _wrapper_call_re(methods: frozenset[str]) -> re.Pattern[str]:
 
 
 def wrapper_calls(
-    content: str, names: _FileNames, mounts: Mapping[str, str]
+    content: str, names: _FileNames, mounts: Mapping[str, str], claimed: set[int] | None = None
 ) -> Iterator[ClientCallMatch]:
-    """Calls to a wrapper method the repo declares, through a receiver of its type."""
+    """Calls to a wrapper method the repo declares, through a receiver of its type.
+
+    *claimed* gets the offset of every call to a wrapper, the ones whose URL
+    the call does not pass by position too, so none reads as a direct call.
+    """
     methods = frozenset(k.rpartition(".")[2] for k in mounts if k.startswith(WRAPPER_KEY))
     if not methods:
         return
@@ -352,9 +374,14 @@ def wrapper_calls(
         args = call_arguments(content, m.end() - 1)
         if not args or not int(least) <= len(args) <= int(most):
             continue  # another overload
+        if claimed is not None:
+            claimed.add(offset)
+        url = _positional(args, int(index))
+        if url is None:
+            continue  # the URL is a default the call leaves out, or passed by name
         yield ClientCallMatch(
             client=m.group("name"),
-            url=names.url(args[int(index)], offset),
+            url=names.url(url, offset),
             offset=offset,
             method=verb,
             origin=ContractOrigin.DATAFLOW,
@@ -438,10 +465,11 @@ class CSharpHttpDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
         names = _FileNames(content)
-        wrapped = list(wrapper_calls(content, names, ctx.mounts))
+        claimed: set[int] = set()
+        wrapped = list(wrapper_calls(content, names, ctx.mounts, claimed))
         matches = (
             [
-                *httpclient_calls(content, names, ctx.mounts, frozenset(m.offset for m in wrapped)),
+                *httpclient_calls(content, names, ctx.mounts, frozenset(claimed)),
                 *request_message_calls(content, names, ctx.mounts),
                 *forwarder_calls(content, names),
                 *unitywebrequest_calls(content),
@@ -459,6 +487,8 @@ class CSharpHttpDialect:
         built = [m for m in wrapped if m.compose is not None]
         passed = [m for m in wrapped if m.compose is None]
         return [
-            *consumer_contracts(ctx, [*matches, *passed], CSHARP_SYNTAX, constants=fields, path_only=True),
+            *consumer_contracts(
+                ctx, [*matches, *passed], CSHARP_SYNTAX, constants=fields, path_only=True
+            ),
             *consumer_contracts(ctx, built, CSHARP_SYNTAX, constants=fields),
         ]

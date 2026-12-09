@@ -18,7 +18,15 @@ from ..symbol_identity import module_symbol_id
 # Stamped on nodes by passes every build runs over every file (warmups,
 # always-run detection, C/C++ declaration pairing), so a seeded value could
 # only be stale.
-_REBUILT_NODE_ATTRS = frozenset({"package_export", "always_run_reason", "defined_by"})
+_REBUILT_NODE_ATTRS = frozenset(
+    {
+        "package_export",
+        "always_run_reason",
+        "defined_by",
+        "build_listed",
+        "cpp_header_only_targets",
+    }
+)
 # Stamped on a re-resolved file's own node by the type-reference pass, which
 # adds to whatever is there.
 _SCOPE_REBUILT_NODE_ATTRS = frozenset({"local_type_uses"})
@@ -94,6 +102,7 @@ class _ScopedGraphHost(Protocol):
     _graph: Any
     _parsed_files: dict[str, Any]
     _stashed_co_changes: list[tuple[str, str, dict[str, Any]]]
+    _seeded_pairings: dict[str, str] | None
 
 
 class ScopedBuildMixin:
@@ -126,7 +135,12 @@ class ScopedBuildMixin:
         """
         graph = self._graph
         rescoped = set(scope)
-        dropped = _seed_nodes(graph, snapshot.get("nodes", ()), set(drop_paths), rescoped)
+        nodes = list(snapshot.get("nodes", ()))
+        # A dropped file can take a paired definition with it, so its patch pairs afresh.
+        self._seeded_pairings = None if drop_paths else {
+            node: attrs["defined_by"] for node, attrs in nodes if "defined_by" in attrs
+        }
+        dropped = _seed_nodes(graph, nodes, set(drop_paths), rescoped)
         added = 0
         for source, target, attrs in snapshot.get("edges", ()):
             if source in dropped or target in dropped:

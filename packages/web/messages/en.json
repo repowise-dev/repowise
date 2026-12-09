@@ -124,6 +124,7 @@
       "highlightsTitle": "Highlights",
       "open": "Open",
       "inEachRepo": "Open a repository to see it",
+      "upgradeToGet": "Run <code>{command}</code> to get this release.",
       "everything": "Everything in this release",
       "sectionCount": "{count, plural, one {# change} other {# changes}}",
       "earlier": "Earlier releases",
@@ -141,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -157,7 +159,8 @@
     "groupUnderstand": "Understand",
     "groupCodeQuality": "Code quality",
     "tests": "Tests",
-    "security": "Security"
+    "security": "Security",
+    "setup": "Setup"
   },
   "breadcrumb": {
     "review": "Review",
@@ -177,6 +180,7 @@
     "deadCode": "Dead Code",
     "blastRadius": "Blast Radius",
     "decisions": "Decisions",
+    "decision": "Decision",
     "commits": "Commits",
     "changes": "Changes",
     "owners": "Ownership",
@@ -185,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -327,7 +332,7 @@
       },
       "headline": {
         "unit": "{n, plural, one {commit made health better} other {commits made health better}}",
-        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving {resolved, plural, one {# finding} other {# findings}}.",
+        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving or improving {resolved, plural, one {# finding} other {# findings}}.",
         "mixed": "{worse, plural, one {# commit made it worse} other {# made it worse}}, {both} of them while also making something better. {neutral} had no health impact.",
         "quiet": "None of the {analysed, plural, one {# analysed commit} other {# analysed commits}} changed a health finding.",
         "empty": "No commits in this window.",
@@ -561,12 +566,12 @@
       "indexed": "Indexed {date}",
       "notIndexed": "Not indexed yet",
       "snapshots": "{count, plural, one {# snapshot} other {# snapshots}}",
-      "coChangeNoticeTitle": "Health scores changed in this release.",
+      "performanceNoticeLead": "New: each measured function names its next step.",
+      "coChangeNoticeTitle": "Scores also changed in this release.",
       "coChangeNoticeMore": "What changed",
       "coChangeNoticeLess": "Hide",
-      "coChangeNoticeBody": "Some findings and scores moved. Code Health now judges each language on the patterns it reads reliably: markers that a blind review of 705 findings found rarely worth acting on in a language are listed as advisory there and deduct nothing, low cohesion is advisory everywhere, duplicate code scores in TypeScript and error handling in Python, and cold-path loop performance markers are listed without scoring. Complexity counts runs of plain guards, optional setters, field copies and simple switch arms once, and literal tables, multi-line strings, builder chains and SwiftUI, Compose and Flutter view trees read as data. Constructors, trait implementations, framework callbacks and compiler-owned signatures are judged on their own terms, Rust trait impls and Ruby mixins are not god classes, idiomatic Python, Go and Rust error handling stays unflagged, Swift, PHP, Dart, Ruby, F#, Objective-C and C++ read parameters and methods more accurately, C++ findings ship without the preview label, and Astro files are measured with their script and markup. Fix first gains count the findings a file still carries. Repos with these patterns can move either way; other repos keep their scores.",
+      "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -635,6 +640,7 @@
         "origin": {
           "test": "test files",
           "docs_example": "docs examples",
+          "data": "data files",
           "build": "build files",
           "vendored": "vendored files",
           "generated": "generated files",
@@ -652,8 +658,22 @@
       "loading": "Building the knowledge graph…",
       "error": "Could not load the knowledge graph for this repository.",
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
-      "loadingHint": "Laying out every layer, folder and file. Large repositories take a few seconds.",
+      "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production.",
+      "moment": {
+        "knowsHeading": "What Repowise knows now",
+        "addsHeading": "What connecting adds",
+        "verify": "Check with",
+        "found": "Found {what}.",
+        "symbols": "symbols in the graph across {files, number} files, each with what calls it.",
+        "commits": "commits read from history, {fixes, number} of them fixes, so each change has an owner and a risk.",
+        "causes": "performance causes found in production code from its shape alone. A connected run ranks them by measured time.",
+        "entryPoints": "entry points a profile of a real run can start from."
+      }
     },
     "refactoring": {
       "title": "Refactoring",
@@ -709,6 +729,7 @@
       "offboardingSuggestion": "the truck factor ({names})",
       "openInOffboarding": "Open in off-boarding",
       "matrixLoadFailed": "The per-file author shares could not be loaded. Check that the API is reachable and try again.",
+      "loading": "Reading who wrote which code, from the full git history…",
       "ui": {
         "agentPrompt": "Copy prompt",
         "promptForGroup": "{count, plural, one {Copy prompt for this one} other {Copy prompt for these #}}",
@@ -852,7 +873,7 @@
         "colSoleOwner": "Sole owner",
         "colSoleOwnerHint": "Owned files nobody else has touched",
         "colDeadLines": "Dead lines",
-        "colDeadLinesHint": "Unreachable lines still attributed here",
+        "colDeadLinesHint": "Lines in open dead-code findings this person owns, production code only",
         "colLastTouched": "Last touched",
         "kindPerson": "Person",
         "kindBot": "Bot",
@@ -862,51 +883,217 @@
       }
     },
     "costs": {
-      "spendEmptyTitle": "No model calls recorded yet",
-      "spendEmptyDescription": "Nothing has been spent on this repository. Model spend appears here once Repowise generates docs or answers with a model.",
       "title": "Usage & savings",
-      "description": "What agents avoided, what Repowise cost, and how we know.",
+      "description": "What Repowise saved your agents, and what it used to do it.",
+      "rangeLabel": "Time range",
+      "range7": "7 days",
+      "range30": "30 days",
+      "rangeAll": "All time",
       "savingsErrorTitle": "Couldn't load agent savings",
-      "spendTitle": "Repowise model spend",
-      "spendDescription": "What Repowise's own model work cost, reported beside agent savings and never subtracted from them.",
-      "spendErrorTitle": "Couldn't load model spend",
-      "savingsEmptyTitle": "No agent savings recorded yet",
-      "savingsEmptyDescription": "Route noisy commands through repowise distill, or install the rewrite hook with repowise hook rewrite install. Savings appear here on their own once an agent starts using this repository.",
-      "bySourceTitle": "Savings by source",
-      "bySourceDescription": "Which capture surface produced each part of the total.",
-      "opportunitiesTitle": "Observed opportunities",
-      "opportunitiesDescription": "Behaviour that could have been optimised and was not. Never part of the total above.",
-      "detailsTitle": "Details",
-      "detailsDescription": "The same savings, cut by day, operation, pricing model and agent.",
-      "loadingSavings": "Loading agent savings",
-      "loadingSpend": "Loading model spend…",
       "savingsErrorBody": "The savings endpoint did not respond.",
       "savingsErrorBodySpendUnaffected": "The savings endpoint did not respond. Model spend below is unaffected.",
-      "surfaceHeader": "Surface",
-      "surfaceCaption": "Savings by the surface that produced them",
-      "surfaceEmpty": "No savings in this window carry a surface."
+      "spendErrorTitle": "Couldn't load model spend",
+      "loadingSavings": "Loading agent savings",
+      "loadingSpend": "Loading model spend…",
+      "openSetup": "Open setup",
+      "nudgeRewriteTitle": "Trim long command output",
+      "nudgeRewriteBody": "Distill isn't on, so git diffs, test runs and build logs reach your agent in full. In repos with it on, it's usually the biggest source of savings.",
+      "nudgeModelTitle": "Answers are built from code structure only",
+      "nudgeModelBody": "This repo was indexed without AI docs. Adding them gives your agent fuller answers to how and why questions. Uses your model key.",
+      "nudgeDismiss": "Hide this suggestion",
+      "checks": {
+        "title": "Checks your agents ran",
+        "sub": "Before changing code, agents can ask Repowise what a change risks, which decisions govern a file, and what's unhealthy or unused. Here's what those checks turned up.",
+        "riskyLabel": "Risky changes caught",
+        "riskySub": "Changes Repowise rated high risk for this repository, out of {checked} it ranked.",
+        "decisionsLabel": "Decisions surfaced",
+        "decisionsSub": "Lookups that found a recorded decision governing the file about to change.",
+        "problemsLabel": "Problems pointed out",
+        "problemsSub": "Health and file-risk findings your agents received while working.",
+        "tools": {
+          "get_change_risk": {
+            "name": "Checked a change before committing",
+            "does": "It rates a change's risk before your agent commits.",
+            "unit": "checks"
+          },
+          "get_why": {
+            "name": "Looked up why code is the way it is",
+            "does": "It finds the decisions and history behind a file before your agent changes it.",
+            "unit": "lookups"
+          },
+          "get_risk": {
+            "name": "Checked how risky a file is",
+            "does": "It flags hotspots and fragile files before an edit.",
+            "unit": "checks"
+          },
+          "get_health": {
+            "name": "Checked code health",
+            "does": "It points out the unhealthiest code near the change.",
+            "unit": "checks"
+          },
+          "get_dead_code": {
+            "name": "Looked for unused code",
+            "does": "It finds unused files and exports before your agent adds more code.",
+            "unit": "checks"
+          }
+        },
+        "levelHigh": "high",
+        "levelMedium": "medium",
+        "levelLow": "low",
+        "changeHigh": "{n} rated high risk",
+        "unranked": "{n} not ranked",
+        "whyAccepted": "{n} found a governing decision",
+        "whyCandidate": "{n} found candidates only",
+        "whyNone": "{n} found none",
+        "riskHigh": "{n} files flagged as hotspots",
+        "healthFindings": "{n} findings returned",
+        "healthFiles": "across {n} files",
+        "deadItems": "{n} unused items found",
+        "deadHigh": "{n} high confidence",
+        "linkWhy": "See decisions",
+        "linkHealth": "Open in Do next",
+        "linkRisk": "Open Code Health",
+        "linkDeadCode": "See unused code",
+        "notRecorded": "Outcomes are recorded from your next session on",
+        "notUsed": "Not used yet.",
+        "missingFor": "{agents} {count, plural, one {doesn't} other {don't}} have this tool.",
+        "hasIt": "{agent} has it",
+        "lacksIt": "{agent} doesn't",
+        "addFor": "Add it for {agent}",
+        "notListedTo": "Not listed to {agents}",
+        "addInSettings": "Add it in Agents & editors",
+        "listAnd": "{rest} and {last}",
+        "note": "A check counts once per call. Findings are what Repowise returned, not what your agent then fixed.",
+        "oldNote": "Calls before this release were counted, but their outcomes weren't kept.",
+        "empty": "No agent is connected yet. Once your agent calls Repowise, the checks it runs and what they find show up here.",
+        "connect": "Connect an agent",
+        "agentsTitle": "Your agents' tools",
+        "tradeoff": "Agents that load every tool's description on each turn (Cursor, Codex and most others) get the {core} core tools by default, which keeps each turn small. Claude Code loads descriptions only when needed, so it gets all {standard} standard tools. Adding the check tools to another agent roughly doubles the tool descriptions it carries each turn.",
+        "colAgent": "Agent",
+        "colProfile": "Tools",
+        "colTools": "Listed to it",
+        "colLastCall": "Last call",
+        "profilePill": "{profile} · {count}",
+        "customProfile": "custom",
+        "noCalls": "No calls yet",
+        "changeTools": "Change tools in Agents & editors",
+        "changeHint": "Pick a profile (core, lean, standard, all) or switch single tools. Applies when the agent restarts.",
+        "switchHint": "The prompt asks your agent to switch the profile for you."
+      },
+      "heroSince": "Saved since {date}",
+      "heroWindow": "Saved in the last {days} days",
+      "heroUnit": "less for your agents to read",
+      "heroTokensUnit": "tokens your agents didn't read",
+      "heroLede": "Repowise answered {calls} calls your agents would otherwise have spent searching, opening files and reading long output. They read {tokens} fewer tokens.",
+      "heroLedeFiles": "Repowise answered {calls} calls your agents would otherwise have spent searching, opening files and reading long output. They read {tokens} fewer tokens and skipped {files} file opens.",
+      "heroBasis": "Measured per call: what the agent would have read, against what Repowise gave it.",
+      "stripBase": "Without Repowise, same calls",
+      "stripWith": "What your agents read",
+      "stripTokens": "{tokens} tokens",
+      "stripCoverage": "Across {calls} calls where Repowise stood in for a search, a file read or long command output.",
+      "tokensLabel": "Tokens not read",
+      "tokensSub": "Input your agents didn't have to read.",
+      "tokensSubOutput": "Input your agents didn't have to read, plus {output} output tokens they didn't have to write (estimated).",
+      "filesLabel": "Files not opened",
+      "filesSub": "Files your agent got from Repowise and never opened. In our benchmark, agents opened {pct}% fewer files with Repowise.",
+      "filesSinceShort": "since {date}",
+      "billLabel": "Saved on your bill",
+      "billSub": "At each session's own model rates.",
+      "billSubOutput": "At each session's own model rates. Includes {usd} of output, estimated from the benchmark.",
+      "billNone": "No dollar figure: these calls ran on a subscription or carried no model rate. The tokens above still count toward your plan's limits.",
+      "overTimeTitle": "Over time",
+      "lensLabel": "Chart measure",
+      "lensUsd": "Dollars",
+      "lensTokens": "Tokens",
+      "lensFiles": "Files",
+      "lensUsdOff": "No saving in this range carried a model rate.",
+      "lensFilesOff": "No file opens were skipped in this range.",
+      "filesSince": "Counted from {date}, when file tracking started.",
+      "tooFewDays": "One day of savings so far. The trend shows from the second day.",
+      "chartAria": "{lens} saved per day, {days} days.",
+      "jobsTitle": "Where it came from",
+      "jobsSub": "What Repowise did in place of your agent's searches, reads and commands.",
+      "jobs": {
+        "trim": {
+          "name": "Trimmed long command output",
+          "detail": "git diffs, test runs, file listings, shell output"
+        },
+        "search": {
+          "name": "Answered searches",
+          "detail": "search digests and results in place of grep"
+        },
+        "checks": {
+          "name": "Ran risk and review checks",
+          "detail": "change risk, file risk, why, health"
+        },
+        "answers": {
+          "name": "Answered code questions",
+          "detail": "answers, file context, symbols, overview"
+        },
+        "rereads": {
+          "name": "Skipped re-reads",
+          "detail": "files already read this session, served as a note or skeleton"
+        }
+      },
+      "jobTokens": "{tokens} tokens",
+      "jobNotSetUp": "Not set up",
+      "jobNone": "None yet",
+      "usageTitle": "What Repowise used",
+      "usageSub": "Model calls Repowise made on your key to write docs, answer questions and mine decisions. Shown beside savings, never subtracted from them.",
+      "usageGroupLabel": "Group usage by",
+      "groupOperation": "Activity",
+      "groupModel": "Model",
+      "groupDay": "Day",
+      "spent": "Spent",
+      "calls": "Calls",
+      "inputTokens": "Input tokens",
+      "outputTokens": "Output tokens",
+      "cost": "Cost",
+      "total": "Total",
+      "noApiCharges": "No API charges",
+      "onSubscription": "On your subscription",
+      "onMachine": "On your machine",
+      "noModelCalls": "No model calls in this range, so Repowise has cost nothing to run.",
+      "daysCapped": "Latest {shown} days with model calls.",
+      "activities": {
+        "doc_generation": "Writing docs",
+        "answer_synthesis": "Answering questions",
+        "decision_extraction": "Finding decisions",
+        "outline_planning": "Planning the docs"
+      },
+      "methodTitle": "How we count",
+      "measuredTitle": "Measured, {tokens} tokens",
+      "measuredBody": "Command output and file reads Repowise trimmed, where both the full and the delivered text were seen.",
+      "inferredTitle": "Inferred, {tokens} tokens",
+      "inferredBody": "For answers: the reads and searches the agent would have needed, sized from the real files where possible.",
+      "pricedTitle": "Priced per session",
+      "pricedBody": "At each session's own model input rate, recorded when it happened. Output is estimated per question from the paired benchmark.",
+      "benchmarkLink": "The benchmark",
+      "methodLink": "Full accounting",
+      "freshMicro": "Nothing recorded yet",
+      "freshTitle": "Savings start with your agent's first session",
+      "freshBody": "Each time your agent asks Repowise instead of searching, opening files or reading long command output, the difference is counted here.",
+      "costOnlyMicro": "Savings not recorded here yet",
+      "costOnlyTitle": "Savings appear once your agents call Repowise",
+      "costOnlyBody": "They're counted from your agents' calls to Repowise. This repository has model spend but no agent calls yet. Connect an agent and the first numbers show after its next session.",
+      "emptyBase": "Without Repowise"
     },
     "repoSettings": {
-      "title": "Settings",
-      "description": "Indexing, model keys and health for {repo}. Server, webhook and editor configuration are shared across repositories.",
+      "sharedNote": "Server, display, privacy and webhook settings apply to every repository, in <link>shared settings</link>.",
       "generalDescription": "Where this repository lives and which branch is indexed.",
       "syncDescription": "Pull recent commits into the existing index, or rebuild it from scratch.",
-      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI.",
+      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI. Keys and models save when you press Save.",
       "captureTitle": "Decision capture",
       "captureDescription": "What mines architectural decisions from this repository, and whether any of it may send prose to your configured model. Capture only adds background records; nothing it mines is put in force.",
       "refactoringTitle": "Refactoring code generation",
       "refactoringDescription": "Opt in to turning refactoring plans into reviewable diffs with your configured model.",
       "healthTitle": "Index health",
-      "healthDescription": "Per-population drift: wiki pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
+      "healthDescription": "Per-population drift: documentation pages against page vectors, and decision records against decision vectors. A gap means search is answering from a stale set.",
       "deleteTitle": "Delete this repository",
       "deleteDescription": "Removes the index and everything generated from it: pages, symbols, decisions and history. Your source files are untouched. This cannot be undone.",
       "dangerTitle": "Danger zone",
       "publishTitle": "Publish on repowise.dev",
       "publishDescription": "Put this repository on repowise.dev, indexed from its GitHub remote. Nothing on this machine is uploaded."
-    },
-    "globalSettings": {
-      "title": "Settings",
-      "description": "How this dashboard reaches your server, which model it defaults to, and what the MCP server offers an agent. Changes save as you make them."
     },
     "workspace": {
       "emptyAction": "Read the quickstart",
@@ -930,7 +1117,7 @@
       "syncQueued": "{count} queued",
       "syncSkipped": "{count} skipped",
       "syncErrors": "{count} error",
-      "removeConfirm": "Remove '{name}' from .repowise-workspace.yaml?",
+      "removeConfirm": "Remove \"{name}\" from .repowise-workspace.yaml?",
       "removeFailed": "Failed to remove: {message}",
       "removeAria": "Remove {alias} from workspace",
       "removing": "Removing…",
@@ -991,14 +1178,15 @@
     },
     "tests": {
       "title": "Tests",
-      "description": "Which code your tests reach: measured from a coverage report when one is ingested, inferred from the dependency graph otherwise.",
+      "description": "Which code your tests reach.",
       "promptAction": "Copy prompt",
       "cleanTitle": "No untested hotspots across {files} measured files",
       "cleanBody": "Every file that changes often or that much of the code depends on has tests watching it.",
       "batchPromptAction": "Copy prompt for these {count}",
       "unreachedTitle": "No test reaches these through the graph",
       "unavailableTitle": "Couldn't work out which files tests reach",
-      "unavailableBody": "The dependency graph walk failed on the server, so this page cannot say either way. The server log has the error."
+      "unavailableBody": "The dependency graph walk failed on the server, so this page cannot say either way. The server log has the error.",
+      "loading": "Reading which code your tests reach…"
     },
     "docDrift": {
       "cleanTitle": "No documentation drift found",
@@ -1008,6 +1196,128 @@
       "explorer": "Explorer",
       "freshness": "Doc freshness",
       "drift": "Doc drift"
+    },
+    "firstLook": {
+      "title": "Repo report",
+      "description": "What the index finds now, measured against the first look.",
+      "empty": "No repo report yet",
+      "emptyHint": "repowise init writes one; repowise report repo writes it again.",
+      "rewriteFailed": "Couldn't write the report",
+      "copy": {
+        "eyebrow": "Repo report",
+        "back": "Overview",
+        "handToAgent": "Hand to agent",
+        "share": "Share",
+        "copyLink": "Copy link",
+        "copyLinkHint": "Opens this report",
+        "copyForAgent": "Copy for your agent",
+        "copyForAgentHint": "Every open item as one prompt",
+        "downloadMarkdown": "Download Markdown",
+        "downloadMarkdownHint": "repo-report.md, no buttons",
+        "savePdf": "Save as PDF",
+        "savePdfHint": "Browser print, clean layout",
+        "downloadJson": "Download JSON",
+        "downloadJsonHint": "For scripts and agents",
+        "previewExport": "Preview export",
+        "previewExportHint": "See it without controls",
+        "exportNote": "Export view: this is what Markdown, PDF and a shared link show.",
+        "exitExport": "Back to the app view",
+        "copied": "Copied. Paste it into your agent.",
+        "copyFailed": "Couldn't copy",
+        "files": "{n} files",
+        "firstLookOn": "first look {date}",
+        "writtenOn": "written {date}",
+        "resolved": "resolved",
+        "acknowledged": "acknowledged",
+        "newSince": "new since the first look",
+        "newSinceDate": "new since {date}",
+        "stripTitle": {
+          "security": "Security",
+          "performance": "Performance",
+          "health": "Refactor first",
+          "tests": "Tests",
+          "dead_code": "Dead code",
+          "docs": "Docs",
+          "decisions": "Decisions",
+          "hygiene": "Hygiene",
+          "ownership": "Ownership"
+        },
+        "stripUnit": {
+          "security": "live secrets",
+          "performance": "worth fixing now",
+          "health": "to do first",
+          "tests": "lines covered",
+          "dead_code": "safe to remove",
+          "docs": "broken refs",
+          "decisions": "to review",
+          "hygiene": "items",
+          "ownership": "components, one owner"
+        },
+        "measured": "measured",
+        "startHere": "Start here",
+        "fixWithAgent": "Fix with agent",
+        "fixWithAgentHint": "Copy one prompt for every open item in this section",
+        "copyItemPrompt": "Copy prompt for this item",
+        "moreInApp": "{n} more in the app",
+        "notInReport": "Not in this report",
+        "openSection": "Open {title}",
+        "linesCovered": "lines covered",
+        "branchesCovered": "branches covered",
+        "table": {
+          "function": "File",
+          "ccn": "Max CCN",
+          "lines": "Code lines",
+          "importers": "Importers",
+          "changes": "Changes 90d",
+          "document": "Document",
+          "broken": "Broken"
+        },
+        "status": {
+          "open": "open",
+          "done": "done",
+          "acknowledged": "acknowledged",
+          "false_positive": "not an issue",
+          "snoozed": "snoozed",
+          "resolved": "resolved",
+          "new": "new"
+        },
+        "severity": {
+          "act_now": "do now",
+          "plan": "plan",
+          "improve": "improve"
+        },
+        "confidence": "{level} confidence",
+        "effort": "effort {e}",
+        "valuesRedacted": "values redacted",
+        "mark": "Mark",
+        "markDone": "Done",
+        "markDoneHint": "Fixed; the next update confirms it",
+        "markAck": "Acknowledge",
+        "markAckHint": "Real, handled later, with a reason",
+        "markFalsePositive": "Not an issue",
+        "markFalsePositiveHint": "False positive, with a reason",
+        "markSnooze": "Snooze 14 days",
+        "reasonLabel": "Reason",
+        "save": "Save",
+        "cancel": "Cancel",
+        "reportAt": "Report at {sha}",
+        "sinceThen": "Since then:",
+        "writing": "Writing...",
+        "repoReport": "Repo report",
+        "openReport": "Open report",
+        "countOf": "{n} of {total}",
+        "wordingByModel": "Wording by your model, {date}",
+        "wordingTemplate": "Wording built from the index",
+        "rewrite": "Write it again",
+        "rewriteWithModel": "Write it with your model",
+        "approxCost": "about {cost}",
+        "costUnder": "under {cost}",
+        "healthTile": "Health",
+        "showingOf": "Showing {shown} of {total}",
+        "generatedOn": "generated {date}"
+      },
+      "markFailed": "Couldn't save the mark",
+      "loading": "Reading the repo report…"
     }
   },
   "settings": {
@@ -1027,12 +1337,13 @@
     },
     "webhook": {
       "title": "Webhooks",
-      "description": "Register one of these in GitHub or GitLab and a push re-syncs the index. The URLs use this dashboard's address, so substitute a public hostname if the host cannot reach it.",
+      "description": "Keep the index current on every push by registering one of these addresses in GitHub or GitLab. They use this dashboard's address, so swap in a public hostname if GitHub or GitLab cannot reach it.",
       "githubHint": "Content type: application/json.",
       "gitlabHint": "Push events.",
       "signatureLabel": "Signature verification",
-      "signatureHint": "Omit both to skip verification while developing locally.",
-      "serverOnly": "Set on the server, not here."
+      "signatureHint": "Only pushes signed with your secret start a sync. Leave both unset while trying it locally.",
+      "serverOnly": "Set each to a long random secret in the server's environment, restart the server, and give the webhook the same value. This page cannot set them.",
+      "signaturePrompt": "Turn on webhook signature verification for my repowise server. Generate a random secret. Set it as REPOWISE_GITHUB_WEBHOOK_SECRET (for GitHub) or REPOWISE_GITLAB_WEBHOOK_TOKEN (for GitLab) in the environment the repowise server runs in, restart the server, then paste the same value into the webhook's Secret field in GitHub or Secret token field in GitLab."
     },
     "providerPanel": {
       "keySaved": "API key saved",
@@ -1051,6 +1362,7 @@
       "testConnection": "Test connection",
       "connected": "Connected. {count, plural, one {# model} other {# models}} listed.",
       "save": "Save",
+      "noChanges": "No changes to save",
       "useProvider": "Use {name}",
       "cancel": "Cancel",
       "regenerateNotice": "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
@@ -1062,11 +1374,8 @@
       "sourceDefault": "The provider's default.",
       "sourceAutodetect": "Picked because its API key is set.",
       "sourceEnv": "From the {name} environment variable. Saving here takes precedence.",
-      "saved": "Model settings saved",
-      "savedDescription": "Written to .repowise/config.yaml. The CLI uses it too.",
-      "savedGlobal": "Default model saved",
-      "active": "Active",
-      "noKeyRequired": "No key required",
+      "active": "In use",
+      "noKeyRequired": "No key needed",
       "keySet": "Key set",
       "noKey": "No key",
       "use": "Use",
@@ -1085,9 +1394,17 @@
     },
     "display": {
       "title": "Display",
-      "description": "What this browser shows and how it presents it. Nothing here changes the index.",
+      "description": "What this browser shows and how. Changes save in this browser as you make them and never touch the index.",
       "weekendLabel": "Weekend days",
       "weekendHint": "Drives the “on weekends” share on the coding-rhythm heatmap.",
+      "timeZoneLabel": "Time zone",
+      "timeZoneHint": "Every date and time shows in this zone. Auto follows this browser.",
+      "timeZoneAria": "Time zone for dates and times",
+      "timeZoneAuto": "This browser, {zone}",
+      "timeZoneAutoValue": "Auto ({zone})",
+      "timeZoneSearch": "Search time zones",
+      "timeZoneNoMatch": "No time zone matches.",
+      "timeZoneSaved": "Dates now show in {zone}.",
       "chatDockLabel": "Ask Repowise",
       "chatDockHint": "The chat pill in the bottom-right of every repository page. Hiding it also hides the two controls below, and does not affect the full chat page.",
       "chatDockAria": "Show the Ask Repowise chat pill",
@@ -1137,11 +1454,16 @@
       "perRepoLabel": "Tools per repository",
       "perRepoHint": "Which tools the MCP server offers is saved per repository, in its Agents settings.",
       "chooseTools": "Choose tools",
-      "chooseToolsFor": "Choose tools for {repo}"
+      "chooseToolsFor": "Choose tools for {repo}",
+      "perRepoDefault": "Each client's default set",
+      "perRepoDefaultCounts": "Each client's default, {standard} tools in Claude Code and {core} elsewhere",
+      "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} set, {count, plural, one {# tool} other {# tools}}",
+      "perRepoDefaultChanged": "Each client's default, with tools added or removed",
+      "perRepoCustom": "Custom list, {count, plural, one {# tool} other {# tools}}"
     },
     "provider": {
       "title": "Default model",
-      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page.",
+      "description": "Used by every repository that has no model of its own. Set one repository's model on its Settings page. Keys and models save when you press Save.",
       "embedderLabel": "Embedder",
       "embedderHint": "What semantic search is built from. The mock embedder disables it.",
       "embedderOffNote": "Semantic search is off. Set <code>REPOWISE_EMBEDDER</code> on the server for real retrieval.",
@@ -1154,10 +1476,11 @@
       },
       "agents": {
         "title": "Agents & editors",
-        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row."
+        "description": "Connected agents read the index through MCP. Connecting writes the editor's own config file, named on each row.",
+        "globalDescription": "Agents read the index through MCP. Copy the config for your agent here, and choose each repository's tools in its own settings."
       },
       "models": {
-        "title": "Models & documentation"
+        "title": "Models"
       },
       "sync": {
         "title": "Sync & hooks"
@@ -1178,12 +1501,18 @@
       "display": {
         "title": "Display"
       },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Connect what lives outside git, and answers name the production errors, slow queries and bug fixes behind the code. The ones this repository already uses come first."
+      },
       "all": {
         "title": "All settings",
         "description": "Every repowise setting for this repository: its value, where it came from, and what it does. Changes save to .repowise/config.yaml, the same file repowise config set writes."
       }
     },
     "advanced": "Advanced",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
     "advancedHints": {
       "agents": "Which MCP tools agents get in this repository.",
       "models": "Decision capture, refactoring code generation and the docs export.",
@@ -1218,7 +1547,7 @@
         "user_file": "User file"
       },
       "envOverride": "{name} is set in the environment and wins over the file.",
-      "envOnly": "Read from {name} in the server's environment.",
+      "envOnly": "Changed where the server runs, through the {name} environment variable.",
       "userSetting": "Saved for your user, not this repository. Change it with repowise config set {key} in a terminal.",
       "lockedReason": "Set above this repository, so it cannot be changed here.",
       "reset": "Reset",
@@ -1229,6 +1558,7 @@
       "saveFailed": "Could not save",
       "unset": "unset",
       "none": "(none)",
+      "empty": "Nothing set yet.",
       "listPlaceholder": "a, b",
       "loading": "Loading settings…",
       "loadFailed": "Could not load settings.",
@@ -1247,20 +1577,92 @@
         "hooks": "Agent hooks",
         "indexing": "Indexing",
         "mcp": "MCP",
+        "plugins": "Plugins",
         "providers": "Model providers",
         "server": "Server"
       }
+    },
+    "plugins": {
+      "loading": "Loading plugins...",
+      "loadFailed": "Couldn't load plugins.",
+      "retry": "Try again",
+      "sourcesTitle": "Sources",
+      "pluginsTitle": "Installed plugins",
+      "ready": "Ready",
+      "failed": "Failed",
+      "notConfigured": "Not configured",
+      "status": {
+        "skipped": "Skipped",
+        "pending": "Pending"
+      },
+      "settingsOf": "Settings of {plugin}",
+      "set": "set",
+      "notSet": "not set",
+      "secretSet": "secret, set",
+      "secretNotSet": "secret, not set",
+      "builtIn": "Built in",
+      "fromPlugin": "From {plugin}",
+      "neverSynced": "Never synced",
+      "stored": "Stored {batches, plural, one {# batch} other {# batches}}",
+      "syncStates": {
+        "not_due": "Not due yet",
+        "unavailable": "Unavailable",
+        "refused": "Refused",
+        "failed": "Failed"
+      },
+      "syncedAt": "{time}",
+      "syncing": "Syncing...",
+      "syncNow": "Sync now",
+      "syncNowAria": "Sync {source} now",
+      "syncFailed": "The sync didn't start.",
+      "suggestedTitle": "Suggested for this repository",
+      "availableTitle": "Plugins you can connect",
+      "moreTitle": "More plugins",
+      "connectedTitle": "Connected",
+      "catalogStates": {
+        "not_installed": "Not installed",
+        "not_loaded": "Installed, did not load",
+        "needs_settings": "Needs a setting",
+        "not_applicable": "Nothing to read here",
+        "not_synced": "Ready for a first sync",
+        "synced": "Connected"
+      },
+      "reason": "Found {evidence}",
+      "copyPrompt": "Copy prompt for your agent",
+      "copyPromptFor": "Copy prompt for your agent to connect {title}",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy",
+      "setupGuide": "Setup guide",
+      "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
+      "verifyWith": "Then check it worked",
+      "buildTitle": "Build your own plugin",
+      "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
+      "guide": "Read the plugin guide",
+      "buildStart": "Start one with",
+      "hostedIntegrations": "On repowise.dev these connect from a card and stay synced for you, with no tokens on your machine, plus more integrations for teams."
     }
   },
   "repos": {
     "addDialog": {
       "toastStarted": "Repository added, indexing started",
       "toastAdded": "Repository added",
-      "trigger": "Add repository"
+      "trigger": "Add repository",
+      "title": "Add repository",
+      "lede": "Indexing runs on this machine and needs no API key. Then connect your agent, so it answers from the map instead of reading file after file.",
+      "name": "Name",
+      "localPath": "Local path",
+      "localPathHint": "Absolute path to a local git checkout.",
+      "remoteUrl": "Remote URL",
+      "optional": "(optional)",
+      "branch": "Default branch",
+      "docStyle": "Documentation style",
+      "cancel": "Cancel",
+      "submit": "Continue",
+      "submitting": "Adding…"
     },
     "delete": {
       "button": "Delete Repository",
-      "toastDeleted": "Deleted {name} — {pages} pages removed",
+      "toastDeleted": "Deleted {name} and its {pages} pages",
       "toastFailed": "Failed to delete: {error}",
       "title": "Delete repository",
       "aria": "Delete {name}",
@@ -1280,21 +1682,22 @@
       "description": "One click builds the code index, health signals, and documentation. You can watch it happen live.",
       "starting": "Starting…",
       "action": "Index this repo",
-      "takeTour": "Take the tour"
+      "ready": "Your agent can now ask where code lives and what a change breaks, instead of reading file after file.",
+      "connectAgent": "Next, connect your agent"
     },
     "coordinator": {
       "status": "Status",
-      "wikiPages": "Wiki Pages",
-      "wikiPagesHelp": "Generated wiki pages in SQL vs the matching page vectors in the vector store.",
+      "wikiPages": "Documentation pages",
+      "wikiPagesHelp": "Generated documentation pages in SQL vs the matching page vectors in the vector store.",
       "sqlVsVectors": "{sql} SQL / {vectors} vectors",
       "pageDrift": "Page Drift",
-      "pageDriftHelp": "How far the wiki-page count disagrees with the page-vector count. 0% means every page is embedded; high drift usually means an interrupted index — run a sync to reconcile.",
+      "pageDriftHelp": "How far the documentation page count disagrees with the page-vector count. 0% means every page is embedded. High drift usually means an interrupted index, and a sync reconciles it.",
       "decisions": "Decisions",
       "decisionsHelp": "Decision records in SQL vs the matching decision vectors. Decision vectors are counted separately from page vectors.",
       "decisionDrift": "Decision Drift",
       "decisionDriftHelp": "How far the decision-record count disagrees with the decision-vector count.",
       "graphNodes": "Graph Nodes",
-      "noData": "No data — click Refresh to load.",
+      "noData": "No data yet. Refresh to load it.",
       "checking": "Checking…",
       "refresh": "Refresh"
     },
@@ -1361,10 +1764,10 @@
       "emptyBody": "No pages yet. Indexing this repo builds docs from the code. To have a model write the how and why, add an API key, sign in to Claude Code, Codex or OpenCode, or run a local model.",
       "hideTree": "Hide pages tree",
       "showTree": "Show pages tree",
+      "pagesToggle": "Pages",
       "askQuestion": "Explain \"{title}\" using the source code, and name the files it rests on.",
       "askLabel": "Ask about {title}",
       "askPlaceholder": "Ask about this page",
-      "noProse": "This documentation is built from the index: structure, history and signals. A model has not written the prose for {count, plural, one {# page} other {# pages}} yet.",
       "more": "More",
       "menu": {
         "exportPage": "Export this page (Markdown)",
@@ -1372,7 +1775,12 @@
         "exportZip": "Download ZIP archive",
         "present": "Present",
         "readerLevel": "Reader level"
-      }
+      },
+      "modelAsk": "Add a model to write the how and why on these pages.",
+      "modelReady": "A model is ready. {source}.",
+      "modelAskSub": "{count, plural, one {# page is} other {# pages are}} built from the index. Your agent's answers already use the index without one.",
+      "copyPrompt": "Copy prompt",
+      "copied": "Copied"
     },
     "tree": {
       "searchPlaceholder": "Search docs...",
@@ -1393,22 +1801,22 @@
       "showFreshnessDots": "Show freshness dots on every row",
       "pageCount": "{count, plural, one {# page} other {# pages}}",
       "summary": {
-        "stale": "{count} stale",
-        "outdated": "{count} outdated",
-        "unwritten": "{count} not written"
+        "stale": "{count, number} stale",
+        "outdated": "{count, number} outdated",
+        "unwritten": "{count, number} not written"
       },
       "noMatches": "No matching pages",
-      "showMore": "Show {next} more ({remaining} left)",
+      "showMore": "Show {next, number} more ({remaining, number} left)",
       "stubTitle": "Built from the index. A model has not written this page yet.",
       "onboarding": "Onboarding",
-      "walkthroughs": "Walkthroughs ({count})",
-      "supportingPackages": "Supporting packages ({count})",
+      "walkthroughs": "Walkthroughs ({count, number})",
+      "supportingPackages": "Supporting packages ({count, number})",
       "codeReference": "Reference",
       "codeReferenceMeta": "{files, plural, one {# file} other {# files}} · {symbols, plural, one {# symbol} other {# symbols}}{other, plural, =0 {} other { · # other}}",
       "referenceApi": "API",
       "referenceFiles": "Files",
       "referenceInfrastructure": "Infrastructure",
-      "referenceCycles": "Dependency cycles",
+      "referenceCycles": "Static import cycles",
       "projectActivity": "Project activity"
     },
     "reader": {
@@ -1599,6 +2007,8 @@
       "allCommunities": "All communities",
       "insideCommunity": "How the files in this group depend on each other.",
       "openFileHint": "Double-click a file to open it.",
+      "loading": "Drawing the dependency map…",
+      "loadingHint": "Reading the files and the links between them. The larger the repository, the longer this takes.",
       "truncation": {
         "showing": "Showing the <shown></shown> most-connected files of <total></total>.",
         "slowerHint": " Loading more will be slower.",
@@ -1756,12 +2166,12 @@
     "steps": {
       "repo": "Your repo",
       "agent": "Your agent",
-      "yours": "Make it yours"
+      "ask": "Ask it",
+      "repos": "Your repos"
     },
     "skip": "Skip the tour",
     "back": "Back",
     "nextAgent": "Next: your agent",
-    "nextYours": "Next: make it yours",
     "finish": "Finish in Setup",
     "repo": {
       "title": "We mapped <em>{name}</em>",
@@ -1833,33 +2243,22 @@
       "prompt": "Connect repowise to {name} for this repo. Run `{command}` in the repo root, then restart {name} so it loads the repowise tools. Run `repowise doctor` to check the connection.",
       "listLabel": "Agents on this machine",
       "moreAgents": "{count, plural, one {# more agent} other {# more agents}} found. Setup lists them all.",
-      "askLabel": "Ask it something",
       "tips": {
         "title": "Not seeing it?",
         "claudeCode": "In Claude Code, run /mcp: repowise should be listed as connected. If it is not, restart Claude Code in this repo.",
         "cursor": "Open Cursor Settings, then MCP: repowise should have a green dot. Ask in Agent mode; Ask mode does not call tools.",
         "vscode": "Run MCP: List Servers from the Command Palette and start repowise. Ask in Copilot Chat's Agent mode.",
-        "codex": "Restart Codex so it reads ~/.codex/config.toml, then run /mcp to check repowise is listed.",
+        "codex": "Restart Codex in this repo and trust the folder so it reads .codex/config.toml, then run /mcp to check repowise is listed.",
         "generic": "Restart {name} in this repo so it loads the repowise tools.",
         "doctor": "Still nothing? Run <mono>repowise doctor</mono> in this repo to check the connection."
       },
       "copy": "Copy",
       "copied": "Copied",
       "copyFailed": "Couldn't copy",
-      "copyQuestion": "Copy: {question}"
+      "copyQuestion": "Copy: {question}",
+      "waitingNote": "Waiting for its first call. Ask it anything about this repo."
     },
-    "yours": {
-      "title": "Make it <em>yours</em>",
-      "lede": "Every part is optional. Change any of it later in Settings.",
-      "modelTitle": "Add a model where it helps",
-      "gets": {
-        "docs": "Docs that explain how and why",
-        "chat": "Chat in this dashboard",
-        "answers": "Written answers for your agent",
-        "local": "Your key or sign-in stays here"
-      },
-      "detected": "Found on this machine: {names}.",
-      "keyless": "Until you add a model, your agent's answers are ranked evidence from the index.",
+    "ask": {
       "syncTitle": "Keep the index in sync",
       "syncBody": "Updates after each commit through a git hook.",
       "syncFailed": "Couldn't change sync",
@@ -1868,12 +2267,52 @@
       "syncOffConfirm": "Turn off",
       "teamTitle": "Running this for a team?",
       "teamBody": "Hosted repowise indexes on every push, reviews pull requests and gives your team one dashboard.",
-      "teamLink": "See hosted"
+      "teamLink": "See hosted",
+      "title": "Now <em>ask it</em> something",
+      "lede": "Paste one into {agent}. Each one is about this repo, so the answer is about your code.",
+      "ledeAny": "Paste one into your agent. Each one is about your code, so the answer is too.",
+      "ledeWorkspace": "Paste it into your agent. It asks across these repos, so the answer shows how they fit together.",
+      "later": "Change any of it later in Setup."
+    },
+    "nextAsk": "Next: ask it",
+    "workspace": {
+      "title": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em> in {name}",
+      "titleNoName": "We mapped <em>{count, plural, one {# repo} other {# repos}}</em>",
+      "lede": "{files, plural, one {# file} other {# files}} and their shared history, read on this machine. Nothing left it.",
+      "agentLede": "One workspace server answers about every repo in it.",
+      "standout": "Across repos",
+      "membersLabel": "Repos in this workspace",
+      "agentUnknown": "The workspace setup could not be read. Run repowise doctor in the workspace root.",
+      "waitingNote": "Waiting for the first call. Ask your agent anything about these repos.",
+      "tip": "Restart your agent in the workspace root so it loads the workspace server.",
+      "contracts": {
+        "label": "Contracts",
+        "unit": "links between repos",
+        "caption": "HTTP routes and shared schemas one repo serves and another calls.",
+        "open": "Open contracts"
+      },
+      "coChanges": {
+        "label": "Co-changes",
+        "unit": "{count, plural, one {work session} other {work sessions}}",
+        "caption": "<mono>{a}</mono> and <mono>{b}</mono> changed together.",
+        "open": "Open co-changes"
+      },
+      "lowest": {
+        "label": "Lowest health",
+        "caption": "<mono>{name}</mono>, the lowest of {count} indexed.",
+        "open": "Open the workspace"
+      },
+      "notIndexed": {
+        "label": "Not indexed",
+        "unit": "{count, plural, one {repo} other {repos}}",
+        "caption": "<mono>{names}</mono>. Contracts that touch {count, plural, one {it} other {them}} are not seen yet.",
+        "open": "Open the workspace"
+      }
     }
   },
   "chat": {
     "addModel": "Add a model",
-    "noProvider": "Chat here needs an API key or a local model, set in <link>settings</link>. Your agent can ask the index without one.",
+    "noProvider": "Add a model to chat here, or set one in <link>settings</link>. Your agent can still ask the index without one.",
     "noProviderShort": "Chat needs an API key or a local model, set in <link>settings</link>.",
     "unverifiedFigure": "Not found in this turn's tool results",
     "unverifiedFiguresNote": "Figures with a dotted underline were not found in this turn's tool results.",
@@ -1896,7 +2335,10 @@
       "noMatch": "No listed model matches.",
       "configure": "Configure in Settings",
       "needsSetup": "More providers need a key first."
-    }
+    },
+    "modelReady": "A model is ready. {source}.",
+    "copyPrompt": "Copy prompt",
+    "copied": "Copied"
   },
   "codeHealth": {
     "hotspots": {
@@ -1909,6 +2351,51 @@
       "batchPromptAction": "Copy prompt for these {count}",
       "batchPromptTitle": "Prompt for {count, plural, one {# hotspot} other {# hotspots}}",
       "batchPromptDescription": "One prompt that has your agent work through these hotspots one at a time, highest score first."
+    },
+    "performanceErrors": {
+      "title": "Production errors",
+      "lede": "Each error tracker workload's newest window, most users first. Events and users are the window's totals; the route, the release and the function it was raised in come from one sample event. These rows do not reorder the queue.",
+      "noErrors": "No errors recorded in this window.",
+      "releaseNote": "Some groups name no function because their sample has no readable release: set the error SDK's release to the deployed commit SHA.",
+      "unhandled": "unhandled",
+      "raisedIn": "raised in",
+      "noFunction": "no function named:",
+      "releaseNotSet": "release not set",
+      "sampleAt": "sample at {sha}",
+      "handler": "handler",
+      "onStack": "{count, number} more on the stack",
+      "events": "{count, plural, one {# event} other {# events}}",
+      "users": "{count, plural, one {# user} other {# users}}",
+      "groups": "{groups, plural, one {# group} other {# groups}}, {placed, number} placed on a function",
+      "window": "{start} to {end}",
+      "tests": "{count, plural, one {# test} other {# tests}}",
+      "testsCapped": "{count, number}+ tests",
+      "testsNone": "no tests found",
+      "testsUnknown": "tests unknown",
+      "showing": "Showing {shown, number} of {total, plural, one {# group} other {# groups}}.",
+      "showAll": "Show all {count, number}",
+      "moreRuns": "{count, plural, one {# more workload} other {# more workloads}}",
+      "connect": "The code reports errors to {tracker}, and no production error is stored. Connected, each error group names the function it was raised in.",
+      "connectButton": "Copy prompt for your agent",
+      "reasons": {
+        "release_unknown": "release not set",
+        "release_unreadable": "release not in this clone",
+        "index_commit_unknown": "index has no commit",
+        "no_app_frame": "no repo frame on the stack",
+        "library": "library frame",
+        "outside_repo": "outside the repository",
+        "outside_root": "outside the repository",
+        "generated": "generated code",
+        "vendored": "vendored code",
+        "changed_since_release": "changed since this release",
+        "dirty_file": "file has uncommitted changes",
+        "no_function": "frame names no function",
+        "line_mismatch": "line does not match the index",
+        "not_indexed": "file not indexed",
+        "no_span": "no indexed function at that line",
+        "ambiguous": "several functions fit",
+        "unknown": "unknown"
+      }
     }
   },
   "commits": {
@@ -2107,7 +2594,7 @@
   },
   "overview": {
     "ask": {
-      "placeholder": "How does the incremental pipeline decide what to re-index?",
+      "placeholder": "Ask how something works, where it lives, or what a change would break",
       "suggestion1": "How does authentication work?",
       "suggestion2": "Where is the retry logic?",
       "suggestion3": "Why is this module structured this way?",
@@ -2120,7 +2607,8 @@
     },
     "identity": {
       "lines": "{lines} lines",
-      "synced": "synced {when}"
+      "synced": "synced {when}",
+      "localOnly": "local only"
     },
     "ago": {
       "now": "just now",
@@ -2142,20 +2630,9 @@
       "exploreMore": "Also"
     },
     "changeLine": {
-      "since": "Since the previous index, {when}",
       "files": "{count, plural, one {file} other {files}}",
       "codeHealth": "code health",
       "hotspotHealth": "hotspot health"
-    },
-    "healthLede": {
-      "label": "Code health",
-      "unit": "out of 10",
-      "reportLink": "Full health report",
-      "empty": "Health scores land with the first index: complexity, duplication, coverage, churn and ownership across every file.",
-      "hint": "Average code health of every scored file, from 1 to 10.",
-      "hintHotspots": "Average code health of every scored file, from 1 to 10. Hotspots are the {hotspots} of {files} files that git history changes and fixes most.",
-      "hotspotsHealthy": "Hotspots average <score></score>, as healthy as the rest of the code.",
-      "hotspotsPayoff": "Hotspots average <score></score>, the place fixes pay off most."
     },
     "reads": {
       "docsLabel": "Documentation",
@@ -2163,7 +2640,8 @@
       "docsSplit": "{prose, number} with model-written prose, {withoutProse, number} built from the index",
       "docsModules": "Across {modules, number} modules",
       "docsProseBar": "Pages with model-written prose",
-      "docsIndexBar": "Pages built from the index alone"
+      "docsIndexBar": "Pages built from the index alone",
+      "docsIndexOnly": "All built from the index; no page has model-written prose yet"
     },
     "cards": {
       "health": "Code health map",
@@ -2173,17 +2651,17 @@
       "refactoring": "Refactoring",
       "tests": "Tests",
       "healthScored": "files scored",
-      "healthHotspots": "{hotspots, plural, one {hotspot} other {hotspots}} across {files, number} files",
+      "healthHotspots": "of {files, number} files {hotspots, plural, one {is a hotspot} other {are hotspots}}",
       "ownershipEmpty": "Who knows each file, and what depends on them",
-      "ownershipSole": "sole-owned {files, plural, one {file} other {files}}: one author, no second reader",
+      "ownershipSole": "of {total, number} files {files, plural, one {has} other {have}} a single author",
       "architectureModules": "{modules, plural, one {module} other {modules}}, {entryPoints, number} entry points",
       "decisionsEmpty": "No decisions recorded yet",
-      "decisionsRecorded": "recorded, of which {accepted, number} in force and {candidates, number} background",
       "refactoringEmpty": "No refactoring analysis yet",
       "refactoringOpen": "open {count, plural, one {opportunity} other {opportunities}}, one per file",
-      "testsCoverage": "line coverage from the latest report",
+      "testsCoverage": "of lines covered, from the latest report",
       "testsUnknown": "Coverage and the tests that reach each file",
-      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:"
+      "testsNone": "No coverage report yet. Run your tests with coverage on, then add the report:",
+      "decisionsInForce": "in force, {toReview, number} to review"
     },
     "explore": {
       "labels": {
@@ -2237,16 +2715,16 @@
         "low": "Low"
       },
       "healthUnit": "open findings",
-      "securityUnit": "in shipped source",
+      "securityUnit": "findings in shipped source",
       "securityElsewhere": "{count, number} more in tests and docs",
       "refactoringUnit": "open opportunities",
-      "decisionsUnit": "drifting from the code",
+      "decisionsUnit": "to review",
       "ownershipUnit": "sole-owned files",
       "ownershipDetail": "One author, no second reader"
     },
     "next": {
       "title": "Do next",
-      "titleCount": "Do next · {count, number}",
+      "titleCount": "Do next: the full list · {count, number}{setup, plural, =0 {} one { · # setup step} other { · # setup steps}}",
       "timeFrame": "Time frame",
       "week": "This week",
       "weekHint": "What the last 7 days of commits changed",
@@ -2283,7 +2761,59 @@
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
       "openRow": "Open {title}",
-      "moreFor": "More for {title}"
+      "moreFor": "More for {title}",
+      "empty": "Nothing to do this week."
+    },
+    "nextStep": {
+      "next": "Next",
+      "stepOf": "Step {step} of {total}",
+      "agentTitle": "Connect your agent",
+      "agentBody": "Your coding agent reads this index over MCP: who calls a function, what a change risks, which decisions govern a file, before it edits.",
+      "agentAction": "Connect agent",
+      "agentThen": "Then: turn on sync",
+      "agentWaitingTitle": "Ask your agent about this repo",
+      "agentWaitingBody": "Your agent is connected and has not called this index yet. Restart it to load the repowise tools, then ask it about this repo.",
+      "agentWaitingAction": "Agent setup",
+      "syncTitle": "Keep this index current",
+      "syncBody": "Install the sync hook so the index, these figures and the last 7 days update after every commit.",
+      "syncAction": "Turn on sync",
+      "progress": "{done} of {total} setup steps done"
+    },
+    "snapshot": {
+      "label": "Where the codebase stands",
+      "health": "Code health",
+      "healthUnit": "/ 10",
+      "healthEmpty": "Scores land with the first health run.",
+      "proofLift": "Predicts bugs: {lift}× the {pct}% baseline",
+      "proofHits": "{hits, number} of the {k, number} lowest-scoring files needed a bug fix",
+      "healthReport": "Full health report",
+      "openReport": "Open report",
+      "hotspots": "Hotspots",
+      "hotspotsCaption": "average of the {count, number} {count, plural, one {file} other {files}} changed and fixed most",
+      "security": "Security",
+      "securityCaption": "{high, plural, =0 {in your code, not tests · none high} other {in your code, not tests · # high}}",
+      "tests": "Tests",
+      "testsCaption": "of lines covered",
+      "testsNone": "No coverage report yet",
+      "ownership": "Ownership",
+      "ownershipCaption": "of {total, number} files {files, plural, one {has} other {have}} a single author",
+      "docs": "Documentation",
+      "docsCaption": "{pages, plural, one {page} other {pages}}",
+      "docsIndexOnly": "pages, all built from the index",
+      "docsProse": "pages, {prose, number} with model-written prose",
+      "addCoverage": "add one",
+      "writeRest": "write the rest",
+      "writeDocs": "write them with a model"
+    },
+    "week": {
+      "label": "Last 7 days",
+      "health": "Health {score} ({delta})",
+      "healthSteady": "Health {score} (no change)",
+      "hotspots": "hotspots {score} ({delta})",
+      "hotspotsSteady": "hotspots {score} (no change)",
+      "firstWeek": "First week: changes show from next week.",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
+      "nothing": "Nothing changed this week."
     }
   },
   "risk": {
@@ -2924,7 +3454,7 @@
   "setup": {
     "title": "Setup",
     "doneTitle": "You're set up",
-    "progress": "{done} of 3 essentials done. Each row also shows its terminal command.",
+    "progress": "{done} of {total} setup steps done. Each row also shows its terminal command.",
     "doneLede": "{agent} made its first call {when}. The index updates after each commit.",
     "yourAgent": "Your agent",
     "askOne": "Ask it:",
@@ -2936,11 +3466,8 @@
     "writesOff": "Changes from the browser are off on this server, because it uses an API key or isn't on this machine. Copy the command or the prompt and run it in a terminal.",
     "writesOffShort": "Changes from the browser are off on this server. Run the command in a terminal.",
     "writeFailed": "That didn't work",
-    "attention": "Needs attention",
-    "essentials": "Essentials",
-    "optional": "Optional",
     "tour": "Take the tour",
-    "copyPrompt": "Copy prompt",
+    "copyPrompt": "Copy prompt for your agent",
     "promptDescription": "Hand this to your coding agent. It names the command and how to check the result.",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
@@ -2962,8 +3489,8 @@
     },
     "hosted": {
       "eyebrow": "Hosted repowise",
-      "title": "All of this, run for you and your team",
-      "lede": "Take a look whenever you need it.",
+      "title": "Team",
+      "lede": "On repowise.dev the index updates on every push, reviews pull requests and gives your team one dashboard.",
       "items": {
         "push": "Indexed on every push",
         "reviews": "Pull request reviews",
@@ -2975,21 +3502,20 @@
       "hide": "Hide on this machine"
     },
     "pill": {
-      "label": "Setup",
-      "progress": "{done} of {total}",
-      "aria": "Setup: {done} of {total} essentials done",
-      "hide": "Hide the setup reminder on this machine"
+      "ladder": "{done} of {total} setup steps done",
+      "done": "Set up"
     },
     "settings": {
       "openSetup": "Open Setup",
       "openSetupFor": "Open Setup for {repo}",
-      "globalLead": "Setup is per repository: its index, its coding agent and keeping it in sync.",
+      "globalLead": "Setup is per repository. Each one climbs the same steps, from mapping the code to connecting the running system.",
       "noRepos": "Add a repository to set it up.",
       "telemetryTitle": "Anonymous usage telemetry",
-      "telemetryDescription": "repowise sends anonymous usage counts: command names and coarse environment, never code, paths or names. DO_NOT_TRACK=1 also turns it off.",
+      "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
       "telemetryCheckLabel": "Check whether it's on",
       "telemetryOffLabel": "Turn it off",
-      "telemetryOffHint": "Run it in a terminal on this machine."
+      "telemetryOffHint": "Stops usage counts from repowise run by this user account. DO_NOT_TRACK=1 does the same wherever it is set.",
+      "telemetryPrompt": "Turn off repowise's anonymous usage telemetry on this machine. Run repowise telemetry disable, then run repowise telemetry status and confirm it reports telemetry as disabled."
     },
     "row": {
       "index": {
@@ -3014,10 +3540,11 @@
         "detailCalledAnon": "An agent made its first call {when}.",
         "detailWaiting": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} Restart {count, plural, one {it} other {one}}, then ask it one question about this repo. This ticks on its first call.",
         "detailWaitingOther": "{count, plural, one {{agents} is registered.} other {{agents} are registered.}} This ticks on its first call. {other} is installed, not connected.",
-        "detailInstalled": "{agent} is installed. Connecting writes its MCP config.",
+        "detailInstalled": "{agent} is installed. Connected, it reads this index before it edits, so it knows who calls a function and what a change risks.",
         "detailNone": "No coding agent found on this machine. Install one, then connect it here.",
         "coreTools": "{count, plural, one {{agents} lists} other {{agents} list}} the core repowise tools by default. Agents & editors in Settings turns on more.",
-        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there."
+        "detailNoCalls": "{agent} is registered but hasn't reached this index. If it opened a different folder, open {repo} in it or run repowise init there.",
+        "detailCalledSome": "An agent has called this index."
       },
       "sync": {
         "title": "Keep the index in sync",
@@ -3026,7 +3553,8 @@
         "statusUnknown": "Couldn't check",
         "detailOn": "Updates after each commit.",
         "detailOff": "The index updates only when you run repowise update.",
-        "detailUnknown": "The post-commit hook couldn't be read."
+        "detailUnknown": "The post-commit hook couldn't be read.",
+        "behind": "{count, plural, one {# commit} other {# commits}} since the last sync."
       },
       "model": {
         "title": "A model for docs, chat and answers",
@@ -3034,7 +3562,8 @@
         "statusBuilt": "Built from index",
         "detailActive": "Using {provider}.",
         "detailReady": "{providers} ready on this machine.",
-        "detailNone": "Docs are built from the index, and your agent's answers are ranked evidence until you add a model."
+        "detailNone": "Docs are built from the index, and your agent's answers are ranked evidence until you add a model.",
+        "ready": "A model is ready. {source}."
       },
       "coverage": {
         "title": "Test coverage",
@@ -3043,7 +3572,8 @@
         "statusOff": "Not found",
         "detailOn": "Coverage stored {when}.",
         "detailFound": "Found {path}, {age, plural, =0 {from today} one {# day old} other {# days old}}.",
-        "detailNone": "No coverage report found. Run your tests with coverage, then add the report."
+        "detailNone": "No coverage report found. Run your tests with coverage, then add the report.",
+        "statusStale": "Needs a refresh"
       },
       "rewrite": {
         "title": "Shorter command output",
@@ -3052,7 +3582,8 @@
         "statusNa": "Needs Claude Code",
         "statusUnknown": "Couldn't check",
         "detail": "Claude Code reads test, build and git output through distill.",
-        "detailNa": "This works with Claude Code, which isn't on this machine."
+        "detailNa": "This works with Claude Code, which isn't on this machine.",
+        "statusSuggested": "Suggested"
       },
       "check": {
         "statusWarn": "Warning",
@@ -3075,8 +3606,112 @@
       "unreadable": {
         "status": "Couldn't check",
         "detail": "Couldn't read this here. Run {command} in a terminal to check."
+      },
+      "evidence": {
+        "title": "Running system",
+        "statusFound": "Found",
+        "statusOn": "On",
+        "statusOff": "Not connected",
+        "statusStale": "Needs a refresh",
+        "detailFound": "Profiles or benchmark results are on disk. Connected, slow paths rank by measured time, not only by code shape.",
+        "detailOn": "Production data is stored, so errors, slow routes and slow queries rank by what happens when the code runs.",
+        "detailNone": "Nothing from the running system yet. Connected, errors, slow routes and slow queries show beside the code that causes them.",
+        "detailStale": "Runs are stored, but they were measured at another commit, so nothing is ranked from them. Refresh them to rank errors, slow routes and slow queries again."
+      },
+      "depth": {
+        "statusSuggested": "Suggested"
+      },
+      "plugin": {
+        "status": "Suggested for this repository",
+        "found": "Found {found}.",
+        "secret": "{key} is set in your terminal on purpose, so the value never passes through the browser or your agent."
       }
     },
-    "changeIn": "Change in {group}"
+    "changeIn": "Change in {group}",
+    "hero": {
+      "eyebrow": "{agent} made its first call {when}",
+      "eyebrowNoCall": "Your agent has called this index",
+      "title": "Finish setup with your agent",
+      "body": "It turns on what this repo is missing, adds the coverage reports it finds, connects the errors, slow routes and slow queries of the running system it can reach, and asks you one thing at most.",
+      "copy": "Copy prompt for your agent",
+      "copied": "Copied. Paste it into your agent.",
+      "copyFailed": "Couldn't copy. Select the preview and copy it by hand.",
+      "footnote": "Same text as <code>repowise next --prompt setup</code>. Or do the rows yourself below.",
+      "notNow": "Not now"
+    },
+    "depthBlock": {
+      "title": "Suggested from your usage",
+      "lede": "Claude Code has made {count, plural, one {# call} other {# calls}} to this index."
+    },
+    "workspace": {
+      "title": "Setup",
+      "description": "What is set up in each repo of this workspace.",
+      "progress": "{done} of {total, plural, one {# repo has} other {# repos have}} every setup step done.",
+      "loading": "Reading each repo's setup",
+      "loadFailedLabel": "Couldn't load setup",
+      "loadFailed": "The workspace setup could not be read. Check that the server is running, then try again.",
+      "retry": "Try again",
+      "heroEyebrow": "An agent has called this workspace",
+      "heroTitle": "Finish setup across the workspace with your agent",
+      "heroBody": "One prompt. It runs the setup loop in each repo with steps left and asks you one thing at most.",
+      "heroCopy": "Copy prompt for your agent",
+      "heroCopied": "Copied. Paste it into your agent.",
+      "heroCopyFailed": "Couldn't copy. Select the preview and copy it by hand.",
+      "foot": "Open a repo's Setup for its rows and prompts.",
+      "col": {
+        "repo": "Repo",
+        "index": "Index",
+        "agent": "Agent",
+        "sync": "Sync",
+        "coverage": "Coverage",
+        "evidence": "Evidence",
+        "steps": "Steps"
+      },
+      "cell": {
+        "upToDate": "Up to date",
+        "behind": "Behind",
+        "incomplete": "Incomplete",
+        "notIndexed": "Not indexed",
+        "unreadable": "Couldn't read",
+        "connected": "Connected",
+        "noCalls": "No calls yet",
+        "on": "On",
+        "off": "Off",
+        "found": "Found",
+        "none": "None found",
+        "na": "n/a",
+        "stale": "Needs a refresh"
+      }
+    },
+    "step": {
+      "copyPrompt": "Copy prompt for your agent",
+      "copied": "Copied",
+      "showCommand": "Show command",
+      "hideCommand": "Hide command",
+      "dismiss": "Hide this step",
+      "refresh": "Refresh",
+      "hidden": {
+        "tests": "Coverage step hidden. Show",
+        "docs": "Documentation step hidden. Show",
+        "production": "Production step hidden. Show",
+        "commits": "Issue history step hidden. Show"
+      },
+      "hosted": {
+        "docs": "Or use repowise.dev, model included",
+        "plugins": "Hosted repowise.dev has ready-made integrations."
+      }
+    },
+    "maintenance": "Index maintenance",
+    "rungDone": "Done",
+    "allPlugins": "See every plugin",
+    "rung": {
+      "map": "Map the code",
+      "agent": "Connect your agent",
+      "answers": "Written answers",
+      "coverage": "Test coverage",
+      "running_system": "Connect the running system",
+      "team": "Team",
+      "depth": "Tune"
+    }
   }
 }

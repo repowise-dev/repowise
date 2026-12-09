@@ -649,10 +649,6 @@ _WALK_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # Repo DISCOVERY: exists to find nested .git dirs, prunes in-place;
     # migration onto walk_repo(prune_nested_git=False) is a tracked follow-up.
     ("core", "workspace/scanner.py"): frozenset({"os.walk"}),
-    # Sizes .repowise/ only — repowise-owned, cannot contain junk trees.
-    ("cli", "commands/status_cmd.py"): frozenset({"rglob"}),
-    # Sizes .repowise/ only — repowise-owned, cannot contain junk trees.
-    ("server", "services/index_storage.py"): frozenset({"rglob"}),
 }
 
 

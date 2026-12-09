@@ -119,11 +119,7 @@ def fix_annotation(meta: Any, now: datetime | None = None) -> dict | None:
     last_fix_at = getattr(meta, "last_fix_at", None)
     if isinstance(last_fix_at, datetime):
         # Rows are stored naive-UTC; compare on the same footing.
-        ref = (
-            datetime.now(UTC)
-            if now is None
-            else (now if now.tzinfo else now.replace(tzinfo=UTC))
-        )
+        ref = datetime.now(UTC) if now is None else (now if now.tzinfo else now.replace(tzinfo=UTC))
         moment = last_fix_at if last_fix_at.tzinfo else last_fix_at.replace(tzinfo=UTC)
         out["last_fix_days_ago"] = max(0, (ref - moment).days)
         if getattr(meta, "bug_magnet", False):
@@ -140,10 +136,14 @@ def _fix_clause(profile: dict | None) -> str:
     """
     if not profile or "last_fix_days_ago" not in profile:
         return ""
+    from repowise.core.persistence.crud.issue_links import quoted_keys
+
     n = profile["fix_count"]
     magnet = " (bug magnet)" if profile.get("bug_magnet") else ""
+    linked = quoted_keys(profile.get("linked_issues") or [])
+    issues = f" (linked {', '.join(linked)})" if linked else ""
     return (
-        f"{n} bug fix{'es' if n != 1 else ''} in {profile['window']}, "
+        f"{n} bug fix{'es' if n != 1 else ''} in {profile['window']}{issues}, "
         f"last {profile['last_fix_days_ago']}d before the indexed commit{magnet}, "
     )
 
@@ -297,11 +297,13 @@ def risk_summary(
     defect_profile: dict | None,
     dep_count: int,
     co_changes_total: int,
+    co_change_since: str | None = None,
 ) -> str:
     """One-line ``risk_summary`` for a scored card.
 
     Leads with counted bug fixes, the better grounded defect signal, so the
     first clause agrees with ``risk_type``; churn follows for hotspot files.
+    *co_change_since* is the date a ``since`` window counted partners from.
     """
     capped_note = (
         " (history truncated — actual count may be higher)" if card["commit_count_capped"] else ""
@@ -314,7 +316,8 @@ def risk_summary(
         f"{target} — {_fix_clause(defect_profile)}"
         f"{_churn_clause(card['hotspot_score'], card['is_hotspot'], card['trend'])}"
         f"{dep_count} direct dependents, {card['risk_type']}, {card['change_pattern']}, "
-        f"{co_changes_total} co-change partners, "
+        f"{co_changes_total} co-change partners"
+        f"{f' since {co_change_since}' if co_change_since else ''}, "
         f"{_owner_clause(owner, card['owner_pct'], card['owner_line_pct'])}"
         f"{bus_note}{capped_note}"
     )

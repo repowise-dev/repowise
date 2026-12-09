@@ -27,7 +27,7 @@ works either way. The views that read written pages are the difference:
 
 | Needs a model or an embedder | Works on any indexed repo |
 |---|---|
-| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Files, Symbols, Commits, Contributors, Decisions, Stats, Usage, Settings, all Workspace views |
+| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Production, Files, Symbols, Commits, Contributors, Decisions, Stats, Usage, Settings, all Workspace views |
 
 An index built from code has documentation, so the Docs views are populated.
 It lacks written documentation and semantic search: `repowise generate` adds
@@ -41,11 +41,19 @@ builds it. Every upgrade works in place, with no re-index from scratch.
 
 **Answers:** what is this repo, and what should I look at first?
 
-The landing view. Repo KPIs (files, symbols, entry points, dead exports, health
-averages), an attention panel that promotes whatever currently deserves it
-(declining health, a stale doc set, an at-risk file), a decisions timeline,
-quick actions, and a live banner while an index or generation job is running.
-If a job is in flight, the progress and log stream here.
+The landing view. It opens on a snapshot of where the codebase stands: the
+health score and band, with the measured proof as a caption (how many times
+the baseline rate the lowest-scoring files went on to need a bug fix), then
+hotspot health, security findings in shipped source, test coverage, files with
+a single author and documentation pages, each linking to its page. One line
+under it says what moved in the last 7 days: health against the daily trend,
+findings resolved and added, and the week's biggest single cleanup by name.
+While an essential setup step is open, one compact card follows (connect your
+agent, or ask it about the repo once it is connected, then turn on sync).
+Optional steps sit on the figure they would fill, such as "add one" beside a
+missing coverage report. Then the ask box, **Do next** with its top three
+items and a "Copy prompt" button on each, Show all for the rest, and Explore.
+A live banner shows while an index or generation job runs.
 
 ## Docs
 
@@ -161,36 +169,30 @@ zoomed on one node. The older `/c4` and `/zoom` URLs redirect here.
 
 Tabs behind `?tab=` (the label shown, then the id):
 
-- **Overview** (`triage`, default): a lede that leads with the defect score and
+- **Map** (`map`, default): a lede that leads with the defect score and
   says what it means, then the code health map with its inspector. A lens
   switcher recolors the same map by health, maintainability, performance, or
   churn. Under the map sit the ranked hotspot table, sortable by bus
   factor with a filter for single-owner files, and the score trend.
-- **Performance** (`performance`): the ranked performance opportunities, each a
-  cause with its steps and the raw observations as evidence.
 - **Findings** (`findings`): the fix-next queue of marker findings, filterable
   by dimension and severity, with function-level panels.
-- **Tests** (`coverage`): ingested test coverage joined against risk, so
-  untested hotspots stand out.
 - **Dead code** (`dead-code`): unreachable files, unused exports, and zombie
   packages, tiered by confidence.
-- **Doc drift** (`doc-drift`): documentation the code no longer supports.
-- **Security** (`security`): the security findings table, by directory and by
-  severity.
-- **Blast radius** (`impact`): blast radius for a file or a set of changed
-  files.
 
-Two header controls filter the Overview and Findings tabs: scope (all code or
+Two header controls filter the Map and Findings tabs: scope (all code or
 production only) and what the score counts (everything, or code shape only,
 which drops the git-derived half). Older links still
-work: `?tab=hotspots`, `heatmap`, `modules`, and `trend` land on Overview.
+work: `?tab=triage`, `hotspots`, `heatmap`, `modules`, and `trend` land on the
+Map, and the tabs that became pages redirect there: `?tab=performance` to
+Production, `coverage` to Tests, `security` to Security, `doc-drift` to the
+Docs drift view and `impact` to Review.
 
 Clicking any file opens the health drawer: its markers, its file signals
 (owners, churn, dependents), its score trend as a sparkline, and its **bug
-history** section (see [BUG_HISTORY.md](../layers/BUG_HISTORY.md)).
+history** section (see [Bug History](../layers/BUG_HISTORY.md)).
 
 The full scoring model is documented in
-[docs/layers/CODE_HEALTH.md](../layers/CODE_HEALTH.md). Note that the per-file
+[Code Health](../layers/CODE_HEALTH.md). Note that the per-file
 score trend lives on the file's own Health tab and in the drawer rather than as
 a separate top-level tab.
 
@@ -200,15 +202,39 @@ a separate top-level tab.
 
 **Answers:** given that this file is in trouble, what exactly do I change?
 
-A board of structured plans (Extract Class, Extract Helper, Move Method, Break
-Cycle, Split File), each rendered as a card with its split groups, the evidence
-that justifies it, its impact delta, an effort bucket, and the blast radius that
+A board of structured plans (Extract Class, Extract Method, Extract Helper,
+Move Method, Break Cycle, Split File, Performance Fix), each rendered as a
+card with its split groups, the evidence that justifies it, its impact delta, an effort bucket, and the blast radius that
 has to move with it. Filter by type with `?type=`. Two actions per card:
 **copy-to-agent**, which produces a prompt you can hand to a coding agent, and
 **Generate code**, an opt-in LLM expansion into code plus a unified diff.
 Everything except that last button is deterministic.
 
-Reference: [docs/layers/REFACTORING.md](../layers/REFACTORING.md).
+Reference: [Refactoring](../layers/REFACTORING.md).
+
+## Production
+
+`/repos/<id>/production`
+
+**Answers:** what does this code do when it runs, and what is worth fixing
+because of it?
+
+The map shows how the code fits together. Connected, Production shows what the
+code does in production: error groups placed on the function that raised them,
+slow routes and statements, stored profiles ranked by self time, and the
+ranked performance causes they confirm, each with its steps and the raw
+observations as evidence. Filters and the open cause (`?opportunity=`) ride in
+the URL. With nothing stored from a running system, the page leads with what
+Repowise already knows about the repository (symbols, commits read, causes
+found from code shape, entry points) beside a card for each step its code gives
+a reason for: a suggested plugin (Sentry, Postgres, the forge) or profiles and
+benchmarks, each with its agent prompt, its command and the command that checks
+it. The static causes stay below. With some evidence stored, an open step, or a
+refresh once the stored runs were measured at another commit, shows as one line
+under the header.
+
+Reference: [Performance](../layers/PERFORMANCE.md) and
+[Runtime evidence](../layers/RUNTIME_EVIDENCE.md).
 
 ## Files
 
@@ -251,14 +277,14 @@ anywhere.
 
 **Answers:** what has been happening in this repo, and which changes deserve review?
 
-The commit table led by repo-relative review priority, a supporting diff-shape
-score distribution, a
+The commit table led by each commit's health delta, with repo-relative size and
+spread as a supporting column, a diff-shape score distribution, a
 code-evolution chart, commit-category breakdowns, and AI-agent provenance
 badges plus their trend over time, shown as agent, human-attested and unknown
 commits with the agent share of covered commits beside its coverage (see
-[ATTRIBUTION.md](../layers/ATTRIBUTION.md)). The
+[AI attribution](../layers/ATTRIBUTION.md)). The
 risk model is documented in
-[docs/layers/CHANGE_RISK.md](../layers/CHANGE_RISK.md).
+[Change Risk](../layers/CHANGE_RISK.md).
 
 ## Changes
 
@@ -272,7 +298,7 @@ and commits, newest first, filtered by category or by "Needs attention". Each
 row counts the attention and unknown items of the change's evidence checklist
 once it is built; the detail page builds it on first view and lists the
 commits, files, provenance and metadata of one Change Record. See
-[CHANGES.md](../layers/CHANGES.md).
+[Changes](../layers/CHANGES.md).
 
 ## Contributors
 
@@ -291,10 +317,10 @@ concentrated. Useful before a reorg, and before assuming a file has an owner.
 **Answers:** why is this code shaped this way?
 
 Architectural decisions with their evidence drawer and a decision graph.
-(Supersession lineage renders empty for now — the detector that produced those
-edges is off, see `docs/layers/DECISIONS.md`.) Decisions are mined from history
-and PR discussion and can be
-confirmed, edited, or added by hand. This is the view that keeps a "we already
+Supersession lineage shows the successors recorded with `repowise decision
+deprecate --superseded-by` and commit reversals; it is never inferred from text
+similarity (see [Decisions](../layers/DECISIONS.md)). Decisions are mined from
+history and PR discussion and can be confirmed, edited, or added by hand. This is the view that keeps a "we already
 tried that" answer from being lost.
 
 ## Chat
@@ -332,9 +358,19 @@ context window.
 
 **Answers:** what is connected, and what could I add next?
 
-One row each for agents, sync, coverage and a model, with what is on now.
-Every row has a "copy prompt" that hands the step to your agent, and anything
-that needs attention rises to the top. Setup also reopens the welcome tour.
+The steps in the order `repowise next` takes them: map the code (the index and
+the sync hook), connect your agent, written answers, test coverage, and connect
+the running system, where each plugin this repo gives a reason for (an error
+tracker in its dependencies, a Postgres driver) has its own row with what it
+unlocks, its command and "See every plugin". Tuning rows and index maintenance
+(doctor's checks on the index itself) sit below the steps. Every row has a "Copy
+prompt for your agent" that hands the step to your agent, a step that needs a
+look is marked on its own rung, and data measured at another commit reads as
+needing a refresh. The header counts the steps done, the same count as the
+sidebar, Overview and the workspace Setup. A plugin's secret is set in your
+terminal with `repowise config set-secret`, so it never passes through the
+browser. Setup also reopens the welcome tour. With one repository,
+`/settings/setup` opens its Setup; with several, it lists each one's count.
 
 ## Settings
 
@@ -342,10 +378,26 @@ that needs attention rises to the top. Setup also reopens the welcome tour.
 `/settings` globally (server connection, LLM provider and keys, webhook, MCP
 server config and tool toggles, display preferences).
 
+## Plugins
+
+`/repos/<id>/settings/plugins`
+
+**Answers:** which plugins are installed, are they set up, and when did each
+source last sync?
+
+Each plugin shows its state (ready, failed with the error, or not configured
+with the command that finishes setup) and the settings it declares. A secret
+shows only whether it is set. A plain setting links to its row under All
+settings, where you edit it. Each source a plugin or repowise itself fetches
+from shows its last sync and a Sync now button, which runs
+`repowise sources sync --source <name>` on the server. With no plugin
+installed, the page links the [plugin guide](../reference/PLUGINS.md) and shows
+`repowise plugins new <seam>`.
+
 ## Workspace views
 
 These appear only when repowise is running over a multi-repo workspace. See
-[docs/scale/WORKSPACES.md](../scale/WORKSPACES.md) for setup.
+[Workspaces](../scale/WORKSPACES.md) for setup.
 
 - `/workspace`: repo cards across the workspace with per-repo status.
 - `/workspace/system-map`: the cross-repo dependency picture, including a
@@ -368,8 +420,8 @@ These appear only when repowise is running over a multi-repo workspace. See
 
 ## See also
 
-- [QUICKSTART.md](QUICKSTART.md): getting to a first index.
-- [USER_GUIDE.md](USER_GUIDE.md): the CLI-side workflow.
-- [docs/agent/MCP_TOOLS.md](../agent/MCP_TOOLS.md): the same data, for agents.
-- [docs/reference/CLI_REFERENCE.md](../reference/CLI_REFERENCE.md): every
+- [Quickstart](QUICKSTART.md): getting to a first index.
+- [User Guide](USER_GUIDE.md): how the CLI, agent and dashboard fit together.
+- [MCP Tools](../agent/MCP_TOOLS.md): the same data, for agents.
+- [CLI Reference](../reference/CLI_REFERENCE.md): every
   command, including `serve` flags.

@@ -72,10 +72,18 @@ function performanceHint(causes: PerformanceCauses | null | undefined): string {
   return (
     "Performance causes worth fixing now, a count rather than a score: the " +
     "Performance view's default queue, where a database, network, filesystem or " +
-    "subprocess call inside a loop has a cost we can show." +
+    "subprocess call inside a loop has a cost we can show. A function a run " +
+    "measured hot with no rule naming the fix is counted to investigate instead." +
     context +
     " Never blended into the health score."
   );
+}
+
+/** "3 to investigate": measured hotspots with no next step, which Fix first
+ *  labels Investigate and "fix now" leaves out. Undefined with none. */
+function investigateText(causes: PerformanceCauses | null | undefined): string | undefined {
+  const n = causes?.investigate ?? 0;
+  return n > 0 ? `${formatNumber(n)} to investigate` : undefined;
 }
 
 /** For a summary that predates `performance_causes` and carries only the raw count. */
@@ -219,6 +227,7 @@ export function CodeHealthLede({
       : {
           label: "Performance, fix now",
           value: perf == null ? "" : formatNumber(perfCauses?.now ?? 0),
+          sub: perf == null ? undefined : investigateText(perfCauses),
           hint: performanceHint(perfCauses),
         },
     {

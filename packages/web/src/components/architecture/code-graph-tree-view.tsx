@@ -20,7 +20,7 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import { ListTree } from "lucide-react";
 import { CodeGraphTree } from "@repowise-dev/ui/graph/code-graph-tree";
-import { GraphTruncationBanner } from "@repowise-dev/ui/graph/graph-truncation-banner";
+import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
   GraphScopeSwitcher,
   type GraphScope,
@@ -83,8 +83,7 @@ export function CodeGraphTreeView({
 
       {graph?.truncated && graph.total_node_count != null && (
         <GraphTruncationBanner
-          shown={graph.nodes.length}
-          total={graph.total_node_count}
+          {...truncationFigures(graph)}
           limit={graphLimit ?? graph.nodes.length}
           onLoadMore={(nextLimit) => setGraphLimit(nextLimit)}
           copy={mapCopy.truncation}

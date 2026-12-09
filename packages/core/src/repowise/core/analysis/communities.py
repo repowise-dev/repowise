@@ -414,6 +414,78 @@ def _heuristic_label(
     return f"cluster_{community_id}"
 
 
+def _is_folder_name(segment: str, extra_generic: frozenset[str]) -> bool:
+    if segment in _GENERIC_SEGMENTS or segment in extra_generic:
+        return False
+    return len(segment) > 1 and not segment.startswith(".")
+
+
+def _folders_below(
+    member_paths: list[str], parent: str, extra_generic: frozenset[str]
+) -> list[list[str]]:
+    """Per member under *parent*, the non-generic folder names nested below it."""
+    chains: list[list[str]] = []
+    for path in member_paths:
+        lowers = [p.lower() for p in PurePosixPath(path).parts[:-1]]
+        if parent in lowers:
+            below = lowers[lowers.index(parent) + 1 :]
+            chains.append([seg for seg in below if _is_folder_name(seg, extra_generic)])
+    return chains
+
+
+def _folder_at(chains: list[list[str]], depth: int, member_count: int) -> str:
+    """The folder at *depth* holding at least 30% of the members, else ``""``."""
+    counter = Counter(chain[depth] for chain in chains if len(chain) > depth)
+    if not counter:
+        return ""
+    folder, count = counter.most_common(1)[0]
+    return folder if count / member_count >= 0.3 else ""
+
+
+def _split_one_clash(
+    communities_info: dict[int, CommunityInfo],
+    pending: list[int],
+    paths_by_cid: dict[int, list[str]],
+    extra_generic: frozenset[str],
+) -> None:
+    label = communities_info[pending[0]].label
+    parent = label.rsplit("/", 1)[1]
+    chains = {c: _folders_below(paths_by_cid[c], parent, extra_generic) for c in pending}
+    deepest = max((len(chain) for c in pending for chain in chains[c]), default=0)
+    for depth in range(deepest):
+        picks = {c: _folder_at(chains[c], depth, len(paths_by_cid[c])) for c in pending}
+        shared = Counter(picks.values())
+        taken = {ci.label for ci in communities_info.values()}
+        for cid, folder in picks.items():
+            new_label = f"{parent}/{folder}"
+            if folder and shared[folder] == 1 and new_label not in taken:
+                communities_info[cid].label = new_label
+        pending = [c for c in pending if communities_info[c].label == label]
+
+
+def _split_clashing_paths(
+    communities_info: dict[int, CommunityInfo],
+    cids: list[int],
+    paths_by_cid: dict[int, list[str]],
+    extra_generic: frozenset[str],
+) -> None:
+    """Rename communities sharing one ``a/b`` label after a folder below ``b``.
+
+    Walks down one level at a time. A community takes ``b/<folder>`` at the
+    first level where its folder is its own among the clashing ones and the
+    resulting label is free.
+    """
+    clashes: dict[str, list[int]] = {}
+    for cid in cids:
+        label = communities_info[cid].label
+        if "/" in label:
+            clashes.setdefault(label, []).append(cid)
+
+    for pending in clashes.values():
+        if len(pending) > 1:
+            _split_one_clash(communities_info, pending, paths_by_cid, extra_generic)
+
+
 def _deduplicate_labels(
     communities_info: dict[int, CommunityInfo],
     extra_generic: frozenset[str] = frozenset(),
@@ -446,6 +518,15 @@ def _deduplicate_labels(
             sub = _best_sub_label(paths, base, extra_generic)
             if sub:
                 ci.label = _join_segments(paths, base, sub)
+
+        # A shared "a/b" label may still split on a folder below "b"
+        paths_by_cid = {
+            c: label_members.get(c, communities_info[c].members)
+            if label_members
+            else communities_info[c].members
+            for c in cids
+        }
+        _split_clashing_paths(communities_info, cids, paths_by_cid, extra_generic)
 
         # If duplicates still remain, append the labelled member count
         def _count(c: int) -> int:

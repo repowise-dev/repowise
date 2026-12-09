@@ -180,11 +180,13 @@ def _estimate_tokens(text: str) -> int:
 def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     import subprocess
 
+    from repowise.core.git_timeout import run_git_bounded
+
     try:
-        out = subprocess.run(
-            ["git", *args],
+        # A status past the timeout is stopped, never killed holding the index lock.
+        out = run_git_bounded(
+            ["git", "--no-optional-locks", *args],
             cwd=str(repo_path),
-            capture_output=True,
             text=True,
             timeout=5,
             stdin=subprocess.DEVNULL,

@@ -107,7 +107,7 @@ class TestShouldNeverFlag:
         assert self._analyzer()._should_never_flag("anything.py", {"anything.py"})
 
     def test_glob_hit(self):
-        assert self._analyzer()._should_never_flag("app/dashboard/page.tsx", set())
+        assert self._analyzer()._should_never_flag("apps/web/next.config.mjs", set())
 
     def test_glob_miss(self):
         assert not self._analyzer()._should_never_flag("core/router.py", set())
@@ -166,12 +166,12 @@ class TestSuffixIndexEquivalence:
         assert offenders == [], offenders
 
     def test_every_alternative_is_end_anchored(self):
-        r"""Each branch carries its own ``\Z``, which is what makes "the
-        pattern ends in literal S, so it can only match a path ending in S"
-        true. One shared trailing anchor would make the buckets wrong rather
+        r"""Each branch carries its own ``\Z`` or ``\z``, which is what makes
+        "the pattern ends in literal S, so it can only match a path ending in
+        S" true. One shared trailing anchor would make the buckets wrong rather
         than merely slow."""
         for pat in ("*.sh", "*/apps/**/*.cc", "build.rs"):
-            assert fnmatch.translate(os.path.normcase(pat)).endswith(r"\Z")
+            assert fnmatch.translate(os.path.normcase(pat)).endswith((r"\Z", r"\z"))
 
     @pytest.mark.parametrize(
         "path",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -74,6 +75,162 @@ def test_a_timeout_kills_the_children_the_command_started(tmp_path: Path) -> Non
     assert pid_alive(child) is not True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows waits on the process handle")
+def test_a_timed_run_blocks_until_exit_instead_of_polling(monkeypatch) -> None:
+    # Popen.wait(timeout=...) sleep-polls in steps up to 50 ms on POSIX, which
+    # snapped perf measure walls to that step. The timeout is a watchdog's job.
+    timeouts: list[float | None] = []
+    real_wait = subprocess.Popen.wait
+
+    def spy(self, timeout=None):
+        timeouts.append(timeout)
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", spy)
+    run = run_command(_python("pass"), timeout=30)
+    assert run.ok and not run.timed_out
+    assert timeouts == [None]
+
+
 def test_a_missing_working_directory_raises_os_error(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         run_command(_python("pass"), cwd=tmp_path / "missing")
+
+
+def test_cpu_time_counts_the_processes_the_command_starts() -> None:
+    # The child burns CPU only inside a grandchild, so a count of the shell or
+    # the child alone would read near zero.
+    burn = "import time; end = time.process_time() + 0.4\nwhile time.process_time() < end: pass"
+    code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {burn!r}])"
+    run = run_command(_python(code), measure_cpu=True)
+    assert run.ok and run.cpu_seconds is not None
+    assert run.cpu_seconds >= 0.3
+    assert run_command(_python("pass")).cpu_seconds is None
+
+
+# -- stopping a run that does not end by itself (a server under a profiler) ----
+
+#: A stand-in server: says it is up, then on SIGINT writes what a profiler would
+#: and exits 0. With ``deaf`` it ignores SIGINT, as a hung program would.
+_SERVER = (
+    "import signal, sys, time; out, deaf = sys.argv[1], sys.argv[2] == '1'\n"
+    "def stop(*a):\n"
+    "    if not deaf:\n"
+    "        open(out + '.profile', 'w').write('profile'); sys.exit(0)\n"
+    "signal.signal(signal.SIGINT, stop)\n"
+    "open(out + '.ready', 'w').write(str(__import__('os').getpid()))\n"
+    "time.sleep(60)\n"
+)
+#: Runs the stand-in server stoppable, the way ``perf profile`` does, and prints the run.
+_DRIVER = (
+    "import json, sys\n"
+    "from repowise.core.command_runner import render_command, run_command\n"
+    "out, deaf = sys.argv[1], sys.argv[2]\n"
+    "run = run_command(render_command((sys.executable, '-c', sys.argv[3], out, deaf)),"
+    " timeout=30, stoppable=True)\n"
+    "print(json.dumps([run.stopped, run.exit_code, run.timed_out]))\n"
+)
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="SIGINT to a process group is POSIX"
+)
+
+
+def _driven(tmp_path: Path, *, deaf: bool = False) -> tuple[subprocess.Popen[str], Path]:
+    out = tmp_path / "server"
+    driver = subprocess.Popen(
+        [sys.executable, "-c", _DRIVER, str(out), "1" if deaf else "0", _SERVER],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    ready = Path(f"{out}.ready")
+    deadline = time.monotonic() + 30
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ready.exists()
+    return driver, out
+
+
+@posix_only
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM"])
+def test_ctrl_c_stops_the_run_and_the_program_finishes_cleanly(tmp_path: Path, sig: str) -> None:
+    import json
+    import signal
+
+    driver, out = _driven(tmp_path)
+    # The command runs in its own session, so only the runner sees a terminal's Ctrl-C.
+    driver.send_signal(getattr(signal, sig))
+    stdout, _ = driver.communicate(timeout=30)
+
+    assert driver.returncode == 0
+    assert json.loads(stdout) == [True, 0, False]
+    assert Path(f"{out}.profile").read_text() == "profile"
+
+
+@posix_only
+def test_a_second_ctrl_c_aborts_and_kills_the_program(tmp_path: Path) -> None:
+    import signal
+
+    driver, out = _driven(tmp_path, deaf=True)
+    driver.send_signal(signal.SIGINT)
+    time.sleep(0.5)
+    assert driver.poll() is None  # the first one only stopped the run
+    driver.send_signal(signal.SIGINT)
+    _, stderr = driver.communicate(timeout=30)
+
+    assert driver.returncode != 0 and "KeyboardInterrupt" in stderr
+    assert not Path(f"{out}.profile").exists()
+    # The abort killed the program too.
+    server = int(Path(f"{out}.ready").read_text())
+    deadline = time.monotonic() + 10
+    while pid_alive(server) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert pid_alive(server) is not True
+
+
+@posix_only
+def test_stop_after_stops_the_run_as_ctrl_c_would(tmp_path: Path) -> None:
+    out = tmp_path / "server"
+    start = time.monotonic()
+    run = run_command(_python(_SERVER) + f" {out} 0", timeout=30, stop_after=1)
+
+    assert run.stopped and run.ok and not run.timed_out
+    assert Path(f"{out}.profile").read_text() == "profile"
+    assert time.monotonic() - start < 20
+
+
+@posix_only
+def test_a_stopped_program_that_does_not_exit_still_times_out(tmp_path: Path) -> None:
+    out = tmp_path / "server"
+    run = run_command(_python(_SERVER) + f" {out} 1", timeout=2, stop_after=0.5)
+
+    assert run.stopped and run.timed_out and run.exit_code is None
+
+
+def test_a_run_that_ends_by_itself_is_not_stopped() -> None:
+    run = run_command(_python("pass"), timeout=30, stoppable=True)
+    assert run.ok and not run.stopped
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX sends SIGINT")
+def test_stop_after_is_refused_on_windows() -> None:
+    with pytest.raises(ValueError):
+        run_command(_python("pass"), stop_after=1)
+
+
+@posix_only
+def test_a_stop_reaches_a_program_even_when_the_runner_ignores_sigint() -> None:
+    # Started in the background by a non-interactive shell, repowise inherits
+    # SIGINT ignored; the program it starts must not, or --duration stops nothing.
+    code = (
+        "import signal, sys\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "from repowise.core.command_runner import run_command\n"
+        "run = run_command('sleep 30', timeout=20, stop_after=0.5)\n"
+        "assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN\n"
+        "print(run.stopped, run.timed_out, run.seconds < 10)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+
+    assert done.stdout.split() == ["True", "False", "True"], done.stderr

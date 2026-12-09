@@ -7,10 +7,26 @@ import { MessageSquare } from "lucide-react";
 import { Breadcrumb } from "@repowise-dev/ui/shared/breadcrumb";
 import type { BreadcrumbSegment } from "@repowise-dev/ui/shared/breadcrumb";
 import { DocsModeBadge, type DocsMode } from "@repowise-dev/ui/docs/docs-mode-badge";
-import { getRepoBreadcrumbSegmentLabel, SEGMENT_MESSAGE_KEYS } from "./repo-breadcrumb-label";
-import { showsRouteBreadcrumb } from "./repo-breadcrumb-route";
+import { getRepoBreadcrumbSegmentLabel, getRepoBreadcrumbSegmentMessageKey } from "./repo-breadcrumb-label";
+import { ROUTE_BAR, showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 import { commitsViewHref } from "@/lib/changes";
+import { asSettingsGroup } from "@/components/settings/settings-groups";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
+
+type Translate = (key: string) => string;
+
+/**
+ * What one segment reads as. A settings tab reads as its tab title (General,
+ * Coverage), never its slug; a configured segment, or a decision id, is
+ * translated; anything else (another dynamic id, a path we do not know)
+ * keeps its decoded value.
+ */
+function segmentLabel(rest: readonly string[], index: number, tb: Translate, tg: Translate): string {
+  const tab = rest[0] === "settings" && index === 1 ? asSettingsGroup(rest[1]) : null;
+  if (tab) return tg(`${tab}.title`);
+  const messageKey = getRepoBreadcrumbSegmentMessageKey(rest, index);
+  return messageKey ? tb(messageKey) : getRepoBreadcrumbSegmentLabel(rest[index] ?? "");
+}
 
 export function RepoBreadcrumb({
   repoName,
@@ -22,6 +38,7 @@ export function RepoBreadcrumb({
 }) {
   const t = useTranslations("nav");
   const tb = useTranslations("breadcrumb");
+  const tg = useTranslations("settings.groups");
   const ts = useTranslations("shell");
   const pathname = usePathname();
   const match = pathname.match(/^\/repos\/([^/]+)(.*)/);
@@ -42,13 +59,10 @@ export function RepoBreadcrumb({
   ];
 
   let currentPath = `/repos/${repoId}`;
-  for (const seg of rest) {
+  for (const [index, seg] of rest.entries()) {
     currentPath += `/${seg}`;
-    const messageKey = SEGMENT_MESSAGE_KEYS[seg];
     segments.push({
-      // A configured segment is translated; anything else (a dynamic id, a
-      // path we do not know) keeps the decoded value it always had.
-      label: messageKey ? tb(messageKey) : getRepoBreadcrumbSegmentLabel(seg),
+      label: segmentLabel(rest, index, tb, tg),
       // `/changes` has no page of its own: the change list is a Commits view.
       href: currentPath === `/repos/${repoId}/changes` ? commitsViewHref(repoId, "changes") : currentPath,
     });
@@ -63,7 +77,7 @@ export function RepoBreadcrumb({
   const onChatPage = rest[0] === "chat";
 
   return (
-    <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2 border-b border-[var(--color-border-default)] bg-[var(--color-bg-surface)]">
+    <div className={`flex items-center justify-between gap-3 ${ROUTE_BAR}`}>
       {showCrumbs ? <Breadcrumb segments={segments} LinkComponent={Link} /> : <span />}
       <div className="flex shrink-0 items-center gap-3">
         {showBadge && <DocsModeAction repoId={repoId} docsMode={docsMode} />}

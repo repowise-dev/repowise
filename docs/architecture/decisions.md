@@ -13,7 +13,7 @@ policy, lifecycle, provenance), `packages/core/src/repowise/core/sessions/`
 `policy.py` resolves `decisions.mode` first. `_MODE_DEFAULTS` is the one table
 of the defaults each mode gives the finer switches (`agent_acceptance`,
 `capture_prompt`, `require_approval`, `sync`, `session_start`,
-`upkeep_prompt`); a key stated in the config wins over its row, and
+`upkeep_prompt`, `stop_prompt`); a key stated in the config wins over its row, and
 `to_config_block` writes only keys that differ from the mode's row. Derived
 gates read the mode, not the stored keys: `captures` (mode `full` and
 `enabled`) gates every machine source, update mining and landing acceptance;
@@ -39,11 +39,12 @@ or `update` will run.
 | `session_discovery` | no | yes | off |
 | `conventions` | yes | no | off |
 | `cli` | yes | no | always (not switchable) |
+| `agent` | yes | no | always (not switchable) |
 
 A source with no deterministic stage reports `skipped_no_provider` when no
 model is configured; a hybrid source falls back to its deterministic stage.
-`session_discovery` and `conventions` were added after the presets existed, so
-a stored preset that enumerates its sources does not silently gain them.
+A stored preset that enumerates its sources does not silently gain
+`session_discovery` or `conventions`.
 
 Source details:
 
@@ -65,6 +66,17 @@ Source details:
 - **Conventions** (`conventions.py`): a wrapper of an I/O library that most
   files reach the library through while few import it directly. Go and Java
   are counted by package. Up to 10 per index.
+
+## Rationale comments without a record
+
+When no record answers, `get_why` serves comments from the source as evidence,
+never as a decision. A question naming no file reads the repository harvest
+(`rationale_harvest.py`), refreshed per git blob into
+`.repowise/rationale_harvest.json` on each index write. Marker mode takes up to
+three comments per file that carry a causal cue; plain mode, used while no
+decision is accepted, takes every production comment. A vendored or generated
+file (`core.code_origin`, read with the repo root) serves neither mode: its
+comments explain someone else's code.
 
 ## Evidence verification
 
@@ -254,6 +266,19 @@ the capture prompt (two or more decision signals in the message, once a
 session, never for a commit a record already cites) and, with
 `upkeep_prompt`, the decisions in force over the commit's files (at most
 three, each once a session).
+
+`cli/decision_stop_hook.py` answers the Stop event when `stop_prompt` is on
+(`repowise-augment --decision-stop`, routed before the augment package
+imports). Stop fires at every turn end, so it asks by work, as
+`hookSpecificOutput.additionalContext` rather than a block: never with
+`stop_hook_active`, only when the transcript shows `MIN_TOOL_CALLS` tool
+calls since the last mark (read on from the last stop's offset), each later
+ask needing `SPACING` times the previous gap, at most `MAX_ASKS` a session, and
+only when no `agent` or `cli` record was
+created since the last mark (the transcript's first timestamp before the first
+ask). A record moves the mark without asking. The mark lives in the shared
+hook-session state; a ledger row per ask number (surface `capture`, category
+`stop_prompt`) is the claim.
 
 Every delivered line is recorded in the sessions sidecar
 (`core/sessions/deliveries.py` counts them per decision for `decision list`

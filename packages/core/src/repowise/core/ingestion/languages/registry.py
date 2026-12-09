@@ -38,15 +38,24 @@ _GENERIC_ENTRY_STEMS: frozenset[str] = frozenset(
 # cli/bootstrap, which it lacked. Per-language flag stems (wsgi/asgi →
 # python) live on the specs.
 #
-# ``entry`` is a flag stem only: a bundler's ``entry.ts`` keeps its dead-code
-# exemption, but the name ranks neutral, since an ``entry.ts`` is as often a
-# module defining ``class Entry`` as a front door.
+# ``entry`` is no generic stem: it is a bundler convention, so the JS and TS
+# specs carry it (see their ``entry_flag_stems``). Elsewhere ``entry.rs`` and
+# ``Entry.java`` name a type (tokio's timer entry, aeron's annotation entry).
 _GENERIC_ENTRY_FLAG_STEMS: frozenset[str] = frozenset(
-    {"main", "index", "app", "run", "server", "start", "entry"}
+    {"main", "index", "app", "run", "server", "start"}
 )
 
 def _basename(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _build_config_languages(specs: tuple[LanguageSpec, ...]) -> dict[str, frozenset[str]]:
+    """Map each build-config file name to the tags of every spec that lists it."""
+    names = {fn for spec in specs for fn in spec.build_config_manifests}
+    return {
+        fn: frozenset(spec.tag for spec in specs if fn in spec.build_config_manifests)
+        for fn in names
+    }
 
 
 # =========================================================================
@@ -62,6 +71,7 @@ class LanguageRegistry:
     """
 
     __slots__ = (
+        "_build_config_langs",
         "_ext_map",
         "_filename_map",
         "_manifest_glob",
@@ -93,6 +103,7 @@ class LanguageRegistry:
         self._package_manifest_names: frozenset[str] = frozenset(
             f for s in specs for f in s.manifest_files if f not in s.build_config_manifests
         )
+        self._build_config_langs = _build_config_languages(specs)
         globs = sorted({g for s in specs for g in s.manifest_globs})
         self._manifest_glob: re.Pattern[str] | None = (
             re.compile("|".join(map(fnmatch.translate, globs)), re.IGNORECASE) if globs else None
@@ -256,6 +267,14 @@ class LanguageRegistry:
         name = _basename(path)
         return name in self._package_manifest_names or self.matches_package_manifest_glob(name)
 
+    def build_config_languages(self, path: str) -> frozenset[str]:
+        """The tags of the languages whose build config *path*'s file name is, empty when none.
+
+        ``CMakeLists.txt`` gives ``{"c", "cpp"}``: a directory holding one is
+        build configuration for those languages, not a package of its own.
+        """
+        return self._build_config_langs.get(_basename(path), frozenset())
+
     def is_manifest(self, path: str) -> bool:
         """Whether *path*'s file name is any manifest: a package manifest or build config."""
         name = _basename(path)
@@ -268,6 +287,10 @@ class LanguageRegistry:
     def generated_suffixes(self) -> frozenset[str]:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
+
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
 
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
@@ -298,10 +321,12 @@ class LanguageRegistry:
             stem for s in self._specs.values() for stem in s.entry_stems
         )
 
-    def entry_flag_stems(self) -> frozenset[str]:
-        """Generic + per-language stems for the traverser's is_entry_point flag."""
+    def entry_flag_stems(self, language: str | None = None) -> frozenset[str]:
+        """Generic stems for the traverser's is_entry_point flag, plus
+        *language*'s own, or every language's when *language* is ``None``."""
+        specs = self._specs.values() if language is None else [self._specs.get(language)]
         return _GENERIC_ENTRY_FLAG_STEMS | frozenset(
-            stem for s in self._specs.values() for stem in s.entry_flag_stems
+            stem for s in specs if s is not None for stem in s.entry_flag_stems
         )
 
     def test_stem_prefixes(self) -> tuple[str, ...]:

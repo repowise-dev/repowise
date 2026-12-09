@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.database import get_session
 from repowise.core.registry import mcp_tool_registry as mcp
 
@@ -20,7 +21,9 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._references import (
     omission_reference,
 )
+from repowise.server.mcp_server._symbol_lookup import match_note
 from repowise.server.mcp_server._workspace_routing import (
+    default_repo_in_scope,
     hint_misses,
     needs_routing,
     other_repo_roots,
@@ -33,7 +36,7 @@ from .callees import _MAX_CALLEE_DEPTH
 from .lookup import _resolve_symbol, _rows_in_scope
 from .misses import _not_found_response
 from .omission import _extract_omission_ref, _resolve_omission_ref
-from .ranges import _line_id_target, _range_id_read
+from .ranges import _line_id_target, _range_id_read, _repo_relative_id
 from .text import _elapsed_ms
 
 
@@ -120,12 +123,17 @@ async def _indexed_symbol_read(
         return await _not_found_response(ctx, repository, symbol_id, exclude_spec, t0)
     if len(rows) > 1:
         return await _render_ambiguous(rows, symbol_id, ctx, repository, t0, context_lines)
-    return await _serve_symbol(
+    served = await _serve_symbol(
         ctx, repository, rows[0], symbol_id, context_lines, depth, exclude_spec, t0
     )
+    if note := match_note(symbol_id, rows[0], 1):
+        served["match_note"] = note
+    return served
 
 
-@mcp.tool(surface_order=30, artifact_type="source", presentation="source", evidence_basis="measured")
+@mcp.tool(
+    surface_order=30, artifact_type="source", presentation="source", evidence_basis="measured"
+)
 async def get_symbol(
     symbol_id: str | None = None,
     context_lines: int = 0,
@@ -168,7 +176,8 @@ async def get_symbol(
             "invalid_args",
             {
                 "symbol_id": symbol_id,
-                "error": 'get_symbol requires `symbol_id`, e.g. "path/to/file.py::Name".',
+                "error": "get_symbol requires `symbol_id`, e.g. 'path/to/file.py::Name'.",
+                "remedy": render_call("search_codebase", {"query": "Name"}) + " finds the id.",
                 "_meta": _build_meta(timing_ms=_elapsed_ms(t0)),
             },
         )
@@ -176,11 +185,12 @@ async def get_symbol(
     omission_ref = _extract_omission_ref(symbol_id)
     if omission_ref is not None:
         canonical_omission = omission_reference(symbol_id) or symbol_id
+        default_root = ctx.path if repo is not None or default_repo_in_scope() else None
         return _resolve_omission_ref(
             canonical_omission,
             omission_ref,
             query,
-            ctx.path,
+            default_root,
             t0,
             other_repo_roots() if repo is None else (),
         )
@@ -189,6 +199,7 @@ async def get_symbol(
         routed = await _routed_read(symbol_id, context_lines, query, depth)
         if routed is not None:
             return routed
+    symbol_id = _repo_relative_id(symbol_id, ctx.path)
     # A "path:line" id reads as the symbol holding that line, or the lines around it.
     symbol_id = await _line_id_target(symbol_id, ctx) or symbol_id
     ranged = await _range_id_read(symbol_id, context_lines, ctx, t0)

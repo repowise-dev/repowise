@@ -176,7 +176,7 @@ def test_a_store_that_fails_to_close_does_not_lose_the_answer(wired, monkeypatch
     engine, store, _published, repo = wired
 
     async def _explode():
-        raise OSError("lancedb handle already gone")
+        raise OSError("store handle already gone")
 
     monkeypatch.setattr(store, "close", _explode)
 
@@ -214,7 +214,7 @@ def restore_embedder_status(monkeypatch):
     return _state
 
 
-def test_it_falls_back_to_an_in_memory_store_when_the_repo_has_no_lancedb(
+def test_it_falls_back_to_an_in_memory_store_when_the_repo_has_no_vector_store(
     monkeypatch, tmp_path, restore_embedder_status
 ):
     from repowise.core.persistence.vector_store import InMemoryVectorStore
@@ -443,6 +443,41 @@ def test_a_bridged_call_is_bounded_like_an_mcp_one(wired):
     assert result["_meta"]["omitted"]["refs"]
 
 
+def _oversized_context() -> dict:
+    return {
+        "targets": {f"src/f{i}.py": {"summary": "x" * 900} for i in range(60)},
+        "_meta": {},
+    }
+
+
+def test_a_bridged_call_with_an_include_gets_the_expanded_tier(wired):
+    """``repowise context --include ...`` is budgeted like the same MCP call."""
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return _oversized_context()
+
+    default = tool_bridge.call_tool(repo, _tool, "get_context", arguments={"targets": ["a"]})
+    expanded = tool_bridge.call_tool(
+        repo, _tool, "get_context", arguments={"targets": ["a"], "include": ["source"]}
+    )
+
+    assert default["_meta"]["response_budget"]["tier"] == "default"
+    assert expanded["_meta"]["response_budget"]["tier"] == "expanded"
+    assert len(expanded["targets"]) > len(default["targets"])
+
+
+def test_a_bridged_call_without_arguments_stays_at_the_default_tier(wired):
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return _oversized_context()
+
+    result = tool_bridge.call_tool(repo, _tool, "get_context")
+
+    assert result["_meta"]["response_budget"]["tier"] == "default"
+
+
 def test_publishing_tool_state_does_not_load_the_http_stack():
     """A CLI tool call wires state per process; FastAPI costs about half a second."""
     import subprocess
@@ -605,3 +640,51 @@ def test_live_reads_follow_the_served_checkout_of_a_moved_index(monkeypatch, tmp
             return {"root": served_root(await session.get(Repository, "r1"))}
 
     assert tool_bridge.call_tool(served, _tool, "get_context")["root"] == str(served)
+
+
+@pytest.fixture
+def mcp_events(monkeypatch) -> list:
+    """Every telemetry event recorded during the test, by name."""
+    from repowise.core.platform import telemetry
+
+    events: list = []
+    monkeypatch.setattr(telemetry, "record_event", lambda name, *a, **k: events.append(name))
+    return events
+
+
+def test_the_reason_a_tool_notes_rides_out_beside_its_reply(wired, mcp_events):
+    """What the MCP call reports as ``error_reason`` is what the command ends with."""
+    from repowise.server.mcp_server._savings.interaction import current, error_reply
+
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return error_reply("not_found", {"error": "Symbol not found: 'x'."})
+
+    result = tool_bridge.call_tool(repo, _tool, "get_symbol")
+    assert result.error_reason == "not_found"
+    # The document a JSON consumer reads is the tool's, nothing added.
+    assert _answer_only(result) == {"error": "Symbol not found: 'x'."}
+    # Only the invocation's context opened: no mcp_tool_call from a CLI command.
+    assert mcp_events == []
+    assert current() is None
+
+
+def test_a_shaped_exception_carries_the_shields_reason(wired, mcp_events):
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        raise LookupError("No repositories found in the database")
+
+    result = tool_bridge.call_tool(repo, _tool, "get_context")
+    assert result.error_reason == "no_index"
+    assert mcp_events == []
+
+
+def test_an_answer_carries_no_reason(wired):
+    _engine, _store, _published, repo = wired
+
+    async def _tool():
+        return {"ok": True}
+
+    assert tool_bridge.call_tool(repo, _tool, "get_symbol").error_reason is None

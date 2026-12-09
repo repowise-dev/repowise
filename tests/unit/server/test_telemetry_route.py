@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
+from repowise.core.analysis.actions.model import RULE_VIEW
 from repowise.core.platform import telemetry as core_telemetry
 from repowise.server.routers import telemetry
 
@@ -106,8 +107,22 @@ def test_the_view_list_matches_the_web_nav() -> None:
         *(f"global.{k}" for k in _nav_keys(source, g, w)),
         *(f"workspace.{k}" for k in _nav_keys(source, w, r)),
         *(f"repo.{k}" for k in _nav_keys(source, r, flat)),
+        *(f"repo.{k}" for k in _sub_view_keys(source)),
     }
     assert nav == telemetry.VIEWS
+
+
+def _sub_view_keys(source: str) -> set[str]:
+    """``labelKey`` of every repo settings tab with a view of its own (``REPO_SUB_VIEWS``)."""
+    section = source.split("export const REPO_SUB_VIEWS", 1)[1].split("];", 1)[0]
+    keys = set(re.findall(r'labelKey: "([^"]+)"', section))
+    assert keys and len(keys) == section.count("labelKey: \"")
+    return keys
+
+
+def test_every_setup_step_view_is_a_view_id() -> None:
+    # A page shows a setup step by the view id its row carries.
+    assert {v for v in RULE_VIEW.values() if v is not None} <= telemetry.VIEWS
 
 
 def test_every_view_is_documented() -> None:
@@ -121,3 +136,13 @@ def test_every_view_is_documented() -> None:
         for name in re.findall(r"`(\w+)`", names)
     }
     assert documented == telemetry.VIEWS
+
+
+@pytest.mark.anyio
+async def test_the_upgrade_notice_is_recorded_with_its_surface_only(
+    telemetry_client: AsyncClient, recorded: list
+) -> None:
+    resp = await telemetry_client.post("/api/telemetry/upgrade-notice", json={})
+
+    assert resp.status_code == 204
+    assert recorded == [("update_notice_shown", {"surface": "web"})]

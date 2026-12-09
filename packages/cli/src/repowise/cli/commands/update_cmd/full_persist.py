@@ -18,6 +18,8 @@ import structlog
 
 from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
+    DEAD_CODE_FAILED_STEP,
+    EXTERNAL_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
     mark_tombstones,
@@ -249,7 +251,7 @@ async def persist_nodes(ctx: FullUpdatePersist) -> None:
 async def persist_dead_code(ctx: FullUpdatePersist) -> None:
     # Repo-wide: dead code is a cross-file property, so a file-scoped write
     # would keep an unchanged module's stale verdict.
-    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
 
     with timed(ctx.timings, "persist.dead_code"):
         await replace_dead_code_findings(
@@ -258,6 +260,9 @@ async def persist_dead_code(ctx: FullUpdatePersist) -> None:
             [dataclasses.asdict(f) for f in ctx.dead_code_report.findings],
             scope=ctx.dead_code_report.authoritative_paths,
         )
+        # Health (and its symbol_hotness rebuild) ran before this step, so the
+        # findings just written are checked against fresh evidence here.
+        await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def refresh_externals(ctx: FullUpdatePersist) -> None:
@@ -265,6 +270,20 @@ async def refresh_externals(ctx: FullUpdatePersist) -> None:
 
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+
+
+async def refresh_route_table(ctx: FullUpdatePersist) -> None:
+    from repowise.core.pipeline.incremental import refresh_routes
+
+    with timed(ctx.timings, "persist.routes"):
+        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+
+
+async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:
+    from repowise.core.pipeline.incremental import refresh_sites
+
+    with timed(ctx.timings, "persist.statement_sites"):
+        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
 
 
 async def record_generation_job(ctx: FullUpdatePersist) -> None:
@@ -375,14 +394,19 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
+    EXTERNAL_CALLS_STEP,
     Step("External systems refresh", refresh_externals, range_scoped=True),
     # Last of the store writes: the steps above upsert rows for deleted paths
     # too. Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After the prune, so a handler never binds to a deleted file's symbol.
+    Step("Route table refresh", refresh_route_table),
+    Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
     Step("Generation job record", record_generation_job),
     Step("Page count", count_pages),
@@ -457,6 +481,7 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         refresh_planner_stats,
         upsert_repository,
     )
+    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
     from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 
     timings = ctx.timings
@@ -475,6 +500,7 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
                 )
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, FULL_UPDATE_STEPS)
+            deleted_decisions = await take_deleted_decision_vector_ids(session)
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -485,7 +511,10 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         ctx.fts_cleanup_ids = set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
         # The union closes the mark_tombstone_pages path: the scope steps
         # already drop their ids, but a deleted file's embedding did not.
-        ctx.vector_cleanup_ids = set(ctx.tombstoned_page_ids) | debt["vectors"]
+        # Decision records the purges and folds deleted leave the same way.
+        ctx.vector_cleanup_ids = (
+            set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
+        )
         await run_steps(ctx, FULL_UPDATE_CLEANUP)
 
         # After the transaction, so the scan never holds the write lock, and on

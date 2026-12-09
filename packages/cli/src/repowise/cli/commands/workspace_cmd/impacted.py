@@ -6,6 +6,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, resolve_repo_path, run_async
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
@@ -132,16 +133,19 @@ def workspace_impacted_tests(
     fmt = resolve_format(fmt, as_json)
 
     if not changed_files:
-        raise click.ClickException(
-            "At least one changed file required. Format: repo_alias:path/to/file.py"
+        raise reasoned_error(
+            "Name at least one changed file, as repo_alias:path/to/file.py.",
+            reason="invalid_args",
+            next_step="repowise workspace impacted-tests <alias>:<path>",
         )
 
     # Parse changed_files
     parsed_changed: list[dict[str, str]] = []
     for cf in changed_files:
         if ":" not in cf:
-            raise click.ClickException(
-                f"Invalid format: {cf}. Use repo_alias:path/to/file.py"
+            raise reasoned_error(
+                f"{cf} names no repo. Write it as repo_alias:path/to/file.py.",
+                reason="invalid_args",
             )
         repo, path = cf.split(":", 1)
         parsed_changed.append({"repo": repo, "path": path})

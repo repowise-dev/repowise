@@ -26,7 +26,9 @@ If the command fails or is not found, ask the user:
 
 If they want you to install it, use the first installer that works:
 `uv tool install repowise`, then `pipx install repowise`, then
-`python -m pip install repowise`. Each one includes every LLM provider SDK.
+`python3 -m pip install repowise` (`python -m pip install repowise` on
+Windows). Each one includes every LLM provider SDK except LiteLLM, which is
+the `repowise[litellm]` extra.
 
 After install, verify with `repowise --version`. If the shell still says
 `command not found`, the user runs `uv tool update-shell` or `pipx ensurepath`
@@ -93,7 +95,7 @@ repowise init [PATH]
 Core flags:
   --provider NAME        LLM provider: anthropic, openai, gemini, openrouter,
                          deepseek, kimi, ollama, litellm, edenai, claude_cli,
-                         codex_cli, opencode
+                         codex_cli, copilot_cli, opencode
   --model NAME           Model identifier override
   --prose / --no-prose   Documentation written by a model (--prose, needs a
                          provider) or built from code (--no-prose: no model
@@ -104,8 +106,8 @@ Core flags:
 
 Embeddings:
   --embedder NAME        Embedder for semantic search: gemini, openai,
-                         openrouter, ollama, edenai, mock (default: detected
-                         from keys)
+                         openrouter, ollama, fastembed, edenai, mock (default:
+                         detected from keys)
 
 Cost control:
   --concurrency N        Max parallel LLM calls (default: 10)
@@ -152,8 +154,9 @@ Recovery:
 
 Every path reaches this step. It is about the repo, not the provider.
 
-By default `init` writes project files into this repo (`.mcp.json`,
-`.claude/CLAUDE.md`, `AGENTS.md`, `.vscode/mcp.json`) and adds the global
+By default `init` writes project files into this repo (`.claude/CLAUDE.md`,
+`.vscode/mcp.json`, Copilot instructions under `.github/`, and `.mcp.json` when no
+user-level entry or plugin already serves it) and adds the global
 repowise MCP entry (in `~/.claude.json` and Claude Desktop's config)
 when there is none. The Claude Code entry serves whichever repo Claude Code is
 started in. Claude Desktop has no project scope, so its one entry names the
@@ -240,7 +243,7 @@ process to exit instead of relying on a fixed timeout, then read its exit code:
 
 stdout is one JSON event per line; the last line is the summary. Keep it for
 Step 7: `restart_required`, `restart_hosts`, `connect`, `mcp_tools`,
-`findings`, `mode` and `files_written`.
+`findings`, `mode`, `files_written`, `long_running` and `first_prompt`.
 
 `repowise status` reports a first run as incomplete until it exits, so read it
 after the process ends. Ctrl+C is safe at any point: running `/prompts:repowise-init` again
@@ -250,8 +253,9 @@ resumes with `--resume`.
 
 Run Step 4, then `repowise generate --dry-run` and show the estimate in one
 line. Wait for a yes. On yes, run `repowise generate --yes`. If the user
-declines, or says nothing, stop here: the index and the documentation built
-from code are complete, and `repowise generate` adds the model later.
+declines, or says nothing, run no model and go to Step 7: the index and the
+documentation built from code are complete, and `repowise generate` adds the
+model later.
 
 ## Step 7: Post-setup
 
@@ -269,12 +273,18 @@ After init exits with `0` or `2`, from the summary line:
    file, up to three findings, the docs mode (`mode.label`), what each agent
    lists (`mcp_tools`, one line each), and the files init added. If `connect`
    names agents, add their `command` in one line. End with: "Run `repowise
-   serve` to open the dashboard (needs Node.js 20+)."
-3. Offer one next step: after the restart, ask "Use Repowise to give me a tour
-   of this repo." For documentation built from code, `repowise generate` has a
+   serve` to open the dashboard (needs Node.js 20+)." Never run a command in
+   `long_running` in the foreground: it does not return.
+3. Offer one next step: after the restart, ask `first_prompt`. For documentation built from code, `repowise generate` has a
    model write it, with a cost estimate first; for an Index only run, name
    `repowise update --full` instead. `/prompts:repowise-status` checks the index and
    `/prompts:repowise-update` keeps it in sync.
 4. Offer the decision check in one line: "I can check the decisions mined from
    this repository's history on its busiest files, and keep the real ones. Want
    me to?" On yes, run `repowise decision discover` and follow what it prints.
+5. Close by offering the rest of setup, only when `repowise next --format json`
+   shows `setup.open` above 0 and `setup.dismissed` false. In one line: "I can
+   walk through the rest of setup (coverage, runtime evidence, settings) so
+   answers rest on more of what this code does. Want me to?" On yes, run
+   `repowise next --prompt setup` and follow what it prints. On no, run
+   `repowise next --dismiss setup` so it is not offered again. Offer it once.

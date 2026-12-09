@@ -15,6 +15,7 @@ from typing import Any
 import click
 from rich.table import Table
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console
 from repowise.cli.output import emit_json, format_option, notice_console
 from repowise.core.analysis.decisions.policy import (
@@ -38,7 +39,9 @@ def _load(repo_path: Path):
     try:
         return load_policy(repo_path)
     except RepoConfigError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(
+            str(exc), reason="config_unreadable", next_step="fix the file, then run this again"
+        ) from exc
 
 #: Sources a user can switch. ``cli`` is manual entry, an authority route with
 #: nothing to capture, so offering it here would imply it could be turned off.
@@ -108,6 +111,15 @@ def _emit_upkeep_prompt(policy: DecisionPolicy) -> None:
         console.print(
             "  [dim]Upkeep prompt: on. A commit that changes governed code names up to "
             "three of its decisions and asks the agent to settle each.[/dim]"
+        )
+
+
+def _emit_stop_prompt(policy: DecisionPolicy) -> None:
+    if policy.stop_capture:
+        console.print(
+            "  [dim]Stop prompt: on. An agent that stops after real work and recorded no "
+            "decision is asked to record one or say there is none, again after more work, "
+            "up to three times a session.[/dim]"
         )
 
 
@@ -182,6 +194,7 @@ def _emit(repo_path: Path, resolution, fmt: str) -> None:
     _emit_update_mining(policy)
     _emit_session_start(policy)
     _emit_upkeep_prompt(policy)
+    _emit_stop_prompt(policy)
     if policy.capture_prompt:
         from repowise.cli.editor_integrations.claude_config import (
             _claude_code_settings_path,
@@ -237,15 +250,21 @@ def _apply(repo_path: Path, changes: list[tuple[str, Any]], fmt: str, dry_run: b
         for name, value in changes:
             policy = policy.with_setting(name, value)
     except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="invalid_value") from exc
     if dry_run:
         _show_dry_run(repo_path, before, policy, fmt)
         return
     try:
         for name, value in changes:
             set_value(repo_path, f"decisions.{name}", value)
-    except (RepoConfigError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    except RepoConfigError as exc:
+        raise reasoned_error(
+            f"{exc}. Nothing was saved.",
+            reason="config_unreadable",
+            next_step="fix the file, then run this again",
+        ) from exc
+    except ValueError as exc:
+        raise reasoned_error(str(exc), reason="invalid_value") from exc
     _emit(repo_path, _load(repo_path), fmt)
 
 
@@ -312,6 +331,7 @@ def _diff(before: DecisionPolicy, after: DecisionPolicy) -> list[dict[str, str]]
             "update_mining",
             "session_start",
             "upkeep_prompt",
+            "stop_prompt",
         ),
     )
     if before.harnesses != after.harnesses:
@@ -662,7 +682,12 @@ def source_set(
     from repowise.cli.commands.decision_cmd import _resolve_decision_repo
 
     if enabled is None and llm is None:
-        raise click.ClickException("Pass --on/--off or --llm/--no-llm.")
+        raise reasoned_error(
+            "Name the change: --on or --off for the source, --llm or --no-llm for its "
+            "model stage.",
+            reason="invalid_args",
+            next_step=f"repowise decision source set {source} --on",
+        )
 
     repo_path = _resolve_decision_repo(path, fmt, needs_store=False)
     changes = [

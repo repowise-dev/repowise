@@ -85,7 +85,7 @@ class ExtractCache:
         """
         if self._path is None:
             return compute()
-        key = (path, hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest())
+        key = (path, hashlib.sha1(text.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest())
         value = self._entries.get(key)
         if value is None:
             value = compute()

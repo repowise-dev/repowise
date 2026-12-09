@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
 from repowise.core.analysis.execution_graph import UNRELIABLE_EXECUTION_ORIGINS
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.test_paths import paired_test_names
+from repowise.core.test_paths import (
+    names_test_for,
+    paired_test_names,
+    qualified_test_leads,
+    qualifier_cuts,
+)
 
 # How many call hops a test may take and still be said to reach a file. The walk
 # saturates here; see the Depth section of the package docstring.
@@ -183,6 +188,124 @@ def rank_reaching(
     return sorted(tests, key=key)
 
 
+def _owners(
+    all_files: Collection[str],
+    by_name: Mapping[str, list[str]],
+    tests_by_dir_and_name: Mapping[tuple[str, str], list[str]],
+) -> tuple[dict[str, set[str]], Collection[str]]:
+    """Each test that belongs to some files of its name only: a sibling, else
+    the ones it mirrors most (:func:`tests_matching_by_name`); and the test
+    names some file pairs with exactly."""
+    owned_by: dict[str, set[str]] = {}
+    sources_by_name: dict[str, set[str]] = {}
+    for source in all_files:
+        dir_path, _, _ = source.rpartition("/")
+        for name in paired_test_names(source):
+            if source not in by_name.get(name, (source,)):
+                sources_by_name.setdefault(name, set()).add(source)
+            siblings = [t for t in tests_by_dir_and_name.get((dir_path, name), ()) if t != source]
+            for test in siblings:
+                owned_by.setdefault(test, set()).add(source)
+    unowned = (
+        (test, rivals)
+        for name, rivals in sources_by_name.items()
+        if len(rivals) > 1
+        for test in by_name[name]
+        if test not in owned_by
+    )
+    for test, rivals in unowned:
+        nearest = _mirrored_most(test, rivals)
+        if len(nearest) < len(rivals):
+            owned_by[test] = nearest
+    return owned_by, sources_by_name.keys()
+
+
+def _mirrored_most(test: str, sources: Collection[str]) -> set[str]:
+    """The *sources* sharing the most directory names with *test*; all of them on a tie at none."""
+    dirs = set(test.split("/")[:-1])
+    shared = {s: len(dirs & set(s.split("/")[:-1])) for s in sources}
+    best = max(shared.values(), default=0)
+    return {s for s, n in shared.items() if n == best} if best else set(sources)
+
+
+_ByLead = dict[tuple[str, str], dict[str, list[str]]]
+
+
+@dataclass
+class _QualifiedNames:
+    """Tests by each start of their name a qualifier may follow
+    (:func:`qualifier_cuts`), per directory and per directory name on their
+    path, so a target looks up its leads instead of scanning. Built once per
+    :func:`tests_matching_by_name` call; the last two maps fill as targets ask."""
+
+    exact_names: Collection[str]
+    files_by_dir: dict[str, list[str]]
+    in_dir: _ByLead = field(default_factory=dict)
+    under: _ByLead = field(default_factory=dict)
+    leads_by_dir: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    beside: dict[str, bool] = field(default_factory=dict)
+
+    @classmethod
+    def index(
+        cls, test_files: Collection[str], all_files: Collection[str], exact_names: Collection[str]
+    ) -> _QualifiedNames:
+        files_by_dir: dict[str, list[str]] = {}
+        for path in all_files:
+            files_by_dir.setdefault(path.rpartition("/")[0], []).append(path)
+        names = cls(exact_names, files_by_dir)
+        for path in test_files:
+            dir_path, _, name = path.rpartition("/")
+            for cut in qualifier_cuts(name):
+                names.in_dir.setdefault((dir_path, cut), {}).setdefault(name, []).append(path)
+                for segment in set(dir_path.split("/")):
+                    names.under.setdefault((segment, cut), {}).setdefault(name, []).append(path)
+        return names
+
+    def tests_for(self, target: str) -> list[str]:
+        """Tests with a qualified name for *target*, as far as
+        :func:`tests_matching_by_name` lets one reach."""
+        dir_path = target.rpartition("/")[0]
+        parent = dir_path.rpartition("/")[2]
+        index, key = (self.in_dir, dir_path) if parent in ("", "src") else (self.under, parent)
+        candidates = {
+            name: paths
+            for lead in qualified_test_leads(target)
+            for name, paths in index.get((key, lead), {}).items()
+            if name not in self.exact_names
+        }
+        found: list[str] = []
+        for name, paths in candidates.items():
+            if names_test_for(paths[0], target, self._claimants(name, dir_path)):
+                found += [
+                    path
+                    for path in paths
+                    if path.rpartition("/")[0] == dir_path or not self._named_beside(path)
+                ]
+        return found
+
+    def _claimants(self, name: str, dir_path: str) -> list[str]:
+        """The files in *dir_path* whose lead starts *name* where a qualifier may
+        follow: with exact names out, the only files a qualified name can be for."""
+        if dir_path not in self.leads_by_dir:
+            leads = self.leads_by_dir[dir_path] = {}
+            for path in self.files_by_dir.get(dir_path, ()):
+                for lead in qualified_test_leads(path):
+                    leads.setdefault(lead, []).append(path)
+        leads = self.leads_by_dir[dir_path]
+        return [path for cut in qualifier_cuts(name) for path in leads.get(cut, ())]
+
+    def _named_beside(self, test: str) -> bool:
+        """*test* sits beside a file it names, so it is that file's, as an exact
+        name beside its file is (#5159)."""
+        if test not in self.beside:
+            dir_path, _, name = test.rpartition("/")
+            siblings = self._claimants(name, dir_path)
+            self.beside[test] = any(
+                names_test_for(test, other, siblings) for other in siblings if other != test
+            )
+        return self.beside[test]
+
+
 def tests_matching_by_name(
     targets: list[str], test_files: Collection[str], indexed_files: Collection[str] = ()
 ) -> dict[str, ReachedBy]:
@@ -190,10 +313,20 @@ def tests_matching_by_name(
 
     An unresolved graph (dynamic client, unindexed framework) leaves
     ``tests/test_x.py`` with no edge to ``x.py``; "unknown" there argues
-    against a change a test guards.  A test beside a source file it names is
-    owned by that sibling, though: ``a/index.test.ts`` is not evidence for
-    every other ``index.ts`` in the repository.  Tests outside their subject
-    directory retain the cross-directory fallback.
+    against a change a test guards.  A test beside a source file it names,
+    exactly or with a qualifier, is owned by that sibling, though:
+    ``a/index.test.ts`` is not evidence for every other ``index.ts`` in the
+    repository.  A test elsewhere goes to the
+    files of its name whose directories it mirrors most
+    (``tests/providers/test_registry.py`` to ``providers/registry.py``, not
+    ``dynamic_hints/registry.py``); when none shares a directory with it, every
+    one keeps the cross-directory fallback.
+
+    A qualified name (:func:`names_test_for`: ``test_analyzer_golden.py`` for
+    ``dead_code/analyzer.py``) counts only in the target's directory or under a
+    directory named like the target's own (``tests/dead_code/``), and never
+    when some file has that test's exact name.  ``src`` is too common a name
+    for that second reach: under it only the target's directory counts.
     """
     all_files = set(targets) | set(test_files) | set(indexed_files)
     by_name: dict[str, list[str]] = {}
@@ -203,13 +336,8 @@ def tests_matching_by_name(
         by_name.setdefault(name, []).append(path)
         tests_by_dir_and_name.setdefault((dir_path, name), []).append(path)
 
-    owned_by: dict[str, set[str]] = {}
-    for source in all_files:
-        dir_path, _, _ = source.rpartition("/")
-        for name in paired_test_names(source):
-            for test in tests_by_dir_and_name.get((dir_path, name), ()):
-                if source != test:
-                    owned_by.setdefault(test, set()).add(source)
+    owned_by, exact_names = _owners(all_files, by_name, tests_by_dir_and_name)
+    qualified = _QualifiedNames.index(test_files, all_files, exact_names)
     out: dict[str, ReachedBy] = {}
     for target in targets:
         found = [
@@ -218,6 +346,61 @@ def tests_matching_by_name(
             for path in by_name.get(name, ())
             if path not in owned_by or target in owned_by[path]
         ]
+        found += qualified.tests_for(target)
         if found:
             out[target] = capped(target, found, "name-match")
     return out
+
+
+def tests_to_update(
+    changed_files: list[str],
+    runnable: Collection[str],
+    importers: Mapping[str, Iterable[str]],
+    co_changed: Iterable[str | None],
+    is_test: Callable[[str], bool],
+) -> list[dict[str, str]]:
+    """Test files a change will probably need edited, strongest reason first.
+
+    ``imports``: a test whose own code imports or references a changed file
+    (*importers*, by changed file), *runnable* ones first. It counts when
+    *runnable* holds it or *is_test* says it is a test the runner model could
+    not name (a ``*.jest.ts`` under a custom ``testMatch``): the import is the
+    evidence. ``name_pair``: a runnable test named for a changed file
+    that no test imports, the fallback for an unresolved graph, never beside
+    an import (``tests/browser/test_installation.py`` is not a test of
+    ``solver/installation.py`` that ``tests/app/test_installation.py``
+    imports). ``co_change``: a runnable test that changes with it in history.
+    A path keeps its first reason. Never a changed file.
+    """
+    changed = set(changed_files)
+    held = set(runnable)
+    runnable = held - changed
+    imported: list[str] = []
+    unimported: list[str] = []
+    for source in changed_files:
+        tests = [t for t in importers.get(source, ()) if t in held or is_test(t)]
+        # A test already in the change still answers for its file: no fallback.
+        (imported if tests else unimported).append(source)
+    importing = {t for s in imported for t in importers.get(s, ()) if t not in changed}
+    # Runnable importers lead across every changed file, so a cut list keeps them.
+    ordered: list[tuple[str, str]] = [
+        (t, "imports")
+        for t in sorted(
+            (t for t in importing if t in runnable or is_test(t)),
+            key=lambda t: (t not in runnable, t),
+        )
+    ]
+    # Every changed file is the matcher's context, so a test owned by one changed
+    # ``index.ts`` is never handed to another as its name pair.
+    named = tests_matching_by_name(changed_files, sorted(runnable)) if unimported else {}
+    ordered += [
+        (path, "name_pair")
+        for source in unimported
+        if source in named
+        for path in (named[source].all_tests or named[source].tests)
+    ]
+    ordered += [(path, "co_change") for path in co_changed if path in runnable]
+    rows: dict[str, str] = {}
+    for path, reason in ordered:
+        rows.setdefault(path, reason)
+    return [{"path": path, "reason": reason} for path, reason in rows.items()]

@@ -22,6 +22,7 @@ switch the other adapter commands carry.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import click
@@ -247,16 +248,8 @@ def search_command(
         assert target.ws_root is not None and target.ws_config is not None
         if search_all:
             repo_paths = [(target.ws_root / e.path).resolve() for e in target.ws_config.repos]
-        elif target.repo_filter is not None:
-            picked = target.resolve_repo_alias(target.repo_filter)
-            if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {target.repo_filter}")
-            repo_paths = [picked]
         else:
-            primary = target.primary_path()
-            if primary is None:
-                raise click.ClickException("Workspace has no primary repo configured.")
-            repo_paths = [primary]
+            repo_paths = [target.single_repo_path()]
     else:
         assert target.repo_path is not None
         repo_paths = [target.repo_path]
@@ -276,6 +269,13 @@ def search_command(
     if len(repo_paths) == 1:
         repo_path = repo_paths[0]
         ensure_repowise_dir(repo_path)
+        # A repo's saved keys and endpoint belong to every command that embeds
+        # a query, not only to the ones that index one. Without this the
+        # embedder reads the process environment instead, so a key stored for a
+        # local endpoint goes to the global one (#6829).
+        from repowise.cli.ui import load_dotenv
+
+        load_dotenv(repo_path)
         payload = _run_search(repo_path, query, limit, tool_mode)
         if full:
             _ta.emit_full(payload)
@@ -293,17 +293,26 @@ def search_command(
     _fan_out(repo_paths, query, limit, mode, tool_mode, fmt, full, notices)
 
 
+def _first_reason(raw: dict, failures: list[str]) -> str | None:
+    """The reason the first failed repo's tool gave, for a fan-out where all failed."""
+    return next((getattr(raw[name], "error_reason", None) for name in failures), None)
+
+
 def _run_search(repo_path, query: str, limit: int, tool_mode: str) -> dict:
     """One ``search_codebase`` call against one repo."""
+
+    arguments = {"query": query, "limit": limit, "mode": tool_mode}
 
     def _factory():
         from repowise.server.mcp_server.tool_search import search_codebase
 
-        return search_codebase(query=query, limit=limit, mode=tool_mode)
+        return search_codebase(**arguments)
 
     # Symbol and path search are SQL lookups: neither reads the vector store.
     reads_vectors = tool_mode not in ("symbol", "path")
-    return _ta.run(repo_path, _factory, "search_codebase", reads_vectors=reads_vectors)
+    return _ta.run(
+        repo_path, _factory, "search_codebase", reads_vectors=reads_vectors, arguments=arguments
+    )
 
 
 def _warn_if_lexical_only(payload: dict, requested: str, notices, repo_path=None) -> None:
@@ -360,8 +369,21 @@ def _fan_out(
     payloads: list[dict] = []
     raw: dict[str, dict] = {}
     failures: list[str] = []
+    from repowise.cli.ui import load_dotenv
+
     for rp in repo_paths:
-        payload = _run_search(rp, query, limit, tool_mode)
+        # Per repo: a workspace holds several, each with its own .repowise/.env.
+        # load_dotenv never overwrites a variable that is already set, so the
+        # environment is restored after each repo. Without it the first repo's
+        # keys and endpoint would be reused for every repo after it, and for a
+        # repo that ships no .env at all.
+        before = dict(os.environ)
+        try:
+            load_dotenv(rp)
+            payload = _run_search(rp, query, limit, tool_mode)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
         raw[rp.name] = payload
         if payload.get("error"):
             # One unreadable repo must not take the fan-out down; the others
@@ -392,7 +414,7 @@ def _fan_out(
         out: dict = {"repos": raw}
         if not payloads:
             out["error"] = f"search failed in every repo: {', '.join(failures)}"
-        _ta.emit_full(out)
+        _ta.emit_full(out, reason=_first_reason(raw, failures))
         return
 
     merged.sort(key=lambda pair: 1.0 / (pair[0] + _WORKSPACE_RRF_K), reverse=True)
@@ -428,6 +450,7 @@ def _fan_out(
             {"error": f"search failed in every repo: {', '.join(failures)}"},
             fmt,
             extra={"query": query, "mode": tool_mode},
+            reason=_first_reason(raw, failures),
         )
     projected = project(fused, query, multi=True)
     if fmt == "json":

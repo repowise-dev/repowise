@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Commit } from "@repowise-dev/types/git";
-import { CommitTable } from "../../src/commits/commit-table";
+import { CommitKindControl, CommitTable } from "../../src/commits/commit-table";
 
 const emptyCommitFeed: Commit[] = [];
 
@@ -51,5 +51,15 @@ describe("commit table empty states", () => {
     render(<CommitTable commits={[commitItem]} sort="risk" kind="all" />);
 
     expect(screen.getAllByText("Size and spread").length).toBeGreaterThan(0);
+  });
+});
+
+describe("commit kind control", () => {
+  it("shows no count on the size chip when the host leaves it out", () => {
+    render(<CommitKindControl value="all" onChange={() => {}} counts={{ all: 120, fixes: 9 }} />);
+    expect(screen.getByText("120")).toBeInTheDocument();
+    expect(screen.getByText("9")).toBeInTheDocument();
+    expect(screen.queryByText("40")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/undefined|NaN/);
   });
 });

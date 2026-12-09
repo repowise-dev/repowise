@@ -34,6 +34,10 @@ class TestFilePathOf:
     def test_a_symbol_page_resolves_to_the_file_it_is_cut_from(self):
         assert file_path_of("symbol_spotlight", "api/client.go::HTTP") == "api/client.go"
 
+    def test_a_flow_page_resolves_to_the_file_of_its_entry(self):
+        assert file_path_of("flow_page", "src/main.rs::main") == "src/main.rs"
+        assert file_path_of("flow_page", "src/app.py::Server::serve") == "src/app.py"
+
     def test_api_contract_and_infra_pages_are_file_backed(self):
         assert file_path_of("api_contract", "api/queries.go") == "api/queries.go"
         assert file_path_of("infra_page", "Dockerfile") == "Dockerfile"
@@ -173,3 +177,13 @@ class TestFileCandidates:
 
     def test_empty_pool_yields_no_block(self):
         assert file_candidates([], limit=10) == []
+
+
+def test_served_targets_skip_results_that_are_not_hits():
+    """The post-shed refresh reads only hit rows: a mapping or a bare value serves no file."""
+    from repowise.server.mcp_server.tool_search.serve import _refresh_served_targets
+
+    for results in ({"a.py": {"file": "a.py"}}, ["a.py", None, {"file": "b.py"}]):
+        response = {"truncated": True, "_meta": {}, "results": results}
+        _refresh_served_targets(response, None)
+        assert response["_meta"]["targets"] == ([] if isinstance(results, dict) else ["b.py"])

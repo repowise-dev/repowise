@@ -24,8 +24,10 @@ on:
 
 permissions:
   actions: write         # list runs and re-run failed jobs
-  pull-requests: read    # read the pull request's head SHA
-  issues: write          # react to the comment
+  # Read the head SHA, and react to the comment: a comment on a pull request
+  # takes pull-requests write for reactions, issues write is not enough.
+  pull-requests: write
+  issues: write          # react to a comment on an issue-backed thread
 
 concurrency:
   group: rerun-${{ github.event.issue.number }}
@@ -53,9 +55,17 @@ jobs:
             // Exact command only: `/rerun` alone or followed by whitespace.
             if (!/^\/rerun(\s|$)/.test(comment.body)) return;
 
-            const react = (content) => github.rest.reactions.createForIssueComment({
-              owner, repo, comment_id: comment.id, content,
-            });
+            // A reaction is feedback only: one that fails must not stop the re-run.
+            const react = async (content) => {
+              try {
+                return await github.rest.reactions.createForIssueComment({
+                  owner, repo, comment_id: comment.id, content,
+                });
+              } catch (err) {
+                core.warning(`Could not add the ${content} reaction: ${err.message}`);
+                return null;
+              }
+            };
 
             const login = comment.user.login;
             let allowed = false;
@@ -104,7 +114,7 @@ jobs:
               }
             }
 
-            try {
+            if (eyes) try {
               await github.rest.reactions.deleteForIssueComment({
                 owner, repo, comment_id: comment.id, reaction_id: eyes.data.id,
               });

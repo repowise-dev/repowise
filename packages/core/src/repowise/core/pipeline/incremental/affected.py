@@ -39,8 +39,7 @@ _SCOPE_FLOOR = 8
 _NON_RESOLUTION_EDGES = frozenset({"defines", "has_method", "co_changes"})
 
 # Files that read a C/C++ declaration through includes and source text, not
-# only by a site's name. Objective-C is not patched: reaching one sends the
-# update to the full build.
+# only by a site's name.
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _C_EXTENSIONS = frozenset(
     {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tcc"}
@@ -60,12 +59,15 @@ def changed_field_names(
 
     Compares each file's fields now with the record the last build saved. A
     file with no record to compare, or no source, makes the answer unknown
-    (``None``). Added and removed files count every field they declare. A
+    (``None``), and so does a Go named container type whose container changed
+    (``type methodTrees []methodTree``): a range over it reads the declaration
+    through fields, parameters and return types no name of the edit spells.
+    Added and removed files count every field they declare. A
     C/C++ file's other source-read facts are compared the same way
     (:mod:`repowise.core.ingestion.cpp_cross_file_facts`), adding the names
     that reach a fact that changed.
     """
-    from .resolution_cache import field_types
+    from .resolution_cache import GO_CONTAINER_FIELD, field_types
     from .surface import is_inert
 
     names: set[str] = set()
@@ -80,7 +82,10 @@ def changed_field_names(
             return None
         for class_id in set(before) | set(after):
             old, new = before.get(class_id, {}), after.get(class_id, {})
-            names.update(field for field in set(old) | set(new) if old.get(field, 0) != new.get(field, 0))
+            changed = {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
+            if GO_CONTAINER_FIELD in changed:
+                return None
+            names |= changed
         fact_names = _changed_fact_names(path, parsed, entry, source_map)
         if fact_names is None:
             return None
@@ -558,4 +563,67 @@ def expand_scope(
     )
     if reason is not None:
         return PatchPlan(False, reason=reason)
-    return replace(plan, scope=tuple(sorted(scope)))
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)
+
+
+def files_calling_roots(
+    parsed_files: dict[str, Any], resolutions: dict[str, tuple], roots: Collection[str], skip: Collection[str]
+) -> set[str]:
+    """Files outside *skip* that call through a package import rooted in one of *roots*.
+
+    Their package calls are refused or kept by whether the package's first
+    segment is a repo top-level name (``ExternalCallsMixin._names_repo_code``),
+    so they resolve differently once *roots* appear or vanish. A call goes
+    through a binding only when its receiver (or, bare, its name) starts with
+    the binding's local name, so an import no call spells is passed over. The
+    bindings' ``external:`` sources come from the saved resolutions.
+    """
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(parsed.file_info.language)
+        if ecosystem is None or path in skip or not parsed.calls:
+            continue
+        if _calls_through_root(parsed, resolutions[path][1], ecosystem, roots):
+            found.add(path)
+    return found
+
+
+def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
+    """Whether a call of *parsed* can go through a package import rooted in *roots*."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.call_inheritance import _EXTERNAL_PREFIX
+
+    heads = {(c.receiver_name or c.target_name).split(".", 1)[0] for c in parsed.calls}
+    return any(
+        source
+        and source.startswith(_EXTERNAL_PREFIX)
+        and binding.local_name.split(".", 1)[0] in heads
+        and module_root(ecosystem, source[len(_EXTERNAL_PREFIX) :]) in roots
+        for imp, (_, sources, _) in zip(parsed.imports, saved, strict=True)
+        for binding, source in zip(imp.bindings, sources, strict=True)
+    )
+
+
+def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+    """*plan* widened to the files whose package calls a top-level name change reaches.
+
+    The widened plan refreshes: those files' git rows did not change, so their
+    ``co_changes`` edges must be set aside and put back, not dropped with the
+    rest of their edges.
+    """
+    from .surface import PatchPlan
+
+    if not plan.eligible or not plan.roots_changed:
+        return plan
+    parsed_files = graph_builder._parsed_files
+    widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    if not widen:
+        return plan
+    scope = set(plan.scope) | widen
+    reason = _scope_refusal(scope, parsed_files)
+    logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
+    if reason is not None:
+        return PatchPlan(False, reason=reason)
+    return replace(plan, scope=tuple(sorted(scope)), refresh=True)

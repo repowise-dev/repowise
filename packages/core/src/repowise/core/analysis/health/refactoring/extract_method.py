@@ -117,6 +117,7 @@ from ..complexity.cyclomatic import _is_boolean_operator, is_markup
 from ..complexity.languages import get_language_map
 from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
+from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
 from ..effort import effort_bucket
 from ..gain import removal_gain
@@ -829,6 +830,9 @@ NARROWING_LOST = "narrowing_lost"
 #: Why a span was refused: it assigns a name declared outside it that it
 #: neither takes nor returns, so the helper's assignment names nothing.
 OUTER_DECLARATION = "outer_declaration"
+#: Why a span was refused: a Rust helper would take a value and, in another
+#: argument, a live mutable borrow into it, which the borrow checker rejects.
+BORROW_CONFLICT = "borrow_conflict"
 
 
 def _writable_spans(
@@ -842,9 +846,10 @@ def _writable_spans(
     if analysis.fn_node is None:
         return list(spans)
     def_lines = _def_lines(analysis)
+    borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     kept = []
     for x in spans:
-        reason = _unwritable(analysis, x, language, def_lines)
+        reason = _unwritable(analysis, x, language, def_lines, borrows)
         if reason is None:
             kept.append(x)
         else:
@@ -857,13 +862,24 @@ def _unwritable(
     x: Extraction,
     language: str | None,
     def_lines: dict[str, list[int]],
+    borrows: Mapping[str, frozenset[str]],
 ) -> str | None:
     """Why *x*'s helper cannot be written as planned, None when it can."""
     if _assigns_outer_declaration(analysis, x):
         return OUTER_DECLARATION
     if language in _NARROWING_LANGUAGES and _loses_narrowing(analysis, x, language, def_lines):
         return NARROWING_LOST
+    if borrows and _borrow_conflict(x, borrows):
+        return BORROW_CONFLICT
     return None
+
+
+def _borrow_conflict(x: Extraction, borrows: Mapping[str, frozenset[str]]) -> bool:
+    """Whether *x*'s helper would take a mutable borrower and the value it
+    borrows from (``rust.mut_borrow_roots``): the receiver counts as taken
+    when the span uses it."""
+    taken = set(x.params) | ({"self"} if x.uses_receiver else set())
+    return any(borrows.get(p, frozenset()) & taken for p in x.params)
 
 
 def _assigns_outer_declaration(analysis: FunctionAnalysis, x: Extraction) -> bool:

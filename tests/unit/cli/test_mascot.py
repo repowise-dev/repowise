@@ -20,7 +20,7 @@ EXPECTED_BANNER = [
     "  ,___,   ┬─┐┌─┐┌─┐┌─┐┬ ┬┬┌─┐┌─┐",
     "  {◉,◉}   ├┬┘├┤ ├─┘│ │││││└─┐├┤",
     "  ( ▼ )   ┴└─└─┘┴  └─┘└┴┘┴└─┘└─┘",
-    "  /)_(\\   codebase intelligence for developers and AI",
+    "  /)_(\\   graph, history and decisions for your agent",
     '   " "    v1.2.3',
 ]
 
@@ -93,7 +93,7 @@ def _printed(width: int, repo_name: str | None = "my-cool-repo") -> str:
 def test_wide_terminal_gets_the_banner() -> None:
     out = _printed(80)
     assert ",___," in out
-    assert "codebase intelligence for developers and AI" in out
+    assert "graph, history and decisions for your agent" in out
     assert "Repository: my-cool-repo" in out
 
 
@@ -102,13 +102,13 @@ def test_narrow_terminal_gets_the_one_line_header() -> None:
     assert ",___," not in out
     assert "{◉,◉} repowise  v" in out
     # The tagline is dropped rather than wrapped.
-    assert "codebase intelligence" not in out
+    assert "graph, history" not in out
     assert all(len(line) <= 59 for line in out.splitlines())
 
 
 def test_header_keeps_the_tagline_when_it_fits() -> None:
     header = mascot.header_text("1.2.3", 100).plain
-    assert header == " {◉,◉} repowise  v1.2.3 · codebase intelligence for developers and AI"
+    assert header == " {◉,◉} repowise  v1.2.3 · graph, history and decisions for your agent"
 
 
 def test_ascii_terminal_gets_the_ascii_header(monkeypatch) -> None:
@@ -116,7 +116,7 @@ def test_ascii_terminal_gets_the_ascii_header(monkeypatch) -> None:
     out = _printed(100)
     assert out.isascii()
     assert "{o,o} repowise  v" in out
-    assert " - codebase intelligence for developers and AI" in out
+    assert " - graph, history and decisions for your agent" in out
 
 
 def test_repo_name_with_markup_is_escaped() -> None:

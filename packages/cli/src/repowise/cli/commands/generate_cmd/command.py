@@ -21,7 +21,7 @@ import click
 from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
@@ -103,10 +103,11 @@ def _reject_structural_page_ids(page_ids: tuple[str, ...]) -> None:
 
     if bad:
         joined = ", ".join(bad)
-        raise click.ClickException(
-            f"These pages are built from code, not written by a model, so "
-            f"generate has nothing to write for them: {joined}. They refresh on "
-            "`repowise update`. generate writes the concept and overview pages."
+        raise reasoned_error(
+            f"These pages are built from code, not written by a model, so generate "
+            f"has nothing to write for them: {joined}. They refresh on update.",
+            reason="structural_page",
+            next_step="repowise update",
         )
 
 
@@ -180,11 +181,15 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
         from repowise.cli.cost_gate import spend_phrase
         from repowise.cli.providers.embedders import resolve_embedding_model
         from repowise.core.cost_estimator import estimate_cost
+        from repowise.core.setup_state import record_docs_priced
 
         from ..decision_lanes import with_lane_plan
 
         if provider is None:
             _print_unpriced_plan(cost_plans, decisions, repo_path)
+            # With no model there is no price to wait for: the plan was shown,
+            # so the onboarding step that asked for it moves on.
+            record_docs_priced(repo_path)
             console.print("[dim]Dry run, nothing generated.[/dim]")
             telemetry.add_command_outcome(outcome="dry_run")
             return False
@@ -206,6 +211,8 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
 
         if est is not None:
+            # Seeing the price settles the onboarding step that asked for it.
+            record_docs_priced(repo_path)
             _print_page_line(cost_plans, f" with [cyan]{provider.model_name}[/cyan]")
             print_lane_estimate(decisions, provider)
             console.print(f"{spend_phrase(est)}.")
@@ -377,48 +384,52 @@ def run_generate(
     config = _generation_config(cfg, concurrency, reasoning)
     exclude_patterns = list(cfg.get("exclude_patterns") or [])
 
-    # A keyless init records `embedder: mock`, because that mode promises no
-    # spend and a hosted embedder is a real bill. The promise is void here: the
-    # user is already paying a model to write these pages. Honouring the pin
-    # would embed that paid prose as 8-dim SHA-256 hashes and leave semantic
-    # search as useless as it was before, with nothing in the output saying so.
-    # `update --full` has re-resolved here since it was written; `generate`
-    # never did. Same rule, same message.
-    embedder_name, stated, embedder_upgraded = model_run_embedder(cfg.get("embedder"), repo_path=repo_path)
-    console.print(f"Embedder: [cyan]{stated}[/cyan].")
+    embedder_name, embedder_upgraded = _announce_embedder(cfg, repo_path, provider)
 
     start = time.monotonic()
-    outcome = run_async(
-        run_scoped_generation(
-            repo_path,
-            provider,
-            config,
-            intent=intent,
-            cascade_mode=cascade_mode,  # type: ignore[arg-type]
-            exclude_patterns=exclude_patterns,
-            embedder_name=embedder_name,
-            yes=yes,
-            dry_run=dry_run,
-            gate_cost=_make_gate(dry_run, embedder_name or "mock"),
-            interactive=interactive,
+    from repowise.core.update_lock import holding_update_lock
+
+    with contextlib.nullcontext(True) if dry_run else holding_update_lock(repo_path) as locked:
+        if not locked:
+            raise reasoned_error(
+                "Another update is writing this index. Retry generate when it finishes.",
+                reason="update_running",
+            )
+        outcome = run_async(
+            run_scoped_generation(
+                repo_path,
+                provider,
+                config,
+                intent=intent,
+                cascade_mode=cascade_mode,  # type: ignore[arg-type]
+                exclude_patterns=exclude_patterns,
+                embedder_name=embedder_name,
+                yes=yes,
+                dry_run=dry_run,
+                gate_cost=_make_gate(dry_run, embedder_name or "mock"),
+                interactive=interactive,
+            )
         )
-    )
 
-    if outcome is None:
-        return None  # nothing generated, dry run, or declined — messaging already printed
+        if outcome is None:
+            return None  # nothing generated, dry run, or declined — messaging already printed
 
-    _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
-    # Telemetry never ends a run whose pages are already saved.
-    with contextlib.suppress(Exception):
-        _record_written(outcome)
+        _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
+        # Telemetry never ends a run whose pages are already saved.
+        with contextlib.suppress(Exception):
+            _record_written(outcome)
 
-    _report_outcome(outcome, time.monotonic() - start)
-    if embedder_upgraded:
-        _reembed_after_upgrade(repo_path, embedder_name)
+        _report_outcome(outcome, time.monotonic() - start)
+        if embedder_upgraded:
+            _reembed_after_upgrade(repo_path, embedder_name)
     if _wrote_nothing_and_failed(outcome):
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
-        raise SystemExit(1)
+        console.print(
+            "[red]No page was written: every planned page failed.[/red] Fix the cause "
+            "above, then run [cyan]repowise generate --unwritten[/cyan]."
+        )
+        raise failed_exit("all_pages_failed")
     return outcome
 
 
@@ -662,10 +673,28 @@ def _report_pages(outcome: Any, elapsed: float) -> None:
         )
 
 
+def _announce_embedder(cfg: dict, repo_path: Path, provider: Any) -> tuple[str | None, bool]:
+    """``(embedder, replaced_mock)`` for this run, after printing which one.
+
+    A keyless init records `embedder: mock`, because that mode promises no
+    spend and a hosted embedder is a real bill. The promise is void here: the
+    user is already paying a model to write these pages. Honouring the pin
+    would embed that paid prose as 8-dim SHA-256 hashes and leave semantic
+    search as useless as it was before, with nothing in the output saying so.
+    `update --full` has re-resolved here since it was written; `generate`
+    never did. Same rule, same message.
+    """
+    embedder_name, stated, upgraded = model_run_embedder(
+        cfg.get("embedder"), repo_path=repo_path, provider=getattr(provider, "provider_name", None)
+    )
+    console.print(f"Embedder: [cyan]{stated}[/cyan].")
+    return embedder_name, upgraded
+
+
 def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     """Re-embed the whole wiki after the embedder was upgraded off the mock.
 
-    Switching vector width makes the LanceDB writer drop the old table, so at
+    Switching vector width makes the vector store rebuild at the new width, so at
     this point the store holds only the pages this run happened to write. Every
     page it did not touch is out of semantic search, which is the exact failure
     this command's embedder fix exists to end — leaving the user a note to run

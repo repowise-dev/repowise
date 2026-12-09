@@ -58,7 +58,12 @@ export function impactEffortQuadrantOf(
   return small ? "minor_cleanups" : "time_sinks";
 }
 
-const TIER_LABEL: Record<string, string> = { now: "Now", next: "Next", later: "Later" };
+const TIER_LABEL: Record<string, string> = {
+  now: "Now",
+  next: "Next",
+  later: "Later",
+  investigate: "Investigate",
+};
 
 export interface ImpactEffortQuadrantProps {
   data: ImpactEffortResponse;

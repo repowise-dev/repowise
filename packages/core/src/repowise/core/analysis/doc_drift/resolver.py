@@ -32,6 +32,30 @@ _READER_PROJECT_RE = re.compile(
     re.I,
 )
 
+# The same kind of phrase for a path in another repository: "run that
+# repository's `tools/validate.py`", "the upstream repo keeps `src/x.py`", "in
+# the acme/scanner repo, `tools/lint.py`". A qualifier is required, so "this
+# repository" and a bare "repository" still read as this one, and so does
+# "the upstream tool calls our `src/x.py`". Words that also describe this
+# repository ("like any other project", "their codebase") are left out.
+_OTHER_REPOSITORY = (
+    r"(?:\b(?:that|another|upstream|external|sibling)\s+(?:repo|repository|project|codebase)"
+    r"|\bthe\s+[\w-]+/[\w.-]+\s+(?:repo|repository))"
+    r"(?:'s|s'|s)?(?!\w)"
+)
+_OTHER_REPOSITORY_RE = re.compile(_OTHER_REPOSITORY, re.I)
+# The same qualifier right after the path, or after a list the path opens:
+# "`tools/validate.py` in that repository", "`a.py` and `b.py` from the
+# upstream repo". Never across a sentence end.
+_OTHER_REPOSITORY_AFTER_RE = re.compile(
+    r"\A`?(?:\s*(?:,|and|or)\s*`[^`]*`)*[`),;:\]]{0,3}\s*(?:in|from|of)\s+"
+    r"(?:the\s+(?=upstream|external|sibling))?" + _OTHER_REPOSITORY,
+    re.I,
+)
+# A code span, blanked before looking for a sentence end: the dot in
+# `tools/validate.py` does not end a sentence.
+_CODE_SPAN_RE = re.compile(r"`[^`]*`")
+
 # Setext headings. ``Title`` over ``=====`` or ``-----`` is a heading, and
 # GitHub gives it an anchor exactly as it does an ATX one; recognising only
 # ``#`` reports every inbound link to a setext heading as broken.
@@ -49,6 +73,13 @@ _HTML_ANCHOR_RE = re.compile(
     r"<[a-z][a-z0-9]*\s[^>]*?\b(?:id|name)\s*=\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s>]+))",
     re.I,
 )
+
+# A heading attribute block, ``### Format Strings {#format-strings}``
+# (VitePress, VuePress, markdown-it-attrs, kramdown, Pandoc, Hugo). The ``#id``
+# is the anchor those renderers give the heading; GitHub renders the braces as
+# text. The id is registered on every renderer, so it resolves wherever it is
+# written, beside the heading slug the document's renderer really produces.
+_HEADING_ATTRS_RE = re.compile(r"\s*\{[^{}]*?#([^\s{}]+)[^{}]*\}\s*$")
 
 
 @dataclass
@@ -157,7 +188,10 @@ class RepoIndex:
         )
 
     def doc_anchors(self, rel: str) -> frozenset[str]:
-        """Every anchor *rel* declares: heading slugs plus explicit HTML ids.
+        """Every anchor *rel* declares: heading slugs plus explicit ids.
+
+        Slugged by the renderer that publishes *rel*; ``{#id}`` heading
+        attributes and HTML ``id``/``name`` attributes count as declared ids.
 
         Read through :func:`~.extractor.prose_lines`, the same filter the
         extraction side uses. Scanning the raw text instead made the two halves
@@ -179,13 +213,25 @@ class RepoIndex:
         # heading (``## Usage 1`` already took ``usage-1``) skips to the next
         # free number rather than registering a slug GitHub never renders.
         occurrences: dict[str, int] = {}
+        slug = self.renderers.slugger(rel)
+        # GitHub slugs the braces in; an attribute-reading renderer drops them.
+        keeps_attrs = slug is github_slug
+
+        def heading(text: str) -> None:
+            attrs = _HEADING_ATTRS_RE.search(text)
+            if attrs:
+                found.add(attrs.group(1).lower())
+                if not keeps_attrs:
+                    text = text[: attrs.start()]
+            found.add(_unique_slug(slug(text), occurrences))
+
         previous = ""
         for _lineno, line in prose_lines(self._doc_text.get(rel, "")):
             m = _HEADING_RE.match(line)
             if m:
-                found.add(_unique_slug(github_slug(m.group(1)), occurrences))
+                heading(m.group(1))
             elif previous.strip() and _SETEXT_UNDERLINE_RE.match(line):
-                found.add(_unique_slug(github_slug(previous), occurrences))
+                heading(previous)
             for groups in _HTML_ANCHOR_RE.findall(line):
                 value = next((g for g in groups if g), "")
                 found.add(value.strip().lower())
@@ -292,8 +338,11 @@ def _under_opaque(idx: RepoIndex, path: str) -> bool:
     return any(path == d or path.startswith(f"{d}/") for d in idx.opaque_dirs)
 
 
-def _is_reader_project_reference(ref: DocReference) -> bool:
-    """Whether *ref*'s own sentence places the path in the reader's project, not this one.
+def _foreign_project(ref: DocReference) -> str:
+    """Which other project *ref*'s own sentence places the path in, or ``""`` for this one.
+
+    ``"reader-project"`` for the reader's own, ``"other-repository"`` for
+    another repository the sentence names or points at.
 
     ``s = ref.context.find(ref.raw)`` rather than ``ref.column``: ``context``
     is the source line stripped of leading whitespace, while ``column`` indexes
@@ -302,14 +351,24 @@ def _is_reader_project_reference(ref: DocReference) -> bool:
     A plain substring search sidesteps the mismatch, since ``context`` already
     strips consistently from both.
 
-    Scoped to the current sentence (back to the nearest ``.``/``!``/``?``) so
+    Scoped to the current sentence (back to the nearest ``.``/``!``/``?``
+    outside a code span) so
     "This mirrors your project's layout. See ``src/gone.ts`` for details."
-    still reports the real miss in its own, unrelated sentence.
+    still reports the real miss in its own, unrelated sentence. Another
+    repository may also be named right after the path ("``tools/x.py`` in that
+    repository").
     """
     idx = ref.context.find(ref.raw)
     preceding = ref.context[:idx] if idx != -1 else ref.context
-    sentence_start = max(preceding.rfind("."), preceding.rfind("!"), preceding.rfind("?")) + 1
-    return bool(_READER_PROJECT_RE.search(preceding[sentence_start:]))
+    prose = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group()), preceding)
+    sentence_start = max(prose.rfind("."), prose.rfind("!"), prose.rfind("?")) + 1
+    sentence = preceding[sentence_start:]
+    if _READER_PROJECT_RE.search(sentence):
+        return "reader-project"
+    following = ref.context[idx + len(ref.raw) :] if idx != -1 else ""
+    if _OTHER_REPOSITORY_RE.search(sentence) or _OTHER_REPOSITORY_AFTER_RE.match(following):
+        return "other-repository"
+    return ""
 
 
 def readings(doc: str, raw: str, target: str, *, is_link: bool) -> tuple[str, ...]:
@@ -350,8 +409,10 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
     # at all, and must not even reach the anchoring rule below: `src`, `config`,
     # `app` and the like are exactly the top-level directories most repos have,
     # so such a path passes anchoring and falls through to a false MISSING.
-    if _is_reader_project_reference(ref):
-        return Resolution(ref, DriftVerdict.UNCHECKABLE, "reader-project")
+    # The same holds for a path in another repository ("run that repository's
+    # `tools/validate.py`").
+    if foreign := _foreign_project(ref):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, foreign)
 
     # Anchoring. A reference is evidence about THIS repository only when it
     # carries a separator and its first segment names a directory the
@@ -425,7 +486,8 @@ def _resolve_anchor(idx: RepoIndex, ref: DocReference) -> Resolution:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unresolved")
     if target not in idx._doc_text:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unread")
-    if github_slug(frag) in idx.doc_anchors(target):
+    anchors = idx.doc_anchors(target)
+    if github_slug(frag) in anchors or frag.lower() in anchors:
         return Resolution(ref, DriftVerdict.RESOLVED, "heading", resolved_target=target)
     return Resolution(ref, DriftVerdict.MISSING, "no-heading", "anchor_no_heading")
 

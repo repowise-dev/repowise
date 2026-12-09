@@ -31,6 +31,9 @@ What counts as published, per ecosystem:
 - TypeScript/JavaScript: a ``package.json`` that is not ``private`` and
   declares a library surface (``exports``, ``module``, ``types``, ``typings``),
   or a ``main`` together with what it uploads (``files``, ``publishConfig``).
+- C/C++: a ``CMakeLists.txt`` declaring a library that an ``install(TARGETS)``
+  in the repository installs. Every function with external linkage there is
+  exported to the library's users, so none is dead for want of a caller here.
 """
 
 from __future__ import annotations
@@ -222,7 +225,54 @@ def go_published(facts: BuildFacts) -> dict[str, str | None]:
     return out
 
 
+#: A blank import of net/http/pprof, which registers its handlers on the default mux.
+_PPROF_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?_\s+"net/http/pprof"')
+#: A Go program serving requests: an HTTP listener or a server's accept loop.
+_GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve\(")
+
+
+def _go_sources(directory: Path, recursive: bool) -> Iterator[str]:
+    """The text of each non-test ``.go`` file in *directory* (under it, outside
+    ``vendor``, when *recursive*), comments left out: a string holding ``//``
+    or ``/*`` is cut too, which only hides a match."""
+    from repowise.core.fs_walk import iter_glob
+
+    for path in iter_glob(directory, "*.go") if recursive else directory.glob("*.go"):
+        if path.name.endswith("_test.go") or "vendor" in path.relative_to(directory).parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "//go:build" in text:
+            # Built only with a tag: not what a plain build or run compiles.
+            continue
+        yield re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
+def go_imports_pprof(main_dir: Path) -> bool:
+    """Whether a file of the ``main`` package at *main_dir* that every build
+    compiles blank-imports net/http/pprof. Ceiling: an import in another
+    package the program links is not seen."""
+    return any(_PPROF_IMPORT.search(text) for text in _go_sources(main_dir, recursive=False))
+
+
+def go_serves(directory: Path, *, recursive: bool) -> bool:
+    """Whether Go code in *directory* (under it when *recursive*) starts a
+    server. Ceiling: a server started only through a framework's own method
+    name (``r.Run()``) is read as a program that exits."""
+    return any(_GO_SERVES.search(text) for text in _go_sources(directory, recursive))
+
+
 # --- Rust -------------------------------------------------------------------
+
+
+def cargo_manifest_publishes(data: dict[str, Any]) -> bool:
+    """Whether a Cargo manifest's package table publishes to a registry."""
+    package = data.get("package")
+    if not isinstance(package, dict):
+        return False
+    return package.get("publish", True) not in (False, [], ["none"])
 
 
 def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
@@ -237,7 +287,7 @@ def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
         has_lib = isinstance(data.get("lib"), dict) or "lib.rs" in facts.tree.get(
             _join(rel_dir, "src"), frozenset()
         )
-        publishes = package.get("publish", True) not in (False, [])
+        publishes = cargo_manifest_publishes(data)
         out[rel_dir] = name if isinstance(name, str) and has_lib and publishes else None
         if out[rel_dir] is not None:
             out.update(dict.fromkeys(_cargo_bin_paths(rel_dir, data)))
@@ -446,6 +496,83 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
     return out
 
 
+# --- C / C++ ----------------------------------------------------------------
+
+#: Keywords that end the target list of ``install(TARGETS a b ...)``.
+_CMAKE_INSTALL_KEYWORDS = frozenset(
+    {
+        "EXPORT", "RUNTIME", "LIBRARY", "ARCHIVE", "OBJECTS", "FRAMEWORK", "BUNDLE",
+        "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE", "FILE_SET", "CXX_MODULES_BMI",
+        "INCLUDES", "DESTINATION", "COMPONENT", "PERMISSIONS", "CONFIGURATIONS",
+        "OPTIONAL", "EXCLUDE_FROM_ALL", "NAMELINK_ONLY", "NAMELINK_SKIP",
+        "NAMELINK_COMPONENT", "RUNTIME_DEPENDENCIES", "RUNTIME_DEPENDENCY_SET",
+    }
+)
+
+
+#: A build that keeps symbols out of the library unless an export macro marks them.
+_CMAKE_HIDDEN_VISIBILITY_RE = re.compile(r"VISIBILITY_PRESET\s+\"?hidden|-fvisibility=hidden")
+
+
+def cmake_published(facts: BuildFacts) -> dict[str, str | None]:
+    """Every ``CMakeLists.txt`` dir that declares a target, mapped to its installed library or None.
+
+    A ``CMakeLists.txt`` declaring no target of its own (one that only adds
+    sources or settings) is left out, so its files belong to the enclosing
+    project. A build that hides symbols by default (``VISIBILITY_PRESET
+    hidden``, ``-fvisibility=hidden``), there or in an enclosing
+    ``CMakeLists.txt``, exports only what its export macro marks, which the
+    graph already reads, so it publishes nothing here.
+
+    Ceilings: names are matched as written, so ``add_library(${LIB})`` pairs
+    with ``install(TARGETS ${LIB})`` but not with the expanded name; every
+    ``if()`` branch counts. CMake only: a Meson, Bazel or Makefile build
+    declares nothing here yet.
+    """
+    # Deferred: the ingestion package imports analysis modules at load time.
+    from repowise.core.ingestion.external_systems.cmake import _scan_commands, _strip_comments
+
+    libraries: dict[str, list[str]] = {}
+    installed: set[str] = set()
+    hidden: set[str] = set()
+    for rel_dir in _dirs_with(facts, "CMakeLists.txt"):
+        text = _strip_comments(facts.read(rel_dir, "CMakeLists.txt") or "")
+        if _CMAKE_HIDDEN_VISIBILITY_RE.search(text):
+            hidden.add(rel_dir)
+        commands = _scan_commands(text)
+        if any(c.name in ("add_library", "add_executable") for c in commands):
+            libraries[rel_dir] = _built_libraries(commands)
+        installed.update(_installed_targets(commands))
+    return {
+        rel_dir: None
+        if hidden.intersection(_self_and_parents(rel_dir))
+        else next((name for name in names if name in installed), None)
+        for rel_dir, names in libraries.items()
+    }
+
+
+def _built_libraries(commands: list[Any]) -> list[str]:
+    """The libraries ``add_library`` builds; an ``ALIAS`` or ``IMPORTED`` one builds nothing."""
+    return [
+        c.args[0]
+        for c in commands
+        if c.name == "add_library"
+        and c.args
+        and not {"ALIAS", "IMPORTED"} & {a.upper() for a in c.args[1:3]}
+    ]
+
+
+def _installed_targets(commands: list[Any]) -> Iterator[str]:
+    """The target names each ``install(TARGETS a b ...)`` lists."""
+    for c in commands:
+        if c.name != "install" or not c.args or c.args[0].upper() != "TARGETS":
+            continue
+        for arg in c.args[1:]:
+            if arg in _CMAKE_INSTALL_KEYWORDS:
+                break
+            yield arg
+
+
 #: Language -> reader of the build files that declare a published package.
 #: A language without an entry has no published-surface rule yet.
 PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
@@ -458,6 +585,8 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
     "python": python_published,
     "typescript": npm_published,
     "javascript": npm_published,
+    "c": cmake_published,
+    "cpp": cmake_published,
 }
 
 

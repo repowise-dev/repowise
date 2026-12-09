@@ -217,3 +217,56 @@ async def test_unswept_tombstone_vector_still_reads_as_drift():
     finally:
         await session.close()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_repository_id_scopes_counts_in_shared_database():
+    """In a shared workspace wiki.db, health_check(repository_id=...) counts
+    only that repository's live pages, decisions, and graph nodes."""
+    from repowise.core.persistence.crud import upsert_repository
+    from repowise.core.persistence.models import GraphNode
+
+    engine, session = await _setup_session()
+    try:
+        repo_a = await upsert_repository(
+            session, name="repo-a", local_path="/tmp/repo-a", url="https://github.com/example/a"
+        )
+        repo_b = await upsert_repository(
+            session, name="repo-b", local_path="/tmp/repo-b", url="https://github.com/example/b"
+        )
+        await session.commit()
+
+        await _insert_page(session, repo_a.id, "file_page:a.py")
+        await _insert_page(session, repo_b.id, "file_page:b1.py")
+        await _insert_page(session, repo_b.id, "file_page:b2.py")
+
+        d_a = await _insert_decision(session, repo_a.id, "Use SQLite")
+        session.add(
+            DecisionRecord(repository_id=repo_b.id, title="Use Postgres", decision="because repo b")
+        )
+        session.add(GraphNode(repository_id=repo_a.id, node_id="a.py", node_type="file"))
+        session.add(GraphNode(repository_id=repo_b.id, node_id="b1.py", node_type="file"))
+        session.add(GraphNode(repository_id=repo_b.id, node_id="b2.py", node_type="file"))
+        await session.commit()
+
+        vs = InMemoryVectorStore(MockEmbedder())
+        await vs.embed_and_upsert("file_page:a.py", "a", {})
+        await vs.embed_and_upsert(f"{DECISION_VECTOR_PREFIX}{d_a}", "sqlite", {})
+
+        coord = AtomicStorageCoordinator(session, graph_builder=None, vector_store=vs)
+        scoped = await coord.health_check(repository_id=repo_a.id)
+
+        assert scoped["sql_pages"] == 1
+        assert scoped["sql_decisions"] == 1
+        assert scoped["graph_nodes"] == 1
+        assert scoped["page_drift"] == 0.0
+        assert scoped["decision_drift"] == 0.0
+
+        # Unscoped call preserves aggregate counts across all repositories.
+        unscoped = await coord.health_check()
+        assert unscoped["sql_pages"] == 3
+        assert unscoped["sql_decisions"] == 2
+        assert unscoped["graph_nodes"] == 3
+    finally:
+        await session.close()
+        await engine.dispose()

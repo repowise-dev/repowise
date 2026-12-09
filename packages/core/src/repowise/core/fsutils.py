@@ -2,12 +2,46 @@
 
 from __future__ import annotations
 
+import errno
 import os
-import tempfile
+import secrets
+import stat
 import time
 from collections.abc import Iterable
 from pathlib import Path, PurePath
 from typing import Any
+
+
+def make_temp_file(
+    directory: Path | str, *, prefix: str = "", suffix: str = ".tmp", mode: int = 0o600
+) -> tuple[int, str]:
+    """``tempfile.mkstemp`` in *directory*, raising at once when it refuses new files.
+
+    On Windows ``mkstemp`` reads a ``PermissionError`` as a name taken by a
+    directory and tries the next name for as long as ``os.access`` calls the
+    directory writable. ``os.access`` reads only the read-only bit, never the
+    ACL, so in a directory that denies creating files (a Codex sandbox lets the
+    agent write ``~/.claude.json`` but not new files beside it) it tries about
+    2**31 names and the command hangs. Random names make a real clash rare, so
+    a refusal here is a refusal.
+
+    *mode* is the private ``0o600`` of ``mkstemp`` unless the caller asks for
+    another; the process umask still applies on top of it.
+    """
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOINHERIT", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    for _attempt in range(100):
+        path = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
+        try:
+            return os.open(path, flags, mode), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "No usable temporary file name found", str(directory))
 
 
 def atomic_write_text(
@@ -27,10 +61,20 @@ def atomic_write_text(
     also survives a power loss rather than only a concurrent read. Off by
     default: it costs a disk round-trip, and most callers here are rewriting
     something they can regenerate.
+
+    The file gets the mode a plain write would give it: an existing file keeps
+    its own, and a new one gets ``0o666`` less the umask. A private temp file
+    renamed into place would leave CLAUDE.md or an editor config at ``0o600``.
     """
     parent = path.parent
-    fd, tmp = tempfile.mkstemp(dir=parent, suffix=".tmp")
     try:
+        keep_mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        keep_mode = None
+    fd, tmp = make_temp_file(parent, mode=0o666)
+    try:
+        if keep_mode is not None and os.name != "nt":
+            os.chmod(tmp, keep_mode)
         with open(fd, "w", encoding="utf-8", newline=newline) as f:
             f.write(content)
             if fsync:
@@ -56,6 +100,34 @@ def replace_with_retry(src: Path | str, dst: Path | str) -> None:
         except PermissionError:
             time.sleep(0.01)
     os.replace(src, dst)
+
+
+def directory_bytes(root: Path | str) -> int:
+    """Total size of the files under *root*, 0 when it is not a directory.
+
+    One ``os.scandir`` per directory: each entry's type and, on Windows, its
+    size come with the listing, so a file costs no system call of its own
+    (``Path.rglob`` plus ``is_file`` and ``stat`` paid two or three per file).
+    A link to a directory is not descended, as ``rglob`` does not; a link to a
+    file counts its target's size. An entry that vanishes or refuses a stat
+    mid-walk is skipped.
+    """
+    total = 0
+    stack = [os.fspath(root)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file():
+                            total += entry.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
 
 
 def relative_files(files: Iterable[str], repo_root: Any) -> list[str]:

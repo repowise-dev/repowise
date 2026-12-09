@@ -1,7 +1,8 @@
 """A semantic index on disk that cannot be opened must not pass for healthy.
 
-A partial LanceDB install imports fine and lacks ``connect_async``. The server
-caught that, served an empty in-memory store, and every response still said
+A store that would not open (a partial install once, now an unreadable
+manifest or a LanceDB store that cannot be converted) used to be caught and
+served as an empty in-memory store while every response still said
 ``embedder_degraded: false``. Only an index that exists and fails counts: no
 index at all is a keyless repo, not a failure.
 """
@@ -16,8 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.persistence.vector_store import InMemoryVectorStore, LanceDBVectorStore
-from repowise.core.persistence.vector_store.lancedb_store import LanceDBUnavailableError
+from repowise.core.persistence.vector_store import InMemoryVectorStore, NumpyVectorStore
+from repowise.core.persistence.vector_store.numpy_store import VectorStoreUnreadableError
 from repowise.core.providers.embedding.base import MockEmbedder
 from repowise.server.mcp_server import _server, _state
 from repowise.server.mcp_server._meta import build_meta
@@ -42,18 +43,30 @@ def healthy_openai(monkeypatch):
     monkeypatch.setattr(_server, "_query_embedder", MockEmbedder)
 
 
-@pytest.fixture
-def broken_lancedb(monkeypatch):
-    async def _boom(self):
-        raise LanceDBUnavailableError("LanceDB is missing or broken (AttributeError: connect_async)")
+def _index_on_disk(repo: Path) -> None:
+    """A store manifest, which is what makes an index count as present."""
+    store = repo / ".repowise" / "vectors"
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "manifest.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", _boom)
+
+def _legacy_only(repo: Path) -> None:
+    """A LanceDB table from an earlier version and no converted store yet."""
+    (repo / ".repowise" / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+
+
+@pytest.fixture
+def broken_store(monkeypatch):
+    async def _boom(self):
+        raise VectorStoreUnreadableError("manifest.json is not valid JSON")
+
+    monkeypatch.setattr(NumpyVectorStore, "open", _boom)
 
 
 def test_an_unopenable_index_marks_the_embedder_degraded(
-    tmp_path, healthy_openai, broken_lancedb
+    tmp_path, healthy_openai, broken_store
 ):
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _index_on_disk(tmp_path)
 
     asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
@@ -61,16 +74,16 @@ def test_an_unopenable_index_marks_the_embedder_degraded(
     meta = build_meta(timing_ms=1.0)
     assert meta["embedder_degraded"] is True
     assert meta["semantic_search"] is False
-    assert "connect_async" in meta["embedder_warning"]
-    assert "reinstall" in meta["embedder_warning"]
+    assert "not valid JSON" in meta["embedder_warning"]
+    assert "repowise reindex" in meta["embedder_warning"]
 
 
 def test_the_mark_survives_resolving_the_embedder_again(
-    tmp_path, healthy_openai, broken_lancedb, monkeypatch
+    tmp_path, healthy_openai, broken_store, monkeypatch
 ):
     """The workspace registry resolves the embedder on every repo (re)load,
     which rewrites ``_embedder_status``. The store failure must outlive that."""
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _index_on_disk(tmp_path)
     asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     monkeypatch.setattr(_server, "_configured_embedder_name", lambda: "mock")
@@ -78,34 +91,45 @@ def test_the_mark_survives_resolving_the_embedder_again(
 
     meta = build_meta(timing_ms=1.0)
     assert meta["embedder_degraded"] is True
-    assert "connect_async" in meta["embedder_warning"]
+    assert "not valid JSON" in meta["embedder_warning"]
 
 
-def test_a_locked_table_is_not_blamed_on_the_install(tmp_path, healthy_openai, monkeypatch):
+def test_an_unconvertible_lancedb_store_marks_the_embedder_degraded(
+    tmp_path, healthy_openai, broken_store
+):
+    _legacy_only(tmp_path)
+
+    asyncio.run(_server._load_vector_stores(str(tmp_path)))
+
+    assert isinstance(_state._vector_store, InMemoryVectorStore)
+    assert "repowise reindex" in build_meta(timing_ms=1.0)["embedder_warning"]
+
+
+def test_a_busy_store_is_not_sent_to_reindex(tmp_path, healthy_openai, monkeypatch):
     async def _locked(self):
         raise OSError("database is locked")
 
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", _locked)
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    monkeypatch.setattr(NumpyVectorStore, "open", _locked)
+    _index_on_disk(tmp_path)
 
     asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     warning = build_meta(timing_ms=1.0)["embedder_warning"]
     assert "database is locked" in warning
-    assert "reinstall" not in warning
+    assert "reindex" not in warning
     assert "retry" in warning
 
 
-def test_no_index_on_disk_is_not_a_failure(tmp_path, healthy_openai, broken_lancedb):
+def test_no_index_on_disk_is_not_a_failure(tmp_path, healthy_openai, broken_store):
     asyncio.run(_server._load_vector_stores(str(tmp_path)))
 
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is False
 
 
-def test_the_workspace_registry_reports_an_unopenable_index(tmp_path, broken_lancedb):
+def test_the_workspace_registry_reports_an_unopenable_index(tmp_path, broken_store):
     from repowise.core.workspace.registry import RepoRegistry
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _index_on_disk(tmp_path)
     reported: list[tuple[str, BaseException]] = []
 
     async def _go():
@@ -121,13 +145,13 @@ def test_the_workspace_registry_reports_an_unopenable_index(tmp_path, broken_lan
     ctx = asyncio.run(_go())
 
     assert [alias for alias, _ in reported] == ["api"]
-    assert "connect_async" in str(reported[0][1])
+    assert "not valid JSON" in str(reported[0][1])
     assert ctx.vector_store_ready.is_set()
 
 
 @pytest.fixture
-def no_lancedb_open(monkeypatch):
-    """Fails the test if LanceDB is imported or opened."""
+def no_store_open(monkeypatch):
+    """Fails the test if lancedb is imported or the vector store opened."""
     real_to_thread = asyncio.to_thread
 
     async def _to_thread(fn, *args, **kwargs):
@@ -135,29 +159,31 @@ def no_lancedb_open(monkeypatch):
         return await real_to_thread(fn, *args, **kwargs)
 
     async def _open(self):
-        raise AssertionError("LanceDB opened")
+        raise AssertionError("vector store opened")
 
     monkeypatch.setattr(asyncio, "to_thread", _to_thread)
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", _open)
+    monkeypatch.setattr(NumpyVectorStore, "open", _open)
 
 
-def test_a_keyless_server_never_imports_or_opens_lancedb(tmp_path, no_lancedb_open, monkeypatch):
+def test_a_keyless_server_never_imports_lancedb_or_opens_the_store(
+    tmp_path, no_store_open, monkeypatch
+):
     """A keyless store is never searched, so its first tool call waits on nothing."""
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _legacy_only(tmp_path)
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
     for name in ("_vector_store", "_decision_store", "_vector_store_ready", "_embedder_status"):
         monkeypatch.setattr(_state, name, None, raising=False)
     monkeypatch.setattr(_server, "_configured_embedder_name", lambda: "mock")
 
     async def _go():
-        _state._lancedb_ready = asyncio.Event()
+        _state._converter_import_ready = asyncio.Event()
         try:
-            await _server._warm_lancedb()
-            assert _state._lancedb_ready.is_set()
+            await _server._warm_store_converter([str(tmp_path)])
+            assert _state._converter_import_ready.is_set()
         finally:
-            _state._lancedb_ready = None
+            _state._converter_import_ready = None
         await _server._load_vector_stores(str(tmp_path))
 
     asyncio.run(_go())
@@ -167,15 +193,15 @@ def test_a_keyless_server_never_imports_or_opens_lancedb(tmp_path, no_lancedb_op
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is False
 
 
-def test_a_keyed_embedder_with_no_key_never_imports_or_opens_lancedb(
-    tmp_path, no_lancedb_open, monkeypatch
+def test_a_keyed_embedder_with_no_key_never_imports_lancedb_or_opens_the_store(
+    tmp_path, no_store_open, monkeypatch
 ):
     """With its key missing the configured embedder serves as keyless, so the
     first tool call does not wait on an import nothing will read."""
     from repowise.core.providers.embedding import resolve
     from repowise.core.providers.embedding.base import KeylessEmbedder
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _legacy_only(tmp_path)
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
     for name in ("_vector_store", "_decision_store", "_vector_store_ready", "_embedder_status"):
         monkeypatch.setattr(_state, name, None, raising=False)
@@ -184,12 +210,12 @@ def test_a_keyed_embedder_with_no_key_never_imports_or_opens_lancedb(
     monkeypatch.setattr(resolve, "_global_key", lambda name: None)
 
     async def _go():
-        _state._lancedb_ready = asyncio.Event()
+        _state._converter_import_ready = asyncio.Event()
         try:
-            await _server._warm_lancedb()
-            assert _state._lancedb_ready.is_set()
+            await _server._warm_store_converter([str(tmp_path)])
+            assert _state._converter_import_ready.is_set()
         finally:
-            _state._lancedb_ready = None
+            _state._converter_import_ready = None
         await _server._load_vector_stores(str(tmp_path))
 
     asyncio.run(_go())
@@ -198,7 +224,14 @@ def test_a_keyed_embedder_with_no_key_never_imports_or_opens_lancedb(
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is True
 
 
-def test_a_keyed_embedder_with_its_key_still_warms_lancedb(monkeypatch):
+@pytest.mark.parametrize(
+    ("layout", "expected"), [("legacy", ["lancedb"]), ("converted", []), ("none", [])]
+)
+def test_a_keyed_embedder_warms_lancedb_only_for_a_store_still_to_convert(
+    tmp_path, monkeypatch, layout, expected
+):
+    """The one-time conversion is the only reader of lancedb, so a converted
+    (or absent) store gates no tool call on importing it."""
     imported: list[str] = []
 
     async def _to_thread(fn, *args, **kwargs):
@@ -207,18 +240,22 @@ def test_a_keyed_embedder_with_its_key_still_warms_lancedb(monkeypatch):
     monkeypatch.setattr(asyncio, "to_thread", _to_thread)
     monkeypatch.setattr(_server, "_configured_embedder_name", lambda: "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    if layout in ("legacy", "converted"):
+        _legacy_only(tmp_path)
+    if layout == "converted":
+        _index_on_disk(tmp_path)
 
     async def _go():
-        _state._lancedb_ready = asyncio.Event()
+        _state._converter_import_ready = asyncio.Event()
         try:
-            await _server._warm_lancedb()
-            assert _state._lancedb_ready.is_set()
+            await _server._warm_store_converter([str(tmp_path)])
+            assert _state._converter_import_ready.is_set()
         finally:
-            _state._lancedb_ready = None
+            _state._converter_import_ready = None
 
     asyncio.run(_go())
 
-    assert imported == ["lancedb"]
+    assert imported == expected
 
 
 def test_stdio_loads_numpy_before_the_transport_reads_stdin(monkeypatch):
@@ -237,11 +274,11 @@ def test_stdio_loads_numpy_before_the_transport_reads_stdin(monkeypatch):
     assert order == ["numpy", "stdio"]
 
 
-def test_the_workspace_registry_skips_a_keyless_store(tmp_path, no_lancedb_open):
+def test_the_workspace_registry_skips_a_keyless_store(tmp_path, no_store_open):
     from repowise.core.providers.embedding.base import KeylessEmbedder
     from repowise.core.workspace.registry import RepoRegistry
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _index_on_disk(tmp_path)
     placeholder = InMemoryVectorStore(embedder=KeylessEmbedder())
 
     async def _go():
@@ -271,11 +308,11 @@ def bridge_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "repowise.cli.providers.embedders.build_embedder", lambda name, _p=None: MockEmbedder()
     )
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    _index_on_disk(tmp_path)
     return tmp_path
 
 
-def test_the_cli_bridge_reports_an_unopenable_index(bridge_repo, broken_lancedb):
+def test_the_cli_bridge_reports_an_unopenable_index(bridge_repo, broken_store):
     from repowise.cli import tool_bridge
 
     async def _go():
@@ -287,11 +324,11 @@ def test_the_cli_bridge_reports_an_unopenable_index(bridge_repo, broken_lancedb)
 
     assert isinstance(store, InMemoryVectorStore)
     assert build_meta(timing_ms=1.0)["embedder_degraded"] is True
-    assert "connect_async" in build_meta(timing_ms=1.0)["embedder_warning"]
+    assert "not valid JSON" in build_meta(timing_ms=1.0)["embedder_warning"]
 
 
 def test_the_cli_bridge_does_not_open_the_store_for_other_tools(bridge_repo, monkeypatch):
-    """Importing lancedb costs about a second; tools that never read vectors
+    """Loading the store reads the whole matrix; tools that never read vectors
     must not pay it."""
     from repowise.cli import tool_bridge
 
@@ -300,12 +337,12 @@ def test_the_cli_bridge_does_not_open_the_store_for_other_tools(bridge_repo, mon
     async def _spy(self):
         connected.append(True)
 
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", _spy)
+    monkeypatch.setattr(NumpyVectorStore, "open", _spy)
 
     assert "get_context" not in tool_bridge._VECTOR_TOOLS
     store = asyncio.run(tool_bridge._open_vector_store(bridge_repo))
 
-    assert isinstance(store, LanceDBVectorStore)
+    assert isinstance(store, NumpyVectorStore)
     assert connected == []
     assert {"search_codebase", "get_answer"} <= tool_bridge._VECTOR_TOOLS
 
@@ -324,7 +361,11 @@ def test_cli_search_opens_the_store_only_for_a_mode_that_reads_it(monkeypatch, m
     monkeypatch.setattr(search_cmd._ta, "run", _run)
     search_cmd._run_search(Path("."), "q", 5, mode)
 
-    assert seen == {"tool_name": "search_codebase", "reads_vectors": opens}
+    assert seen == {
+        "tool_name": "search_codebase",
+        "reads_vectors": opens,
+        "arguments": {"query": "q", "limit": 5, "mode": mode},
+    }
 
 
 def test_the_cli_bridge_skips_the_store_when_told_the_call_reads_no_vectors(

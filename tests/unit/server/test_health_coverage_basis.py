@@ -733,6 +733,7 @@ async def test_a_failed_walk_answers_unavailable_not_none(
         raise RuntimeError("walk failed")
 
     monkeypatch.setattr(coverage_routes, "any_tests_reaching", broken)
+    monkeypatch.setattr(coverage_routes, "stored_reached_files", broken)
     monkeypatch.setattr(coverage_routes, "tests_reaching_by_tier", broken)
     repo = await create_test_repo(client, tmp_path)
     await save_health_metrics(session, repo["id"], [_metric("src/a.py")])

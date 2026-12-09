@@ -12,6 +12,9 @@ from ..spec import LanguageSpec
 
 def is_legacy_flow_path(path: str) -> bool:
     """True for a metadata API ``flows/<Name>-<version>.flow`` file."""
+    # Every such path holds ".flow"; most paths do not, and skip the parse.
+    if ".flow" not in path.lower():
+        return False
     p = PurePosixPath(path.replace("\\", "/"))
     # A flow API name has no dot, so ``flows/types.js.flow`` stays JavaScript's.
     return p.suffix.lower() == ".flow" and p.parent.name == "flows" and "." not in p.stem

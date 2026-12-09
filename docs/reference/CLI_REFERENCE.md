@@ -4,8 +4,9 @@ Every `repowise` command and flag. For a guided introduction, see the [Quickstar
 
 Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `bot`, `changes`, `check`, `ci-summary`, `components`,
 `config`, `context`, `corrections`, `costs`, `coverage`, `dead-code`, `decision`, `delete`, `distill`, `doc-drift`,
-`doctor`, `events`, `expand`, `export`, `generate`, `generate-claude-md`, `health`, `hook`, `hosted`, `impacted-tests`, `init`,
-`login`, `logout`, `mcp`, `next`, `overlap`, `packages`, `perf`, `plugins`, `publish`, `reindex`, `report`, `restyle`, `risk`,
+`doctor`, `events`, `evidence`, `expand`, `export`, `generate`, `generate-claude-md`, `grammars`, `health`, `hook`, `hosted`,
+`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
+`reindex`, `report`, `restyle`, `risk`,
 `saved`, `savings`, `search`, `security`, `serve`, `status`, `suspects`, `symbol`, `telemetry`, `uninstall`, `update`,
 `watch`, `whats-new`, `whoami`, `why`, `wiki-styles`, `workspace`. `repowise --version` prints the version.
 `repowise-augment` and `repowise-rewrite` are separate console scripts (hook entry points, not run by hand).
@@ -26,12 +27,12 @@ Grouped by task; `PATH` and flags are in each command's section.
 - **Querying:** [`search`](#repowise-search-query-path), [`ask`](#repowise-ask-question),
   [`context`](#repowise-context-targets), [`symbol`](#repowise-symbol-symbol_id), [`why`](#repowise-why-query), [shared
   `ask`/`context`/`symbol`/`why` options](#shared-options-ask-context-symbol-why), [`status`](#repowise-status-path),
-  [`next`](#repowise-next-path), [`pages retired`](#repowise-pages-retired)
+  [`next`](#repowise-next-path), [`mark`](#repowise-mark-id-status), [`pages retired`](#repowise-pages-retired)
 - **Health and risk:** [`health`](#repowise-health-path), [`health check`](#repowise-health-check-revspec),
   [`risk`](#repowise-risk-revspec), [`overlap`](#repowise-overlap), [`dead-code`](#repowise-dead-code-path),
   [`doc-drift`](#repowise-doc-drift-path), [`security`](#repowise-security), [`check`](#repowise-check-revspec), [`ci-summary`](#repowise-ci-summary-dir),
   [`impacted-tests`](#repowise-impacted-tests-revspec), [`coverage`](#repowise-coverage),
-  [`evidence`](#repowise-evidence), [`perf measure`](#repowise-perf-measure----command),
+  [`evidence`](#repowise-evidence), [`perf profile`](#repowise-perf-profile----command), [`perf measure`](#repowise-perf-measure----command), [`perf check`](#repowise-perf-check),
   [`components`](#repowise-components), [`packages`](#repowise-packages), [`changes`](#repowise-changes),
   [`suspects`](#repowise-suspects), [`events`](#repowise-events), [`report
   assessment`](#repowise-report-assessment-path), [`report estate`](#repowise-report-estate-path)
@@ -51,7 +52,7 @@ Grouped by task; `PATH` and flags are in each command's section.
   [`workspace check`](#repowise-workspace-check), [`workspace metrics`](#repowise-workspace-metrics-path), [`workspace
   impacted-tests`](#repowise-workspace-impacted-tests-repopath)
 - **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`whats-new`](#repowise-whats-new),
-  [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config hints`](#repowise-config-hints-onoff),
+  [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config`](#repowise-config), [`config hints`](#repowise-config-hints-onoff),
   [`login`](#repowise-login), [`logout`](#repowise-logout), [`whoami`](#repowise-whoami),
   [`hosted`](#repowise-hosted), [`bot`](#repowise-bot),
   [`publish`](#repowise-publish-path), [`delete`](#repowise-delete-repo_id), [`uninstall`](#repowise-uninstall-path),
@@ -101,13 +102,17 @@ indexes, editor files, MCP server, hooks.
 
 Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes, contracts, package deps), workspace CLAUDE.md.
 
+**The finish panel** gives the result (a keyless run reads `N pages built from code, not written by a model`), one
+**Next** step (the one `repowise next` opens on: connect your agent, then documentation a model writes, priced first
+by `repowise generate --dry-run`, then `repowise next`) and one **Also** line for `repowise serve`.
+
 **Model, content and scope**
 
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. Terminals prompt for a missing key (`openai`: plus optional compatible base URL). | from environment |
-| `--model` | Model (e.g. `claude-sonnet-4-6`). | provider default |
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `edenai`, `mock`. | auto-detect |
+| `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`. | auto-detect |
 | `--prose` / `--no-prose` | The one LLM-spend knob; see notes. | prose when a key exists |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
@@ -125,7 +130,7 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 | `--skip-tests` | No docs for test files. | off |
 | `--skip-infra` | No docs for infra (Dockerfiles, Makefiles, Terraform). | off |
 | `--include-submodules` | Include git submodules. | excluded |
-| `--coverage-report` | LCOV, Cobertura, Clover, JaCoCo, Go coverprofile, Salesforce Apex JSON. Repeatable. Feeds code health only; every code file is documented regardless. | auto-discovered |
+| `--coverage-report` | LCOV, Cobertura, Clover, repowise JSON, JaCoCo, Go coverprofile, DelphiCodeCoverage XML, Salesforce Apex JSON. Repeatable. Feeds code health only; every code file is documented regardless. | auto-discovered |
 | `--commit-limit` | Newest commits read for file history and co-change. Above the commit count reads the full history. Saved. | `5000` |
 | `--follow-renames` | Track renames via `git log --follow` (slower, more accurate). Saved. | off |
 | `--resume` | Continue a previous run; see notes. | off |
@@ -139,7 +144,7 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 |------|--------------|---------|
 | `--no-claude-md` | Skip `CLAUDE.md`; saves `editor_files.claude_md: false`. | generated |
 | `--agents` / `--no-agents` | Managed Codex `AGENTS.md`. Persists. | config, else on |
-| `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | prompt if Codex CLI is logged in |
+| `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | off; the plan screen's `e` checklist offers it when Codex is installed |
 | `--distill-hook` / `--no-distill-hook` | Distill hooks (Claude Code PreToolUse) compacting what the agent sees; notes, [DISTILL.md](../agent/DISTILL.md). | on; interactive prompt (default Yes) |
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook; see notes. | on |
 | `--editor-setup` / `--no-editor-setup` | Editor wiring; see notes. | on |
@@ -173,6 +178,8 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
 - **Workspace.** `--distill-hook` and `--hook` apply to every selected repo.
 - **`--editor-setup`.** Machine-wide: Claude Code (`~/.claude.json`) and Claude Desktop MCP entry, Claude Code
   PostToolUse/SessionStart hooks (`~/.claude/settings.json`). Repo: `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`.
+  - Repo-shared MCP entries use the bare `repowise` when it is on PATH, else the absolute path of the running install (also when only an activated virtualenv puts it on PATH).
+  - The finish panel names as connected only the agents found on this machine; with none, it says so and gives `repowise agents add --target=<id> --yes`.
 - **`--no-editor-setup`.** Writes only `.repowise/` (scratch checkouts, throwaway venvs, worktrees, CI); skips the post-commit hook (git hooks dir) and `--distill-hook` offer (user-level hook).
   - One `repowise` MCP key per config, so a second `init` repoints it; `repowise agents print-config <agent>` prints config for manual setup.
   - `--no-distill-hook`, `--no-claude-md`, `--no-agents` still save to repo config: they mean "never".
@@ -183,12 +190,14 @@ Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes
   - Adds a `.gitignore` line, so use `--no-save-key` for `--no-editor-setup`'s nothing-in-the-repo guarantee.
 - **`--yes`.** Model docs only with a configured provider (key in env or `.repowise/.env`), else from code; logged-in
   Claude Code, Codex or OpenCode needs `--provider`; `--no-prose` guarantees no model calls.
-  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); connects detected agents; adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
-  - Installs the post-commit hook, not distill. With `--no-prose`, replaces model-written docs unasked.
+  - Accepts the cost prompt; advanced defaults (standard mode at any size, comprehensive style); writes Claude Code and VS Code config (Codex with `--codex`, other agents with `repowise agents add`); adds the global MCP entry when absent or when its repo is gone, never moving one that serves another repo.
+  - Installs the post-commit hook and the distill rewrite hook, each printing its undo. With `--no-prose`, replaces model-written docs unasked.
 - **`--repos`.** Alias, directory name, or relative path (for duplicates). First listed is a new workspace's primary; existing ones keep theirs. Unknown names stop the run, listing options.
 
 **Plan screen.** TTY runs without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` show scan, ETA, plan,
-and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults. Keys:
+and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then defaults; a later `[Y/n]` question that reads
+EOF takes the shown default. `Connect` lists the agents Enter writes; detected agents it leaves out (Codex without `--codex`,
+Cursor and the rest) are listed under `Also installed` with their `repowise agents add` command. Keys:
 
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files, off).
@@ -206,7 +215,7 @@ and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then de
 
 - `0` ready; `130` interrupted (`repowise init --resume`); other non-zero: failure.
 - `2`: gaps, all saved; the last line names the gap and fix (e.g. docs from code as the cost prompt needed a terminal: re-run with `--yes`). Also usage errors, before running.
-- Real-embedder vector-write failure (e.g. broken LanceDB): pages and full-text kept, index scope gets `search.semantic:
+- Real-embedder vector-write failure (e.g. an unreadable vector store): pages and full-text kept, index scope gets `search.semantic:
   unavailable`, exit `2` names the fix (reinstall, `repowise reindex`). Keyless `mock` never fails so.
 - Workspace `init` exits `2` after saving every repo, naming those with gaps. `update` exits `1` on a failed embed.
 
@@ -217,10 +226,12 @@ and an opt-in model line (adds, costs). EOF (agent-piped stdin): notice, then de
 - Each line: `v` (schema, `1`), `event` (`stage`, `phase`, `warning`, last `summary`). `phase`: `state` (`start`/`done`/`failed`), `completed`, `total`, `unit`, `elapsed_s`.
 - `summary`: `status` (`ready`/`degraded`/`interrupted`/`failed` = exit `0`/`2`/`130`/other), `mode` (`key` from index
   scope, `label`, `run_mode`), `restart_required` (true when any agent must restart to load the tools), `restart_hosts` (`id`, `name` of each), `spend` (`tokens`, `usd`),
-  `warnings`, `files_written`, `next` (commands, `repowise serve` first), `mcp_tools` (per wired agent: `id`,
+  `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`).
+  `id`, `name`, `command`), `onboarding` (the step the finish panel leads with: `stage`, `rung`, `title`, `impact`, `command`, the fields `repowise next --format json` serves as `onboarding`; past the onboarding steps it is stage `explore`, rung null, command `repowise next`; null when the run ended before the panel), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
+  long-running commands).
 
 </details>
 
@@ -261,7 +272,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 | `--workspace` / `-w` | All stale workspace repos plus cross-repo analysis; see notes. | auto-detect |
 | `--repo` | One workspace repo by alias (implies `--workspace`). | |
 | `--no-cost-tracking` | Don't record spend; see notes. | tracking on |
-| `--agents` / `--no-agents` | Managed `AGENTS.md` after update. Persists. | |
+| `--agents` / `--no-agents` | Managed `AGENTS.md` after update. Persists. | refresh an existing one only |
 | `-v`, `--verbose` | Changed-file list, per-phase internals (cascade budget, decision-marker and evolution counts, best-effort skip warnings, generation report), debug logs. | compact summary |
 | `--progress` | `rich` bar, or `json` events on stdout for another process. | `rich` |
 
@@ -270,6 +281,8 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 - Index-only runs reuse stored layer names and node summaries (no LLM call). Docs mode saves pages as they finish; reruns skip them by prompt hash.
 - Failed best-effort steps (git metadata, decisions, dead code, ...) still exit 0, listed in the completion panel and `done` event's `degraded` array (`--progress json`); the next update retries.
 - Unindexed linked worktrees seed from the base checkout first ([WORKTREES.md](../scale/WORKTREES.md)).
+- After updating a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured
+  plugin sources. It prints one line for each source that fails and still exits 0.
 
 **Flag notes**
 
@@ -428,7 +441,7 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else API-only. UI sources, in precedence:
 
-1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer.
+1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer. Each npm step prints a line, then the time the build took.
 2. **Cached download** at `~/.repowise/web/`, keyed by CLI version in `.version`.
 3. **Fresh download** of `repowise-web.tar.gz` from the matching GitHub release.
 
@@ -502,6 +515,7 @@ Plus the [shared options](#shared-options-ask-context-symbol-why).
 
 - `get_answer` synthesis (hybrid retrieval, then LLM): the one query command that costs an LLM call.
 - `confidence: high` is content-grounded, citable directly. Low confidence returns `best_guesses` (a file plus why) instead of nothing.
+- A speed question with stored runtime evidence prints the `measured` rows its answer names (function, share of the run, next step or verdict) and the run's verify line; `--format json` keeps the block whole.
 
 ---
 
@@ -559,7 +573,7 @@ Why the code is shaped this way (decisions, rationale, git archaeology); run bef
 
 ```bash
 repowise why "why the retry cap?" --target src/api/client.py
-repowise why src/api/auth.py                     # governing decisions (--full adds the origin story)
+repowise why src/api/auth.py                     # governing decisions, else its history and rationale comments
 repowise why                                     # decision health dashboard
 ```
 
@@ -616,6 +630,11 @@ repowise status --workspace --format json
 - **Workspace:** a **Docs** column (page count) and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and fix command.
 - **Single repo:** an **Update lock** row (JSON `stuck_update_lock`) when a live update has held the lock for more than 30 minutes.
 - **Single repo:** a **Next** block: count worth doing this week (or quarter if quiet) and the first; JSON `next_actions`; `repowise next` lists them.
+- **Single repo:** while no agent has called the index, one line says so with `repowise agents add`; when an agent's config already loads the server, it names the agent to restart and ask about the repo. The suggested-settings line shows once 10 commits have synced since the first index, as the `repowise next` row does (`doctor` too).
+- **JSON `evidence_freshness`:** `reference_commit` (HEAD) and, for `coverage` and `runtime`, `present`, `commit_sha`,
+  `ingested_at`, `age_days` and `freshness` (`current`, `stale` or `unknown`); `runtime.runs` counts stored runs. The
+  same block `doctor`'s evidence rows read. `null` without a store; `{"error", "fix"}` when the store cannot be read
+  (`fix` is `repowise update` for a store an older repowise wrote).
 
 ---
 
@@ -630,19 +649,94 @@ repowise next --horizon quarter --all
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--horizon` | `week` or `quarter` (90 days). | week, or quarter if the week holds no work |
-| `--all` | Up to 20 rows instead of 5. | off |
+| `--all` | Up to 20 rows instead of 5, every setup row listed. | off |
 | `--repo` | Workspace: one repo by alias. | |
 | `--no-workspace` | Single-repo mode. | auto-detect |
-| `--format` | `table` or `json` (whole stored view). Hidden alias `--json`. | `table` |
+| `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root, the workspace form: the indexed members whose last setup answer has steps left, one after another (with `--repo`, that member; named in full when run from elsewhere). | |
+| `--dismiss setup` | Stop offering the setup pass here; the steps stay in this list. | |
+| `--undismiss setup` | Offer the setup pass here again after `--dismiss setup`. | |
+| `--format` | `table` or `json` (whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
+- Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
+  one has called the index, or, when `init` already connected one, restart it and ask it about the repo; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
+  for documentation built from code, which shows the pages and the cost before anything runs; once the plan was
+  shown, priced or with no model to price it, writing them is your call and the step moves on), else the first
+  **Improve what Repowise can see** row. While the post-commit hook is missing, that row (sync) leads before the docs step.
+- Setup rows list in one order on every surface (this list, Do next, the Setup page, the agent's setup pass),
+  the setup ladder's: 1 the map (sync), 2 your agent (the onboarding step, no row), 3 written answers (docs with
+  a model: a key, a local model, or an agent CLI signed in on a paid plan, such as Claude Code; with none of those
+  and no provider set, one row offers answers that explain how and why: `repowise config set provider <provider>`,
+  listed by `repowise config explain provider`), 4 coverage, 5 the
+  running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load,
+  distill, decisions). The decisions row counts as done once
+  `repowise decision discover` ran, and the settings row once `repowise config list --suggested` ran, until
+  more records or a new setting appear.
+  That row is not listed again below. JSON carries the onboarding step as `onboarding` (`stage`, `rung`, `title`,
+  `impact`, `command`; `null` once past it), and each row its `rung` and `view`, the web view its payoff
+  shows on (`repo.tests`, `repo.production`, ...; both `null` off the ladder, `view` also where no one view
+  shows it), and `payoff`, the one short line that view's step band says (`null` without a view; `impact`
+  keeps the full account).
+- Setup completes per rung. JSON `setup.rungs_done` lists the rungs done (no row left or snoozed on them, read
+  with every fact; the running system also needs an evidence run or a synced source stored); a rung once
+  done stays done, `setup.rungs_open` lists the rungs with a step left, and
+  `setup.completed` holds while every rung with a row is done.
+  A row on a rung not done yet (a plugin for the running system, say) offers the agent pass again once, unless
+  it was dismissed. `setup.agent` says whether an agent reaches the index: `state` `called` (an MCP call is
+  recorded, the one meaning of connected), `configured` (an agent's config names the server, no call yet) or
+  `none`, with `first_call_at` and the `configured` agent names. The same answer is kept in
+  `.repowise/setup.json` for the SessionStart hook and the MCP handshake.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
+  Setup rows sit under their rung in plain words (Map the code, Written answers, Test coverage, Connect the running
+  system, Tune). The default list keeps the top 5 rows as ranked and adds the first row of every other rung with a
+  step left, so a running-system step never hides behind other work. Depth rows fold into one line
+  (`N ways to tune it: repowise next --all`) and never lead the list; `--all` lists them.
+- `--prompt setup` hands the agent the `--format json` loop: it builds the pages from code first when that step
+  is open and no model is set up (no spend), then works the setup rows in order. It asks you once before anything that spends,
+  sends code to a model or installs a plugin, fills a `<value>` only with what you give it, and hands you each
+  `repowise config set-secret` command to run in your own terminal, never asking for the token in chat.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
   holds an entry point, benchmark or test suite to profile and no run is stored (or the newest run is that stale).
   Each row's command is the setup that prints the exact run and ingest lines: `repowise coverage setup` or
   `repowise evidence setup`, with the `--format json` form under `commands` for an agent.
+- On the running system rung, one row per first-party plugin this repository gives a reason for and has not
+  connected (`plugin_suggested`): Sentry or OpenTelemetry when production code reports errors to it, Postgres for a
+  driver or PostgREST calls, GitHub or GitLab issues for a forge remote, in that order. Each row names the evidence
+  ("sentry-sdk in requirements.txt") and what connecting gives, and its command is the first step left: install
+  the plugin where repowise runs, each missing setting (you save a secret yourself with `repowise config set-secret`), then the
+  first sync. Every remaining step is under `commands`, and JSON carries the catalog id as `plugin`. Settings
+  resolve as `repowise sources sync` reads them, `.repowise/.env` included. An error tracker's row leaves once a
+  production error run is stored; a source a plugin row covers is not listed again as unsynced.
 - An index predating a store names it and suggests `repowise update`. Under five commits, history-ranked rows are dropped and JSON sets `context.history_too_short`.
+
+---
+
+### `repowise mark ID STATUS`
+
+Records an answer to one repo report item. `ID` is the item's `fl_` id from
+`repowise report --format json`; `STATUS` is `done`, `ack`, `false-positive` or `snooze`.
+
+```bash
+repowise mark fl_3a91c0d2e4f1 done
+repowise mark fl_7be0c1d2a3f4 ack --reason "kept for the plugin API"
+```
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--reason` | Why. Required for `ack` and `false-positive`. | |
+| `--days` | With `snooze`: how many days, 1 to 365. | 14 |
+| `--path` | Repo path. | cwd |
+| `--json` | The result as JSON: `{id, store, status, reason, until}` (`reason` and `until` null when absent). An error is `{"error": {"code", "message"}}` on stderr. | off |
+
+- The answer goes to every row the item stands for (a grouped item has several), in the stores the web app
+  and `repowise next` read: next actions, dead-code, health finding and refactoring statuses, each with the
+  reason. An item no store holds keeps its answer under its own id; so does a snooze on a finding item.
+- `repowise report` shows each item's status and reason; an answered item stays listed after the index drops it.
+- A security finding is never marked `false-positive` here: put a `repowise-security-ignore` comment on its
+  line, or accept it in a baseline with `repowise security check --write-baseline FILE`.
+- Errors exit 1 with a code: `unknown_item` (ids are `fl_` and 12 hex characters), `reason_required`,
+  `security_use_ignore`, `bad_status`, `no_index`.
 
 ---
 
@@ -746,7 +840,7 @@ repowise risk main..HEAD -x 'tests/' -x '*.spec.ts'
 repowise risk --fail-above-percentile 95 --format github
 ```
 
-**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change. `base...head`: from the merge-base, excluding commits landed on `base`.
+**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change; once `base` has moved past the fork it is read as `base...head`, with a note on stderr, in every command that takes a REVSPEC. `base...head`: from the merge-base, excluding commits landed on `base`.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
@@ -765,6 +859,7 @@ repowise risk --fail-above-percentile 95 --format github
   {"fail_above_percentile": P, "percentile": <unrounded>, "status": "pass" | "fail"}`. About (100 - P)% fail by design;
   answer with a split or second reviewer, not a fix (no baseline).
 - Unreadable revspec: exit `2` even ungated; JSON `{"error", "message"}`.
+- With an index holding runtime evidence, a change that edits a measured function lists it with the command to run before and after (`measured` in JSON); see [RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
 - **Headline**: live percentile by size and spread among recent repo commits (size, not danger), then touched files'
   bug-fix record. Raw 0-10 score: secondary, corpus-anchored, high where commits run large. Drivers: versus the model's
   baseline commit.
@@ -900,7 +995,8 @@ history) or `tests.*` config. Full runs: [CI](../start/CI.md#selecting-the-tests
 
 <details><summary>JSON fields and run order</summary>
 
-- `indexed_commit`, `map_current`; per-file `selected.basis`: `full-run`, `no-tests-needed`, `test-tree`,
+- `indexed_commit`, `map_current` (map measured at the change's base or head), `matched_by_file` (changed files whose
+  covering tests are matched by file, not by changed line, [why](../architecture/test-intelligence.md#matching-changed-lines)); per-file `selected.basis`: `full-run`, `no-tests-needed`, `test-tree`,
   `test-package`, `conftest`, `helper-importers`, `deleted-test`, `coverage`, `changed-test`, `call-graph`,
   `import-graph`, `filename-pattern`, `unknown`, `none` (no index).
 - Per-test `selected.why`: first changed file and evidence, or why it always runs.
@@ -920,7 +1016,7 @@ Run order (`args`, `json`; `list` keeps report order unless `--prioritize`), lik
 
 ### `repowise health [PATH]`
 
-Per-file scores from 51 deterministic detectors, pure Python over tree-sitter + git; no LLM by default.
+Per-file scores from 59 deterministic detectors, pure Python over tree-sitter + git; no LLM by default.
 
 ```bash
 repowise health                     # KPIs + lowest-scoring files
@@ -940,7 +1036,7 @@ coverage gradient, function/ownership/churn/change-entropy organizational risk, 
 | `--counts` | `everything` or `code_shape` (drops the git-derived half, which rises as a file is worked on: is the code itself improving?). | `everything` |
 | `--refactoring-targets` | Stored queue: per file, graph-aware plans (Extract Class / Helper / Method, Move Method, Split File) as ordered steps, Break Cycle advisory; MCP and web UI order. Needs `repowise init`; [REFACTORING.md](../layers/REFACTORING.md). | off |
 | `--recompute` | Analyze the working tree in-process (slow on large repos; needed without an index); see notes. | off |
-| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`. | |
+| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`, `clone_coverage` (files the index's clone state holds and left unread, by code origin, when it scored clones against the index). | |
 | `--against <rev>` | With `--score`: before, after, change, nloc-weighted average at `<rev>`. | |
 | `--generate-code <selector>` | Patch for one `path::symbol` target; the only LLM flag (needs a provider). | |
 | `--plan <id>` | Stored plan as an agent prompt; JSON: recipe (preconditions, steps, postconditions). Reads the index. | |
@@ -954,6 +1050,12 @@ coverage gradient, function/ownership/churn/change-entropy organizational risk, 
 - **`--recompute`**: whole-repo `table` runs write scores, findings, trend snapshot to the index; `json`, `md`, `--file`/`--module` never do. Applies `--scope`/`--counts` to `--refactoring-targets`.
 - **Default**: reads, never writes, what `init` / `update` stored (MCP and web UI rows, with `repowise coverage add`
   coverage). `repowise status`: `Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: <path>)`.
+- **Runtime evidence**: with none stored, the report ends with one line saying performance is code shape only and
+  pointing at `repowise evidence setup`, which prints the profile and ingest commands for this repository. With
+  evidence stored that ranks no function, a `Measured (ranks no function, status <status>)` block says why, as
+  `get_health` does: the `status` token, for `not_ranked` the newest run's `note` (most time outside repo code, or
+  too few samples), and the `command` that moves it on. `--format json` carries the same `{status, note, command}`
+  as `measured_costs` (keys without a value left out); with ranked rows it is the measured view, unchanged.
 - **Preview languages**: a dim line per layer and language, e.g. `Refactoring on Java: preview, measured 22% precision
   on 55 judged plans from 2 Java repos, 2026-10-15` (`repowise dead-code` too). Previews: refactoring, performance,
   dead code on Java, C#, C, C++ (dead code also Kotlin, Swift); none held back.
@@ -1197,7 +1299,7 @@ Ingest coverage reports and gate a change on patch coverage in CI.
 ```bash
 repowise coverage setup                 # how to write a report here (`evidence setup`, coverage part)
 repowise coverage add [PATHS...]        # ingest (+ per-test map when contexts exist)
-repowise coverage status                # ingested coverage + "Test-to-code map" counts
+repowise coverage status                # ingested coverage, production files it leaves out, "Test-to-code map" counts
 repowise coverage export [REPORT] [-o FILE]  # the per-test map as gzipped JSON, for upload from CI
 repowise coverage check [REVSPEC]       # gate a change on patch coverage (CI)
 repowise coverage suggest-gates
@@ -1213,7 +1315,7 @@ repowise coverage add .coverage                  # per-test map
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--path` | Repo path. | `add`: cwd / workspace primary; `status`: cwd |
-| `--format` | `add`: force a parser (`lcov`, `cobertura`, `clover`, `repowise-json`, `go-coverprofile`, `jacoco`, `apex`). `status`: `table` or `json`. | `add`: auto-detect; `status`: `table` |
+| `--format` | `add`: force a parser (`lcov`, `cobertura`, `clover`, `repowise-json`, `go-coverprofile`, `jacoco`, `apex`, `delphi-codecoverage`). `status`: `table` or `json`. | `add`: auto-detect; `status`: `table` |
 | `--strict` | `add`: also exit non-zero when some report files do not map. | off |
 | `--allow-partial` | `add`: store even when over half does not map; rows flagged partial. | off |
 | `--verbose` / `-v` | `add`: debug logs. | off |
@@ -1221,9 +1323,13 @@ repowise coverage add .coverage                  # per-test map
 - `PATH`: report path or quoted glob, relative to cwd, as in `check --report`; read as `PATH=PREFIX` (like `path_prefix`
   in `coverage.paths`) only when it matches nothing. No match exits 2. Success syncs the opt-in hook
   `hooks.coverage_reingest`.
+- `add` ends with one `Next: <title>: <command>` line: the step `repowise next` leads with (connect your agent,
+  the docs), else `repowise next` for the list. `evidence add` and `sources sync` end the same way, and their
+  JSON carries it as `next` (`title`, `impact`, `command`; `command` is null when the step is to restart a
+  configured agent and ask it, which the line then says; `evidence add` carries it only on a stored run).
 - Over half unmapped: stores nothing, exits `1`, suggests a `coverage.strip_prefix` or `coverage.path_prefix`. `init` /
   `update` keep nothing from it, so their re-read clears an `--allow-partial` fragment.
-- Formats: LCOV, Cobertura, Clover, JaCoCo XML, Go coverprofile (`go test -coverprofile`), Salesforce Apex JSON. With no path, discovers
+- Formats: LCOV, Cobertura, Clover, JaCoCo XML, Go coverprofile (`go test -coverprofile`), DelphiCodeCoverage XML, Salesforce Apex JSON. With no path, discovers
   `coverage/lcov.info`, `.coverage`, `coverage.out`, `target/site/jacoco/jacoco.xml` and similar.
 - *Test-to-code map* (which test covers which lines: "which tests exercise this change"): from a context-recorded
   `.coverage` or per-test lcov; without contexts, per-file only. Separate from the per-file aggregate and `health`.
@@ -1368,49 +1474,85 @@ repowise coverage suggest-gates --format json
 ### `repowise evidence`
 
 Ingest runtime evidence: a profile, benchmark results, test timings or query counts, as one
-[`repowise-evidence-v1`](../layers/RUNTIME_EVIDENCE.md#the-repowise-evidence-v1-document) file per run, or a
-profile in the profiler's own format ([Speedscope JSON, Go pprof or collapsed
-stacks](../layers/RUNTIME_EVIDENCE.md#profiles-as-the-profiler-wrote-them)) or benchmark results in the
-runner's ([pytest-benchmark JSON](../layers/RUNTIME_EVIDENCE.md#benchmark-results-as-the-runner-wrote-them)),
-converted first. Several profiles of one run (a parent process and its workers, or a directory
-holding one file per process) merge into one run.
+[`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document) file per run, or a
+profile in the profiler's own format ([Speedscope JSON, Go pprof, V8 `.cpuprofile`, `jfr print`
+text, collapsed stacks or Python cProfile/pstats](../architecture/runtime-evidence.md#profiles-as-the-profiler-wrote-them)) or benchmark results in the
+runner's ([pytest-benchmark, Google Benchmark, hyperfine or Vitest benchmark JSON, Criterion estimates, or `go test -bench` output](../architecture/runtime-evidence.md#benchmark-results-as-the-runner-wrote-them)),
+a test run's [JUnit XML or `go test -json`](../architecture/runtime-evidence.md#test-reports-as-the-runner-wrote-them),
+or a [`pg_stat_statements` CSV](../architecture/runtime-evidence.md#statement-statistics-from-pg_stat_statements), converted first. Several profiles of one run (a parent process and its workers, or a directory
+holding one file per process) merge into one run, and so do JUnit XML reports (a Maven or Gradle
+report directory, other files in it left out).
 
 ```bash
 repowise evidence add prof.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
 repowise evidence add prof.speedscope.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
+repowise evidence add app.prof --workload "cli run" --class entry_point --commit $(git rev-parse HEAD)
 repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
 repowise evidence add cpu.pprof --workload "go test ./pkg" --class unit_test --commit $(git rev-parse HEAD)
+repowise evidence add app.cpuprofile --workload "node app.js" --class entry_point --commit $(git rev-parse HEAD)
 repowise evidence add bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
 repowise evidence add bench.json --workload "go bench" --class benchmark --format json
 repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
 repowise evidence add .repowise/node-app --workload "node app" --class entry_point --commit $(git rev-parse HEAD)   # every file in the directory
+repowise evidence add target/surefire-reports --workload "maven tests" --class unit_test --commit $(git rev-parse HEAD)
+repowise evidence add statements.csv --workload "prod db"   # psql --csv over pg_stat_statements: production
 repowise evidence status --format json   # newest run of each workload
+repowise evidence tests                  # groups of tests that make the suite slow, and the slowest tests
 repowise evidence setup --format json    # what to run here, per unit, and how to ingest it
 ```
+
+`repowise evidence setup --write` also writes a CI file, one job per build unit that runs its tests
+with coverage and JUnit XML on pull requests and default-branch pushes and keeps the report and test <!-- repowise-drift-ignore -->
+results as artifacts: `.github/workflows/repowise-evidence.yml`, or `.gitlab/repowise-evidence.yml`
+(include it from `.gitlab-ci.yml`) when the repository has a `.gitlab-ci.yml` and no GitHub workflows.
+`--ci github|gitlab` picks one; GitLab skips a unit whose command needs its GitHub Actions step
+(Gradle without the JaCoCo plugin) and says so. A different file already at that path is left alone, and a repository
+with no unit repowise has a test command for gets no file; both exit `1`. Without `--write`, setup
+writes nothing.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--workload` | What ran, e.g. `cli build`. Required. | |
-| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required. `production` is refused: only a verified source sets it. | |
-| `--commit` | The full SHA measured. Required when the file has no `commit_sha` and for a converted file; must agree with the file's commit otherwise. | the file's `commit_sha` |
+| `--command` | The command line that ran it, e.g. `black src`: one program and its arguments, one line of up to 1,000 characters, no shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`) outside quotes. A single-quoted argument holds any of them (`jq -c '.[] | select(.a)' data.json`); inside double quotes `$`, backticks and `!` are still refused. The verify line that prints it assumes sh, bash or PowerShell quoting, not cmd.exe's. An entry point's `verify` reruns it under `perf measure`; without it, a name that does not read as a command gets `<command that runs NAME>`. The `evidence setup` ingest line passes it for an entry point of a unit at the repository root. | the script a pyinstrument Speedscope file names (`python <script> [<arg>]`, a script run with at most one argument), else none |
+| `--class` | `unit_test`, `benchmark`, `entry_point` or `load_test`. Required, except for a test report (JUnit XML, `go test -json`), stored as `unit_test` unless a class is named, and a `route_latency` or `statement_stats` file, which is production by its kind and refuses a class. `production` is refused: only a verified source or a production kind sets it. | |
+| `--commit` | The full SHA measured. Required when the file has no `commit_sha` and for a converted file, except a production file (its window spans deploys); must agree with the file's commit otherwise. | the file's `commit_sha` |
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
-| `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job: `linux-ci`, `macos-local`, `windows-local` |
-| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `pytest-benchmark`, `hyperfine`, `collapsed` or a format a plugin registers. | detected from the content |
-| `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled. Required when the profiler's output does not say (collapsed stacks, py-spy). | the profile's own: pyinstrument `wall`, pprof `cpu` |
+| `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job: `linux-ci`, `macos-local`, `windows-local`; `production` for a production file |
+| `--input-format` | Read FILE as `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `sentry-issues`, `sentry-event`, `otlp-json` or a format a plugin registers. | detected from the content |
+| `--value-kind` | `cpu` or `wall`: the clock a converted profile sampled. Required when the profiler's output does not say (collapsed stacks, py-spy). | the profile's own: pyinstrument and cProfile `wall`, pprof `cpu`, `.cpuprofile` `wall` |
 | `--allow-partial` | Store the run even when over half its entries do not map; flagged partial. | off |
+| `--measured-at` | When the run was measured: ISO 8601 with its UTC offset (wins over the file's), or `now` (used when the file records none). | the time the file records: pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, a v1 window's end; else unknown |
+| `--window START/END` | The wall-clock window the run covers, two ISO 8601 times with their UTC offsets, START first (`2026-12-05T09:00:00Z/2026-12-05T09:02:00Z`), for a file that states none: a profile recorded while a production window ran. Stored with the run as a v1 file's `window` is, and its end dates a run whose file records no time. Refused for a file that states its own window; adding the same run again with another window corrects it. | none |
+| `--path` | Repo path. | cwd, or the workspace primary |
 | `--format` | `table` or `json`. | `table` |
 
 - Entries join to indexed functions by exact path and qualified name (the start line settles
   overloads). Anything else is skipped and counted by reason: `unknown_file`, `unknown_symbol`,
   `ambiguous_symbol`, `generated` or `vendored` code, `dirty_file` (edited since the commit,
   checked when the commit is HEAD), `duplicate`, and the file's own reasons such as `outside_repo`.
-  A benchmark or test is kept without its function instead, counted under `unlinked`.
+  A benchmark or test is kept without its function instead, counted under `unlinked` (a JUnit test
+  whose dotted name leads to no single indexed file as `unplaced`).
 - A converted profile joins frames only under `--checkout-root`, each checked by a second signal,
   and prints where the run's time went (production repo code itself, waits such as event-loop
-  selects, joins and sleeps, and libraries) and the share of repo frame time skipped, by reason.
-  Functions are stored and ranked by self time, waits excluded. The JSON payload carries the same
-  under `conversion`.
+  selects, joins and sleeps, and libraries, then `managed code running` for a `dotnet-trace` export, and the idle
+  threads left out of the run's total when there are any: Python threads parked waiting for work in a
+  lock, queue or sleep, or in a thread's own loop with nothing under it, or .NET threads blocked in a
+  wait, with no repo frame on them, in none of the three and named as a share of all the time
+  recorded) and the share of repo frame
+  time skipped, by reason. An installed Python environment inside the checkout (`.venv`, `venv`)
+  is outside the repo, never skipped repo frame time; vendored and generated files under the
+  checkout (a `node_modules` beside the code) are named apart, left out of the printed skip rate
+  and charged to their callers (the JSON `skip_rate` and `skipped_share_by_reason` still count
+  them, as `vendored` and `generated`). A library holding 10% or more of the run on stacks with no repo frame
+  at all (work it resumes after an `await`) is named by package, up to three: `prettier 46% of
+  the run, with no repo function on its stacks`. Functions are stored and
+  ranked by self time, waits excluded. The JSON payload carries the same under `conversion`
+  (`idle_share` only when some thread idled, `managed_share` only for a `dotnet-trace` export,
+  `unowned_libraries` only when a library is named).
+- When a quarter or more of a run that spent under 10% in the checkout's code ran two or more of
+  this repository's production modules from `site-packages` (a non-editable install), a warning says to
+  install it editable or run it from the checkout (`code: installed_copy` under `warnings`).
 - Several FILE arguments are one run: profiles of one format, unit, tool and clock, merged before
   the join and stored, ranked and superseded as one run (`profiles` in the JSON payload says how
   many). Mixed formats, units, tools or clocks, the same file twice, and v1 files or benchmark
@@ -1419,12 +1561,25 @@ repowise evidence setup --format json    # what to run here, per unit, and how t
 - A single profile that spent at least 1% of its time starting or waiting on other processes
   (Python multiprocessing, process pools and subprocess; Go `os/exec`; Node `child_process`,
   `cluster` and worker threads) is stored with a warning that their work is not in it, also under
-  `warnings` in the JSON payload (`code: unprofiled_child_processes`).
-- Evidence from another commit than HEAD is stored with its commit and reads as stale; it is never
-  re-mapped. The same file added again with the same flags against the same index restamps the
-  stored run; after `repowise update` it is joined afresh.
+  `warnings` in the JSON payload (`code: unprofiled_child_processes`). A run in which no sampled
+  frame is in the checkout (a prefork server's master such as gunicorn's arbiter, profiled
+  without its workers) gets the same warning, and its "Ranks no function" line says to re-record
+  with `py-spy record --subprocesses` or profile the worker processes.
+- Evidence from another commit than the indexed one is stored with its commit and is never
+  re-mapped. A frame joins only a function whose body reads the same at both commits (comments and
+  layout aside), and that row's freshness is `body_unchanged` (`get_context` reads `earlier commit, same body`). The rest count as
+  `changed_since_profile`. The JSON result says `commit_checked` (true, or false with the warning
+  `profile_commit_unchecked` when git cannot read that commit here). The same file added again with
+  the same flags against the same index restamps the stored run; after `repowise update`, or after an
+  upgrade that joins entries differently, it is joined afresh and stored as a new run.
 - Caps come from the [`evidence:` block](CONFIG.md#the-evidence-block): file size, functions per
   profile, rows per run, runs kept per workload and per kind.
+- A profile with no frame in repo code is stored with no rows when its time ran outside repo code
+  (libraries, waits, the runtime), so its split still answers "is the time in my code?". A profile
+  whose repo frames did not resolve, or that ran another checkout of this repository, is still
+  refused. A stored profile run that ranks no function prints why ("Ranks no function: ...", and
+  `unranked` in the JSON): most time outside repo code with the split, or
+  `N samples, too few to rank any function (the costliest holds M, ranking needs >= 30)`.
 - Exits `1` when nothing was stored (no index, an invalid or oversized file, nothing matched, over
   half unmapped without `--allow-partial`), `2` on a usage error. With `--format json`, stdout is
   one document either way.
@@ -1432,31 +1587,230 @@ repowise evidence setup --format json    # what to run here, per unit, and how t
   kind keeps. Each run says its freshness against the indexed commit (`current`, `stale`, or
   `unknown` when either commit is missing), where its time went (`repo_self_share`,
   `wait_share`, `library_share`; unknown for a run stored before they were recorded, or with no
-  total), and its counts.
+  total), and its counts. A profile run that ranks no function says why (`unranked`). `--compare` adds what got slower: each workload's newest run against a band
+  of up to 5 earlier runs at other commits, and the commits in between that changed a function the
+  slower workload ran ([rules](../architecture/runtime-evidence.md#evidence-status)).
+- `tests` reads the JUnit XML timings `evidence add` stored (the newest run of each test workload) and says
+  where to start: up to 3 groups of tests that run the same production files and take the most time over
+  the rest's pace, each with the fixture its tests share when they ask for one, then the slowest tests. A
+  suite under a minute, or with no group 5 s over the rest, gets one line. Groups need the per-test coverage
+  map; without it the output is how concentrated the time is
+  ([rules](../architecture/runtime-evidence.md#evidence-tests)). Timing orders work; it never gates. `--limit` sets how many tests to list (default 20,
+  1 to 500). Takes `--path` and `--format`.
 - `setup` runs nothing and writes nothing. Per build unit it prints the stack (`unknown` when
   repowise is not sure, with the reason), the test command with coverage (run from the unit's
   `root`), its `prerequisites`, the report paths, reports already `found` on disk, and the exact
   `ingest` line (run from the repository root). Then its `runtime` targets: entry points
-  (console scripts, `python -m` packages, Go `package main`, `package.json` `bin`), benchmarks
-  (Go `Benchmark*`, pytest-benchmark) and the unit-test suite, in that order, each with a profiler
+  (console scripts, `python -m` packages, a FastAPI or Starlette app served under uvicorn, Go
+  `package main`, `package.json` `bin`), benchmarks
+  (Go `Benchmark*`, profiled and, as `go bench results`, their printed results with allocations
+  per op; pytest-benchmark) and the unit-test suite, in that order, each with a profiler
   command that needs no privileges (pyinstrument in process, `go test -cpuprofile`,
   `node --cpu-prof`), the profile path under `.repowise/`, and the exact `evidence add` line with
-  `--workload`, `--class` and `--commit` filled in. Workload names and profile files of a unit below
+  `--workload`, `--class` and `--commit` filled in. A Java unit gets a JDK Flight Recorder run and a
+  .NET unit a `dotnet-trace` run, both for the agent to start on the program under load: shown with
+  their ingest line in `reason`, never a step. Each unit whose runner repowise knows also has
+  `test_timings`: the `flag` that makes its test command write JUnit XML (`-json > go-test.json`
+  for Go; `null` for Maven and Gradle, which write it by default), the `env` that command needs as
+  name to value (`null` unless the runner reads its report options from the environment, as
+  jest-junit does; a Jest unit's `prerequisites` then install `jest-junit` when the package lacks
+  it), the `report` path, the `command` (the coverage command with the flag), the `workload` the
+  timings are stored under and the `ingest` line. `next_call`'s test step runs that `command` and
+  ingests both the coverage report and the timings; a step that needs environment variables
+  carries them under `env`, and the unit's `coverage.env` names what its coverage command needs
+  (`COVERAGE_CORE=ctrace` for pytest with per-test contexts). Workload names and profile files of a unit below
   the root start with its root (`tools: go bench .`). A Python target's `prerequisites` are the
-  unit's own test install plus the profiler; a Python run that fails writes no profile, and the
+  unit's own test install plus the profiler, and a JavaScript `bin` target's start with the
+  package's install (`npm ci`); the text output prints a target's install steps beside it
+  (`needs:`), each once per unit; a Python run that fails writes no profile, and the
   pytest-benchmark and Go steps first remove an older profile, so a failed run's `evidence add`
   stores nothing. An entry point's `command` ends in `<args>`: replace it with the
-  arguments of a representative run, since a bare run measures only the usage screen. A target with
-  no `command`, no `ingest`, or something left to fill says why in `reason` (`go run` takes no
-  profiler flag; TypeScript positions are in the compiled JavaScript; this build does not read the
-  format the recipe writes; `<args>` to fill). Only a target with an `ingest` line and no `reason`
+  arguments of a representative run, since a bare run measures only the usage screen; a served app
+  waits for representative requests instead, then Ctrl-C. A target with
+  no `command`, no `ingest`, or something left to fill says why in `reason`. A Go `package main`
+  of a module that starts a server is recorded under load through net/http/pprof, with the file
+  that serves it for the run when it does not import it, and its ingest line. A Go `package main`
+  that serves nothing takes no profiler flag. TypeScript a compiler ran has positions in its
+  output, and the reason gives the recipe that works (`perf profile -- bun <script>.ts`, or
+  `node <script>.ts` on Node 22.18 or later). A recipe whose output this build cannot read says so,
+  and an entry point says `<args>` is left to fill. Only a target with an `ingest` line and no `reason`
   enters `next_call`. `next_call` lists the steps to run next, each with its `cwd`: ingest a coverage
   report on disk first, else profile the best runtime target, else run a unit's tests with
-  coverage. What is already stored for the checkout's commit (coverage, a workload's run) is not
+  coverage. Until a run that may lead a speed answer is stored (an entry point, a load test or
+  production), an entry point waiting for `<args>` leads instead (at the repository root and outside uv,
+  as the unit's installs and one [`perf profile`](#repowise-perf-profile----command) step), with `fallback`
+  holding what to run when the program cannot run here. What is already stored for the checkout's commit (coverage, a workload's run) is not
   asked for again; once nothing is left, `next_call` is `null` and `reason` says so, so an agent
   that reruns `setup` after each step stops. Before the repository is indexed, the steps are `repowise init --yes --no-prose` and
   `setup` again; no store is created. `coverage setup` prints the coverage part only. Takes
   `--path` and `--format`.
+
+### `repowise sources sync`
+
+Fetch and store evidence from the sources plugins register (an `evidence-source`), the way `evidence add` stores a
+file. A source is configured when every setting it declares without a default has a value. For each source the
+command reports what it stored, or why it did not, then the next command to run.
+
+```bash
+repowise sources sync                          # every configured source
+repowise sources sync --source postgres --format json
+```
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--source NAME` | Only this source. | every source |
+| `--path` | Repo path. | cwd |
+| `--format` | `table` or `json`. | `table` |
+
+- JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
+  `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
+  that sets it). Text output says a source on two seams that ended the same way (Sentry's errors and issues
+  missing one token) on one line. Top level `next` (`title`, `impact`, `command`) is where setup goes next, as the closing `Next:` line says.
+- `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
+  `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
+  `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.
+- `busy`: another sync of the same source (a cron job, `repowise update`) held it for 15 seconds, so this one
+  skipped it and wrote nothing. Each source syncs under a lock in `.repowise/sources/` from reading its cursor to
+  saving the new one, so two syncs at once never store the same window twice. A sync that waits reads the cursor
+  the first one saved.
+- Each source's cursor and last sync are saved in its own file under `.repowise/sources/` (a cursor 0.63 kept in
+  `.repowise/state.json` is read until the next sync). Credentials are never saved.
+- The built-in `forge` issue source (GitHub and GitLab issues) is always listed and runs once
+  `REPOWISE_PLUGIN_FORGE_TOKEN` is set. See [the plugin reference](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
+- Exits non-zero only when `--source` names an unknown source or one that did not store. `not_due` and `busy`
+  exit 0.
+- `repowise update` runs the same sync for configured sources after its own work. A failing source prints one line
+  and never fails the update. With none configured, update syncs nothing.
+
+### `repowise perf profile -- <command>`
+
+Profile a command once, store what it measured, print the measured rows of that run, and save a
+`perf measure` baseline of the same command, so a fix can be checked with `perf measure --against`.
+Runs only the command typed after `--` (under its profiler), its baseline runs and `--check`.
+
+```bash
+repowise perf profile -- python app.py build
+repowise perf profile --check "pytest tests/test_build.py" -- mytool build
+repowise perf profile --class entry_point -- go test -run TestEndToEnd ./app
+repowise perf profile -- node bin/cli.js build
+repowise perf profile -- bun scripts/bench.ts
+repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
+repowise perf profile -- cargo run --release -- build
+repowise perf profile -- dotnet bin/Release/net10.0/App.dll build
+repowise perf profile --duration 60 -- gunicorn app:app   # send it requests while it runs
+# after the fix:
+repowise perf measure --against before -- mytool build
+```
+
+| Command | Profiler | Clock |
+|---|---|---|
+| `python script.py ...`, `python -m module ...`, a console script the repository declares (`[project.scripts]` in `pyproject.toml`, else `console_scripts` in `setup.cfg`; also behind `uv run`, `poetry run`, `pdm run`, `hatch run`, `pipenv run`), or a program on `PATH` whose shebang runs Python (aws-cli's `aws`, run by that interpreter) | pyinstrument in process, the recipe `evidence setup` prints, in the interpreter that runs the program | `wall` |
+| Any other Python command (`pytest`, `python -c`, a Windows `.exe` launcher) | `py-spy record --subprocesses`, with the program's exit code recorded beside it (py-spy exits 0 whatever the program did) | `cpu` |
+| `go test ...` (one package) | `-cpuprofile` and `-o` under `.repowise/` | `cpu` |
+| `node ...` | `node --cpu-prof`, every process and worker into one directory, merged into one run | `wall` |
+| `bun [run] <script>` (`.ts`, `.js` and their kin) | `bun --cpu-prof` into one directory. Bun runs TypeScript itself; `evidence add` joins its positions after the run's functions agree with the index. `bun test` (it writes no profile) and package scripts are refused | `wall` |
+| `java ...` (a main class, `-jar`, `-m` or a source file) | async-profiler as an agent (`event=cpu`, collapsed stacks with method signatures) when its `asprof` is on `PATH`; else JDK Flight Recorder (`-XX:StartFlightRecording`, `settings=profile`), printed with `jfr print --events jdk.ExecutionSample` | `cpu` |
+| `cargo run`, `cargo test`, `cargo bench`, or a binary under the checkout's `target/` (Linux) | `perf record -e cpu-clock -F 250 --call-graph dwarf`, then `perf script` with each frame's source line, folded into collapsed stacks | `cpu` |
+| A C or C++ binary the checkout built (an ELF file no Go or Rust toolchain linked; Linux) | gperftools: `libprofiler.so` preloaded into the program at 100 Hz, then `pprof -proto -symbolize=local` with the binary. Needs no `perf_event_open`; build with `-g -fno-omit-frame-pointer` | `cpu` |
+| `dotnet <app>.dll ...` or `dotnet exec <app>.dll ...` | `dotnet-trace collect --format Speedscope --show-child-io`, launching the program; the speedscope export beside the trace is stored, read as thread time (1 ms samples, idle threads left out) | `wall` |
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--class` | `entry_point`, `load_test`, `benchmark` or `unit_test`. Only an entry point or load test gets verdicts and leads a speed answer. | `unit_test` for `pytest`, `python -m pytest` or `unittest`, `manage.py test`, `node --test`, `go test` and `cargo test`; `benchmark` for `go test -bench`, `cargo bench` and `pytest --benchmark-only`; else `entry_point` |
+| `--workload` | The workload name. | the program and up to two subcommand words after it (`app build`, `python app.py build`, `node bin/cli.js build`; `go test ./pkg`, `go bench ./pkg`; `java app.jar build` or `java com.acme.Main build`; `cargo run app build` with `--bin app`, `cargo test parse`) |
+| `--profiler` | `pyinstrument` or `py-spy`, for a Python command. | by the command, as in the table |
+| `--save NAME` | The baseline name; an existing baseline of that name is replaced. | `before`, kept when it timed the same command; when `before` holds another command, `before-<the command>-<8 hex of it>`, named from the command alone, so profiling commands in turn keeps each one's baseline |
+| `--no-baseline` | Profile and store only. | off |
+| `--runs` | Timed runs for the baseline, 4 to 1000. | `10` |
+| `--timeout` | Seconds one run may take; the run's process tree is killed after it. | `600` |
+| `--duration` | Stop the run after this many seconds, as Ctrl-C would, and store what it profiled: for a server you send requests to while it runs. Must be shorter than `--timeout`. Refused on Windows (stop the run with Ctrl-C there). | |
+| `--check CMD` | A behaviour check run once before profiling; a failing one stops everything. Stored with the baseline, so `--against` reruns it. | |
+| `--format` | `table` or `json`. | `table` |
+
+- The profiler follows the command's shape, never what is installed, so one workload's runs keep one clock. A
+  missing profiler is named with its install line (`python -m pip install pyinstrument` where the program
+  runs, `python -m pip install py-spy`, `sudo apt-get install linux-perf` and its Ubuntu and Fedora lines for
+  Rust, a JDK 11 or later for `jfr`, `dotnet tool install --global dotnet-trace` for .NET) and nothing runs; nothing is ever installed. On macOS py-spy needs
+  root: run it with `sudo`, or use `--profiler pyinstrument`. Rust is profiled on Linux only (perf); elsewhere
+  the refusal points to an in-process pprof profile and `evidence add`.
+- Refused before anything runs: no index (`repowise init --yes --no-prose`), not a git checkout, one quoted
+  command holding a pipe, chain or redirect, `go test ./...` (a CPU profile covers one package), a
+  `-cpuprofile`, `-o` or `--cpu-prof` of your own, `go run` or a built Go binary (no profiler flag: profile
+  it through a test that runs its real work, or a server through `evidence setup`'s net/http/pprof recipe), `npm`, `npx`, `pnpm`, `yarn` and other launchers (profile the
+  `node` command they run; Node 22.18 and later and Bun run a TypeScript script as it is), `mvn`, `gradle`, `sbt` and `kotlin` (profile the `java` command they run, or
+  take `evidence setup`'s JDK Flight Recorder recipe), a `-XX:StartFlightRecording` or async-profiler agent
+  of your own, `cargo build` and other cargo commands that run no code of yours, `dotnet run`, `dotnet
+  test` and other `dotnet` commands that start the program in a child process (build it and profile
+  `dotnet <bin>/<app>.dll`; for a server, `evidence setup` prints the `dotnet-trace` line that attaches
+  to it), and other languages (record a profile with their own profiler; `evidence add` stores it).
+- pytest-xdist runs tests in worker processes, which the in-process recipe (pyinstrument, for `python -m
+  pytest`) never sees. There, a `-n` in the root pytest config's `addopts` (`pytest.toml`, `pytest.ini`,
+  `pyproject.toml`, `tox.ini`, `setup.cfg`) gets `-n0` (before any `--`) for the profiled run and the baseline,
+  with a note, and a `-n` typed in the command is refused with the line to run instead. `-n0`, `-p no:xdist`,
+  `--collect-only` or a config of the command's own (`-c`) leave it as typed; py-spy (bare `pytest`) follows
+  the workers with `--subprocesses` and runs it as typed.
+- A run that does not end by itself (a server) is stopped with Ctrl-C, SIGTERM or `--duration`. The command
+  runs in a session of its own, so the first Ctrl-C reaches repowise alone, which sends SIGINT to the
+  command's process group, as Ctrl-C in its own terminal would; py-spy, `perf record` and JDK
+  Flight Recorder write their profile then. The run is stored as it stands: its exit code is not checked, no
+  command is stored for a verify line, it is not run again (no 1 ms or every-thread re-run) and no baseline
+  is timed, since a stopped run has no end to time. Without `--class`, a stopped run that would be an
+  entry point is stored as a `load_test`: its rows are checked by sending the load again. A program still running when `--timeout` ends is killed
+  and nothing is stored. A second Ctrl-C aborts at once and stores nothing. A profiler that writes only when
+  the program exits on its own (`node --cpu-prof`, `go test -cpuprofile`, gperftools) needs a program that
+  exits cleanly on SIGINT (Node: `process.on('SIGINT', () => process.exit())`), else nothing is stored. On
+  Windows the console already sends Ctrl-C to the program too, so repowise waits for it to exit; `--duration`
+  is refused there.
+- The run must exit 0: a failed or timed-out run, a py-spy run that never recorded the program's exit (a
+  program that ends before py-spy attaches), or one that moved HEAD stores nothing. Tests that fail fail the
+  run, where the `evidence setup` suite recipe keeps them.
+- A short pyinstrument run is sampled again. pyinstrument samples every 10 ms, so a CLI's 0.5 s start holds
+  about 50 samples, fewer than one function needs to rank (`evidence.rank_min_samples`, 30). A run of 10 s or
+  less whose profile holds under 600 samples (where a function with 5% of the run, about what the fifth row
+  holds, falls under 30) runs again, sampled every 1 ms, until those runs hold 3,000 samples, at most 20 runs
+  while they fit in about 30 s. A run that already holds 600 samples keeps its 10 ms profile: pyinstrument's
+  1 ms hook weighs on functions that make many calls, so a re-sample reorders near-tied rows. The stored
+  profile merges those runs as one average
+  run: every sample counts toward each share and its interval, and times read as one run's. The notes say how
+  many runs were merged. When any repeat fails (or runs past 30 s, where it is stopped), the 10 ms profile is
+  stored and the notes say why. The repeats run with `--no-baseline` too, so profile a command that does the
+  same work each time it runs, as the baseline needs anyway. The rank floor is never lowered. py-spy and the
+  other profilers run once.
+- pyinstrument samples the main thread alone. When a tenth or more of its run waits in an event loop's select,
+  on a result in flight elsewhere (a future, a join, a new thread's start: `asyncio.to_thread`, an executor), or
+  starts and waits on other processes (forked workers), the command runs once more under
+  `py-spy record --idle --subprocesses` (every thread of every process at every tick, `wall`), and that
+  profile is stored instead of the short-run re-sample, with a note: py-spy's wrapper process is left out, the
+  threads and processes fold into one run, threads parked waiting for work count as idle, and a wait on work
+  another sampled thread or process ran counts in no bucket. When the first run held under 600 samples, py-spy
+  samples every 1 ms with `--nonblocking` (not pausing the program, which every 1 ms slows it several times). When no thread but the main one ran
+  work, py-spy is missing (or needs root on macOS), or its run fails, the pyinstrument profile is stored and
+  the note says why. `--profiler pyinstrument` keeps the main-thread profile.
+- A JFR recording or `perf.data` is converted after the run (`jfr print`, `perf script`) and removed; the
+  text it becomes is the stored profile. `perf record` follows every process the command starts, so a process
+  none of whose frames lies in the checkout (cargo before it starts the program, the compiler) and a build script are left out of the profile and named in
+  the notes. A Rust binary built without line tables names no file in any frame, so nothing is stored and
+  the refusal names the setting: `debug = "line-tables-only"` under `[profile.release]`, or
+  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` in the environment of the run and of the baseline.
+- The profile is stored as `evidence add` stores it, at HEAD, under the workload and class, with the command
+  without the profiler (`--command`) when a verify line can print it as one program. The run's rows are then
+  printed as `repowise health` prints them: the run's basis and notes, where to start, and up to 5 rows with
+  their next step, why, verdict and verify line. When the run ranks more, one line says how many and where they
+  are (`repowise health`, or `get_health(include=["performance"], limit=10)`).
+- The baseline times the command without the profiler, as `perf measure --save` does. For `go test` it adds
+  `-count=1` (the test cache would time a cached result) and, for a benchmark, `-benchtime=10x`, so the
+  after-fix line prints that command. A baseline the profiled run says would take over 15 minutes is not
+  started; the output gives its `perf measure --save` line instead.
+- Exits `0` when stored (the baseline saved, kept or left for you), `1` when the profile was read and nothing
+  was stored, `2` when nothing could run (a usage error, no index, a missing profiler, a failed run) or the
+  baseline could not be saved. With `--format json`, stdout is one document: `status` (`profiled`,
+  `not_stored`, or the refusal: `usage`, `no_index`, `unsupported`, `profiler_missing`, `command_failed`,
+  `timed_out`, `profiler_failed`, `convert_failed`, `no_profile`, `head_moved`), `command`, `workload`, `class`,
+  `class_inferred`, `language`, `profiler`, `profile`, `evidence` (`stored`, `run_id`, `matched`, `skipped`,
+  `unranked`, `remedy`, the run's split), `measured` (the run's block as `repowise health --format json`
+  gives it), `baseline` (`name`, `kept`, `command`, `check`, `median_s`, `runs`, `too_cheap`), `next_call`
+  (`purpose`, `steps` of `cwd` and `run`) and `notes`; a refusal carries `message` and, when a profiler is
+  missing, `install`.
 
 ### `repowise perf measure -- <command>`
 
@@ -1471,33 +1825,139 @@ repowise perf measure --base-dir ../main-checkout -- python -m mypkg build
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, the OS and the host. | |
-| `--against NAME` | Run the same command again and compare with baseline `NAME`. A different command is refused. | |
-| `--base-dir DIR` | Alternate runs between `DIR` (base) and the current directory (head) in one session, in pairs whose order alternates. | |
-| `--runs` | Timed runs per side, at least 4. | `10` |
+| `--save NAME` | Run the command and store the runs as baseline `NAME` in `.repowise/perf/NAME.json`, with the commit, whether the tree was dirty, CPU time per run, a CPU probe time per run, the start-up cost of an empty shell and the machine (OS, architecture, logical CPUs, CPU model, Python version, host). | |
+| `--against NAME` | Run the same command again and compare with baseline `NAME`, unpaired: runs from two different sessions. A different command, or a baseline from other hardware, is refused. | |
+| `--base-dir DIR` | Run paired rounds between `DIR` (base) and the current directory (head) in one session, each with an A/A control. The stronger mode. Put `DIR` beside the head (`../main`). | |
+| `--runs` | Timed runs per side, 4 to 1000; with `--base-dir`, rounds (a result on the band's edge grows to twice this). | `10` |
 | `--warmup` | Untimed runs per side before the timed ones. | `1` |
 | `--timeout` | Seconds one run may take; the run's whole process tree is killed after it. | `600` |
+| `--check CMD` | A behaviour check (the tests covering the change) run once on each side before timing. `--save` stores it and `--against` reruns it; any other check, or one for a baseline saved without a check, is refused. | |
 | `--format` | `table` or `json`. | `table` |
 
 - Pass exactly one of `--save`, `--against` and `--base-dir`.
-- The verdict compares median wall times, head over base, with a 95% bootstrap interval, always
-  printed with the ratio. It says `improved` or `regressed` only when the whole interval clears 1 by
-  more than the threshold; anything else is `inconclusive`.
-- The threshold is twice the base-versus-base noise, with a floor. Noise is how far each side's later
-  half of runs sits from its earlier half (median against median); the larger side counts. The floor
-  is 5% before and after (`--save`, then `--against`) and 2% interleaved (`--base-dir`), where machine
-  drift lands on both sides alike.
+- With `--check`, a base that fails its check is refused (exit `2`). A head that fails it is
+  checked again; failing twice, it gets no speed verdict: the verdict is `behaviour_changed`,
+  nothing is timed, the check's last output is printed and the exit code is `1`. A head check
+  that times out, or fails and then passes (flaky), measures nothing (exit `2`). The JSON `check` is `{"command", "base", "head"}` (`passed`,
+  `failed`, or `null` for a side not checked), `null` without a check. A measured row's `verify`
+  names the row's tests as the check when all of them are pytest tests and none holds a character a
+  shell would expand.
+- The verdict is `faster`, `slower`, `noise` or `too_cheap`, always printed with the ratio (head over
+  base) and its 95% bootstrap interval. It is `faster` only when the whole interval sits below
+  `1 - band` and `slower` only when it sits above `1 + band`; anything else is `noise`.
+- `--base-dir` (paired): each round runs the base, the head and an A/A control. Each pair of rounds
+  runs a random order, then the same order with head and base swapped, so whatever a slot does to a
+  run lands on head and base equally and a load that recurs with the rounds cannot line up with the
+  order. The control repeats the base in even rounds and the head in odd ones, so both checkouts run
+  equally often and a cache one checkout warms run by run favours neither. The speed is the median
+  of the per-round head/base ratios, shown with their Q1 and Q3; the interval resamples whole rounds and carries the run-to-run
+  noise. The band is the A/A band: how far the median ratio of each control to the run it repeats
+  sits from 1, at least 2%, the lean this machine gives the same code. More `--runs` narrow the
+  interval, so a change that reads `noise` may clear it with more rounds. Machine drift during the
+  session lands on all three runs of a round, so the per-round ratios cancel it.
+- `--base-dir` needs base and head side by side: the two run directories at the same depth,
+  differing in one path component (`/work/base` and `/work/head`, or `/w/a/pkg` and `/w/b/pkg`),
+  on one filesystem. The A/A control repeats a checkout in its own directory, so it cannot see what
+  the directory itself does to a run (another filesystem or image layer, a deeper path that module
+  lookups walk). Measured on a Node CLI: an identical, unpatched copy made at run time in `/work`
+  against its install in an image layer under `/usr/lib` ran about 2% apart (head/base 0.978,
+  95% interval 0.959 to 0.981, over 40 rounds) while the control's median read 1.000; on another
+  machine the same kind of comparison read `slower` (1.023, interval 1.022 to 1.046). Placed
+  apart, the verdict is `noise` whatever the interval says (`too_cheap` still comes first), the
+  result is never extended, a warning before the runs and a `placed` line after them (not under
+  `too_cheap`) say where to put the base, and the JSON carries `placed_apart` (the reason).
+  Siblings written differently (one in an image layer, one copied at run time) are taken as
+  equal: give both sides the same history, such as two copies made the same way.
+- A paired `noise` whose estimate sits past the band while its interval does not clear it runs more
+  rounds by itself, in pairs, up to twice `--runs` or 300 seconds of extra runs, whichever comes
+  first (a pair starts only when it fits at the pace so far), and is decided once more over every
+  round. That second look uses a 97.5% interval, so it adds about one false verdict in 200 sessions
+  of unchanged code. A noise whose estimate sits inside the band, and any clear verdict, stop at
+  `--runs`. The output says how many rounds ran.
+- `--save` then `--against` (unpaired): the two sides run in different sessions, and the output says
+  so. The speed is the ratio of the two medians, each side resampled on its own. Before every timed
+  run each session times a fixed pure-Python loop (about 20 ms), the same code in both sessions: how
+  far its median moved between the sessions is the machine drift. The band is that drift plus the
+  larger split-half lean (each side's later half of runs against its earlier half), never narrower
+  than twice that split-half noise, at least 5%, so a steady probe never narrows it.
+  On simulated sessions where the machine moves 11% between them, unchanged code read `faster` or
+  `slower` in 2 of 200 (twice the split-half alone: about 1 in 4). The probe sees CPU speed and
+  load; a command slowed by something it does not share (disk, network) can still drift past the
+  band, which `--base-dir` avoids.
+- An unpaired `noise` with a band of 10% or more prints a hint saying the two sessions cannot call a
+  smaller change and pointing to `--base-dir`; `--save` warns when its own runs moved 10% or more
+  between their first and second half. A baseline saved before the probe existed, or under another
+  Python version (the probe is Python bytecode), falls back to twice the larger split-half noise, at
+  least 5%, and the hint says why.
+- A baseline whose OS, architecture, logical CPU count or CPU model differs from this machine is
+  refused; another host with the same hardware, or a baseline that does not record its machine,
+  prints a warning.
+- Too cheap to time: each session times an empty shell (`exit 0`) 5 times. When a base run takes
+  under twice that, the run is mostly process start-up and its noise, so there is no speed verdict:
+  the verdict is `too_cheap` and the output asks for a larger workload. This is checked before
+  `slower` or `faster`. `--save` says so too.
+- CPU time (user plus system, every child process included) is shown next to wall time per side,
+  with the head/base CPU ratio. When runs use 1.5 CPU seconds or more per wall second the output
+  says they run in parallel, where CPU time can drop while wall time holds. The verdict is on wall
+  time. POSIX counts children once they are waited for; Windows counts the whole process tree
+  through a Job Object.
+- Wall time runs from spawn until the process is reaped, on a monotonic clock. On POSIX the run
+  blocks in `wait()` and a watchdog thread enforces `--timeout`, so the end of a run is seen when
+  it happens rather than at the next poll (`Popen.wait(timeout=)` polls in steps of up to 50 ms).
+  A baseline in format version 1 is refused with "save it again": its POSIX run times ended at a
+  poll and would read as a speedup next to a run timed this way.
 - Every run must exit 0. A failing or timed-out run stops the measurement with that run's last
   output lines; it is never reported as a timing.
-- Exits `0` when saved, improved or inconclusive, `1` when regressed, `2` when nothing could be
-  measured (a run failed, a missing or unreadable baseline, a usage error). With `--format json`,
-  stdout is one document either way: `mode`, `verdict`, `base` and `head` (runs, `median_s`,
-  `samples_s`, `noise`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
-  `confidence`), `threshold`, `command` and `baseline`; an error is `{"error", "message"}`.
+- Exits `0` when saved, faster, noise or too cheap, `1` when slower or behaviour changed, `2` when
+  nothing could be measured (a run failed, a missing or unreadable baseline, a baseline from other
+  hardware, a base that fails its check, a usage error). With `--format json`, stdout is one document either way: `mode`, `verdict`, `paired`,
+  `base`, `control` (paired only) and `head` (runs, `median_s`, `samples_s`, `noise`,
+  `cpu_median_s`, `commit`, `dirty`, `cwd`), `ratio` (`estimate`, `low`, `high`,
+  `q1`, `q3`, `confidence`, `method`), `control_ratio` (`median`, `q1`, `q3`), `rounds` (`used`,
+  `planned`, `extended`; paired only), `placed_apart` (paired, only when base and head are not side
+  by side), `threshold`, `threshold_rule`
+  (`aa_band`, `machine_drift` or `split_noise`), `too_cheap`, `spawn_s`, `cpu` (`base_median_s`, `head_median_s`,
+  `ratio`, `cpu_per_wall`, `parallel`), `command`, `baseline`, `machine`, `measured_at`,
+  `baseline_machine` and `baseline_measured_at`; unpaired only, `machine_drift` (`base_probe_s`,
+  `head_probe_s`, `ratio`, or `null` without a probe on both sides) and `hint` (a string or `null`);
+  an error is `{"error", "message"}`.
 - Wall time is noisy evidence. The exit code is informational, for an agent to branch on; do not
   gate CI on it.
 - `--base-dir` must name another checkout. An editable install can load one checkout's code for
   both sides; run each side with its own environment when that applies.
+
+### `repowise perf check`
+
+Gate a change on exact runtime evidence: allocations per operation from stored benchmark results
+(`go test -bench -benchmem` output ingested with `evidence add`). Runs nothing. Timing never gates.
+
+```bash
+repowise perf check --save base      # before the edit, after ingesting the benchmark results
+<edit, run the benchmarks again, repowise evidence add the results>
+repowise perf check --against base   # exit 1 when a benchmark allocates more per operation
+```
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--save NAME` | Store the newest benchmark run of each workload and its allocations per operation as `.repowise/perf/exact/NAME.json`, beside a `perf measure` baseline of the same name and never in place of it. | |
+| `--against NAME` | Compare the newest benchmark run of each workload now with baseline `NAME`. | |
+| `--workload` | Only this workload's runs. With `--save`, only this workload's entry is replaced; the baseline's other workloads are kept. | every workload |
+| `--path` | Repo path. | cwd / workspace primary |
+| `--format` | `table` or `json`. | `table` |
+
+- Pass exactly one of `--save` and `--against`.
+- A benchmark regresses when it allocates more per operation than in the baseline. Time per
+  operation is stored with the results but never compared: use `perf measure` for wall time.
+- The newest run of each workload counts, whatever its environment. A workload whose newest run is
+  still the saved one, not ingested since, was not run again and is not judged (`not_rerun`); one
+  with no stored run now is `missing`. A benchmark the baseline has and the run now lacks is listed
+  under `dropped`, not judged.
+- Exits `0` when saved or when no exact value grew, `1` when a benchmark allocates more per
+  operation, `2` when nothing could be judged (no index, no exact value on both sides, no workload
+  run again, a missing or unreadable baseline) or on a usage error. With `--format json`, stdout is
+  one document: `verdict` (`passed` or `regressed`), `metrics`, `compared`, `regressed` and
+  `improved` (each `workload`, `benchmark`, `metric`, `base`, `head`), `not_rerun`, `missing`,
+  `dropped` and `baseline`; an error is `{"error", "message"}`.
 
 ---
 
@@ -1541,17 +2001,23 @@ Find third-party package imports; export or join package data. See [PACKAGE_USAG
 repowise packages where requests
 repowise packages export -o usage.cdx.json
 repowise packages import sbom.json
+repowise packages vulns --fail-on package_called
+repowise packages check pypi:requests@2.31.0
 ```
 
 | Flag | Subcommands | What it does | Default |
 |------|-------------|--------------|---------|
 | `--path` | all | Repo path. | cwd |
-| `--format` | all | `text` or `json`; `export`: `cyclonedx`. | `text`; `export`: `cyclonedx` |
+| `--format` | all | `text` or `json`; `export`: `cyclonedx`; `vulns`: also `sarif`. | `text`; `export`: `cyclonedx` |
 | `--output` / `-o` | `export` | Output file. | stdout |
+| `--tier` | `vulns` | `package_called` or `imported` (with `unknown`): list only advisories at this tier or stronger. | all |
+| `--fail-on` | `vulns` | `package_called`, `imported` (with `unknown`) or `never`: exit 1 when an advisory sits at this tier or stronger. | `package_called` |
 
 - **`where NAME`** (name or `ecosystem:name`): importing files with import line, component, owner teams and reachability, each with basis.
 - **`export`**: declared packages and import sites as CycloneDX 1.6 JSON (`evidence.occurrences`). Not an SBOM.
-- **`import FILE`**: joins your Syft, SPDX, CycloneDX or OSV JSON to usage by package name. Fetches nothing, matches no vulnerability.
+- **`import FILE`**: joins your Syft, SPDX, CycloneDX or OSV JSON to usage by package name and stores it as the repository's advisory data. Fetches nothing.
+- **`vulns`**: each stored advisory with its tier (`package_called`, `imported`, `unknown`; see [package advisories](PACKAGE_USAGE.md#advisories-and-tiers)) and the call or import sites behind it. Exits 2 when no document was imported.
+- **`check TARGET`** (`[ecosystem:]name[@version]`): whether the stored document lists an advisory for that package at that version (`ok`, `has_advisories`, `unknown_no_source`), and where the repository already declares and imports it. Exits 1 on `has_advisories`.
 
 ---
 
@@ -1564,12 +2030,12 @@ repowise changes list --needs-attention
 repowise changes show pr-123 --format in-toto
 ```
 
-A change is one first-parent commit, identified by its message's PR or MR number, then Gerrit `Change-Id`, then merge or
-commit sha. A merge lands its branch's commits; rebase merges give one change per commit.
+A change is one first-parent commit, identified by the Perforce changelist a git-p4 or p4-fusion mirror wrote into its
+message, then its PR or MR number, then Gerrit `Change-Id`, then merge or commit sha. A merge lands its branch's commits; rebase merges give one change per commit.
 
 | Flag | Subcommand | What it does | Default |
 |------|-----|--------------|---------|
-| `REF` | `show` | Id (`pr-123`) or any sha the change landed. | |
+| `REF` | `show` | Id (`pr-123`), a changelist number (`12345`) or any sha the change landed. | |
 | `--path` | all | Repo path. | cwd |
 | `--category` | `list` | Category (feature, fix, ...). | |
 | `--shape` | `list` | `merge`, `squash` or `commit`. | |
@@ -1780,6 +2246,45 @@ lists components with no owner team.
   naming.
 - A period summary and a method appendix (what git alone cannot attest) both state the window. Unknown counts apart, never as failure; people counted, never named.
 - Shares the `changes export` evidence pass: missing checklists are built and stored a few at a time, after stderr says how many and how long.
+
+**`repowise report repo [PATH]`** (alias `repowise report first-look`; bare `repowise report` runs it on the current
+directory with the same flags): the repo report `init` writes after the first index. What Repowise found, most
+urgent first, in plain language: every item has its path and line, a link into the app and a "Fix with your agent"
+prompt. Renders the first look, the stored baseline (`.repowise/reports/first-look.json`, written from the index when
+there is none: no model, free), as the index has it now: each item with its status from [`repowise mark`](#repowise-mark-id-status), the
+items new since, and the items resolved since the first look.
+
+| Flag | What it does | Default |
+|------|--------------|---------|
+| `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened, with each listed item's prompt), `md` (its top section, headline, a summary that names where to start and "Do these first" with places, reads on its own), or `json` (for agents, below). Markdown and JSON carry no prompt. | `html` |
+| `--out` | Output file. | stdout for `md` and `json` |
+| `--since-last` | What was fixed, changed or found new since the report was written, from the index now (text, or JSON with `--format json`). | off |
+| `--prompt` | Print the whole-report agent prompt (the web page's "Hand to agent"): the open items with their ids and the `repowise mark` commands. | off |
+| `--llm` | Write a new report at HEAD whose prose one call to the configured model writes. Prints the cost first and asks. | off |
+| `--yes`, `-y` | With `--llm`, skip the cost question. | off |
+
+```bash
+repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
+```
+
+- JSON: each item in `sections[].items[]` has `id`, `section`, `rule`, `status` (`open`, `done`, `acknowledged`,
+  `false_positive`, `snoozed`), `status_reason`, `status_until`, `change` (`new`, `changed` or `resolved` against the
+  first look, else null), `locations` (`path`, `line`, `symbol`), `effort` and `confidence`; `baseline.resolved[]` lists
+  the first look's items the index no longer finds; `prose_source` is `{writer, written_at, cost_usd}` (`writer` is
+  `template` or the model id).
+
+- Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene,
+  Ownership.
+  An empty section is left out, except Security, which says "No live secrets in tracked files".
+- Only the precision tiers `repowise next` acts on are listed; a section shows 12 items (Decisions 5), then a count of the rest.
+- "Do these first" holds work someone can finish, at most one per section, picked from open items only: marking one
+  done, acknowledged or not an issue moves the next one up. Standing conditions (components that rest on one person,
+  decisions to review) stay in their own sections.
+- A secret shows its place only, never its value. Owners are counted, never named.
+- Links point into the app while `repowise serve` runs, else items show plain `path:line`.
+- `init` writes it once (`report.first_look.enabled`); a later `init` keeps it, and the finish panel names it on one line.
+- With a provider and prose on, `init` lets one model call write the prose (`report.first_look.llm`, model `report.first_look.model`) and shows its cost in the plan before the run. Keyless and `--no-prose` runs never call a model.
+- Model text is plain text checked against the facts: links, paths and prompts come from the items, never from the model. A sentence that names a number, path or secret-shaped value the facts do not hold keeps the template text.
 
 ---
 
@@ -2095,7 +2600,7 @@ repo); default auto-detect.
 
 ### `repowise hook install`
 
-Install a post-commit hook that runs `repowise update` in the background.
+Install the `post-commit`, `post-merge` and `post-rewrite` hooks that run `repowise update` in the background after a commit, pull, merge or rebase. A repo that has only the `post-commit` hook gains the other two.
 
 ```bash
 repowise hook install --workspace --security
@@ -2107,7 +2612,7 @@ repowise hook install --workspace --security
 
 ### `repowise hook status`
 
-Report whether the post-commit hook and `--security` block are installed.
+Report whether the sync hooks and `--security` block are installed. A `post-commit` hook without its `post-merge` and `post-rewrite` siblings reports `installed` and names the missing ones; `repowise doctor` warns on it.
 
 ```bash
 repowise hook status
@@ -2115,7 +2620,7 @@ repowise hook status
 
 ### `repowise hook uninstall`
 
-Remove the post-commit hook and any `--security` block.
+Remove the sync hooks (`post-commit`, `post-merge`, `post-rewrite`) and any `--security` block.
 
 ```bash
 repowise hook uninstall
@@ -2154,7 +2659,8 @@ repowise hook backfill --days 30
 
 Manage the Distill command-rewrite hooks (Claude Code + Codex PreToolUse): noisy commands (tests, builds, git
 status/log/diff, searches, listings) run as `repowise distill <command>` (errors-first) with no prompt by default
-(`permission: allow`).
+(`permission: allow`). The Claude Code hook is on by default: `repowise init` installs it (see `--distill-hook`) and
+the Claude Code plugin ships it. These commands add or remove it by hand.
 
 ```bash
 repowise hook rewrite install        # writes ~/.claude/settings.json (idempotent)
@@ -2164,7 +2670,7 @@ repowise hook rewrite uninstall      # removes only the repowise entries
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--workspace` / `-w`, `--no-workspace` | Every workspace repo / single repo (all three). | auto-detect |
-| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule, needed only under `permission: ask`. | off |
+| `--allow-rule` / `--no-allow-rule` | `install`: seed a `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` allow rule for the agent's own `repowise distill` calls. Rewrites follow your rules for the command as written and do not need it. | off |
 
 - `install` takes an optional `PATH` and re-enables `distill.commands` where an `init` opt-out turned it off.
 - `uninstall` removes the global entries and the AGENTS.md awareness section; repo config stays. Posture (`permission:
@@ -2229,7 +2735,7 @@ Tool list: [MCP Tools](../agent/MCP_TOOLS.md).
 
 ### `repowise generate-claude-md [PATH]`
 
-Generate `CLAUDE.md`; `init` and `update` keep it current. Text above the Repowise markers is kept; between them updates from the index.
+Generate `CLAUDE.md`; `init` writes it and `update` keeps an existing one current (it never creates one). Text above the Repowise markers is kept; between them updates from the index.
 
 ```bash
 repowise generate-claude-md --stdout
@@ -2244,7 +2750,7 @@ repowise generate-claude-md --stdout
 
 ### `AGENTS.md`
 
-`repowise init --codex` writes a managed `AGENTS.md`; `repowise update` refreshes it with `editor_files.agents_md` or `--agents`. Text outside the markers is kept.
+`repowise init --codex` writes a managed `AGENTS.md`; `repowise update` refreshes an existing Repowise section and creates the file only with `--agents`. Text outside the markers is kept.
 
 ### `repowise agents`
 
@@ -2272,6 +2778,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet; `json`: with target, scope, repo, docs URL. | `table` |
 
+- `add` (local) ends the way `init` does: `Restart <agents>` for each agent whose config it wrote or changed (an instruction file alone needs none), then the first question to ask. JSON carries the same as init's summary: `restart_hosts` (`id`, `name`) and `first_prompt` (null when no agent is wired).
 - `refresh` only repoints wired agents (after an upgrade or repo move), never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry, writing nothing, for hosts like Cline, Zed, Gemini CLI.
 
@@ -2299,7 +2806,7 @@ Support matrix: [Agent integrations](../agent/INTEGRATIONS.md).
 
 ### `repowise reindex [PATH]`
 
-Re-embed all wiki pages; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record.
+Re-embed all wiki pages into `.repowise/vectors`; embedding calls only, no LLM. A full run with a real embedder marks semantic search available again, clearing a failed `init`/`update` record. It is also the fix when a vector store from an earlier version cannot be converted (conversion itself runs on first use and makes no calls).
 
 ```bash
 repowise reindex --embedder gemini --batch-size 50
@@ -2307,12 +2814,14 @@ repowise reindex --embedder gemini --batch-size 50
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `edenai`, `mock`, `auto`. | `auto` |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`, `auto`. | `auto` |
 | `--batch-size` | Batch size. | `32` |
 
 ### `repowise doctor [PATH]`
 
-Health-check the setup.
+Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
+sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
+(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1; a `warn` does not.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2345,18 +2854,37 @@ repowise doctor --workspace --repair
   problem and the row's fix is one command: `repowise init` when any table set is empty (an update at an unchanged
   HEAD does not refill them), `repowise update` when model-written pages need re-rendering, otherwise
   `repowise update --index-only` (no model calls).
+- **Evidence** (`coverage-evidence`, `runtime-evidence`, also under `--quick`): whether coverage and runtime evidence
+  are stored, the commit each measured, its age, and `current` or `stale` against HEAD; `data` carries the same
+  fields. Never a warning: evidence goes stale with every commit. A row with nothing stored or a stale measurement
+  names its setup command as the fix (`repowise coverage setup`, `repowise evidence setup`).
 - **Index freshness** (`index-freshness`) compares `last_sync_commit` with HEAD, read from the ref files: a warn
   with `repowise update` when HEAD has moved on, or with `repowise update --since <ref>` when the commit is not in
   the repository's history. **Update lock** (`update-lock`) appears only when a live `repowise update` has held
   `.repowise/.update.lock` for more than 30 minutes, and says what `update` says about it; `status` shows it too.
-- **Vector store** fails when `.repowise/lancedb` won't open, naming the error. An open store with no indexable pages
+- **wiki.db free space** (`wiki-db-free-space`, also under `--quick`) appears only when more than a quarter of
+  `.repowise/wiki.db` is free pages (left by deletes; SQLite reuses them but never shrinks the file). It warns with
+  the one-line `VACUUM` to run as its fix. Doctor never runs it: a VACUUM rewrites the whole file, needs free disk the
+  size of the file, and blocks every other writer, so close MCP sessions, `serve` and any update first.
+- **Vector store** fails when `.repowise/vectors` won't open, naming the error. A `.repowise/lancedb` folder left from an
+  earlier version is reported once its vectors are converted; `--repair` removes it. An open store with no indexable pages
   reports all missing; `--repair` won't re-embed it with a paid embedder, it prints the count and points to `repowise
   reindex`.
 - **`CLI version`** (best-effort, vs PyPI): upgrade command (`uv tool upgrade repowise`, `pipx upgrade repowise`,
   `python -m pip install -U repowise`), the `repowise` on `PATH` and the launching command. Never updates, never fails
-  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**.
+  offline. After upgrading, **restart Claude/Codex/Cursor or any MCP client**. Warns when `repowise` is not on `PATH`,
+  with the fix for the running install: `uv tool update-shell` (uv tool), `pipx ensurepath` (pipx), activate the
+  virtual environment or add its scripts directory (venv), or add the scripts directory (anything else). The
+  rewrite-hook and hook-script rows give the same fix.
+- **Agent calls** (`agent-calls`): whether an agent has called this index. A `warn` until one has: with no agent configured its fix is `repowise agents add`; when an agent's config loads the server and it has not called, the detail names it to restart and ask one question. `data` is the agent fact `setup.json` keeps (`state` `called`, `configured` or `none`, `first_call_at`, `configured`).
+- **Agents** (`agent-<id>`, one row per agent): the agent's own health, plus whether each repowise MCP entry it loads
+  can start. An entry whose `command` is a bare name not on `PATH`, or a pinned path that is missing or cannot run,
+  is a `warn` naming the config file and the fix (the `PATH` fix above, or `repowise agents refresh` to repoint a
+  missing path in a repo file). The command is looked up on doctor's own `PATH`, which can differ from
+  the one a GUI editor sees. Disabled and remote entries, relative paths and host variables such as
+  `${workspaceFolder}` are not judged. Nothing is launched.
 - **Distill:** validates `distill:` (unknown keys, bad permission values, unknown filters, non-positive store sizing);
-  shows omission store size vs cap and whether the opt-in rewrite hook is installed (absence passes).
+  shows omission store size vs cap and whether the rewrite hook is installed (absence passes).
 
 ### `repowise grammars fetch DIR`
 
@@ -2395,18 +2923,80 @@ repowise telemetry disable               # or: enable
 
 ### `repowise plugins`
 
-List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, seams registered,
-implementation per seam. Plugin commands load only for an unknown command name or a command listing.
+List plugins from `repowise.plugins` entry points and `REPOWISE_PLUGINS`: loaded or why not, then the catalog
+below. `--seams` adds what each plugin registered, the implementation per seam and the document extractors; the
+default text ends with one line counting the seams, and `--format json` always holds them. Plugin commands load only for an unknown command name or a command listing. Each plugin
+also says whether it is configured and, for each required setting it declares that has no value, the command that
+sets it (`configured` and `missing` in JSON). The JSON also lists each plugin's declared `settings` (set or not, never
+the value), its `next_command`, `version` and package `description`, and every fetching source under `sources` with
+its `last_sync`. A source that never synced and whose catalog row names the same next step is listed once, in the
+catalog.
+
+An Available section follows: each plugin in the catalog of first-party plugins and built-in sources (Sentry,
+OpenTelemetry, Postgres, Linear, GitHub or GitLab issues), the ones this repository gives a reason for first with that
+reason ("sentry-sdk in requirements.txt", "remote on github.com"), what connecting it gives, how far it got and the
+next command. The JSON carries it as `available` (fields in the
+[plugin reference](PLUGINS_REFERENCE.md#check-it-loaded)). Reasons come from the index, so a folder with none
+suggests nothing.
 
 ```bash
 repowise plugins --format json
+repowise plugins add <id> [--yes] [--format json]   # install a catalog plugin where repowise runs
+repowise plugins check [--format json]   # each plugin's implementations against their seam contracts
+repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write a starter plugin package
 ```
 
 | Flag | What it does | Default |
 |------|--------------|---------|
+| `--seams` | Also list each plugin's registrations, the implementation per seam and the document extractors. | off |
 | `--format` | `table` or `json`. | `table` |
 
-See the [plugin author guide](PLUGINS.md).
+`check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It
+exits 1 if a check fails or a plugin fails to load. See the [plugin reference](PLUGINS_REFERENCE.md#check-the-contracts).
+
+`new` writes an installable plugin package for `issue-source`, `evidence-source` or `authorizer` into `--dir`
+(default `./repowise-<name>`, which must be empty or absent): a `pyproject.toml` with the entry point and the
+`repowise-plugin` keyword, a module whose stub passes `check`, a contract test, a README and an `AGENTS.md` with the
+steps to finish, install, verify and configure it. `AGENTS.md` holds the seam's contract as the installed repowise
+defines it, and for a source it ends with `repowise update` and the command that shows the result. The command ends
+with the next three commands to run; `--format json` lists the files written and those commands. An unknown seam is
+refused with the supported list.
+
+#### `repowise plugins add <id>`
+
+Installs a catalog plugin into the environment repowise runs from, then lists what is left to connect it.
+
+```bash
+repowise plugins add sentry          # asks first, in a terminal
+repowise plugins add sentry --yes    # installs without asking
+repowise plugins add sentry --format json   # the plan only: method and command, nothing installed
+```
+
+- The installer follows how repowise was installed. A virtualenv, conda, pipx or a writable system Python:
+  `<python> -m pip install repowise-<id>` with repowise's own interpreter (`uv pip install --python <python>` when
+  the environment has no pip, `pipx inject` when a pipx venv has neither), so `pipx upgrade` keeps it. uv tool:
+  `uv pip install --python <python> repowise-<id>`, added in place, plus the `uv tool install ... --with
+  repowise-<id>` line that keeps it across `uv tool upgrade`. That line is rebuilt from the tool's own receipt with
+  every `--with` and every plugin added in place before, since it replaces the tool's list.
+- Where it does not install (a source checkout, a system-managed Python, an environment you cannot write to, no pip
+  and no uv), it prints the command for a person to run and exits 3. In a source checkout that holds
+  `plugins/repowise-<id>`, the command installs that copy (`-e <path>`), since the checkout may need a release not
+  on PyPI yet. When the checkout's own version is older than the plugin's repowise pin (before a release), that copy
+  goes in with `--no-deps` after a first command that installs the plugin's other dependencies (`first_command` in
+  JSON); `--format json` prints
+  `{"status": "needs_human", "plugin", "package", "method", "command", "why"}`.
+- `--format json` without `--yes` prints `{"status": "plan", "plugin", "package", "method", "command",
+  "next_command"}` (plus `keep_command` for a uv tool) and installs nothing. Text output with no terminal prints the
+  same plan.
+- After installing, it checks the plugin's `repowise.plugins` entry point is there, then prints the settings still
+  missing (each with its command, `repowise config set-secret VAR` for a token), the verify command
+  (`repowise sources sync --source <id>`) and "Restart your agent's MCP server so it loads the plugin." The JSON is
+  `{"status": "installed", "plugin", "package", "version", "unlocks", "state", "missing", "next_command",
+  "verify", "docs", "restart_mcp": true, "method", "command"}`.
+- An installed plugin answers `already_installed` with the same steps. A source built into repowise (`forge`,
+  `opentelemetry`) answers `built_in`: nothing to install, its steps and docs link. An id outside the catalog is
+  refused as `unknown_plugin` with the catalog ids, and a failed install as `install_failed` with the installer's
+  last lines; both exit 1. `repowise-<id>` is taken as `<id>`.
 
 ### `repowise attribution`
 
@@ -2424,7 +3014,71 @@ repowise attribution purge [PATH] [--yes]
   transcripts (about 4 minutes for 7 GB on a laptop), later runs only new ones.
 - **`purge`** deletes index labels, `.repowise/attribution/` and git-ai notes Repowise wrote; history, trailers and others' notes stay.
 
-### `repowise config hints on|off`
+### `repowise config`
+
+Find, explain and change settings. Seven subcommands: `list`, `explain`, `get`, `set`, `reset`, `set-secret`,
+`hints`. Every setting is described in [CONFIG.md](CONFIG.md).
+
+```bash
+repowise config list --area mcp           # settings in one area, with values and where each came from
+repowise config list --suggested          # settings worth changing here, with why and the command
+repowise config explain mcp.tools         # what one setting does, what it accepts, how to change it
+repowise config get mcp.tools             # its value and where it came from
+repowise config set mcp.tools standard    # change it; prints what changed, its effect and the undo command
+repowise config reset mcp.tools           # back to the default
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # asks for a token without showing it, saves it git-ignored
+```
+
+| Subcommand | What it does |
+|------------|--------------|
+| `list` | Settings by area, with their values and where each came from. `--area` keeps one area (`account`, `attribution`, `decisions`, `distill`, `editor`, `events`, `evidence`, `generation`, `health`, `hooks`, `indexing`, `mcp`, `performance`, `providers`, `report`, `server`); `--changed` keeps settings not at their default; `--suggested` keeps settings worth changing in this repository, with why and the command; `--all` adds debug and test settings. |
+| `explain KEY` | What one setting does, what it accepts, and how to change it. |
+| `get KEY` | One setting's value and where it came from. |
+| `set KEY VALUE` | Change one setting; prints what changed, its effect, and the undo command. `VALUE` is read as the setting's type: `true` or `false` for a switch, a number, `a,b` or `[a, b]` for a list (`[a, b]` when an item holds a comma). A value that is a whole `<...>` placeholder copied from a printed command (`<value>`) is refused as `invalid_value`. |
+| `reset KEY` | Put one setting back to its default. |
+| `set-secret VAR` | Save a plugin secret or a provider API key in the repository's git-ignored `.repowise/.env` (below). |
+| `hints on\|off` | The repowise.dev tip (below). |
+
+`list`, `explain`, `get`, `set`, `reset` and `set-secret` take `--path` (a path inside the repository, default the
+current directory) and `--format` (`table` or `json`, default `table`).
+
+#### `repowise config set-secret VAR`
+
+Saves a token once, so every later run, shell and agent session in the repository has it.
+
+```bash
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN             # a hidden prompt in a terminal
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or piped in on stdin
+```
+
+- The value comes from a hidden prompt when stdin is a console, else from stdin (surrounding whitespace dropped).
+  `--stdin` reads stdin and never prompts. It is never an argument, so it stays out of shell history, and it is
+  never printed, logged or put in JSON. On Windows `NUL` counts as no console, so `< NUL` never opens a prompt.
+- `--format json` never prompts and reads stdin only with `--stdin`: without it the answer is `needs_human` at once
+  (exit 3), so an agent whose stdin is a pipe left open never waits.
+- `VAR` is a plugin secret (`secret=True`, such as `REPOWISE_PLUGIN_SENTRY_TOKEN`) or an LLM or embedding provider
+  API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). A destination setting such as
+  `REPOWISE_PLUGIN_FORGE_API_URL` is refused (`env_only`) with its `export` line, since only the process environment
+  may say where a token is sent. Anything else is refused (`not_a_repo_secret`) with the list it accepts.
+- The file is written through the same writer `repowise init` uses for provider keys, so `.repowise/.gitignore`
+  covers it before the value is on disk. An existing line for `VAR` is replaced in place.
+- When `VAR` is also set in the environment, the output says so, since that value wins over the file.
+- On success it prints the command that checks the value works: its plugin's sync for a catalog plugin token
+  (`repowise sources sync --source sentry`), `repowise doctor` for a provider key, else `repowise plugins`. It names
+  the repository when `--path` was given.
+- `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins",
+  "verify_command"}`. With no value (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+  `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
+  short) is refused as `unreadable_value`, a `.repowise/.env` that git already tracks as `env_tracked`, a `VAR`
+  that is not a plain variable name (such as a pasted `NAME=value`, never quoted back, or a dotted setting key such
+  as `plugins.sentry.org`, which names `repowise config set <key>` instead) as `not_a_variable_name`, and a file that cannot be written as `env_unwritable`. Each refusal exits 1 and leaves the file as it was. The
+  `needs_human` command carries `--path` when one was given, so the person saves it in the same repository.
+
+An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.
+`repowise plugins`, `repowise sources sync`, `repowise config explain` and `repowise config set` name this command
+for every plugin secret.
+
+#### `repowise config hints on|off`
 
 Toggle the repowise.dev hint: one dim stderr line with a link at a helpful moment (finished `init`, slow `update`); max
 one per run, each once a week. Never with `--format json`, in CI, non-terminal stderr, signed in, or from `mcp`,

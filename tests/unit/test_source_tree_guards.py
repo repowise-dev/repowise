@@ -10,6 +10,7 @@ here; its unit tests on small inputs can stay beside the code they test.
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -23,6 +24,8 @@ from repowise.core.analysis.knowledge_graph import _DOC_EXTENSIONS as KG_DOC_EXT
 from repowise.core.generation.categories import _DOC_SUFFIXES
 from repowise.core.ingestion.git_commit_index import _DEEP_CACHE_GLOB, _deep_cache_name
 from repowise.core.ingestion.git_indexer.fix_shape import _DOC_EXT
+from repowise.core.ingestion.languages.registry import REGISTRY as LANGUAGE_REGISTRY
+from repowise.core.ingestion.languages.specs import ALL_SPECS as LANGUAGE_SPECS
 from repowise.core.ingestion.models import EDGE_TYPE_VALUES
 from repowise.core.pipeline.incremental.carried_files import (
     CARRIED_DIRS,
@@ -160,7 +163,9 @@ def _string_members(value: ast.expr) -> set[str]:
         return _string_members(value.left) | _string_members(value.right)
     if isinstance(value, ast.Set | ast.List | ast.Tuple):
         return {
-            el.value for el in value.elts if isinstance(el, ast.Constant) and isinstance(el.value, str)
+            el.value
+            for el in value.elts
+            if isinstance(el, ast.Constant) and isinstance(el.value, str)
         }
     return set()  # a bare Name — checked where it is defined
 
@@ -226,9 +231,7 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                 continue
             confidence = node.args[2] if len(node.args) > 2 else None
             confs = found.setdefault(origin.value, set())  # type: ignore[attr-defined]
-            if isinstance(confidence, ast.Constant) and isinstance(
-                confidence.value, int | float
-            ):
+            if isinstance(confidence, ast.Constant) and isinstance(confidence.value, int | float):
                 confs.add(float(confidence.value))
     return found
 
@@ -352,9 +355,7 @@ class TestEdgeTypeVocabulary:
         from repowise.core.ingestion.models import RESOLUTION_ORIGIN_VALUES
 
         orphans = RESOLUTION_ORIGIN_VALUES - set(_resolved_call_origins())
-        assert not orphans, (
-            f"resolution origin(s) declared with no producer: {sorted(orphans)}"
-        )
+        assert not orphans, f"resolution origin(s) declared with no producer: {sorted(orphans)}"
 
     def test_each_resolution_origin_carries_one_confidence(self) -> None:
         """One origin, one confidence — what makes the stamping auditable.
@@ -372,15 +373,11 @@ class TestEdgeTypeVocabulary:
 
     def test_reads_edge_producer_is_strictly_file_level(self) -> None:
         """`reads` is produced only at the file level: C# member access and Salesforce schema."""
-        producers = [
-            path for path, types in _edge_type_literals().items() if "reads" in types
-        ]
+        producers = [path for path, types in _edge_type_literals().items() if "reads" in types]
         assert sorted(producers) == [
             "packages/core/src/repowise/core/ingestion/languages/csharp_member_reads.py",
             "packages/core/src/repowise/core/ingestion/salesforce_schema.py",
-        ], (
-            f"`reads` edge emitted by unexpected producers: {producers}"
-        )
+        ], f"`reads` edge emitted by unexpected producers: {producers}"
 
 
 # ============================================================================
@@ -710,7 +707,9 @@ class TestNoTestPathCopies:
     """
 
     def test_no_new_test_path_predicates(self) -> None:
-        offenders = {p: names for p, names in _test_path_offenders().items() if p not in _TEST_PATH_KNOWN}
+        offenders = {
+            p: names for p, names in _test_path_offenders().items() if p not in _TEST_PATH_KNOWN
+        }
         assert not offenders, (
             "New test-path predicate(s) outside repowise.core.test_paths:\n"
             + "\n".join(f"  {p}: {', '.join(names)}" for p, names in sorted(offenders.items()))
@@ -735,14 +734,15 @@ class TestNoTestPathCopies:
     def test_a_wrapper_is_not_a_copy(self) -> None:
         """The check must not push call sites into re-deriving to dodge it."""
         wrapper = ast.parse(
-            "def _is_test_path(p):\n"
-            "    return is_test_related_path(p) or p.endswith('.fixture')\n"
+            "def _is_test_path(p):\n    return is_test_related_path(p) or p.endswith('.fixture')\n"
         ).body[0]
         copy = ast.parse("def _is_test_path(p):\n    return '/tests/' in p\n").body[0]
         assert _delegates(wrapper)
         assert not _delegates(copy)
 
-    @pytest.mark.parametrize("name", ["is_test_path", "is_test_support_path", "is_test_related_path"])
+    @pytest.mark.parametrize(
+        "name", ["is_test_path", "is_test_support_path", "is_test_related_path"]
+    )
     def test_shared_module_exports_the_replacements(self, name: str) -> None:
         assert callable(getattr(test_paths, name))
 
@@ -807,12 +807,13 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # dotted receiver (`this.a.b`) hop by hop: an instance path, where every
     # segment is a variable or a field and none is discarded, and the `go.py` one that
     # reads the head of a go return type (`pkg.T`) to find the package the
-    # callee's file imports as `pkg`; its tail comes from the shared helper.
+    # callee's file imports as `pkg`; its tail comes from the shared helper. The
+    # second `go.py` site walks a go receiver (`v.f.g`) the same way, hop by hop.
     _PREFIX + "call_resolver.py": 3,
     # Symbol IDs: a type node's file and name, and a method's enclosing class.
     _PREFIX + "call_inheritance.py": 3,
     _PREFIX + "call_receiver_typing/__init__.py": 3,
-    _PREFIX + "call_receiver_typing/go.py": 1,
+    _PREFIX + "call_receiver_typing/go.py": 2,
     _PREFIX + "models.py": 1,
     # Reads the head to decide whether taking a bare name is safe at all: a
     # qualifier that is a type rather than a package must not be discarded.
@@ -825,6 +826,8 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "dynamic_hints/swift.py": 1,
     # Splits an import statement's package path, not a type reference.
     _PREFIX + "languages/jvm_same_package.py": 1,
+    # Splits a major-version suffix off a go import path (`gopkg.in/yaml.v3`).
+    _PREFIX + "languages/go_selector_types.py": 1,
     # Splits a module-path string (`"pkg.mod.Name"`) into the module it loads
     # and the attribute it reads; the head is a module path, not a qualifier.
     _PREFIX + "dynamic_hints/python_imports.py": 1,
@@ -860,6 +863,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/micronaut.py": 2,
     _PREFIX + "framework_edges/spring.py": 4,
     _PREFIX + "parser_helpers.py": 1,
+    # Splits a C# member-access argument (`strategy.GetKey`) into the value and
+    # the member it names, to type a method group: an expression, not a type.
+    _PREFIX + "call_overload_selection.py": 1,
 }
 
 
@@ -933,11 +939,17 @@ class TestNoBareTypeNameCopies:
     """
 
     def test_no_new_bare_type_name_expressions(self) -> None:
-        offenders = {p: hits for p, hits in _bare_type_offenders().items() if len(hits) > _BARE_TYPE_KNOWN.get(p, 0)}
+        offenders = {
+            p: hits
+            for p, hits in _bare_type_offenders().items()
+            if len(hits) > _BARE_TYPE_KNOWN.get(p, 0)
+        }
         assert not offenders, (
             "New qualifier-splitting expression(s) outside"
             " repowise.core.ingestion.type_names:\n"
-            + "\n".join(f"  {p}\n    " + "\n    ".join(hits) for p, hits in sorted(offenders.items()))
+            + "\n".join(
+                f"  {p}\n    " + "\n    ".join(hits) for p, hits in sorted(offenders.items())
+            )
             + "\n\nCall bare_type_name / strip_type_arguments / strip_call_arguments from"
             " repowise.core.ingestion.type_names instead. If a site genuinely asks a"
             " different question, say why in the code and add it to _BARE_TYPE_KNOWN in this file."
@@ -1043,7 +1055,8 @@ def _barrel_check_assignment(node: ast.AST) -> list[str]:
     if (
         isinstance(node, ast.Assign)
         and any(
-            isinstance(target, ast.Name) and target.id == "BARREL_FILENAMES" for target in node.targets
+            isinstance(target, ast.Name) and target.id == "BARREL_FILENAMES"
+            for target in node.targets
         )
     ) or (
         isinstance(node, ast.AnnAssign)
@@ -1092,7 +1105,6 @@ def _barrel_offenders() -> dict[str, list[str]]:
 
 
 class TestNoBarrelFilenameCopies:
-
     def test_no_new_barrel_filename_copies(self) -> None:
         offenders = {p: hits for p, hits in _barrel_offenders().items() if p not in _BARREL_KNOWN}
         assert not offenders, (
@@ -1117,7 +1129,9 @@ class TestNoBarrelFilenameCopies:
             ("src/component.tsx", False),
         ],
     )
-    def test_split_file_is_generated_path_covers_all_barrels(self, path: str, expected: bool) -> None:
+    def test_split_file_is_generated_path_covers_all_barrels(
+        self, path: str, expected: bool
+    ) -> None:
         assert _is_generated_path(path) is expected
 
 
@@ -1276,6 +1290,9 @@ _EMBEDDERS = frozenset(_BUILTIN_EMBEDDERS)
 
 #: Path (relative to ``packages/``) -> names it may spell, and why.
 _ALLOWED: dict[str, frozenset[str]] = {
+    # The extras table is keyed by extra name, and the ``litellm`` extra
+    # shares its name with the package it installs.
+    "core/src/repowise/core/extras.py": frozenset({"litellm"}),
     # ``opencode`` is a ``--target`` id as well as a provider.
     "cli/src/repowise/cli/agent_targets/registry.py": frozenset({"opencode"}),
     # Commit-trailer patterns naming the agent that wrote a commit.
@@ -1302,7 +1319,6 @@ _ALLOWED: dict[str, frozenset[str]] = {
     "cli/src/repowise/cli/commands/init_cmd/command.py": _EMBEDDERS,
     "cli/src/repowise/cli/commands/reindex_cmd.py": _EMBEDDERS,
     "cli/src/repowise/cli/commands/serve_cmd/_embedder.py": _EMBEDDERS,
-    "cli/src/repowise/cli/commands/update_cmd/deterministic.py": _EMBEDDERS,
     "cli/src/repowise/cli/providers/embedders.py": _EMBEDDERS,
     "cli/src/repowise/cli/ui/mode_selection.py": _EMBEDDERS,
     "server/src/repowise/server/mcp_server/_server.py": _EMBEDDERS,
@@ -1356,7 +1372,6 @@ def _sources() -> list[SourceFile]:
 
 
 class TestNoProviderNameBranches:
-
     def test_no_module_branches_on_a_provider_name(self):
         sources = _sources()
         unparsed = [src.rel for src in sources if src.tree is None]
@@ -1379,7 +1394,9 @@ class TestNoProviderNameBranches:
         for rel, names in _ALLOWED.items():
             path = PACKAGES / rel
             assert path.is_file(), f"{rel} is gone"
-            found = {node.value for node in _name_literals(ast.parse(path.read_text(encoding="utf-8")))}
+            found = {
+                node.value for node in _name_literals(ast.parse(path.read_text(encoding="utf-8")))
+            }
             assert found & names, f"{rel} no longer spells any of {sorted(names)}"
 
     @pytest.mark.parametrize(
@@ -1399,3 +1416,582 @@ class TestNoProviderNameBranches:
         """A glob that matched nothing, or a name set that emptied, passes vacuously."""
         assert len(_sources()) > 500
         assert {"claude_cli", "codex_cli", "opencode", "litellm", "openai"} <= _CHECKED
+
+
+# ============================================================================
+# Commit ids, module symbol ids and manifest name lists each have one owner.
+# ============================================================================
+#
+# docs/architecture/single-sources.md names the owners. Each guard below fails
+# on a new copy outside its owner. ``_KNOWN_COPIES`` holds the copies that
+# exist today, each with its reason. The list only shrinks: an entry whose
+# file no longer holds the copy fails until it is removed.
+
+# A hex character class with a quantifier, its bounds captured. The owner of
+# the commit-id shape is ``git_sha.FULL_SHA_PATTERN``.
+# Ceiling: one quantified class per match, so a run split across classes
+# (``[0-9a-f]{20}[0-9a-f]{20}``) passes. Nobody writes a commit id that way;
+# summing adjacent runs is the upgrade if one appears.
+_HEX_RUN = re.compile(
+    r"\[(?=[^\]]*(?:a-f|A-F))(?=[^\]]*(?:0-9|\\d))(?:[0-9a-fA-F-]|\\d)+\]\{(\d*)(,?)(\d*)\}"
+)
+
+
+def _admits_a_full_sha(text: str) -> bool:
+    """Whether *text* holds a hex run that takes a 40-digit commit id.
+
+    ``{40}``, ``{40,}`` and any closed range from at most 40 up to at most 64
+    (``{7,40}``, ``{7,64}``, ``{40,64}``). Open ranges below 40 (``{8,}``) and
+    ranges past 64 read any hex token, not a commit id, so they pass.
+    """
+    for low, comma, high in _HEX_RUN.findall(text):
+        least = int(low or 0)
+        if not (comma and high):  # ``{n}`` or ``{n,}``
+            if least == 40:
+                return True
+        elif least <= 40 <= int(high) <= 64:
+            return True
+    return False
+
+
+_OWNER_HOMES: dict[str, str] = {
+    "full-sha-regex": "packages/core/src/repowise/core/git_sha.py",
+    "module-symbol-id": "packages/core/src/repowise/core/ingestion/symbol_identity.py",
+}
+# Language specs declare manifest names and the registry unions them.
+_MANIFEST_HOME = "packages/core/src/repowise/core/ingestion/languages/"
+
+_KNOWN_COPIES: dict[tuple[str, str], str] = {
+    # full-sha-regex
+    (
+        "full-sha-regex",
+        "packages/cli/src/repowise/cli/commands/decision_batch.py",
+    ): "a decision id or prefix (4 to 64 hex digits), not a commit id",
+    (
+        "full-sha-regex",
+        "packages/cli/src/repowise/cli/platform/decision_sync.py",
+    ): "a commit prefix check that accepts upper case; git_sha.is_sha_prefix is the target",
+    (
+        "full-sha-regex",
+        "packages/core/src/repowise/core/analysis/decisions/reverts.py",
+    ): "a `git log --grep` argument in git's own regex dialect, which has no `(?:`",
+    (
+        "full-sha-regex",
+        "packages/core/src/repowise/core/analysis/security/patterns.py",
+    ): "a GitLab token shape, not a commit id",
+    (
+        "full-sha-regex",
+        "packages/core/src/repowise/core/changes/reconstruct.py",
+    ): "a Gerrit Change-Id (`I` and 40 hex digits), not a commit id",
+    # module-symbol-id
+    (
+        "module-symbol-id",
+        "packages/core/src/repowise/core/analysis/function_hunks.py",
+    ): "tests and strips the suffix by hand; symbol_identity.split_symbol_id is the target",
+    (
+        "module-symbol-id",
+        "packages/core/src/repowise/core/analysis/health/refactoring/recommendations.py",
+    ): "an endswith check; symbol_identity.split_symbol_id is the target",
+    (
+        "module-symbol-id",
+        "packages/core/src/repowise/core/generation/flow_pages.py",
+    ): "a suffix constant; symbol_identity.module_symbol_id is the target",
+    # manifest-list
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/code_origin.py",
+    ): "build files by ecosystem, a wider set than package manifests (wrappers, build tools)",
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/analysis/test_selection.py",
+    ): "full-run patterns: lockfiles and manifests no ecosystem scope covers, beside globs",
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/analysis/fixture_readers.py",
+    ): "configs that can hand a test a helper (aliases, setup files, plugins), not manifests",
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/analysis/dead_code/constants.py",
+    ): "files that run or ship what they name, a wider set than manifests",
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/ingestion/build_roots.py",
+    ): "roots of Gradle, Dart and Swift builds; the registry is the target",
+    (
+        "manifest-list",
+        "packages/core/src/repowise/core/ingestion/workspace_members.py",
+    ): "the root manifests a description is read from; the registry is the target",
+    (
+        "manifest-list",
+        "packages/server/src/repowise/server/mcp_server/tool_search/ranking.py",
+    ): "config-path tokens for the search kind filter, mixed with names that are not manifests",
+}
+
+
+@functools.cache
+def _manifest_owners() -> dict[str, frozenset[str]]:
+    """Package-manifest file name -> the languages whose spec declares it."""
+    package_names = LANGUAGE_REGISTRY.package_manifest_filenames()
+    owners: dict[str, set[str]] = {}
+    for spec in LANGUAGE_SPECS:
+        for name in spec.manifest_files:
+            if name in package_names:
+                owners.setdefault(name, set()).add(spec.tag)
+    return {name: frozenset(tags) for name, tags in owners.items()}
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                found.add(id(first.value))
+    return found
+
+
+def _is_cross_language_manifest_list(node: ast.AST) -> bool:
+    """A literal naming package manifests of languages no one spec spans."""
+    if not isinstance(node, ast.List | ast.Tuple | ast.Set):
+        return False
+    owners = _manifest_owners()
+    named = [
+        owners[e.value]
+        for e in node.elts
+        if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value in owners
+    ]
+    return len(named) >= 2 and not frozenset.intersection(*named)
+
+
+def _owner_copies(tree: ast.AST) -> set[str]:
+    """The kinds of copy *tree* holds: full-sha-regex, module-symbol-id, manifest-list."""
+    kinds: set[str] = set()
+    docstrings = _docstring_nodes(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in docstrings:
+                continue
+            if _admits_a_full_sha(node.value):
+                kinds.add("full-sha-regex")
+            if "::__module__" in node.value:
+                kinds.add("module-symbol-id")
+        elif _is_cross_language_manifest_list(node):
+            kinds.add("manifest-list")
+    return kinds
+
+
+def _owner_copies_by_file() -> set[tuple[str, str]]:
+    """(kind, repo-relative path) for every copy in the shipped package sources."""
+    found: set[tuple[str, str]] = set()
+    for src in _parsed():
+        if "/src/repowise/" not in src.rel:
+            continue
+        for kind in _owner_copies(src.tree):
+            if _OWNER_HOMES.get(kind) == src.rel:
+                continue
+            if kind == "manifest-list" and src.rel.startswith(_MANIFEST_HOME):
+                continue
+            found.add((kind, src.rel))
+    return found
+
+
+class TestNoOwnerCopies:
+    def test_no_new_copy_outside_its_owner(self) -> None:
+        new = sorted(_owner_copies_by_file() - _KNOWN_COPIES.keys())
+        assert not new, (
+            "A copy of an owned concept outside its owner (docs/architecture/single-sources.md):\n"
+            + "\n".join(f"  [{kind}] {rel}" for kind, rel in new)
+            + "\n\nfull-sha-regex: build from git_sha.FULL_SHA_PATTERN or call git_sha.is_full_sha."
+            "\nmodule-symbol-id: call symbol_identity.module_symbol_id or split_symbol_id."
+            "\nmanifest-list: read package_manifest_filenames() or is_package_manifest()"
+            " from the language registry."
+        )
+
+    def test_known_copies_still_exist(self) -> None:
+        stale = sorted(_KNOWN_COPIES.keys() - _owner_copies_by_file())
+        assert not stale, "No longer a copy; remove these from _KNOWN_COPIES: " + ", ".join(
+            f"[{kind}] {rel}" for kind, rel in stale
+        )
+
+    @pytest.mark.parametrize(
+        ("snippet", "kind"),
+        [
+            ('R = re.compile(r"^[0-9a-f]{40}$")', "full-sha-regex"),
+            ('R = re.compile(r"[0-9a-fA-F]{7,40}")', "full-sha-regex"),
+            ('R = re.compile(r"[0-9a-f]{7,64}")', "full-sha-regex"),
+            ('R = re.compile(r"[0-9a-f]{4,41}")', "full-sha-regex"),
+            ('R = re.compile(r"[0-9a-f]{40,}")', "full-sha-regex"),
+            ('R = re.compile(r"[0-9A-F]{40}")', "full-sha-regex"),
+            ('R = re.compile(r"[\\da-f]{40}")', "full-sha-regex"),
+            ('s = f"{path}::__module__"', "module-symbol-id"),
+            ('NAMES = ("package.json", "Cargo.toml")', "manifest-list"),
+        ],
+    )
+    def test_the_guard_sees_each_shape(self, snippet: str, kind: str) -> None:
+        assert kind in _owner_copies(ast.parse(snippet))
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'R = re.compile(r"[0-9a-f]{64}")',  # a sha256 content hash
+            'R = re.compile(r"[0-9a-f]{12}")',
+            'R = re.compile(r"[0-9a-f]{8,}")',  # any hex token
+            'R = re.compile(r"[0-9a-f]{8,128}")',
+            'def f():\n    """Owns ``a.py::__module__``."""',
+            'NAMES = ("build.gradle", "build.gradle.kts")',  # one ecosystem's names
+        ],
+    )
+    def test_the_guard_passes_what_is_not_a_copy(self, snippet: str) -> None:
+        assert not _owner_copies(ast.parse(snippet))
+
+    def test_the_guard_is_looking_at_real_sources(self) -> None:
+        """An emptied manifest map or source list would pass vacuously."""
+        assert len(_manifest_owners()) > 20
+        assert {
+            "package.json",
+            "Cargo.toml",
+            "go.mod",
+            "pyproject.toml",
+        } <= _manifest_owners().keys()
+
+
+# ============================================================================
+# Graph edge reads in evidence code, and SQLAlchemy model readers.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Who calls whom" owns call edges and
+# "SQLAlchemy models" owns reading a repository's mapped classes. Each known
+# copy names the "Planned consolidations" row that removes it. The lists only
+# shrink: an entry whose file no longer holds the copy fails until removed.
+
+_CORE = "packages/core/src/repowise/core/"
+
+# Evidence code joins runs to the index; a private edge read there picks its own
+# edge types and confidence floor beside the graph's.
+_EDGE_READ_SCOPE = (
+    _CORE + "evidence/",
+    _CORE + "workspace/statement_sites.py",
+    _CORE + "workspace/orm_queries.py",
+)
+
+# File -> (how many queries over GraphEdge it builds, the reason). A count, so
+# a second read in a listed file still fails.
+_KNOWN_EDGE_READS: dict[str, tuple[int, str]] = {
+    _CORE + "evidence/compare_history.py": (
+        1,
+        "execution callees of a few nodes, by EXECUTION_EDGE_TYPES; row 'Edge reads in evidence'",
+    ),
+    _CORE + "evidence/suite_cost.py": (
+        1,
+        "fixture binds (framework_binds, FIXTURE_HINT) of a few symbols;"
+        " row 'Edge reads in evidence'",
+    ),
+    _CORE + "workspace/statement_sites.py": (
+        1,
+        "read_statement_sites' calls edges, the fallback of helper-call placement;"
+        " row 'Helper-call placement in statement sites'",
+    ),
+}
+
+
+def _callee_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+_QUERY_CALLS = frozenset({"select", "select_from", "join", "outerjoin", "query"})
+
+
+def _names_graph_edge(node: ast.AST) -> bool:
+    """``GraphEdge``, ``models.GraphEdge`` or a column of either."""
+    return any(
+        (isinstance(n, ast.Name) and n.id == "GraphEdge")
+        or (isinstance(n, ast.Attribute) and n.attr == "GraphEdge")
+        for n in ast.walk(node)
+    )
+
+
+def _graph_edge_queries(tree: ast.AST) -> int:
+    """How many ``select``, ``select_from``, ``join`` or ``query`` calls in *tree*
+    name ``GraphEdge`` or its columns.
+
+    Ceiling: the model by its own name only, so ``import GraphEdge as E`` passes.
+    Following import aliases is the upgrade if one appears.
+    """
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and _callee_name(node.func) in _QUERY_CALLS
+        and any(_names_graph_edge(arg) for arg in node.args)
+    )
+
+
+def _edge_reads() -> dict[str, int]:
+    found = {}
+    for src in _parsed():
+        if src.rel.startswith(_EDGE_READ_SCOPE) and src.tree is not None:
+            count = _graph_edge_queries(src.tree)
+            if count:
+                found[src.rel] = count
+    return found
+
+
+class TestNoEdgeReadsInEvidence:
+    def test_no_new_edge_read(self) -> None:
+        known = {rel: count for rel, (count, _) in _KNOWN_EDGE_READS.items()}
+        new = sorted(
+            (rel, count) for rel, count in _edge_reads().items() if count > known.get(rel, 0)
+        )
+        assert not new, (
+            "A direct query over GraphEdge in evidence code (docs/architecture/single-sources.md,"
+            " 'Who calls whom'):\n"
+            + "\n".join(f"  {rel}: {count} (listed: {known.get(rel, 0)})" for rel, count in new)
+            + "\n\nRead call edges through ExecutionGraphIndex.resolve_call_targets."
+        )
+
+    def test_known_edge_reads_still_exist(self) -> None:
+        found = _edge_reads()
+        stale = sorted(
+            rel for rel, (count, _) in _KNOWN_EDGE_READS.items() if found.get(rel, 0) < count
+        )
+        assert not stale, "Fewer edge reads than listed; lower or remove in _KNOWN_EDGE_READS: " + (
+            ", ".join(stale)
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "q = select(GraphEdge).where(GraphEdge.edge_type == 'calls')",
+            "q = sa.select(GraphEdge.source_node_id, GraphEdge.target_node_id)",
+            "q = select(models.GraphEdge)",
+            "q = select(func.count()).select_from(GraphEdge)",
+            "rows = session.query(GraphEdge).all()",
+        ],
+    )
+    def test_the_guard_sees_an_edge_read(self, snippet: str) -> None:
+        assert _graph_edge_queries(ast.parse(snippet)) == 1
+
+    def test_the_guard_counts_each_read(self) -> None:
+        tree = ast.parse("a = select(GraphEdge.id)\nb = select(GraphEdge.confidence)")
+        assert _graph_edge_queries(tree) == 2
+
+    def test_the_guard_passes_other_selects(self) -> None:
+        assert not _graph_edge_queries(ast.parse("q = select(GraphNode).where(GraphNode.id == x)"))
+
+
+# Strings only a reader of SQLAlchemy model source needs. Matched inside any
+# non-docstring string or bytes literal, so a regex over the text counts too.
+_ORM_MARKERS = (
+    "__tablename__",
+    "mapped_column",
+    "declared_attr",
+    "declarative_base",
+    "DeclarativeBase",
+)
+# Ordinary text can hold it: counted only as the whole literal (a callee name
+# matched against source bytes), never inside a sentence.
+_ORM_WHOLE_MARKERS = frozenset({"relationship("})
+_MODEL_READER_HOME = _CORE + "workspace/sqlalchemy_models.py"
+# Repowise's own schema: its models and the code that reads their table names
+# at run time, never a repository's source.
+_OWN_SCHEMA = _CORE + "persistence/"
+
+_KNOWN_MODEL_READERS: dict[str, str] = {
+    _CORE + "workspace/extractors/data/orm_models.py": (
+        "contract table names by regex, per file and beside the other languages' ORM dialects;"
+        " the reader would move every contract's line (row 'SQLAlchemy models')"
+    ),
+    # Permanent, like the "not a commit id" entries above: no row removes it.
+    _CORE + "analysis/health/refactoring/extract_helper.py": (
+        "not a model reader: names field constructors (dataclass, attrs, mapped_column) as"
+        " declarations an extracted helper leaves out"
+    ),
+}
+
+
+def _reads_models(tree: ast.AST) -> bool:
+    docstrings = _docstring_nodes(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or id(node) in docstrings:
+            continue
+        value = node.value
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        if not isinstance(value, str):
+            continue
+        if value in _ORM_WHOLE_MARKERS or any(marker in value for marker in _ORM_MARKERS):
+            return True
+    return False
+
+
+def _model_readers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if "/src/repowise/" in src.rel
+        and src.rel != _MODEL_READER_HOME
+        and not src.rel.startswith(_OWN_SCHEMA)
+        and _reads_models(src.tree)
+    }
+
+
+class TestNoNewModelReader:
+    def test_no_new_model_reader(self) -> None:
+        new = sorted(_model_readers() - _KNOWN_MODEL_READERS.keys())
+        assert not new, (
+            "A SQLAlchemy model reader outside workspace/sqlalchemy_models.py"
+            " (docs/architecture/single-sources.md, 'SQLAlchemy models'):\n"
+            + "\n".join(f"  {rel}" for rel in new)
+            + "\n\nRead models, columns and relationships through sqlalchemy_models.Models."
+        )
+
+    def test_known_model_readers_still_exist(self) -> None:
+        stale = sorted(_KNOWN_MODEL_READERS.keys() - _model_readers())
+        assert not stale, (
+            "No longer a model reader; remove from _KNOWN_MODEL_READERS: " + ", ".join(stale)
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'if name == "mapped_column": pass',
+            'R = re.compile(r"^__tablename__ = ")',
+            'MARK = b"relationship("',
+        ],
+    )
+    def test_the_guard_sees_a_model_reader(self, snippet: str) -> None:
+        assert _reads_models(ast.parse(snippet))
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'out = {"relationship": name}',  # a stored field, not a reader
+            'log.info("ignore relationship( in examples")',
+            'def f():\n    """Reads ``__tablename__``."""',
+        ],
+    )
+    def test_the_guard_passes_what_is_not_a_reader(self, snippet: str) -> None:
+        assert not _reads_models(ast.parse(snippet))
+
+
+# ============================================================================
+# Stored times, file-to-unit placement and runtime setup's manifests.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Stored time as UTC" owns reading a
+# stored time (``core.utc.as_utc``), "Build units and file ownership" owns
+# which unit holds a file or directory, and "Declared dependency in runtime
+# setup" finds manifests through the package layer. The lists only shrink.
+
+_UTC_HOME = _CORE + "utc.py"
+# A function named for the question ("as_utc", "_utc", "utc") is a copy of it.
+_UTC_HELPER_NAME = re.compile(r"^_?(?:as_)?utc$")
+_KNOWN_UTC_HELPERS: dict[str, str] = {
+    "packages/cli/src/repowise/cli/decision_stop_hook.py": (
+        "_as_utc: ISO text in, ISO text out for the hook's own record, never a stored time"
+    ),
+}
+# Where a stored time is read: evidence and its stores. A naive-UTC fix-up by
+# hand there is a second copy of as_utc.
+_UTC_FIXUP_SCOPE = (_CORE + "evidence/", _CORE + "persistence/crud/analysis/")
+_UTC_FIXUP = re.compile(r"\.replace\(\s*tzinfo\s*=\s*(?:\w+\.)?(?:tzinfo\s+or\s+)?(?:UTC|timezone\.utc)")
+_KNOWN_UTC_FIXUPS: dict[str, str] = {
+    _CORE + "evidence/profile_formats/model.py": (
+        "wall_time: an input parser's rule for a report's own clock, not a stored time"
+    ),
+}
+
+
+def _utc_helpers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel != _UTC_HOME
+        and any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _UTC_HELPER_NAME.match(node.name)
+            for node in ast.walk(src.tree)
+        )
+    }
+
+
+def _utc_fixups() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel.startswith(_UTC_FIXUP_SCOPE) and src.text and _UTC_FIXUP.search(src.text)
+    }
+
+
+class TestOneUtcOwner:
+    def test_no_second_utc_helper(self) -> None:
+        new = sorted(_utc_helpers() - _KNOWN_UTC_HELPERS.keys())
+        assert not new, (
+            "A stored-time helper outside core/utc.py (docs/architecture/single-sources.md,"
+            " 'Stored time as UTC'): " + ", ".join(new) + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_no_naive_utc_fixup_in_evidence(self) -> None:
+        new = sorted(_utc_fixups() - _KNOWN_UTC_FIXUPS.keys())
+        assert not new, (
+            "A hand-written naive-UTC fix-up where evidence reads stored times: "
+            + ", ".join(new)
+            + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_known_copies_still_exist(self) -> None:
+        stale = sorted(
+            (_KNOWN_UTC_HELPERS.keys() - _utc_helpers()) | (_KNOWN_UTC_FIXUPS.keys() - _utc_fixups())
+        )
+        assert not stale, "No longer a copy; remove from the known lists: " + ", ".join(stale)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "at = at.replace(tzinfo=UTC)",
+            "return at.replace(tzinfo=at.tzinfo or UTC)",
+            "x = moment.replace(tzinfo=timezone.utc)",
+            "x = moment.replace(tzinfo=datetime.UTC)",
+        ],
+    )
+    def test_the_guard_sees_a_fixup(self, line: str) -> None:
+        assert _UTC_FIXUP.search(line)
+
+
+_RUNTIME_SETUP = _CORE + "evidence/runtime_setup.py"
+# Runtime setup reads the stored build units for which unit holds a path, and
+# stored declarations for its manifests; walking the unit's directory, or
+# taking the deepest root by length, is a second copy of either.
+_UNIT_COPY = re.compile(r"\.(?:r?glob|iterdir)\(|max\([^)]*len\([^)]*\.root\)")
+
+
+class TestRuntimeSetupAsksTheOwners:
+    def test_no_directory_walk_or_deepest_root_of_its_own(self) -> None:
+        (src,) = [s for s in python_sources() if s.rel == _RUNTIME_SETUP]
+        found = sorted(
+            f"{n}: {line.strip()}"
+            for n, line in enumerate(src.text.splitlines(), 1)
+            if _UNIT_COPY.search(line)
+        )
+        assert not found, (
+            "runtime_setup finds manifests or picks a unit itself (docs/architecture/"
+            "single-sources.md, 'Build units and file ownership'):\n  "
+            + "\n  ".join(found)
+            + "\n\nAsk BuildUnitIndex.units_owning / units_owning_dir through _owned,"
+            " and find manifests through external_systems.manifests_in."
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'manifests = sorted(base.glob("requirements*.txt"))',
+            "files = list(root.iterdir())",
+            "root = max(len(s.root) for s in candidates)",
+        ],
+    )
+    def test_the_guard_sees_a_copy(self, line: str) -> None:
+        assert _UNIT_COPY.search(line)

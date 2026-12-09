@@ -23,12 +23,14 @@ For the exact settings entries each install writes, see the
 | **Post-commit auto-sync** | git | `repowise init` by default (`--no-hook` skips it), or `repowise hook install` | every `git commit` | Runs `repowise update` in the background so the wiki tracks your code |
 | **Pre-commit security check** | git | `repowise hook install --security` (opt-in) | every `git commit` | Runs `repowise security check --staged` and blocks a commit that adds a finding at or above `high` ([details](../layers/SECURITY.md#before-a-commit---staged)) |
 | **SessionStart context** | Claude Code | `repowise init` | session `startup` / `resume` / `clear` | Index-freshness line, plus the decisions relevant to this session when `decisions.session_start` is on |
+| **SubagentStart steer** | Claude Code | `repowise init` | each subagent start | Injects the steer into the subagent before its first prompt |
 | **PostToolUse enrichment** | Claude Code | `repowise init` | `Grep` / `Glob` / `Read` / `Edit` / `Write` / repowise MCP calls | Graph context on searches, read notices, edit-time decision and bug-history notices |
 | **Wrong-path rescue** | Claude Code | `repowise init` | a path tool call that failed on a path this tree does not have | Names the file when exactly one indexed file carries that basename; silent otherwise |
 | **Decision capture prompt** | Claude Code, Codex | `repowise init` and the Claude Code plugin; `repowise decision config capture-prompt --off` silences it per repository | a fresh `git commit` via `Bash` / `PowerShell` whose message states a choice | Once a session, asks the agent to record the decision with `repowise decision add --agent`; it comes into force when that commit merges |
+| **Decision stop prompt** (opt-in) | Claude Code | `repowise init` and the Claude Code plugin; silent until `repowise config set decisions.stop_prompt true` | the agent stopping after 20 or more tool calls since the session started or since the last ask, with no decision recorded since | Asks the agent to record a decision it reasoned out or reply that there is none; again after 60 and 180 more tool calls, at most three times a session |
 | **Coverage re-ingest** (opt-in) | Claude Code | `hooks.coverage_reingest: true`, then the next `repowise coverage add` / `init` / `update` | `Bash` / `PowerShell` | Re-ingests a fresh full-suite coverage report in the background |
 | **Health gate** (opt-in) | Claude Code | `repowise hook health-gate install` | `git commit` / `git push` via `Bash` / `PowerShell` | Runs `repowise health check` on what the command records and blocks it when the gate fails ([details](../start/CI.md#before-an-agent-commits-or-pushes)) |
-| **Command rewrite (distill)** | Claude Code, Codex, Cursor | `repowise hook rewrite install`, or Yes at the `repowise init` prompt | `Bash` / `PowerShell` (Cursor: `Shell`) | Rewrites noisy commands to `repowise distill <cmd>` |
+| **Command rewrite (distill)** | Claude Code (on by default); Codex, Cursor (opt-in) | Claude Code: `repowise init` by default (`--no-distill-hook` skips it) and the Claude Code plugin; Codex and Cursor: `repowise hook rewrite install`, which adds them when `~/.codex` or `~/.cursor` exists | `Bash` / `PowerShell` (Cursor: `Shell`) | Rewrites noisy commands to `repowise distill <cmd>` |
 | **Codex context and staleness** | Codex | `repowise init --codex` | SessionStart, edits, shell | Reminds Codex to use the MCP tools and flags stale context after git operations |
 
 Each agent hook records what it said and whether the agent acted on it. See
@@ -36,11 +38,13 @@ Each agent hook records what it said and whether the agent acted on it. See
 
 ---
 
-## Git hook: post-commit auto-sync
+## Git hooks: auto-sync on commit, pull and rebase
 
 The wiki, graph and health scores are only as current as your last index. After
-every commit this hook runs `repowise update` in the background, so docs,
+every commit (`post-commit`), pull or merge (`post-merge`), and rebase or amend
+(`post-rewrite`), these hooks run `repowise update` in the background, so docs,
 dependency edges and health follow your code. Your terminal is never blocked.
+A branch switch does not start an update.
 
 ```bash
 repowise hook install              # current repo
@@ -49,8 +53,8 @@ repowise hook status
 repowise hook uninstall
 ```
 
-The hook is marker-delimited, so it coexists with other tools' hooks in the same
-`post-commit` file: repowise only touches the block between its own markers. See
+Each hook is marker-delimited, so it coexists with other tools' hooks in the same
+file: repowise only touches the block between its own markers. See
 [Keeping the index fresh](../scale/AUTO_SYNC.md) for every sync method, and
 [WORKTREES.md](../scale/WORKTREES.md) for how worktrees seed from the base checkout.
 
@@ -62,7 +66,7 @@ SessionStart hook tells the agent when the index falls behind.
 ## Claude Code agent hooks
 
 `repowise init` installs these into your global `~/.claude/settings.json`.
-Existing user hooks are preserved, and older repowise entries are updated in
+Existing user hooks are preserved, and repowise's own entries are updated in
 place on the next `init` or `update`. They all run the `repowise-augment` entry
 point, which does not load the full CLI.
 
@@ -74,9 +78,11 @@ and the pinned one is gone, the hook is repointed. `repowise doctor` warns
 be found. That covers these hooks, the plugin's, and the repo's own
 `.claude/settings.local.json` and `.codex/hooks.json` hooks. `repowise agents
 refresh` repoints the hooks in `~/.claude/settings.json` at the install you run
-it from. The plugin and repo-local hooks keep the bare name, since a plugin
-ships without the CLI and repo files may be committed, so for those the fix is
-to put the install's scripts directory on PATH.
+it from. The plugin and the repo's `.claude/settings.local.json` hooks keep
+the bare name, since a plugin ships without the CLI and repo files may be
+committed, so for those the fix is to put the install's scripts directory on
+PATH. The repo's `.codex/hooks.json` uses the bare name only when it is on PATH
+and the absolute path otherwise, the same rule as the repo MCP entries.
 The Codex and Cursor rewrite hooks pin the same way.
 
 `repowise init --no-editor-setup` skips this group, along with the MCP server
@@ -93,11 +99,17 @@ nothing: the generated `CLAUDE.md` already carries the indexed commit.
 
 - **No generated `CLAUDE.md` block** (a plugin-only install): the one line
   telling the agent to call a Repowise tool first, the same line the block
-  leads with.
+  leads with. The generated `CLAUDE.md` says that for a how, where or why
+  question about the code, or which files a task involves, Claude Code must
+  call a Repowise MCP tool before Grep, find or reading files. `AGENTS.md`
+  keeps the plain call-first line.
 - **Update running**: a "catching up" notice.
 - **Index behind**: indexed commit vs `HEAD` with a changed-file count, and the
   trust rule (a `stale_warning` fires only when a file a response served has
   changed).
+- **Setup unfinished**: while the finish-setup pass is offered, one line with
+  the steps left and `repowise next --prompt setup`, read from
+  `.repowise/setup.json`. Silent once setup is done or the pass is dismissed.
 
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
@@ -107,6 +119,13 @@ previous session's edited files, branch-name tokens), expanded one hop through
 imports and co-change partners. The top few land under a hard 400-token cap.
 If nothing clears the relevance floor, nothing is injected. Off, a session
 pays nothing for decisions until it edits code one governs.
+
+### SubagentStart: steer for subagents
+
+Subagents never get `SessionStart`, so in an indexed repo this hook gives each
+one the call-repowise-first steer before its first prompt. That is all it
+sends: no freshness, decisions or setup lines, which the parent already has.
+`repowise hook stats` counts its runs like any other hook.
 
 ### PostToolUse: enrichment on tool calls
 
@@ -186,9 +205,24 @@ their decisions, each once per session, and the one command for each outcome:
 still holds (`decision reaffirm`), replaced, or knowingly broken (`decision
 deprecate`). It fires from the shell entry the capture prompt uses.
 
+**Session-end capture.** The capture prompt reaches only sessions that commit,
+and many choices are made in sessions that never do: research, review,
+coordination. With `decisions.stop_prompt: true` (off by default), the Stop
+hook asks the agent to record any durable choice it reasoned out with
+`repowise decision add`, or to reply that there is none. Claude Code runs Stop
+hooks at the end of every turn, so the ask is paced by work: the first comes
+after 20 tool calls in the session transcript, the next after 60 more, the last after
+180 more, at most three a session. A turn with no tool calls never asks, and a
+decision recorded since the last ask moves the count's start instead of asking.
+The text reaches the agent as the Stop event's `additionalContext`, so Claude
+Code continues the turn on it without showing a hook error, and the stop that
+follows is never asked. With the switch off, a stop costs one read of
+`.repowise/config.yaml`.
+
 **The decisions mode.** Every decision line above follows `decisions.mode`.
 `read_only` keeps the edit-time notice and the upkeep line when it is on, and
-drops the capture prompt; `off` silences them all, including session start.
+drops the capture prompt; the stop prompt follows the same rule as the
+capture prompt; `off` silences them all, including session start.
 See [CONFIG.md](../reference/CONFIG.md#mode).
 
 Every decision line a hook delivers is recorded in
@@ -242,16 +276,23 @@ repowise hook rewrite status
 repowise hook rewrite uninstall
 ```
 
-- Rewrites run without a prompt by default (`permission: allow`). This is not a
-  permission escalation: a rewrite is always `repowise distill <one recognized
-  command>`. Set `permission: ask` under `distill.commands` in
-  `.repowise/config.yaml` to approve each one.
-- Compound commands, redirections and watch modes are never rewritten. On
-  macOS/Linux, a single pipe into `head`, `tail`, `grep` or `rg` is rewritten as
-  one quoted command.
-- With `permission: ask`, a rewritten string no longer matches allow rules such
-  as `Bash(git diff:*)`. `repowise hook rewrite install --allow-rule` adds
-  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` to cover that.
+- A rewrite is always `repowise distill <one recognized command>`, and it
+  follows your Claude Code rules for the command as written, since Claude Code
+  matches rules against the rewritten text. A command your deny or ask rules
+  match is never rewritten, and one your allow rules cover is rewritten and
+  allowed. With no rule, a read-only command (git status/log/diff, searches,
+  listings, logs, file reads, `tsc --noEmit`) is rewritten and allowed, and
+  the rest (tests, lints, builds, installs, infra plans) are rewritten and ask.
+  A chain is allowed when every part is either read-only or allowed. Allow a test or build command
+  (for example `Bash(pytest:*)`) to keep it distilled without a prompt. The
+  full list is in [DISTILL.md](DISTILL.md#what-runs-without-a-prompt).
+- A repo's `.repowise/config.yaml` can ask or turn rewriting off, never allow.
+- Substitution, file redirects and watch modes are never rewritten. On
+  macOS/Linux, a chain or pipeline whose every part is recognized or inert is
+  rewritten as one quoted command.
+- `repowise hook rewrite install --allow-rule` adds
+  `Bash(repowise distill:*)` / `PowerShell(repowise distill:*)` for the agent's
+  own `repowise distill` calls.
 
 Codex support, the safety model and the per-repo config are in
 [DISTILL.md](DISTILL.md#3-the-command-rewrite-hook-claude-code--codex).
@@ -264,7 +305,8 @@ Codex support, the safety model and the per-repo config are in
 `~/.codex/config.toml` is untouched):
 
 - **SessionStart**: a short note reminding Codex to use the repowise MCP tools,
-  plus the same relevance-ranked decisions Claude Code receives when
+  the same setup line Claude Code receives while the finish-setup pass is
+  offered, plus the same relevance-ranked decisions when
   `decisions.session_start` is on.
 - **PostToolUse** (the shell tool, and `apply_patch` / `Edit` / `Write`): after
   a successful `git commit`, `merge`, `rebase`, `cherry-pick` or `pull`, compares
@@ -298,10 +340,12 @@ Flags and the `--reset` upgrade step: [CLI reference](../reference/CLI_REFERENCE
 | Client | Hook type | Matcher | Written to |
 |--------|-----------|---------|------------|
 | Claude Code | `SessionStart` | `startup\|resume\|clear` | `~/.claude/settings.json` |
+| Claude Code | `SubagentStart` | `.*` | `~/.claude/settings.json` |
 | Claude Code | `PostToolUse` | `Grep\|Glob\|Read\|Edit\|Write\|mcp__.*[Rr]epowise.*__.*` | `~/.claude/settings.json` |
 | Claude Code | `PostToolUseFailure` | `Read\|Edit\|Write\|Grep\|Glob\|NotebookEdit` | `~/.claude/settings.json` |
-| Claude Code | `PreToolUse` (rewrite) | `Bash\|PowerShell` | `~/.claude/settings.json`, or the plugin's `hooks.json` |
+| Claude Code | `PreToolUse` (rewrite, on by default) | `Bash\|PowerShell` | `~/.claude/settings.json`, or the plugin's `hooks.json` |
 | Claude Code | `PostToolUse` (decision capture prompt) | `Bash\|PowerShell` | `~/.claude/settings.json`, or the plugin's `hooks.json` |
+| Claude Code | `Stop` (decision stop prompt, silent until switched on) | none | `~/.claude/settings.json`, or the plugin's `hooks.json` |
 | Claude Code | `PostToolUse` and `PostToolUseFailure` (opt-in coverage re-ingest) | `Bash\|PowerShell` | the repo's `.claude/settings.local.json` |
 | Codex | `SessionStart` | `startup\|resume\|clear` | the repo's `.codex/hooks.json` |
 | Codex | `PostToolUse` | `Bash\|shell_command`, `apply_patch\|Edit\|Write` | the repo's `.codex/hooks.json` |

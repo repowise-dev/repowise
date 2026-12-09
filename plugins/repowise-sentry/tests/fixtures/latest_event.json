@@ -1,0 +1,62 @@
+{
+  "id": "9f1c2b7a0e4d4c6b8a3e5f1d2c4b6a8e",
+  "groupID": "4211",
+  "eventID": "9f1c2b7a0e4d4c6b8a3e5f1d2c4b6a8e",
+  "projectID": "1801",
+  "message": "",
+  "title": "KeyError: 'user_id'",
+  "location": "app/api/users.py",
+  "culprit": "app.api.users in get_user",
+  "platform": "python",
+  "dateCreated": "2026-12-05T10:21:07Z",
+  "dateReceived": "2026-12-05T10:21:08Z",
+  "type": "error",
+  "release": {"version": "1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5", "shortVersion": "1a2b3c4d5e6f"},
+  "tags": [
+    {"key": "environment", "value": "production"},
+    {"key": "level", "value": "error"},
+    {"key": "release", "value": "1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5"},
+    {"key": "transaction", "value": "/api/users/{id}"}
+  ],
+  "entries": [
+    {
+      "type": "exception",
+      "data": {
+        "values": [
+          {
+            "type": "KeyError",
+            "value": "'user_id'",
+            "module": null,
+            "mechanism": {"type": "django", "handled": false},
+            "stacktrace": {
+              "frames": [
+                {
+                  "filename": "django/core/handlers/base.py",
+                  "absPath": "/usr/local/lib/python3.12/site-packages/django/core/handlers/base.py",
+                  "module": "django.core.handlers.base",
+                  "function": "_get_response",
+                  "lineNo": 197,
+                  "colNo": null,
+                  "inApp": false
+                },
+                {
+                  "filename": "app/api/users.py",
+                  "absPath": "/app/app/api/users.py",
+                  "module": "app.api.users",
+                  "function": "get_user",
+                  "lineNo": 88,
+                  "colNo": null,
+                  "inApp": true
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "request",
+      "data": {"method": "GET", "url": "https://api.example.com/api/users/42"}
+    }
+  ]
+}

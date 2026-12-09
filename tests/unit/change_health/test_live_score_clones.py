@@ -54,6 +54,7 @@ def test_score_of_an_unedited_file_equals_the_stored_score(make_repo, monkeypatc
 
     row = scores.rows[0]
     assert scores.head.clone_source == "index"
+    assert live_score.live_payload(scores)["clone_coverage"]["complete"] is True
     assert row.head_score == stored[_SOURCE]
     assert row.base_score == stored[_SOURCE]
 
@@ -105,3 +106,22 @@ def test_a_failing_index_splice_is_logged_as_a_warning(make_repo, monkeypatch):
     assert any(
         e["event"] == "health_index_clones_failed" and e["log_level"] == "warning" for e in logs
     )
+
+
+def test_a_budget_cut_clone_index_is_named_with_what_it_left_unread():
+    coverage = {
+        "complete": False,
+        "files_indexed": 4290,
+        "files_unread": 3062,
+        "by_origin": {
+            "production": {"indexed": 3868, "unread": 0},
+            "test": {"indexed": 422, "unread": 2708},
+            "tooling": {"indexed": 0, "unread": 354},
+        },
+    }
+    assert live_score._partial_clone_note(coverage) == (
+        "The index's clone state holds 4290 files; its window budget left 3062 unread "
+        "(2708 test, 354 tooling): clones with those are not counted."
+    )
+    assert live_score._partial_clone_note({**coverage, "complete": True}) is None
+    assert live_score._partial_clone_note(None) is None

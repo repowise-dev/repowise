@@ -153,7 +153,7 @@ class _FailingStore:
     persists_across_runs = True
 
     async def embed_batch(self, items):
-        raise AttributeError("module 'lancedb' has no attribute 'connect_async'")
+        raise RuntimeError("the vector store at .repowise/vectors could not be read")
 
 
 def test_a_failed_embed_is_counted_on_the_generator() -> None:
@@ -274,17 +274,16 @@ def test_the_keyless_embedder_gets_no_embedding_step() -> None:
     assert progress.events == []
 
 
-def test_lancedb_store_compares_its_recorded_width(tmp_path) -> None:
-    from repowise.core.persistence.vector_store.lancedb_store import (
-        LanceDBVectorStore,
-        record_vector_dim,
+def test_the_vector_store_compares_its_recorded_width(tmp_path) -> None:
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store_dir = tmp_path / "vectors"
+    asyncio.run(
+        NumpyVectorStore(store_dir, SimpleNamespace(dimensions=768)).upsert_vectors(
+            [("p", [1.0] * 768, {"title": "p"})]
+        )
     )
-
-    embedder = SimpleNamespace(dimensions=1536)
-    store = LanceDBVectorStore(str(tmp_path), embedder)
-    (tmp_path / f"{store._table_name}.lance").mkdir()
-
-    record_vector_dim(tmp_path, store._table_name, 768)
-    assert asyncio.run(store.holds_current_vectors()) is False
-    record_vector_dim(tmp_path, store._table_name, 1536)
-    assert asyncio.run(store.holds_current_vectors()) is True
+    wider = NumpyVectorStore(store_dir, SimpleNamespace(dimensions=1536))
+    assert asyncio.run(wider.holds_current_vectors()) is False
+    same = NumpyVectorStore(store_dir, SimpleNamespace(dimensions=768))
+    assert asyncio.run(same.holds_current_vectors()) is True

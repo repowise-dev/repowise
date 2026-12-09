@@ -77,7 +77,9 @@ def compose_prefix(prefix: str, path: str) -> str:
     """
     if not prefix:
         return path
-    return "/" + prefix.strip("/") + "/" + path.lstrip("/")
+    # A root mount (``app.use('/', r)``) or a path-less one adds no segment.
+    head = prefix.strip("/")
+    return "/" + head + "/" + path.lstrip("/") if head else "/" + path.lstrip("/")
 
 
 def merge_mount_maps(maps: list[dict[str, str]]) -> dict[str, str]:

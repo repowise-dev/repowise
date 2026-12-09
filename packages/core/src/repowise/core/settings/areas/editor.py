@@ -59,4 +59,11 @@ SETTINGS: tuple[Setting, ...] = (
         "Do not register repowise in editors' and agents' global config.",
         env_false=frozenset({"", "0", "false", "no"}),
     ),
+    _e(
+        "REPOWISE_CLAUDE_PLUGIN_INSTALLED",
+        "bool",
+        False,
+        "Treat the Claude Code plugin as installed when repowise cannot see it.",
+        env_false=frozenset({"", "0", "false", "no"}),
+    ),
 )

@@ -32,6 +32,7 @@ from repowise.core.analysis.test_reachability import (
     cached_hub_files,
     cached_test_files,
     read_under,
+    stored_reached_files,
     tests_reaching_by_tier,
     type_only_files,
 )
@@ -272,10 +273,8 @@ async def _inferred_coverage(
         # example, migration) is listed as such, never as unreached: the rule
         # ``pr_blast.file_tests`` and the health biomarkers apply.
         exempt = {m.file_path for m in rows if not owes_a_test(m.file_path, m.code_origin)}
-        reached = set(
-            await any_tests_reaching(
-                session, repo_id, [m.file_path for m in rows if m.file_path not in exempt]
-            )
+        reached = await stored_reached_files(
+            session, repo_id, [m.file_path for m in rows if m.file_path not in exempt]
         )
         # A file of only types has nothing a test could run: not a gap.
         repo = await session.get(Repository, repo_id)

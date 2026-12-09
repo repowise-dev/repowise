@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session
 
 from repowise.core import __version__
 
+from .finding_status import overlaid_tables
 from .models import ReadSnapshot
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ UNRELATED_TABLES = frozenset(
         "pipeline_jobs",
         "read_snapshots",
         "refactoring_summaries",
+        "reports",
         "repositories",
         "snapshot_runs",
         "symbol_lineage_events",
@@ -117,11 +119,12 @@ _DECISION_AND_COMMIT_HEALTH = frozenset(
 #: plans' decision notes are written to ``refactoring_suggestions`` at index
 #: time. ``actions`` stays unlisted: it reads decisions and commit-health
 #: findings, and quotes the stored ``fix_first`` row, so any write that drops
-#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND``
-#: of ``persistence.crud.analysis.fix_first``.
+#: that row drops it too. Kind names are the ``SNAPSHOT_KIND`` / ``COUNTS_KIND`` /
+#: ``ALL_SNAPSHOT_KIND`` of ``persistence.crud.analysis.fix_first``.
 NOT_READ_BY: dict[str, frozenset[str]] = {
     "fix_first": _DECISION_AND_COMMIT_HEALTH,
     "fix_first_counts": _DECISION_AND_COMMIT_HEALTH,
+    "fix_first_all": _DECISION_AND_COMMIT_HEALTH,
 }
 
 #: ``session.info`` entry: the input tables this transaction wrote, ``""`` for
@@ -199,16 +202,48 @@ def _invalidate(session: Session) -> None:
     session.info.pop(_WRITTEN, None)
 
 
+def _overlaid(kind: str | None) -> bool:
+    """Whether a host's finding statuses (``finding_status.status_overlay``)
+    or decision log (``crud.host_authority``) cover an input of *kind*: they
+    count as a write to those tables, so the stored view is stale. A
+    self-keyed kind survives a status write, so it survives the overlay too."""
+    if kind in SELF_KEYED_KINDS:
+        return False
+    from .crud.host_authority import current_authority  # crud imports this module's store
+
+    tables = overlaid_tables()
+    if current_authority() is not None:
+        tables = tables | {"decision_acceptances", "decision_records"}
+    return bool(tables - NOT_READ_BY.get(kind or "", frozenset()))
+
+
 def stale(session: Session, kind: str | None = None) -> bool:
     """Whether this transaction wrote, or is about to write, an input of *kind*
-    (of any view when ``None``)."""
+    (of any view when ``None``), or a status overlay covers one."""
     written = _inputs_written(session)
-    return bool(written - NOT_READ_BY.get(kind or "", frozenset()))
+    return bool(written - NOT_READ_BY.get(kind or "", frozenset())) or _overlaid(kind)
 
 
-async def mark_current(session: AsyncSession) -> None:
-    """The views just written reflect every write this transaction made."""
+async def mark_current(session: AsyncSession, kinds: frozenset[str] = frozenset()) -> None:
+    """The views of *kinds*, just written, reflect every write this transaction
+    made. Any other view those writes are an input to goes now, as the commit
+    would have dropped it: a view only readers store (``fix_first_all``) is not
+    rebuilt here and must not survive the writes it never saw."""
     await session.flush()
+    written = _inputs_written(session.sync_session)
+    if written:
+        kept = (
+            SELF_KEYED_KINDS
+            | kinds
+            | {kind for kind, skip in NOT_READ_BY.items() if written <= skip}
+        )
+        try:
+            async with session.begin_nested():
+                await session.execute(delete(ReadSnapshot).where(ReadSnapshot.kind.not_in(kept)))
+        except Exception as exc:
+            # Left marked: the commit then drops every view, these included.
+            logger.debug("read snapshots not cleared: %s", exc)
+            return
     session.info.pop(_WRITTEN, None)
 
 
@@ -227,8 +262,11 @@ async def read_snapshot(session: AsyncSession, repo_id: str, kind: str, key: str
 
     Any failure is a miss and the caller builds live: a store from before
     this table, a row another build wrote, a payload that does not parse.
-    The savepoint keeps that failure off the caller's session.
+    The savepoint keeps that failure off the caller's session. Under a status
+    overlay that covers the view's inputs it is a miss too.
     """
+    if _overlaid(kind):
+        return None
     try:
         async with session.begin_nested():
             row = (

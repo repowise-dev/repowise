@@ -52,7 +52,14 @@ _VERSION_MOUNT = "nest-version:"
 
 # `@Sse('events')` serves a GET. `@All`, `@Head`, `@Options` and `@Search`
 # name no verb the contract layer records.
-_VERBS = {"Get": "GET", "Post": "POST", "Put": "PUT", "Delete": "DELETE", "Patch": "PATCH", "Sse": "GET"}
+_VERBS = {
+    "Get": "GET",
+    "Post": "POST",
+    "Put": "PUT",
+    "Delete": "DELETE",
+    "Patch": "PATCH",
+    "Sse": "GET",
+}
 
 _CONTROLLER = Call(re.compile(r"@Controller\s*\("), JS_TS, _NEST_COMMON)
 _ROUTE = Call(re.compile(rf"@(?P<verb>{'|'.join(_VERBS)})\s*\("), JS_TS, _NEST_COMMON)
@@ -249,7 +256,9 @@ class NestDialect:
         controllers: list[_Controller] = []
         routes: list[_Route] = []
         decorated: dict[int, list[str] | None] = {}  # member offset -> its `@Version`
-        for shape, args, m, _ in call_sites(ctx, (_CONTROLLER, _ROUTE, _VERSION), strings, empty=True):
+        for shape, args, m, _ in call_sites(
+            ctx, (_CONTROLLER, _ROUTE, _VERSION), strings, empty=True
+        ):
             member = decorated_member(content, m.start())
             if member is None:
                 continue

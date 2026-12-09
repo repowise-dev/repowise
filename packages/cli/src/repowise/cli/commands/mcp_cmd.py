@@ -10,6 +10,7 @@ import click
 from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, find_repowise_repo_root, resolve_repo_path, warn
 from repowise.cli.ui import load_dotenv
+from repowise.core.repo_config import has_repo_index
 
 
 def _borrowed_index(start: Path, found: Path) -> tuple[Path, Path] | None:
@@ -206,8 +207,7 @@ def mcp_command(
         # path passed as `repo`, and a default caller there needs the
         # registry to know which member the worktree belongs to.
         _checkout.serve_worktree(worktree, repo_path)
-    repowise_dir = repo_path / ".repowise"
-    if workspace is None and not repowise_dir.exists():
+    if workspace is None and not has_repo_index(repo_path):
         warn(
             f"No .repowise directory found at {repo_path}.\nRun 'repowise init' first to generate documentation."
         )
@@ -231,15 +231,90 @@ def mcp_command(
     )
 
 
+def _reinstall_command() -> str:
+    """The command that reinstalls repowise the way this copy was installed."""
+    import sys
+
+    from repowise.core import extras
+
+    method = extras.detect_install_method()
+    if method == extras.UV_TOOL:
+        return "uv tool install --reinstall repowise"
+    if method == extras.PIPX:
+        return "pipx reinstall repowise"
+    if method == extras.EDITABLE:
+        return "uv sync (from the source checkout)"
+    return f'"{sys.executable}" -m pip install --force-reinstall repowise'
+
+
+def _own_module(exc: ImportError) -> bool:
+    """Whether the import that failed is one of repowise's own modules."""
+    return bool(exc.name) and (exc.name == "repowise" or exc.name.startswith("repowise."))
+
+
+def _missing_module_error(exc: ImportError) -> click.ClickException:
+    """One line naming the missing module and the fix, instead of a traceback.
+
+    An MCP host restarts a server that dies at startup, so a partial install
+    printed the same traceback on every restart. The line names what is
+    missing and how to repair it, and the exit carries a reason.
+    """
+    missing = f"the module '{exc.name}'" if exc.name else "a module it imports"
+    return reasoned_error(
+        f"repowise mcp cannot start: {missing} is missing or broken in this install "
+        f"({exc}). Reinstall repowise with: {_reinstall_command()}  Then run "
+        "'repowise doctor' to check the server starts.",
+        reason="missing_dependency",
+    )
+
+
+def _release_closed_pipes() -> None:
+    """Point the closed standard streams at devnull once the session is over.
+
+    A client that closed its end of stdout or stderr leaves data the
+    interpreter's final flush cannot write, and Python then exits 120, which a
+    host reads as a crash of a session that ended normally. stdout carries
+    nothing but frames, so it is always released. stderr is released only when
+    a flush shows it is gone, so a live one keeps whatever is written to it on
+    the way out. The same fix the root group applies to a piped command whose
+    reader went away.
+    """
+    import contextlib
+    import sys
+
+    streams = [sys.stdout]
+    try:
+        if sys.stderr is not None:
+            sys.stderr.flush()
+    except (OSError, ValueError):
+        streams.append(sys.stderr)
+    for stream in streams:
+        if stream is None:  # pythonw has no standard streams
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            target = stream.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            # A target already closed hands its own number back to the open.
+            if devnull != target:
+                try:
+                    os.dup2(devnull, target)
+                finally:
+                    os.close(devnull)
+
+
 def _serve_and_record(*, transport: str, **run_kwargs: object) -> None:
     """Run the MCP server and record how its session ended."""
-    from repowise.server.mcp_server import run_mcp
-    from repowise.server.mcp_server._server import StoreUnavailableError
-    from repowise.server.mcp_server._transport import (
-        SERVER_FAULT,
-        SERVER_REFUSED,
-        SERVER_STOPPED,
-    )
+    try:
+        from repowise.server.mcp_server import run_mcp
+        from repowise.server.mcp_server._server import StoreUnavailableError
+        from repowise.server.mcp_server._transport import (
+            CLIENT_CLOSED,
+            SERVER_FAULT,
+            SERVER_REFUSED,
+            SERVER_STOPPED,
+        )
+    except ImportError as exc:
+        raise _missing_module_error(exc) from exc
 
     # Which of the ways a session can end this one was. Recorded in a finally
     # so a fault is reported as one: leaving the field off for every failed
@@ -247,6 +322,8 @@ def _serve_and_record(*, transport: str, **run_kwargs: object) -> None:
     outcome = SERVER_FAULT
     try:
         outcome = run_mcp(transport=transport, **run_kwargs)
+        if outcome == CLIENT_CLOSED:
+            _release_closed_pipes()
     except StoreUnavailableError as exc:
         # Only when even the empty in-memory store would not open; a store
         # that cannot open is otherwise served as every tool's answer. One
@@ -255,6 +332,15 @@ def _serve_and_record(*, transport: str, **run_kwargs: object) -> None:
         # exit with a reason, so not counted as a fault.
         outcome = SERVER_REFUSED
         raise reasoned_error(str(exc), reason=exc.reason) from exc
+    except ImportError as exc:
+        # A dependency the surface or the transport loads is missing. The same
+        # refusal as above: the install cannot be served until it is repaired.
+        # A failed import inside repowise itself is a bug, not an install
+        # problem, and stays a fault.
+        if _own_module(exc):
+            raise
+        outcome = SERVER_REFUSED
+        raise _missing_module_error(exc) from exc
     except KeyboardInterrupt:
         # Ctrl-C, or a host stopping its server that way: a stop, not a fault.
         outcome = SERVER_STOPPED

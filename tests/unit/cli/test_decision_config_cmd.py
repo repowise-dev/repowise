@@ -210,7 +210,8 @@ def test_source_set_without_a_switch_errors(repo: Path):
     result = _run("decision", "source", "set", "adr", str(repo))
 
     assert result.exit_code != 0
-    assert "--on/--off" in result.output
+    assert "--on or --off" in result.output
+    assert "Next: repowise decision source set adr --on" in result.output
 
 
 def test_manual_entry_is_not_offered_as_a_switch(repo: Path):

@@ -13,7 +13,12 @@ import json
 from collections import Counter
 from typing import Any
 
-from repowise.core.author_identity import author_identity_key, identity_kind, is_bot
+from repowise.core.author_identity import (
+    author_identity_key,
+    clean_git_text,
+    identity_kind,
+    is_bot,
+)
 
 from ._constants import (
     _DECISION_SIGNAL_WORDS,
@@ -52,7 +57,7 @@ def detect_original_path(repo: Any, file_path: str, commit_limit: int) -> str | 
     # Paths appear newest-first; the last distinct path is the original.
     prev_path: str | None = None
     for line in raw.splitlines():
-        p = line.strip()
+        p = (clean_git_text(line) or "").strip()
         if p and p != file_path:
             prev_path = p  # keep overwriting — last one is oldest
     return prev_path
@@ -70,12 +75,13 @@ def get_blame_ownership(repo: Any, file_path: str) -> tuple[str | None, str | No
     total_lines = 0
 
     for commit, lines in blame:
-        name = commit.author.name or "unknown"
+        name = clean_git_text(commit.author.name) or "unknown"
+        email = clean_git_text(commit.author.email)
         count = len(lines)
         line_counts[name] += count
         total_lines += count
-        if name not in emails and commit.author.email:
-            emails[name] = commit.author.email
+        if name not in emails and email:
+            emails[name] = email
 
     if not line_counts or total_lines == 0:
         return None, None, None

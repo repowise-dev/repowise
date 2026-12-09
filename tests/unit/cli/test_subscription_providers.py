@@ -41,7 +41,9 @@ _PLAN = subscription.CliAuth("Claude team plan: uses your plan quota")
 
 
 def _logged_in(monkeypatch: Any, *names: str, auth: Any = _PLAN) -> None:
-    monkeypatch.setattr(subscription, "agent_cli_auth", lambda name: auth if name in names else None)
+    monkeypatch.setattr(
+        subscription, "agent_cli_auth", lambda name: auth if name in names else None
+    )
 
 
 def _default_pick(monkeypatch: Any, repo: Path | None = None, **kwargs: Any) -> tuple[str, str]:
@@ -103,7 +105,10 @@ def test_picker_shows_quota_and_time_for_a_logged_in_cli(monkeypatch: Any) -> No
     _chosen, out = _default_pick(
         monkeypatch, subscription=subscription.SubscriptionContext(model_calls=14, concurrency=10)
     )
-    assert "claude_cli: Claude team plan: uses your plan quota, about 14 model calls, 4 at a time" in out
+    assert (
+        "claude_cli: Claude team plan: uses your plan quota, about 14 model calls, 4 at a time"
+        in out
+    )
     assert "about 4 min" in out
     assert "$0.00" not in out
 
@@ -161,9 +166,12 @@ def test_yes_run_names_the_logged_in_cli_and_stays_free(monkeypatch: Any) -> Non
     _logged_in(monkeypatch, "claude_cli")
     out = _note(monkeypatch, _run())
     assert "Claude Code is signed in (Claude team plan: uses your plan quota)" in out
+    assert "Answers are code-only until a provider is set" in out
     # A run built from code has pages, so generate is the step; an Index only run is not.
     assert "repowise generate --provider claude_cli" in out
-    assert "repowise update --full --provider claude_cli" in _note(monkeypatch, _run(run_mode="fast"))
+    assert "repowise update --full --provider claude_cli" in _note(
+        monkeypatch, _run(run_mode="fast")
+    )
 
 
 @pytest.mark.parametrize(
@@ -248,25 +256,61 @@ def _claude(**fields: Any) -> str:
 @pytest.mark.parametrize(
     ("name", "output", "billing", "offer"),
     [
-        ("claude_cli", _claude(authMethod="claude.ai", subscriptionType="max"),
-         "Claude max plan: uses your plan quota", True),
-        ("claude_cli", _claude(authMethod="claude.ai", subscriptionType=None),
-         "signed in without a paid Claude plan", False),
+        (
+            "claude_cli",
+            _claude(authMethod="claude.ai", subscriptionType="max"),
+            "Claude max plan: uses your plan quota",
+            True,
+        ),
+        (
+            "claude_cli",
+            _claude(authMethod="claude.ai", subscriptionType=None),
+            "signed in without a paid Claude plan",
+            False,
+        ),
         ("claude_cli", _claude(authMethod="api_key"), "API key: billed per token", True),
-        ("claude_cli", _claude(authMethod="claude.ai", apiProvider="bedrock"),
-         "runs through bedrock: billed to that cloud account", True),
-        ("claude_cli", "not json", "Claude Code login; it runs on whatever that login is "
-         "billed to", True),
-        ("codex_cli", "Logged in using ChatGPT",
-         "signed in with ChatGPT: uses that plan's Codex quota, if the plan is active", False),
-        ("codex_cli", "Logged in using an API key - sk-proj-***", "API key: billed per token",
-         True),
-        ("codex_cli", "Logged in somehow", "Codex CLI login; it runs on whatever that login "
-         "is billed to", True),
-        ("opencode", "\x1b[0m\u250c  Credentials\n\u2514  0 credentials",
-         "no stored credentials: runs on whatever provider its own config names", False),
-        ("opencode", "\u2514  2 credentials",
-         "runs on the provider its stored credentials name, billed there", True),
+        (
+            "claude_cli",
+            _claude(authMethod="claude.ai", apiProvider="bedrock"),
+            "runs through bedrock: billed to that cloud account",
+            True,
+        ),
+        (
+            "claude_cli",
+            "not json",
+            "Claude Code login; it runs on whatever that login is billed to",
+            True,
+        ),
+        (
+            "codex_cli",
+            "Logged in using ChatGPT",
+            "signed in with ChatGPT: uses that plan's Codex quota, if the plan is active",
+            False,
+        ),
+        (
+            "codex_cli",
+            "Logged in using an API key - sk-proj-***",
+            "API key: billed per token",
+            True,
+        ),
+        (
+            "codex_cli",
+            "Logged in somehow",
+            "Codex CLI login; it runs on whatever that login is billed to",
+            True,
+        ),
+        (
+            "opencode",
+            "\x1b[0m\u250c  Credentials\n\u2514  0 credentials",
+            "no stored credentials: runs on whatever provider its own config names",
+            False,
+        ),
+        (
+            "opencode",
+            "\u2514  2 credentials",
+            "runs on the provider its stored credentials name, billed there",
+            True,
+        ),
     ],
 )
 def test_status_output_maps_to_billing(

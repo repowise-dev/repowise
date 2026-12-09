@@ -360,6 +360,32 @@ async def test_runtime_state_reads_the_newest_run_and_what_could_run(async_sessi
     state = (await _runtime(async_session, rid, "head"))["runtime"]
     assert state.targets == ("entry_point", "unit_test")
 
+    # A test run alone leads no speed answer: what could run is still read, so the
+    # evidence step stays open for the entry point.
+    async_session.add(
+        EvidenceRun(
+            id="t1",
+            repository_id=rid,
+            run_key="t1",
+            kind="profile",
+            format="repowise-evidence-v1",
+            source="cli",
+            workload_name="python tests",
+            workload_class="unit_test",
+            commit_sha="head",
+            ingested_at=ANCHOR - timedelta(days=6),
+        )
+    )
+    await async_session.flush()
+    state = (await _runtime(async_session, rid, "head"))["runtime"]
+    assert (state.status, state.leads, state.targets) == (
+        "measured",
+        False,
+        ("entry_point", "unit_test"),
+    )
+    await async_session.delete(await async_session.get(EvidenceRun, "t1"))
+    await async_session.flush()
+
     for run_id, sha, days in (("r1", "older", 5), ("r2", "head", 1)):
         async_session.add(
             EvidenceRun(id=run_id, repository_id=rid, run_key=run_id, kind="profile",
@@ -370,6 +396,8 @@ async def test_runtime_state_reads_the_newest_run_and_what_could_run(async_sessi
     await async_session.flush()
     state = (await _runtime(async_session, rid, "head"))["runtime"]
     assert (state.status, state.commit_sha, state.runs) == ("measured", "head", 2)
+    # A run of the program leads, so nothing more is asked what could run.
+    assert (state.leads, state.targets) == (True, ())
     assert (await _runtime(async_session, rid, "newer"))["runtime"].status == "stale"
 
     # Re-adding an older profile restamps its ingest time; the run at HEAD still decides.
@@ -382,6 +410,47 @@ async def test_runtime_state_reads_the_newest_run_and_what_could_run(async_sessi
     state = (await _runtime(async_session, rid, "head"))["runtime"]
     assert (state.status, state.commit_sha, state.runs) == ("measured", "head", 3)
     assert (await _runtime(async_session, rid, "newer"))["runtime"].commit_sha == "older"
+
+
+async def test_with_a_checkout_runtime_targets_are_what_setup_offers(async_session, tmp_path) -> None:
+    """A test file the index holds is nothing to run until setup finds the unit that runs it."""
+    from repowise.core.persistence.crud.analysis.actions import _runtime
+    from repowise.core.persistence.models import GraphNode, Repository
+
+    rid = await _seed(async_session)
+    (await async_session.get(Repository, rid)).local_path = str(tmp_path)
+    async_session.add(
+        GraphNode(repository_id=rid, node_id="tests/test_cli.py", node_type="file", is_test=True)
+    )
+    await async_session.flush()
+    # The index alone says a suite could run; the checkout has no Python unit to run it in.
+    assert (await _runtime(async_session, rid, "head"))["runtime"].targets == ()
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "app"\n')
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cli.py").write_text("def test_x():\n    pass\n")
+    assert (await _runtime(async_session, rid, "head"))["runtime"].targets == ("unit_test",)
+
+
+async def test_a_checkout_that_cannot_be_read_falls_back_to_the_index(
+    async_session, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.evidence import setup
+    from repowise.core.persistence.crud.analysis.actions import _runtime
+    from repowise.core.persistence.models import GraphNode, Repository
+
+    rid = await _seed(async_session)
+    (await async_session.get(Repository, rid)).local_path = str(tmp_path)
+    async_session.add(
+        GraphNode(repository_id=rid, node_id="tests/test_cli.py", node_type="file", is_test=True)
+    )
+    await async_session.flush()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("walk failed")
+
+    monkeypatch.setattr(setup, "runtime_offer", broken)
+    assert (await _runtime(async_session, rid, "head"))["runtime"].targets == ("unit_test",)
 
 
 async def test_a_benchmark_alone_is_something_to_run(async_session) -> None:

@@ -200,7 +200,7 @@ def test_the_tool_bridge_resolves_the_persisted_key(
 
     _write_config(tmp_path, embedder="openai")
     _write_env(tmp_path, OPENAI_API_KEY="sk-from-dotenv")
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".repowise" / "vectors").mkdir(parents=True, exist_ok=True)
 
     seen: dict = {}
 

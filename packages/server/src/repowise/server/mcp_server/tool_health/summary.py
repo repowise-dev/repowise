@@ -86,6 +86,9 @@ def _gap_analysis(metrics: list[HealthFileMetric]) -> dict[str, Any]:
       whenever any file is below target, and per-file shares sum to 100%; the
       net gap would let one large file exceed 100% (issue #1437).
 
+    An average already at target carries ``target_met`` in place of the net
+    gap and the files needed to close it.
+
     Pure over the metrics in hand.
     """
     total_nloc = sum(max(m.nloc, 1) for m in metrics)
@@ -120,10 +123,19 @@ def _gap_analysis(metrics: list[HealthFileMetric]) -> dict[str, Any]:
                 return i
         return len(below)
 
-    # At or above target there is nothing to reach, but the gross gap still
-    # stands while any file is below target.
     # Rounded first, so a gap reported as 0 never needs a file to close it.
     reachable = round(max(net_gap, 0))
+    if not reachable:
+        # The average is at target, so there is nothing to reach; the gross gap
+        # still stands while any file is below it. Zero reach counts beside a
+        # four-digit files_below_target read as a contradiction, so the block
+        # says the target is met instead.
+        return {
+            "target_score": TARGET_SCORE,
+            "target_met": True,
+            "weighted_gross_gap_points": round(gross_gap),
+            "files_below_target": len(below),
+        }
     return {
         "target_score": TARGET_SCORE,
         "weighted_gap_points": reachable,

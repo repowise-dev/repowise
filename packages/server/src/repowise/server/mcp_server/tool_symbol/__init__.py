@@ -100,6 +100,7 @@ from repowise.server.mcp_server._verify import (
     parse_live_symbols,
 )
 from repowise.server.mcp_server._workspace_routing import (
+    default_repo_in_scope,
     hint_misses,
     needs_routing,
     other_repo_roots,

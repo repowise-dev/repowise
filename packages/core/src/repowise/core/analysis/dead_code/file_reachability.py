@@ -39,7 +39,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.entry_candidacy import is_reachability_root
@@ -147,6 +147,8 @@ class ReachabilityRescues:
     #: Apex files a root or a live file reaches (see :mod:`apex_reachability`).
     #: ``None`` is "not checked" and resolves an Apex file to reachable.
     apex_live_files: AbstractSet[str] | None = None
+    #: Checkout used to distinguish licensed libraries from first-party C/C++ code.
+    repo_root: Path | None = None
 
 
 #: Prefix of an :class:`repowise.core.ids.ExternalId`, matched textually rather
@@ -291,7 +293,7 @@ def is_file_reachable(
     # routes, migration scripts. Reached from outside the import graph the same
     # way an entry point is, so this belongs to the question, not to the
     # analyzer that used to own the matcher.
-    if never_flag_path(path):
+    if never_flag_path(path, rescues.repo_root):
         return True
     if path in rescues.whitelist:
         return True

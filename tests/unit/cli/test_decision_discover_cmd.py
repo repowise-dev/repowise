@@ -22,6 +22,15 @@ def test_text_is_the_prompt_as_is(tmp_path):
     assert result.output == render_add() + "\n"
 
 
+def test_the_discover_prompt_settles_the_setup_step(tmp_path):
+    """The pass cannot see records left as background: running the prompt is the step."""
+    from repowise.core.setup_state import steps_ran
+
+    _seed_wiki_db(tmp_path, [])
+    CliRunner().invoke(cli, ["decision", "discover", str(tmp_path)])
+    assert steps_ran(tmp_path) == {"decisions_unchecked": 0}
+
+
 def test_json_carries_kind_ids_and_text(tmp_path):
     _seed_wiki_db(tmp_path, [])
 

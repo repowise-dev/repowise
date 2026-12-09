@@ -150,6 +150,9 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "fix_history",
             "branch_overlap",
             "cross_repo",
+            "in_repo_breaks",
+            "measured.functions[]",
+            "measured",
             "patch_coverage.files[]",
             "patch_coverage",
             "impacted_tests",
@@ -196,7 +199,17 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "candidate_files",
         ),
         expansion_argument="include",
-        protected=("answer", "confidence", "citations", "next_action_hint", "degraded"),
+        # ``measured`` and ``errors`` are at most three rows or groups the
+        # protected ``answer`` names.
+        protected=(
+            "answer",
+            "confidence",
+            "citations",
+            "next_action_hint",
+            "degraded",
+            "measured",
+            "errors",
+        ),
         requested_projections=(
             (
                 "evidence",
@@ -305,14 +318,20 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
         protected=("title", "architecture", "entry_points"),
         requested_projections=(
             ("outline", ("outline.sections[]", "outline", "outline_hint")),
-            ("tour", ("guided_tour", "guided_tour_hint", "reading_order",
-                      "reading_order_hint")),
+            ("tour", ("guided_tour", "guided_tour_hint", "reading_order", "reading_order_hint")),
             ("decisions", ("key_decisions",)),
             ("graph", ("community_summary",)),
             ("ownership", ("knowledge_map",)),
             ("content", ("content_md",)),
-            ("tools", ("tool_surface.opt_in", "tool_surface.tools[]",
-                       "tool_surface.recipes[]", "tool_surface")),
+            (
+                "tools",
+                (
+                    "tool_surface.opt_in",
+                    "tool_surface.tools[]",
+                    "tool_surface.recipes[]",
+                    "tool_surface",
+                ),
+            ),
             ("actions", ("next_actions.quarter.actions[]",)),
         ),
     ),
@@ -327,6 +346,7 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "untested_complexity[]",
             "doc_drift.findings[]",
             "performance_measured.in_tests[]",
+            "performance_measured.benchmarks[]",
             "test_findings[]",
             "top_findings[]",
             "findings[]",
@@ -339,6 +359,10 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "refactoring_summary",
             "performance_opportunities[]",
             "performance_summary",
+            # A run's covering function goes before any measured row it sits beside.
+            "performance_measured.runs[].covering",
+            "performance_measured.routes[]",
+            "performance_measured.statements[]",
             "performance_measured.rows[]",
             "high_leverage_files[]",
             "secondary_rankings",
@@ -570,9 +594,7 @@ def _requested_shed_keys(
     return frozenset(keys)
 
 
-def _prioritised_shed_order(
-    order: tuple[str, ...], requested: frozenset[str]
-) -> tuple[str, ...]:
+def _prioritised_shed_order(order: tuple[str, ...], requested: frozenset[str]) -> tuple[str, ...]:
     """Move what the caller asked for to the back of the shed order.
 
     Within that tail every trimmable key runs before any whole-block drop, so
@@ -599,7 +621,9 @@ def _values_at(response: dict[str, Any], stem: str) -> list[Any]:
     found = (
         [row.get(field) for row in node if isinstance(row, dict)]
         if field and isinstance(node, list)
-        else [] if field else [node]
+        else []
+        if field
+        else [node]
     )
     return [value for value in found if value]
 
@@ -687,9 +711,7 @@ def _stamp_accounting(result: dict[str, Any], *, limit: int, tier: str) -> None:
         budget["serialized_chars"] = measured
 
 
-def _stamp_completeness(
-    result: dict[str, Any], contract: ResponseBudgetContract
-) -> None:
+def _stamp_completeness(result: dict[str, Any], contract: ResponseBudgetContract) -> None:
     """Roll the per-collection reduction counts up into one ``_meta`` block.
 
     Every reducing pass already leaves ``<field>_total`` beside
@@ -740,9 +762,7 @@ def _stamp_completeness(
         if isinstance(row, dict) and isinstance(row.get("total"), int):
             record(row["total"], int(row.get("emitted") or 0), row.get("reason"))
 
-    completeness: dict[str, Any] = {
-        "capped": shown < total or bool(result.get("truncated"))
-    }
+    completeness: dict[str, Any] = {"capped": shown < total or bool(result.get("truncated"))}
     # "0 of 0" is a collection that had nothing to reduce, and reads as
     # nothing served.
     if counted and total:
@@ -756,9 +776,7 @@ def _stamp_completeness(
         meta["floor"] = sorted(floors)
 
 
-def _slim_accounting(
-    result: dict[str, Any], *, limit: int, tier: str, trimmed: bool
-) -> None:
+def _slim_accounting(result: dict[str, Any], *, limit: int, tier: str, trimmed: bool) -> None:
     """Keep the accounting blocks only where they carry news.
 
     ``completeness`` stays when something was capped and ``response_budget``
@@ -812,6 +830,7 @@ def _emergency_fit(
         and key not in {"truncated", "omission_marker"}
         and not key.endswith(("_total", "_emitted", "_reduced_reason"))
     ]
+
     # Biggest first, but never a requested block while an unrequested one is
     # still there to drop.
     def order(item: str) -> tuple[bool, int]:
@@ -884,18 +903,14 @@ def _emergency_fit(
             kept = value[: len(value) // 2] if len(value) > 1 else []
             collector.add(f"{path} reduced by final budget guard", dropped)
             container[key] = kept
-            container[f"{key}_total"] = max(
-                len(value), int(container.get(f"{key}_total") or 0)
-            )
+            container[f"{key}_total"] = max(len(value), int(container.get(f"{key}_total") or 0))
             container[f"{key}_emitted"] = len(kept)
             container[f"{key}_reduced_reason"] = "response_budget"
         else:
             # Keep as much as the budget actually allows rather than a fixed
             # floor: cutting a 33k body to 800 characters costs the caller the
             # whole read to save bytes the budget never asked for.
-            keep = max(
-                _MIN_KEPT_TEXT_CHARS, limit - (before - len(value)) - _MARKER_RESERVE_CHARS
-            )
+            keep = max(_MIN_KEPT_TEXT_CHARS, limit - (before - len(value)) - _MARKER_RESERVE_CHARS)
             cut = value.rfind("\n", 0, keep)
             if cut >= _MIN_KEPT_TEXT_CHARS:
                 keep = cut + 1
@@ -1045,9 +1060,9 @@ def enforce_response_budget(
     _stamp_completeness(result, contract)
     _stamp_accounting(result, limit=limit, tier=tier)
     if response_chars(result) > limit:
-        result.setdefault("_meta", {}).setdefault("response_budget", {})[
-            "enforcement_error"
-        ] = "protected response fields exceed the declared budget"
+        result.setdefault("_meta", {}).setdefault("response_budget", {})["enforcement_error"] = (
+            "protected response fields exceed the declared budget"
+        )
         _stamp_accounting(result, limit=limit, tier=tier)
     if not full_meta(tool):
         trimmed = (

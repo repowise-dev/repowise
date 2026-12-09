@@ -10,7 +10,7 @@ from typing import Any
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
 from repowise.core.code_origin import code_origin
 
-from .calls import _call_findings, _tls_verify_off_lines
+from .calls import _call_findings, _is_native_declaration, _tls_verify_off_lines
 from .credentials import (
     _PEM_BODY_LINE,
     _PEM_HEADER_LINE,
@@ -25,9 +25,12 @@ from .credentials import (
 from .masking import mask_comments_and_strings, mask_dialect, source_lines
 from .paths import (
     _PROSE_EXTENSIONS,
+    PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
     _is_low_for_path,
     _is_low_severity_path,
+    _is_native_source,
+    is_public_client_key,
 )
 from .patterns import (
     _ANY_PATTERN,
@@ -44,10 +47,17 @@ from .patterns import (
 from .refinements import (
     _interpolates_sql_value,
     _is_html_type_annotation,
+    _lower_committed_keystore_passwords,
     _match_starting_in,
     _weak_hash_is_an_id,
 )
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, marker_silences
+
+
+def _around(lines: list[str], lineno: int) -> str:
+    """The lines either side of *lineno* that a public client key is judged by."""
+    reach = PUBLIC_CLIENT_CONTEXT_LINES
+    return "\n".join(lines[max(0, lineno - 1 - reach) : lineno + reach])
 
 
 def _is_duplicate_secret(
@@ -91,12 +101,23 @@ def _match_fstring_sql(
     return None
 
 
-def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> list[dict]:
-    """Scan *source* text and symbol names; return finding dicts. No I/O."""
+def scan_source(
+    file_path: str,
+    source: str,
+    symbols: Iterable[Any] = (),
+    *,
+    repo_root: str | None = None,
+) -> list[dict]:
+    """Scan *source* text and symbol names; return finding dicts.
+
+    *repo_root* lets the origin read the folders around the file (a docs site's
+    config, a data folder's contents), as indexing does; without it only the
+    path rules apply and nothing is read from disk.
+    """
     findings: list[dict] = []
     lines = source_lines(source)
     is_prose = file_path.lower().endswith(_PROSE_EXTENSIONS)
-    origin = code_origin(file_path, source)
+    origin = code_origin(file_path, source, repo_root=repo_root)
     secrets_only = is_prose or _holds_no_written_code(file_path, origin)
 
     # Masking is the costly step and most files match no pattern at all, so
@@ -126,8 +147,9 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
     # Line-by-line pattern scan. A line's edges and the newline around it read
     # alike to every lookaround in ``_ANY_PATTERN``, so a file the whole-source
     # search rejects has no matching line, and most files are such.
-    is_low_sev_file = _is_low_severity_path(file_path)
+    is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
+    is_native = _is_native_source(file_path)
     tls_lines: list[set[int] | None] = []
     scan_lines = lines if _ANY_PATTERN.search(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
@@ -140,7 +162,7 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
                 continue
             if secrets_only and kind not in SECRET_KINDS:
                 continue
-            if is_python and kind in _JS_ONLY_KINDS:
+            if (is_python or is_native) and kind in _JS_ONLY_KINDS:
                 continue
             if kind in _MASKED_KINDS:
                 match = pattern.search(masked_line(lineno, line))
@@ -159,6 +181,12 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
                 match = _match_starting_in(pattern, line, masked_line(lineno, line))
                 if match and _weak_hash_is_an_id(line, mask()[1], lineno, match.start()):
                     match = None
+                # ``static Error md5(...)`` and ``constexpr Sha1()`` define the hash.
+                if match and is_native:
+                    above = mask()[1][max(0, lineno - 4) : lineno - 1]
+                    before = "\n".join([*above, masked_line(lineno, line)[: match.start()]])
+                    if _is_native_declaration(before):
+                        match = None
             elif kind in _KEYWORD_KINDS:
                 # ``password = "..."`` in a comment or docstring is an example.
                 match = _match_starting_in(pattern, line, masked_line(lineno, line))
@@ -181,8 +209,6 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
-                    if is_low_sev_file:
-                        severity = "low"
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
@@ -221,8 +247,6 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
                 val = match.group(1) if match.groups() else ""
                 if not _is_secret_value(kind, val):
                     continue
-                if is_low_sev_file:
-                    severity = "low"
             start_line = source.count("\n", 0, match.start()) + 1
             end_line = source.count("\n", 0, match.end()) + 1
             if kind == "private_key_pem":
@@ -266,8 +290,14 @@ def scan_source(file_path: str, source: str, symbols: Iterable[Any] = ()) -> lis
             finding["snippet"] = _redaction(lines[finding["line"] - 1].strip())
 
     for finding in findings:
-        if _is_low_for_path(finding["kind"], is_low_sev_file, origin):
+        if _is_low_for_path(finding["kind"], is_low_sev_file, origin) or (
+            finding["kind"] == "google_api_key"
+            and is_public_client_key(file_path, _around(lines, finding["line"]))
+        ):
             finding["severity"] = "low"
+    _lower_committed_keystore_passwords(
+        findings, file_path, lines, lambda: mask()[1], repo_root
+    )
 
     # Symbol-name scan (informational / low). Machine output and declarations
     # hold no written code, so their names are not ours to flag.
@@ -311,17 +341,19 @@ def scan_source_map(
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
     allowlisted: Callable[[str], bool] | None = None
+    root: str | None = None
     for pf in parsed_files:
         path = pf.file_info.path
         if allowlisted is None:
-            allowlisted = secret_path_allowlist(_repo_root(pf.file_info))
+            root = _repo_root(pf.file_info)
+            allowlisted = secret_path_allowlist(root)
         raw = source_map.get(path, b"")
         if isinstance(raw, (bytes, bytearray)):
             source_text = raw.decode("utf-8", errors="replace")
         else:
             source_text = raw or ""
         scanned_paths.append(path)
-        findings = scan_source(path, source_text, pf.symbols)
+        findings = scan_source(path, source_text, pf.symbols, repo_root=root)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
         if findings and IGNORE_TOKEN in source_text:

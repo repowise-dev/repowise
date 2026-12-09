@@ -9,6 +9,7 @@ true and new, and is silent otherwise:
   * index behind   → indexed vs HEAD with a changed-file count, and the
     target-scoped trust rule (stale_warning only when a served file changed);
   * the rewrite hook installed but ``repowise`` off PATH → one line saying so;
+  * setup unfinished and the agent pass offered → one line pointing at it;
   * with ``decisions.session_start`` on, the relevance-ranked decisions block
     (see :mod:`.decision_inject`), scored against what this session touches.
 
@@ -28,7 +29,7 @@ from pathlib import Path
 # The leaf module, not the ``helpers`` facade: the facade imports rich and
 # asyncio, which every hook call would pay at import.
 from repowise.cli._helpers.git import as_commit_id
-from repowise.core.agent_steer import AGENT_STEER
+from repowise.core.agent_steer import AGENT_STEER_DEFERRED
 
 from ._shared import _checkout_root, _find_repo_root, emitting_build
 from .bash_staleness import _read_in_flight_marker
@@ -48,6 +49,7 @@ def _session_decision_block(
         return None
     return _decision_block(repo_path, session_id, checkout)
 
+
 #: The tools this block points a fresh session at. **Entry points only.**
 #:
 #: ``get_symbol`` used to be in this list and is deliberately not. It is a
@@ -62,18 +64,29 @@ def _session_decision_block(
 _CORE_TOOLS = "get_answer, get_context, search_codebase, get_risk"
 
 
-def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
-    """Return the session context block, or None outside indexed repos."""
+def _indexed_repo(cwd: str) -> tuple[Path, str] | None:
+    """Return the repo root and indexed commit, or None without a valid index."""
     repo_path = _find_repo_root(Path(cwd))
     if repo_path is None:
         return None
     try:
         state = json.loads((repo_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
         return None
     last_sync = state.get("last_sync_commit")
     if not isinstance(last_sync, str) or not last_sync:
         return None
+    return repo_path, last_sync
+
+
+def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
+    """Return the session context block, or None outside indexed repos."""
+    indexed_repo = _indexed_repo(cwd)
+    if indexed_repo is None:
+        return None
+    repo_path, last_sync = indexed_repo
 
     checkout = _checkout_root(Path(cwd), repo_path)
     if checkout != repo_path:
@@ -82,9 +95,9 @@ def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
         freshness = _freshness_block(repo_path, last_sync)
     # Every line here is paid for the whole session, so each one is said only
     # when it is true and not already in the agent's context.
-    lines = [line for line in (freshness, _distill_off_path_note()) if line]
+    lines = [line for line in (freshness, _distill_off_path_note(), _setup_line(repo_path)) if line]
     if not _has_agent_block(checkout):
-        lines.insert(0, AGENT_STEER)
+        lines.insert(0, AGENT_STEER_DEFERRED)
 
     # Relevance-ranked standing decisions for this session's working set;
     # silent whenever nothing clears the floor (see decision_inject).
@@ -100,6 +113,33 @@ def _handle_claude_session_start(cwd: str, session_id: str = "") -> str | None:
     # which a transcript otherwise cannot recover; the ledger stamps every row
     # for the same reason.
     return f"[repowise {emitting_build()}] " + "\n".join(lines)
+
+
+def _handle_claude_subagent_start(cwd: str) -> str | None:
+    """Return the steer for a subagent, or None outside indexed repos.
+
+    The built-in Explore, Plan and web-fetch agents never see the CLAUDE.md
+    block, nor does any agent defined with ``omitClaudeMd``, and a parent's
+    brief may not pass the steer on, so this emits without checking
+    ``_has_agent_block``. Freshness, decisions and setup lines are
+    omitted: the parent already has them, and every line costs subagent tokens.
+    """
+    if _indexed_repo(cwd) is None:
+        return None
+    return f"[repowise {emitting_build()}] {AGENT_STEER_DEFERRED}"
+
+
+def _setup_line(repo_path: Path) -> str | None:
+    """One line while the finish-setup pass is offered, from the last full read.
+
+    Reads ``.repowise/setup.json`` only (:mod:`repowise.core.setup_state`):
+    the steps themselves take the index and a walk of the checkout, which a
+    hook does not pay for. Silent once setup is done or the pass dismissed.
+    """
+    from repowise.core.setup_state import offered_steps, session_setup_line
+
+    steps = offered_steps(repo_path)
+    return session_setup_line(steps) if steps else None
 
 
 #: The opening marker of the block ``repowise init`` writes into ``CLAUDE.md``
@@ -143,7 +183,9 @@ def _distill_off_path_note() -> str:
     if shutil.which("repowise") is not None:
         return ""
     try:
-        settings = (Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8")
+        from repowise.cli.editor_integrations.claude_config import _claude_code_settings_path
+
+        settings = _claude_code_settings_path().read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
     return _DISTILL_OFF_PATH if "repowise-rewrite" in settings else ""
@@ -155,10 +197,6 @@ def _freshness_block(repo_path: Path, last_sync: str) -> str | None:
     A current index is what the agent assumes already (the ``CLAUDE.md`` block
     carries the indexed commit), and a HEAD git cannot read is no fact at all,
     so both stay silent. Only drift is news.
-
-    A sidechain has no SessionStart, so a subagent's emissions are attributable
-    through the ledger's ``build`` column only. That is a real gap, stated
-    rather than papered over.
     """
     head = _git_head(repo_path)
     if head is None or head == last_sync:

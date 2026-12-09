@@ -37,11 +37,10 @@ import structlog
 log = structlog.get_logger(__name__)
 
 # ``spawn`` rather than the POSIX default ``fork``: graph metrics run after
-# ingestion, and in a workspace init an earlier repo's doc generation may have
-# already imported LanceDB (whose ``lance`` core is not fork-safe and installs
-# an ``os.register_at_fork`` hook that can deadlock the child). Clean spawned
-# workers never inherit that runtime. Same rationale as the parse pool in
-# ``pipeline/phases/ingestion.py`` (issue #678).
+# ingestion, by which point the parent may hold native runtimes and threads
+# (embedding SDK clients, lancedb when it converts an old vector store) that a
+# forked child inherits half-initialised. Clean spawned workers inherit none.
+# Same rationale as the parse pool in ``pipeline/parse_pool.py`` (issue #678).
 _MP_SPAWN = multiprocessing.get_context("spawn")
 
 # Upper bound on pool size, independent of how many cores the host has.

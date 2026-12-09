@@ -217,6 +217,10 @@ def render_update_advisory(console: Console, check) -> bool:
     """
     if not check.update_available or not check.latest_version:
         return False
+    from repowise.cli.platform import telemetry
+
+    # Whether the notice moves anyone is measured against this.
+    telemetry.add_command_outcome(update_notice_shown=True)
     caveat = windows_upgrade_caveat()
     if caveat:
         console.print(

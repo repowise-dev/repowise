@@ -156,3 +156,31 @@ def test_reparse_repo_skips_the_file_that_fails(monkeypatch, small_repo: Path) -
     paths = sorted(p.file_info.path for p in parsed)
     assert paths == ["good_a.py", "good_b.py"]
     assert sorted(source_map) == ["good_a.py", "good_b.py"]
+
+
+def test_a_pool_fallback_is_a_notice_not_a_degradation(monkeypatch) -> None:
+    """Every file is still parsed, so the run must not end with gaps over it."""
+    import asyncio
+
+    messages: list[tuple[str, str]] = []
+
+    class _Progress:
+        def on_message(self, level: str, text: str) -> None:
+            messages.append((level, text))
+
+    def _fallback_then_parse(to_parse, *, on_done, on_fallback, macro_facts):
+        on_fallback(RuntimeError("pool died"))
+        return [object() for _ in to_parse]
+
+    monkeypatch.setattr(ing, "parse_guarded", _fallback_then_parse)
+
+    async def _run() -> None:
+        await ing._parse_misses(
+            _to_parse("a.py"), _Progress(), fallback_event="parse_fallback", warn_on_fallback=True
+        )
+        await asyncio.sleep(0)  # the notice is scheduled onto the loop
+
+    asyncio.run(_run())
+
+    assert [level for level, _ in messages] == ["notice"]
+    assert "Parallel parsing unavailable (pool died)" in messages[0][1]

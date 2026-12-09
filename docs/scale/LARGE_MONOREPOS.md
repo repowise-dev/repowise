@@ -14,22 +14,26 @@ workers:
 |---|---:|---:|---:|---:|---:|
 | elastic/elasticsearch | 34,315 | 4.0M | 52 min | 7.8 GiB | 4.2 GiB |
 | dotnet/runtime | 58,924 | 15.0M | 120 min | 11.7 GiB | 7.7 GiB |
-| ClickHouse/ClickHouse | 93,604 | 4.29M | 98 min | 25.0 GiB | 2.6 GiB |
+| ClickHouse/ClickHouse | 93,604 | 4.29M | 70 min | 10.6 GiB | 3.4 GiB |
 
-ClickHouse ran on a full clone with all 321,097 commits: 62,167 files indexed
-(C++, C, Python, SQL, shell), 249,188 symbols, a 742,968-edge graph. About
-15 GiB of its peak is a one-time `git commit-graph write` over that history,
-running beside the graph build. With PostgreSQL as the store the first index
-takes 94 min, with a 1.9 GiB database. MCP answers on the finished index,
-p50: `get_context` 0.24 s, `get_symbol` 0.29 s, `search_codebase` 2.3 s,
+ClickHouse ran on repowise 0.61 with PostgreSQL as the store, on a full clone
+with all 321,097 commits and `--commit-limit 22000`: 62,167 files indexed
+(C++, C, Python, SQL, shell), 249,188 symbols, a 756,434-edge graph.
+Peak memory is the whole indexer process tree, git included; git's own
+processes peak at 3.6 GiB, during the history pass. PostgreSQL, on the same
+machine, peaks at 5.1 GiB with a 2.0 GiB database (the index on disk is that
+database plus 1.3 GiB under `.repowise/`). With SQLite as the store the first
+index takes 95 min at 11.1 GiB. MCP answers on the finished index, p50:
+`get_context` 0.24 s, `get_symbol` 0.29 s, `search_codebase` 2.3 s,
 `get_answer` 6.3 s (PostgreSQL: 0.16, 0.09, 1.2 and 5.9 s).
 
 More rows and the method: [BENCHMARKS.md](../BENCHMARKS.md#scale).
 
 A machine with 8 vCPUs, 32 GB of RAM and 50 GB of free disk indexes a 4M-line
-repository with its full history; give it 64 GB of RAM when PostgreSQL runs on
-the same machine. The first index is a one-time cost; after it,
-`repowise update` re-analyses only what each commit changed.
+repository with its full history, with PostgreSQL on the same machine: the
+indexer and PostgreSQL together peak under 16 GiB. The first index is a
+one-time cost; after it, `repowise update` re-analyses only what each commit
+changed.
 
 ## 1. Prepare the checkout
 
@@ -50,6 +54,20 @@ clone of ClickHouse kept 9,715 of them, each a 6 s full-tree diff, which
 added about an hour to the history pass. If you already have a shallow
 clone, run `git fetch --unshallow` before the first index.
 
+**Commit graph.** Blame, which gives owners and line ages, reads a
+changed-path commit graph that `repowise init` writes into the repository's
+own `.git/objects/info/commit-graphs` (`git commit-graph write --split
+--changed-paths`). With it each blame skips the commits that did not touch its
+file: on a 97,847-commit repository 400 blames took 14.5 s instead of 102.5 s,
+after a 14 s write that added 7.1 MB. Git reads the same graph for the
+`git log -- <path>` and `git blame` you run yourself, and `repowise update`
+appends only its new commits. A graph the repository already has is extended,
+and one written by `git gc` without filters is replaced. An index with fewer
+than 100 code files to blame writes none, and neither does a shallow clone,
+where git ignores commit graphs. Set `commit_graph: false` in
+`.repowise/config.yaml` to keep `.git` untouched: init then writes the graph to
+a temporary directory and deletes it after the history pass.
+
 **C and C++ include paths.** repowise resolves `#include` lines through
 `compile_commands.json` when it finds one at the repo root or in `build/`,
 alongside the CMake and Bazel target files it reads on its own. A CMake
@@ -61,6 +79,12 @@ cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 For Bazel, generate it with a compile-commands extractor (for example
 `hedron_compile_commands`) and leave the file at the repo root.
+
+Databases written for MSVC `cl.exe` or `clang-cl` (Sharpmake, FASTBuild
+`-compdb`, Unreal's `GenerateClangDatabase`) work as well: `/I` and
+`/external:I` paths, Windows command lines and `@file` response files are
+read. If the file lives elsewhere, point `compile_commands` in
+`.repowise/config.yaml` at it or at its folder.
 
 Python and Scala need no setup: Python imports resolve from the tree, and
 Scala resolves through the shared JVM index, reading SBT and Mill build files
@@ -109,7 +133,10 @@ Git submodules are skipped by default; `--include-submodules` indexes them.
 | Best for | One machine, one user | A shared server, the web UI and MCP for a team |
 | Setup | Nothing: `.repowise/` in the repo | PostgreSQL with the `pgvector` extension available |
 
-For PostgreSQL:
+For PostgreSQL, the `repowise[postgres]` extra keeps the index itself in
+PostgreSQL. It is not the `repowise-postgres` plugin (`repowise plugins add
+postgres`), which reads your production database's statement statistics
+([Postgres](../reference/PLUGINS.md#postgres)).
 
 ```bash
 pip install "repowise[postgres]"

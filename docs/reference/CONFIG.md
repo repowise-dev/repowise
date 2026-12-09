@@ -11,13 +11,14 @@ Everything Repowise knows about your repository, created at the repo root by
 ```
 .repowise/
 ├── wiki.db             # SQLite database: all pages, symbols, graph, git metadata, decisions
-├── lancedb/             # Vector search index (LanceDB)
+├── vectors/             # Vector search index (manifest.json + seg-* files), written once an embedder is set
 ├── omissions/           # Distill omission store + savings ledger (omissions.db)
 ├── config.yaml          # Provider, model, embedder, exclude patterns, distill/mcp/refactoring blocks
 ├── events.jsonl         # Typed events as CloudEvents JSON lines (the jsonl event sink)
 ├── events.key           # Random key the owner digests in component snapshots are made with
 ├── health-rules.json    # Per-file code-health marker overrides
 ├── state.json           # Last sync commit, page counts, token usage
+├── content_baseline.json # File content fingerprints, kept only while the folder has no git commit
 ├── mcp.json             # MCP server configuration
 └── .env                 # API keys (gitignored automatically)
 ```
@@ -50,7 +51,7 @@ column names it and says whether it or the file wins.
 
 ```yaml
 provider: anthropic
-model: claude-sonnet-4-6
+model: claude-haiku-5-5
 embedder: mock
 embedding_model: text-embedding-3-small
 reasoning: auto
@@ -80,12 +81,14 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `max_file_pages` | unset | >= 0 | Most per-file pages to write; 0 means every file. Unset lets the repo size decide. |  |
 | `folder_coverage` | `[]` |  | Least share of files per folder that get their own page, as "glob=0.5". |  |
 | `enable_onboarding` | `true` |  | Write the onboarding pages. |  |
-| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
+| `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
 | `embedding_model` | unset |  | The embedding model id. Unset uses the embedder's default. | `REPOWISE_EMBEDDING_MODEL` (wins over the file) |
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
 | `follow_renames` | `false` |  | Follow files across renames in git history. |  |
+| `commit_graph` | `true` |  | Keep a changed-path commit graph in the repo's .git (objects/info/commit-graphs), so blame and file history read less of a long history. Off leaves .git untouched. |  |
 | `sql_dialect` | unset |  | SQL dialect for parsing .sql files (a sqlglot name such as postgres). |  |
+| `compile_commands` | unset |  | Where compile_commands.json is, for C and C++ include paths: the file or its folder, relative to the repo root or absolute. Unset: the repo root, then build/. |  |
 | `forges.hosts` | `{}` |  | Which forge a self-hosted git host is: host to github, gitlab, azure, bitbucket or generic. |  |
 | `editor_setup` | `true` |  | Let update keep agent and editor files current. init --no-editor-setup writes false, which leaves them alone. |  |
 | `changes.outcome_fix_days` | `30` | 1-365 | Days after a change in which fix commits to its files are counted. |  |
@@ -265,8 +268,8 @@ distill:
   enabled: true
   commands:
     enabled: true
-    permission: allow
-    families: {test_output: allow, git_diff: deny}
+    permission: ask
+    families: {test_output: ask, git_diff: deny}
     disabled_filters: []          # e.g. [logs]
   omission_store: {ttl_days: 7, max_mb: 50}
 ```
@@ -276,17 +279,25 @@ distill:
 |-----|---------|--------|--------------|
 | `enabled` | `true` |  | Master switch for distill in this repo. |
 | `commands.enabled` | `true` |  | Let the agent hook rewrite noisy shell commands through repowise distill. |
-| `commands.permission` | `allow` | `ask`, `allow`, `off` | How a rewrite is approved: allow, ask each time, or off. |
+| `commands.permission` | unset | `ask`, `allow`, `off` | How a rewrite is approved: unset follows your Claude Code rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this file arrives with every clone. |
 | `commands.families` | `{}` |  | Per output family: allow, ask, off or deny. |
 | `commands.disabled_filters` | `[]` |  | Filters never applied, by name (for example logs). |
 | `omission_store.ttl_days` | `7` | > 0 | Days a dropped piece of output stays recoverable. |
 | `omission_store.max_mb` | `50` | > 0 | Size cap of the store of dropped output; oldest goes first. |
 <!-- END GENERATED settings:distill -->
 
-- `allow` auto-approves rewrites for the main agent and every subagent. It is
-  not an escalation: a rewrite is always `repowise distill <one recognized
-  command>` from a closed family set. `ask` shows each for approval; `off`
-  disables rewrites here.
+- Unset, a rewrite follows your Claude Code rules for the command as written:
+  a command your deny or ask rules match is not rewritten, and one your allow
+  rules cover runs distilled without a prompt. With no rule, a read-only
+  command (`git_status`, `git_log`, `git_diff`, `git_diff_stat`,
+  `search_results`, `file_listing`, `logs`, `file_read`, and `tsc --noEmit`)
+  runs without a prompt, and `test_output`, `lint_output`, `build_output`,
+  `install_output` and `infra_plan` ask, because they run project code. A chain
+  runs without a prompt only when every part does. `ask`, globally or per
+  family, asks even for an allowed command; `off` disables rewrites.
+- `allow` is ignored here, because this file arrives with every clone;
+  `repowise doctor` warns when it finds one. To keep a command distilled
+  without a prompt, allow it in Claude Code (for example `Bash(pytest:*)`).
 - Filter names: `test_output`, `build_output`, `lint_output`, `install_output`,
   `infra_plan`, `git_status`, `git_log`, `git_diff`, `git_diff_stat`,
   `search_results`, `file_listing`, `file_read`, `logs`. `repowise doctor` checks them
@@ -358,15 +369,16 @@ overrides a key for one session.
 
 ## The `mcp:` block
 
-Chooses the tools the MCP server advertises. The default is curated: 10 tools
-in single-repo mode, plus `list_repos` in workspace mode. `repowise mcp
---tools` / `--all` override it for one launch.
+Chooses the tools the MCP server advertises. The default is curated: Claude
+Code gets the 10 tools of the `standard` profile, and clients that load every
+schema up front get the five-tool `core` profile; `list_repos` joins in
+workspace mode. `repowise mcp --tools` / `--all` override it for one launch.
 
 <!-- BEGIN GENERATED settings:mcp (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does |
 |-----|---------|--------------|
 | `tools` | unset | Which MCP tools are offered, for every client: a profile (core, lean, standard, all), optionally followed by +name or -name; +name or -name alone to adjust each client's default; or plain names as the exact list. Unset: Claude Code gets standard, clients that load every schema up front get core. |
-| `always_load` | `false` | Claude Code only: load the four read tools (get_answer, get_context, search_codebase, get_symbol) from the first turn instead of through tool search, for about 2k to 2.6k more tokens per turn, depending on the model. |
+| `always_load` | `false` | Claude Code only: load the four read tools (get_answer, get_context, search_codebase, get_symbol) from the first turn instead of through tool search, for about 2.5k more tokens a turn. |
 <!-- END GENERATED settings:mcp -->
 
 | `tools` value | Effect |
@@ -374,6 +386,8 @@ in single-repo mode, plus `list_repos` in workspace mode. `repowise mcp
 | `["+name", "-name"]` | Add to or remove from the default set. |
 | `["get_answer", "get_context"]` | Unprefixed: an explicit allowlist. |
 | `all` | Everything available. |
+| `standard` | The ten default tools. |
+| `core` | `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_why`. |
 | `lean` | `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_risk`, `get_why` (plus `list_repos` in workspace mode), small enough for Claude Code to keep every schema loaded. |
 
 The seven opt-in tools are `get_dependency_path`, `get_execution_flows`,
@@ -448,6 +462,7 @@ decisions:
 | `sync` | `false` |  | Send this repo's decisions to and from its copy on repowise.dev on update. |
 | `session_start` | `false` |  | Open each agent session with the decisions relevant to its work. |
 | `upkeep_prompt` | `false` |  | After a commit, ask the agent to settle the decisions it touched. |
+| `stop_prompt` | `false` |  | Ask an agent that stops after real work without recording a decision to record one or say there is none, committed or not; again after more work, up to three times a session. |
 | `update_mining` | unset |  | Let repowise update call a model to find decisions in new commits and PRs. Unset: off, unless the decisions block names a preset or lists sources, which keeps an older setup mining. |
 | `discovery.max_sessions` | `12` | 1-24 | Most sessions read in one discovery pass. |
 | `discovery.max_input_tokens` | `30000` | 2000-60000 | Most input tokens one discovery pass may send. |
@@ -922,25 +937,55 @@ agent_provenance:
 ## The `evidence:` block
 
 Caps on the runtime evidence `repowise evidence add` stores (profiles,
-benchmark results, test timings, query counts). A capped run keeps its
-costliest entries and counts the rest, so a reader shows them as unknown,
-never as zero. How evidence is collected and joined:
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
+benchmark results, test timings, query counts, production statement and route
+windows), and the bars a measured function clears to be ranked and to lead. A
+capped run keeps its costliest entries and counts the rest, so a reader shows
+them as unknown, never as zero. How evidence is collected and joined:
+[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md) and
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. |
+| `max_file_mb` | `20` | > 0 | Largest evidence file read, in MB; a bigger one is refused before it is read. jfr print text, which repeats every frame of every sample, may be four times this, and a dotnet-trace speedscope export ten times. |
 | `max_symbols_per_run` | `1500` | >= 1 | Most functions stored from one profile, costliest self time (waits excluded) first; the rest are counted. |
 | `max_rows_per_run` | `30000` | >= 1 | Most benchmark, test or query rows stored from one run; the rest are counted. |
 | `history_runs` | `20` | >= 1 | Runs kept per workload and environment for each evidence kind; oldest go first. |
 | `max_runs` | `50` | >= 1 | Runs kept per evidence kind across all workloads; oldest go first, but each workload and environment always keeps its newest run, so the kind can exceed this by up to the number of workloads. |
+| `errors.max_workloads` | `20` | >= 1 | Most production error workloads (a Sentry project or an OpenTelemetry service, per environment) stored. A run of one more is not stored. Every workload keeps its newest run, so this bounds the error store. |
 | `rank_top_n` | `10` | >= 1 | A measured function is ranked when it is among this many production functions with the most self time in its run (built-ins and libraries it calls included, waits excluded). |
 | `rank_min_samples` | `30` | >= 1 | Fewest self samples on a function for it to be ranked; below this the run has not enough samples in repo code. Runs that count no samples rank by their order alone. |
-| `lead_min_share` | `0.05` | 0-1 | Share of all samples a ranked function needs, in a workload class that may lead, to become a lead candidate from one run. |
+| `lead_min_share` | `0.025` | 0-1 | Self share of the run's time a ranked function needs to count as a measured cost from one run. |
 | `lead_min_lower_bound` | `0.02` | 0-1 | Lower bound of the 95% interval on that share a lead candidate needs from one run. |
-| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. |
+| `lead_min_runs` | `2` | >= 2 | Independent runs, in workload classes that may lead, in which a function must be ranked to become a lead candidate without the share rule. Only each workload's deciding run counts: its newest run that ranks any function, or the run before when that one had uncommitted changes or was capped and does not hold the function. |
 <!-- END GENERATED settings:evidence -->
+
+## The `plugins:` block
+
+Settings that installed plugins declare, one block per plugin. When
+`plugins.<plugin>.<name>` has no value in the file, repowise reads
+`REPOWISE_PLUGIN_<PLUGIN>_<NAME>`. A credential is read from that variable
+or from the repository's git-ignored `.repowise/.env`, where
+`repowise config set-secret <VAR>` saves it. `repowise config list --area plugins` shows what the installed plugins
+declare, and `repowise plugins` shows which required ones still need a value.
+See [Settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin).
+
+```yaml
+plugins:
+  linear:
+    teams: [ENG]
+```
+
+The built-in `forge` issue source is always listed. It reads GitHub or GitLab
+issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set, for example
+with `gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN` (see
+[Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab)).
+
+<!-- BEGIN GENERATED settings:plugins (python scripts/gen_config_docs.py) -->
+| Key | Default | What it does | Env var |
+|-----|---------|--------------|---------|
+| `forge.bug_labels` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` (when the file is unset) |
+<!-- END GENERATED settings:plugins -->
 
 ## The `refactoring:` block
 
@@ -951,10 +996,10 @@ Cycle / Split File plans behind `repowise health --refactoring-targets`,
 <!-- BEGIN GENERATED settings:refactoring (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `enabled` | `true` |  | Work out refactoring plans in the health pass. |
 | `detectors.disabled` | `[]` |  | Refactoring detectors to silence, such as extract_class or split_file. |
 | `min_confidence` | unset | `low`, `medium`, `high` | Least confidence a refactoring plan needs to show. |
 | `llm.enabled` | `false` |  | Let a model write refactoring code when asked; indexing never calls it. |
+| `enabled` | `true` |  | Work out refactoring plans in the health pass. |
 <!-- END GENERATED settings:refactoring -->
 
 - Code generation uses chat's provider and model, and is the only part that
@@ -964,6 +1009,106 @@ Cycle / Split File plans behind `repowise health --refactoring-targets`,
   `min_confidence` query parameter can only narrow further.
 - Per-path disables use the `health-rules.json` glob mechanism markers use.
   Full reference: [REFACTORING.md](../layers/REFACTORING.md).
+
+## The `report:` block
+
+The repo report written after the first index: what Repowise found,
+in order, with a link and an agent prompt per item. The template version is
+free; with a configured provider one model call can write its prose.
+
+<!-- BEGIN GENERATED settings:report (python scripts/gen_config_docs.py) -->
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `first_look.enabled` | `true` | Write the repo report after the first index; the template version costs nothing. |
+| `first_look.llm` | `true` | Let one model call write the report's prose when a provider is configured and prose is on. |
+| `first_look.model` | `""` | Model for that call; empty uses the provider's cheap model, else its default. |
+<!-- END GENERATED settings:report -->
+
+## The `wiki:` block
+
+Each time a page is rewritten, the version it replaces is kept as history (the
+web UI's version list and diff read it). Only the newest versions are kept per
+page; older ones are deleted on the same write.
+
+<!-- BEGIN GENERATED settings:wiki (python scripts/gen_config_docs.py) -->
+| Key | Default | Values | What it does |
+|-----|---------|--------|--------------|
+| `page_versions_keep` | `10` | 1-100000 | Earlier versions kept per wiki page; older ones are deleted when the page is rewritten. |
+<!-- END GENERATED settings:wiki -->
+
+- The current page is never deleted; the cap counts earlier versions only.
+- A page no write touches is trimmed by `update`: each update that indexes a
+  commit checks whether any page is over the cap (milliseconds) and trims the
+  whole repository when one is. The first one after upgrading clears the old
+  history. Raising the cap deletes nothing.
+- A value repowise cannot use (not a whole number from 1 to 100000) trims
+  nothing until it is fixed; `repowise doctor` names it.
+- `wiki.db` does not shrink when versions go: SQLite reuses the freed space for
+  later writes before it grows the file. To get the disk back at once, run
+  `VACUUM` on `.repowise/wiki.db` with no `repowise` process open (it needs
+  free disk the size of the file). `repowise doctor` prints that command once
+  more than a quarter of the file is free space.
+
+## The `health:` and `performance:` blocks
+
+Switches for work you can turn off to save time, disk or memory. `repowise
+config list --area performance` and the web settings page show them in one
+Performance group, together with `wiki.page_versions_keep` and
+`refactoring.enabled`.
+
+<!-- BEGIN GENERATED settings:health (python scripts/gen_config_docs.py) -->
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `duplication.enabled` | `true` | Find duplicated code, which DRY violation findings, copied test assertion blocks and Extract Helper plans are built from. Off skips it in init and update and deletes its cache files under .repowise/. |
+<!-- END GENERATED settings:health -->
+
+<!-- BEGIN GENERATED settings:performance (python scripts/gen_config_docs.py) -->
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `warm_caches` | `true` | Build the MCP server's search caches right after an agent connects, so the first question is fast. Off leaves them to the first question that needs them. |
+<!-- END GENERATED settings:performance -->
+
+- `health.duplication.enabled: false` skips clone detection in `init` and
+  `update`, so what is built from clones goes with it: DRY violation and
+  duplicated assertion block findings, Extract Helper plans and the per-file
+  duplication share. The next update deletes `duplication_cache.pkl`,
+  `duplication_cache_delta.pkl` and `duplication_pairs.pkl` from `.repowise/`
+  (on a fresh index they are 14 to 24% of its size). The next `update` after
+  the change re-scores health without them; `get_health` says
+  `"duplication": "off: ..."` under `_meta.health_analysis` while it is off.
+  Turning it back on finds clones again on the next `update`.
+- `performance.warm_caches: false` stops the MCP server from building its
+  search caches right after an agent connects. The first `get_answer` or
+  `search_codebase` then builds what it reads (a few seconds on a large
+  index), and an idle session holds less memory until then. It applies to MCP
+  servers started after the change. The server also skips the warmup on its
+  own when the machine has less than 2 GB of free memory.
+
+## The `contracts:` block
+
+Contracts inside one repository, off by default. When on, `init` and `update`
+read the repo's HTTP routes and client calls, gRPC services, sockets and
+message topics into `.repowise/contracts.json` and link each caller to the
+route it reaches, across the repo's services. An update re-reads them only when
+a commit or an uncommitted edit touches a file that can hold one. Each run
+prints one line: contracts found, caller-to-route links inside the repo
+(`contract_links`), and links to other repos known only by host
+(`service_links`). The MCP tools read the links: `get_context` on a route file
+or handler says where in the repo it is called from, and on a client file which
+routes it calls; `get_change_risk` names the callers a change leaves without
+their route. A workspace keeps its own contracts in
+`.repowise-workspace/contracts.json`.
+
+```yaml
+contracts:
+  in_repo: true
+```
+
+<!-- BEGIN GENERATED settings:contracts (python scripts/gen_config_docs.py) -->
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `in_repo` | `false` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. |
+<!-- END GENERATED settings:contracts -->
 
 ## The `assertions:` block
 
@@ -1182,6 +1327,33 @@ repowise init --provider ollama --model llama3.2
 
 ### LiteLLM (100+ providers)
 
+The `litellm` package ships as the `repowise[litellm]` extra (about 215 MB with
+what it pulls in), so the default install leaves it out. Picking `litellm` in
+the `repowise init` provider list, or running `repowise config set provider
+litellm` in a terminal, asks once and installs it the way repowise was
+installed:
+
+| Installed with | Command run |
+|---|---|
+| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.90.7,<2"` |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.90.7,<2"`, with repowise's own interpreter |
+
+A source checkout, a system-managed Python, or an environment you cannot write
+to gets the command printed instead. So do `--yes` runs, the MCP server, and
+the web UI: they never install anything, and they name the command when the
+package is missing. `repowise doctor` reports a chosen provider whose package
+is missing, with the same command.
+
+`uv tool upgrade repowise` rebuilds the tool's environment from what it was
+installed with, so a package added in place is gone afterwards and the next
+run asks again. Installing the extra into the tool keeps it across upgrades:
+
+```bash
+uv tool install "repowise[litellm]"     # also switches an existing uv tool install
+pipx install "repowise[litellm]"
+pip install "repowise[litellm]"
+```
+
 ```bash
 export LITELLM_API_KEY="..."
 repowise init --provider litellm --model azure/gpt-4
@@ -1228,6 +1400,17 @@ model and base URL the same way; first match wins:
 
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
+- A first index writes `provider` / `model` to the repo's `config.yaml` only
+  when they are not the default every repo shares (the global default, or
+  `REPOWISE_PROVIDER` / `REPOWISE_MODEL`): another provider or model named by
+  flag or picked at the prompt, or a provider found by its API key. A run on
+  the shared default writes neither, so the repo follows that default when it
+  changes. `state.json` records what each index ran on either way.
+- A repo indexed before this rule has the default of that day in its
+  `config.yaml`. While those lines still equal the current default they are
+  removed the next time the repo resolves a provider, once, and the repo
+  follows the default from then on. Lines that differ from it are kept as the
+  repo's own choice; delete them to follow the default.
 - A local OpenAI-compatible server such as LM Studio: `provider: openai` with
   `openai: {base_url: http://localhost:1234/v1}`. Loopback URLs need no key.
   Page material is sized for a 16384-token window, since the server does not
@@ -1352,7 +1535,7 @@ Keys resolve in order:
 | `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
-| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
+| `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
 | `REPOWISE_EMBEDDING_MODEL` | unset |  | The embedding model id. Unset uses the embedder's default. | `embedding_model` (this wins) |
 | `REPOWISE_DOC_MODEL` | unset |  | A different model just for get_answer write-ups. |  |
 | `REPOWISE_EMBEDDING_DIMS` | unset | > 0 | Force the embedding vector width. |  |
@@ -1371,6 +1554,10 @@ Keys resolve in order:
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 
+- `repowise config list --area generation` warns when an Ollama dimension
+  override exceeds the known native width of the model selected by automatic
+  reindexing. With `--format json`, the warning appears in the `warnings` array
+  when present.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 30 seconds for `ollama`, 10 elsewhere.
   Raise it for a local endpoint: one request embeds a whole batch, and an
   expired batch shows only as `N/N items failed to embed`.
@@ -1397,6 +1584,7 @@ Keys resolve in order:
 | `REPOWISE_OPENCODE_CONCURRENCY` | `4` | >= 1 (clamped) | How many OpenCode CLI calls run at once. |
 | `REPOWISE_OLLAMA_NUM_CTX` | unset | > 0 | Context window for Ollama. Unset uses the model's own. |
 | `REPOWISE_CONFIG_DIR` | `~/.repowise` |  | Folder holding the saved global provider choice (provider_config.json). |
+| `REPOWISE_ALLOW_PRIVATE_BASE_URL` | off | `1`, `on`, `true`, `yes` | Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may). |
 <!-- END GENERATED settings:env-providers -->
 
 `REPOWISE_OLLAMA_NUM_CTX` sizes page material to it. Unset: the Modelfile's
@@ -1503,7 +1691,7 @@ any truthy value turns it off (cross-tool convention).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_OFFLINE` | off | `1`, `on`, `true`, `yes` | Block repowise's own network calls: telemetry, update checks, plan status, agent sign-in checks and decision sync. |
-| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. |
+| `REPOWISE_TELEMETRY_DISABLED` | off | `1`, `on`, `true`, `yes` | Turn off anonymous usage telemetry. Upgrade notices still show. |
 | `REPOWISE_TELEMETRY_DEBUG` | off | `1`, `on`, `true`, `yes` | Print the telemetry payload instead of sending it. |
 | `REPOWISE_NO_HINTS` | off | `1`, `on`, `true`, `yes` | Hide repowise.dev tips in the CLI and web UI. |
 | `REPOWISE_NO_SAVE_KEY` | off | on when set, unless `0`, `false`, `no` | Do not copy an API key into the repo's .repowise/.env. For CI and shared machines. |
@@ -1511,8 +1699,9 @@ any truthy value turns it off (cross-tool convention).
 <!-- END GENERATED settings:env-account -->
 
 `REPOWISE_OFFLINE` also turns off the PyPI release check and the `init` probe
-of signed-in agent CLIs (`DO_NOT_TRACK` and `REPOWISE_TELEMETRY_DISABLED` turn
-those off too).
+of signed-in agent CLIs. `DO_NOT_TRACK` turns both off too.
+`REPOWISE_TELEMETRY_DISABLED` turns off the agent-CLI probe but not the release
+check, so upgrade notices still show with telemetry off.
 
 ### Editor setup
 
@@ -1520,6 +1709,7 @@ those off too).
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
 | `REPOWISE_SKIP_EDITOR_SETUP` | off | on when set, unless `0`, `false`, `no` | Do not register repowise in editors' and agents' global config. |
+| `REPOWISE_CLAUDE_PLUGIN_INSTALLED` | off | on when set, unless `0`, `false`, `no` | Treat the Claude Code plugin as installed when repowise cannot see it. |
 <!-- END GENERATED settings:env-editor -->
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
@@ -1528,6 +1718,13 @@ rewrite-hook offer), like `init --no-editor-setup`
 ([CLI_REFERENCE.md](CLI_REFERENCE.md#repowise-init-path)). Use it for CI,
 sandboxes and benchmark runs. Project files (`.repowise/mcp.json`,
 `CLAUDE.md`, Codex config) are still written.
+
+`REPOWISE_CLAUDE_PLUGIN_INSTALLED` is for a plugin that Claude Code loads
+without listing it in `installed_plugins.json`, such as one uploaded to your
+account and delivered by the Claude desktop app. With it set, `init` and
+`doctor --repair` add no repowise MCP entry to `~/.claude.json` or the repo's
+`.mcp.json`; hooks and other editor setup run as usual. A Claude Code that does
+not load the plugin then has no repowise server.
 
 ### CI gates
 
@@ -1539,6 +1736,20 @@ sandboxes and benchmark runs. Project files (`.repowise/mcp.json`,
 
 `REPOWISE_GITLAB_TOKEN` is read by `repowise ci-summary --gitlab-note`; set it
 as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
+
+### Issue links
+
+<!-- BEGIN GENERATED settings:env-plugins (python scripts/gen_config_docs.py) -->
+| Variable | Default | What it does | Config key |
+|----------|---------|--------------|------------|
+| `REPOWISE_PLUGIN_FORGE_TOKEN` | unset | GitHub or GitLab token that can read this repository's pull or merge requests and issues. Setting it turns on the built-in forge issue source. |  |
+| `REPOWISE_PLUGIN_FORGE_API_URL` | unset | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. The token goes there, so it is read from the process environment only, never from the repository's config or .repowise/.env. |  |
+| `REPOWISE_PLUGIN_FORGE_BUG_LABELS` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `plugins.forge.bug_labels` (the file wins) |
+<!-- END GENERATED settings:env-plugins -->
+
+The token is read from the environment or from the repository's git-ignored
+`.repowise/.env`, where `repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN`
+saves it. In CI, set it as a masked variable where `repowise update` runs.
 
 ### BLAS thread pool
 

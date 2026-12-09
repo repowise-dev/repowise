@@ -26,7 +26,7 @@ import pytest
 from repowise.core.analysis.actions.rules._text import code
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph.builder import GraphBuilder
-from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.models import FileInfo, ParsedFile, Symbol
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.parser_helpers import _kotlin_number_type
 from repowise.core.ingestion.return_types import signature_parameter_range, signature_parameters
@@ -36,8 +36,10 @@ from repowise.core.ingestion.symbol_identity import (
     id_segment_name,
     kotlin_erased_type,
     overload_sets,
+    overload_signature,
     split_symbol_id,
     symbol_id_arity,
+    template_head,
     untyped_symbol_id,
 )
 from repowise.core.ingestion.traverser import FileTraverser
@@ -152,6 +154,8 @@ class TestIdGrammar:
             # A TypeScript private member names itself with `#`; it is no payload.
             ("a.ts::Box::#secret", "a.ts::Box::#secret", None),
             ("I.cs::IFoo`1::Validate#2", "I.cs::IFoo`1::Validate", "2"),
+            ("f.h::write#2(It,T)<T,EN(is_x<T>)>", "f.h::write", "2(It,T)<T,EN(is_x<T>)>"),
+            ("f.h::S::at#1~2", "f.h::S::at", "1~2"),
         ],
     )
     def test_split(self, symbol_id: str, base: str, payload: str | None) -> None:
@@ -215,6 +219,16 @@ class TestJavaOverloads:
         # Declared once: the plain id, byte for byte.
         assert "app/Validate.java::Validate::once" in ids
         assert "app/Validate.java::Validate" in ids
+
+    def test_declarations_written_on_one_line_each_keep_a_symbol(self) -> None:
+        text = "class Shop { Shop(int a){} Shop(){} void go(int a){} void go(){} }\n"
+        assert _ids(_parse("Shop.java", "java", text)) == [
+            "Shop.java::Shop",
+            "Shop.java::Shop::Shop#1",
+            "Shop.java::Shop::Shop#0",
+            "Shop.java::Shop::go#1",
+            "Shop.java::Shop::go#0",
+        ]
 
     def test_a_modified_method_signature_names_its_parameters(self) -> None:
         parsed = _parse("app/Validate.java", "java", VALIDATE)
@@ -475,6 +489,97 @@ class TestCSharpGenericSiblings:
             ("R.cs::R::When#1(Func`3)", "R.cs::R::B"),
         }
 
+    def test_csharp_a_generic_erasure_twin_carries_its_type_parameter_count(self) -> None:
+        """Only the generic twin is suffixed; the family's other ids stay as they were."""
+        text = (
+            "namespace App;\npublic class P {\n"
+            "  public Task Run(Func<Ctx, Task> action, Ctx ctx) => null;\n"
+            "  public Task<T> Run<T>(Func<Ctx, Task<T>> action, Ctx ctx) => null;\n"
+            "  public Task Run(Func<Task> action) => null;\n"
+            "  public Task<T> Run<T>(Func<T, bool> action) => null;\n"
+            "  public Task Run(Func<int, bool, string> action) => null;\n"
+            "}\n"
+        )
+        assert _ids(_parse("P.cs", "csharp", text))[-5:] == [
+            "P.cs::P::Run#2(Func`2,Ctx)",
+            "P.cs::P::Run#2(Func`2,Ctx)`1",
+            "P.cs::P::Run#1(Func`1)",
+            "P.cs::P::Run#1(Func`2)",
+            "P.cs::P::Run#1(Func`3)",
+        ]
+
+    def test_csharp_an_explicit_interface_member_carries_its_interface(self) -> None:
+        text = (
+            "namespace App;\npublic class V : IEnumerable<int>, IRule {\n"
+            "  public IEnumerator<int> GetEnumerator() => null;\n"
+            "  IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();\n"
+            "  string IRule.Template(string code) => Lookup(code);\n"
+            "  protected virtual string Template(string code) => Lookup(code);\n"
+            "  void Gen.IHook<int>.Fire(int x) { }\n"
+            "  public void Fire(int x) { }\n"
+            "  public void Fire() { }\n"
+            "  private string Lookup(string code) => code;\n"
+            "}\n"
+        )
+        ids = _ids(_parse("V.cs", "csharp", text))
+        assert ids[-8:] == [
+            "V.cs::V::GetEnumerator#0()",
+            "V.cs::V::GetEnumerator#0()@IEnumerable",
+            "V.cs::V::Template#1(string)@IRule",
+            "V.cs::V::Template#1(string)",
+            "V.cs::V::Fire#1(int)@IHook`1",
+            "V.cs::V::Fire#1(int)",
+            "V.cs::V::Fire#0",
+            "V.cs::V::Lookup",
+        ]
+        names = {"GetEnumerator", "Template", "Fire"}
+        for symbol_id in ids[-8:-1]:
+            assert id_segment_name(symbol_id.rpartition("::")[2]) in names
+            assert base_symbol_id(symbol_id) != symbol_id
+        assert untyped_symbol_id("V.cs::V::Fire#1(int)@IHook`1") == "V.cs::V::Fire#1"
+
+    def test_csharp_twins_keep_one_node_each_and_their_own_calls(self, tmp_path: Path) -> None:
+        text = (
+            "namespace App;\npublic class V : IRule {\n"
+            "  public void A() { }\n"
+            "  public void B() { }\n"
+            "  void IRule.Check(int x) { A(); }\n"
+            "  public void Check(int x) { B(); }\n"
+            "  public void Go(Action<int> f) { A(); }\n"
+            "  public void Go<T>(Action<T> f) { B(); }\n"
+            "}\n"
+        )
+        graph = _graph({"V.cs": ("csharp", text)})
+        for symbol_id in (
+            "V.cs::V::Check#1(int)@IRule", "V.cs::V::Check#1(int)",
+            "V.cs::V::Go#1(Action`1)", "V.cs::V::Go#1(Action`1)`1",
+        ):
+            assert symbol_id in graph, symbol_id
+        assert _edges(tmp_path, {"V.cs": ("csharp", text)}) >= {
+            ("V.cs::V::Check#1(int)@IRule", "V.cs::V::A"),
+            ("V.cs::V::Check#1(int)", "V.cs::V::B"),
+            ("V.cs::V::Go#1(Action`1)", "V.cs::V::A"),
+            ("V.cs::V::Go#1(Action`1)`1", "V.cs::V::B"),
+        }
+
+    def test_csharp_overloads_told_apart_already_take_no_suffix(self) -> None:
+        text = (
+            "namespace App;\npublic class Q : IRule {\n"
+            "  public void M(Func<int, bool> p) { }\n"
+            "  public void M<T>(Func<T, int, bool> p) { }\n"
+            "  void IRule.N(int x) { }\n"
+            "  public void N(string x) { }\n"
+            "  public void S<T>(T x) { }\n"
+            "}\n"
+        )
+        assert _ids(_parse("Q.cs", "csharp", text))[-5:] == [
+            "Q.cs::Q::M#1(Func`2)",
+            "Q.cs::Q::M#1(Func`3)",
+            "Q.cs::Q::N#1(int)",
+            "Q.cs::Q::N#1(string)",
+            "Q.cs::Q::S",
+        ]
+
 
 SHAPES_H = """namespace geo {
 class Shape {
@@ -504,6 +609,26 @@ void Shape::scale(int fx, int fy) {}
 int Shape::area() const { return 0; }
 int Shape::area() { return 1; }
 }
+"""
+
+
+SFINAE_H = """\
+template <typename Char, typename OutputIt, typename T,
+          FMT_ENABLE_IF(std::is_integral<T>::value && !std::is_same<T, bool>::value)>
+auto write(OutputIt out, T value) -> OutputIt { return format_decimal(out, value); }
+
+template <typename Char, typename OutputIt, typename T,
+          FMT_ENABLE_IF(std::is_floating_point<T>::value)>
+auto write(OutputIt out, T value) -> OutputIt { return format_float(out, value); }
+
+template <typename Char, typename OutputIt, typename T>
+auto write(OutputIt out, const T& value) -> OutputIt { return out; }
+
+template <typename Char, typename OutputIt>
+auto write(OutputIt out, const Char* s, int n) -> OutputIt { return out; }
+
+template <typename OutputIt, typename T> OutputIt format_decimal(OutputIt out, T value) { return out; }
+template <typename OutputIt, typename T> OutputIt format_float(OutputIt out, T value) { return out; }
 """
 
 
@@ -634,6 +759,126 @@ class TestCppOverloads:
             ("t.h::one", "function"),
         ]
 
+    def test_sfinae_overloads_split_by_their_template_heads(self) -> None:
+        ids = _ids(_parse("w.h", "cpp", SFINAE_H))[:4]
+        head = "<Char,OutputIt,T,FMT_ENABLE_IF({})>"
+        assert ids == [
+            "w.h::write#2(OutputIt,T)" + head.format("is_integral<T>&&!is_same<T,bool>"),
+            "w.h::write#2(OutputIt,T)" + head.format("is_floating_point<T>"),
+            "w.h::write#2(OutputIt,T&)",
+            "w.h::write#3",
+        ]
+        assert {split_symbol_id(i)[0] for i in ids} == {"w.h::write"}
+        assert overload_signature(ids[0]) == "2(OutputIt,T)"
+        assert untyped_symbol_id(ids[0]) == "w.h::write#2"
+
+    def test_an_inserted_template_overload_renames_no_sibling(self) -> None:
+        inserted = (
+            "template <typename Char, typename OutputIt, typename T,\n"
+            "          FMT_ENABLE_IF(std::is_enum<T>::value)>\n"
+            "auto write(OutputIt out, T value) -> OutputIt { return out; }\n"
+        )
+        before = set(_ids(_parse("w.h", "cpp", SFINAE_H)))
+        after = set(_ids(_parse("w.h", "cpp", inserted + SFINAE_H)))
+        assert before < after
+
+    def test_calls_in_each_template_overload_keep_their_caller(self, tmp_path: Path) -> None:
+        edges = _edges(tmp_path, {"w.h": ("cpp", SFINAE_H)})
+        integral, floating = _ids(_parse("w.h", "cpp", SFINAE_H))[:2]
+        assert (integral, "w.h::format_decimal") in edges
+        assert (floating, "w.h::format_float") in edges
+        assert (integral, "w.h::format_float") not in edges
+
+    @pytest.mark.parametrize("owner", ["", "template <typename C>\n"])
+    def test_a_declaration_stays_with_the_definition_of_its_head(self, owner: str) -> None:
+        """A default is written on the declaration only; a class template's list leads its definition."""
+        scope = "S<C>" if owner else "S"
+        source = (
+            f"{owner}struct S {{\n"
+            "  template <typename T, enable_if_t<is_a<T>::value, int> = 0> void f(T v);\n"
+            "  template <typename T, enable_if_t<!is_a<T>::value, int> = 0> void f(T v);\n"
+            "};\n"
+            f"{owner}template <typename T, enable_if_t<is_a<T>::value, int>>\nvoid {scope}::f(T v) {{}}\n"
+            f"{owner}template <typename T, enable_if_t<!is_a<T>::value, int>>\nvoid {scope}::f(T v) {{}}\n"
+        )
+        by_id: dict[str, list[bool]] = {}
+        for symbol in _parse("s.h", "cpp", source).symbols:
+            by_id.setdefault(symbol.id, []).append(symbol.is_declaration)
+        methods = {i: flags for i, flags in by_id.items() if "::f" in i}
+        assert methods == {
+            "s.h::S::f#1<T,enable_if_t<is_a<T>,int>>": [True, False],
+            "s.h::S::f#1<T,enable_if_t<!is_a<T>,int>>": [True, False],
+        }
+
+    def test_template_definitions_equal_in_head_take_an_ordinal(self) -> None:
+        source = (
+            "struct Buf {\n"
+            "  template <typename I> char& at(I i) { return d[i]; }\n"
+            "  template <typename I> char& at(I i) { return e[i]; }\n"
+            "  template <typename I> const char& at(I i) const { return d[i]; }\n"
+            "  char* d;\n"
+            "};\n"
+        )
+        ids = _ids(_parse("b.h", "cpp", source))
+        assert [i for i in ids if "::at" in i] == [
+            "b.h::Buf::at#1",
+            "b.h::Buf::at#1~2",
+            "b.h::Buf::at#1@const",
+        ]
+
+    def test_a_template_const_twin_takes_const_over_an_ordinal(self) -> None:
+        """The out-of-line const definition matches its declaration's id, and its head stays."""
+        source = (
+            "template <class T> class V {\n public:\n  T& at(int i);\n  const T& at(int i) const;\n"
+            "  template <class U, EN(x)> T& w(U u) { return a(); }\n"
+            "  template <class U, EN(y)> T& w(U u) { return a(); }\n"
+            "  template <class U, EN(y)> const T& w(U u) const { return b(); }\n};\n"
+            "template <class T> T& V<T>::at(int i) { return a(); }\n"
+            "template <class T> const T& V<T>::at(int i) const { return b(); }\n"
+        )
+        ids = [i for i in _ids(_parse("v.h", "cpp", source)) if "::V::" in i]
+        assert ids == [
+            "v.h::V::at#1",
+            "v.h::V::at#1@const",
+            "v.h::V::w#1<U,EN(x)>",
+            "v.h::V::w#1<U,EN(y)>",
+            "v.h::V::w#1<U,EN(y)>@const",
+            "v.h::V::at#1",
+            "v.h::V::at#1@const",
+        ]
+
+    def test_non_template_build_variants_keep_the_first_arm_only(self) -> None:
+        source = "#ifdef _WIN32\nint fd(int a) { return a; }\n#else\nint fd(int a) { return -a; }\n#endif\n"
+        assert [(s.id, s.start_line) for s in _parse("v.h", "cpp", source).symbols] == [("v.h::fd", 2)]
+
+    @pytest.mark.parametrize(
+        ("written", "head"),
+        [
+            (
+                "<typename T, typename std::enable_if<std::is_same<T, int>::value>::type* = nullptr>",
+                "<T,enable_if<is_same<T,int>>*>",
+            ),
+            ("<class... Args, /* pack */ int N>", "<Args[],int N>"),
+            ("<typename T = int, int N = (1 >= 0), bool B = x == y>", "<T,int N,bool B>"),
+            ("<bool... B>", "<bool B[]>"),
+            ("<typename T, EN(sizeof(T) == sizeof(a.b))>", "<T,EN(sizeof(T)==sizeof(a_b))>"),
+        ],
+    )
+    def test_a_template_head_compacts_to_no_name_separator(self, written: str, head: str) -> None:
+        symbol = Symbol(
+            id="h::f",
+            name="f",
+            qualified_name="h.f",
+            kind="function",
+            signature="",
+            start_line=1,
+            end_line=1,
+            docstring=None,
+            template_parameters=written,
+        )
+        assert template_head(symbol) == head
+        assert not any(sep in head for sep in (".", "/", "::", "#"))
+
     def test_operator_overloads(self) -> None:
         source = (
             "V V::operator-() const { return *this; }\n"
@@ -646,6 +891,168 @@ class TestCppOverloads:
         assert {"v.cpp::V::operator-#0", "v.cpp::V::operator-#1"} <= ids
         assert {"v.cpp::Cmp::operator()#1", "v.cpp::Cmp::operator()#2"} <= ids
         assert "v.cpp::Cmp::operator==" in ids
+
+
+MESH_H = """struct Tile {};
+class Mesh {
+ public:
+  Tile* getTile(int i);
+  const Tile* getTile(int i) const;
+  Tile& at(int i);
+  const Tile& at(int i) const;
+  Tile& at(const char* key);
+  int count() const;
+  int tiles() const { return getTile(0) ? 1 : 0; }
+};
+"""
+
+MESH_CPP = """#include "mesh.h"
+Tile* Mesh::getTile(int i) { return grow(); }
+const Tile* Mesh::getTile(int i) const { return peek(); }
+Tile* grow() { return 0; }
+const Tile* peek() { return 0; }
+"""
+
+
+class TestCppConstTwins:
+    def test_only_the_const_twin_takes_a_suffix(self) -> None:
+        ids = _ids(_parse("mesh.h", "cpp", MESH_H))
+        assert ids[2:8] == [
+            "mesh.h::Mesh::getTile",
+            "mesh.h::Mesh::getTile#1@const",
+            "mesh.h::Mesh::at#1(int)",
+            "mesh.h::Mesh::at#1(int)@const",
+            "mesh.h::Mesh::at#1(char*)",
+            "mesh.h::Mesh::count",
+        ]
+        assert base_symbol_id("mesh.h::Mesh::getTile#1@const") == "mesh.h::Mesh::getTile"
+        assert untyped_symbol_id("mesh.h::Mesh::at#1(int)@const") == "mesh.h::Mesh::at#1"
+        assert id_segment_name("getTile#1@const") == "getTile"
+
+    def test_a_const_return_type_is_no_const_member(self) -> None:
+        source = "struct S {\n  const int* f(int a);\n  int* f(long a);\n};\n"
+        assert _ids(_parse("s.h", "cpp", source))[1:] == ["s.h::S::f#1(int)", "s.h::S::f#1(long)"]
+
+    def test_an_inserted_const_twin_renames_no_sibling(self) -> None:
+        before = MESH_H.replace("  const Tile* getTile(int i) const;\n", "")
+        assert set(_ids(_parse("mesh.h", "cpp", before))) < set(_ids(_parse("mesh.h", "cpp", MESH_H)))
+
+    def test_each_twin_keeps_its_node_its_calls_and_its_definition(self, tmp_path: Path) -> None:
+        (tmp_path / "mesh.h").write_text(MESH_H)
+        (tmp_path / "mesh.cpp").write_text(MESH_CPP)
+        graph = TestCppOverloads._build(tmp_path)
+        assert graph.nodes["mesh.h::Mesh::getTile"]["defined_by"] == "mesh.cpp::Mesh::getTile"
+        assert graph.nodes["mesh.h::Mesh::getTile#1@const"]["defined_by"] == (
+            "mesh.cpp::Mesh::getTile#1@const"
+        )
+        assert graph.has_edge("mesh.cpp::Mesh::getTile", "mesh.cpp::grow")
+        assert graph.has_edge("mesh.cpp::Mesh::getTile#1@const", "mesh.cpp::peek")
+
+    def test_a_call_binds_the_twin_its_object_constness_names(self, tmp_path: Path) -> None:
+        caller = (
+            '#include "mesh.h"\n'
+            "void draw(const Mesh& m) { m.getTile(1); }\n"
+            "void look(const Mesh* m) { m->getTile(1); }\n"
+            "void edit(Mesh& m) { m.getTile(2); }\n"
+            "void hold(Mesh* m) { const Mesh* other = m; m->getTile(3); }\n"
+        )
+        files = {"mesh.h": ("cpp", MESH_H), "mesh.cpp": ("cpp", MESH_CPP), "use.cpp": ("cpp", caller)}
+        edges = {edge for edge in _edges(tmp_path, files) if edge[1].startswith("mesh.cpp::Mesh")}
+        assert edges >= {
+            ("use.cpp::draw", "mesh.cpp::Mesh::getTile#1@const"),
+            ("use.cpp::look", "mesh.cpp::Mesh::getTile#1@const"),
+            ("use.cpp::edit", "mesh.cpp::Mesh::getTile"),
+            ("use.cpp::hold", "mesh.cpp::Mesh::getTile"),
+        }
+
+    def test_a_const_member_calls_the_const_twin_through_this(self, tmp_path: Path) -> None:
+        files = {"mesh.h": ("cpp", MESH_H), "mesh.cpp": ("cpp", MESH_CPP)}
+        edges = _edges(tmp_path, files)
+        assert ("mesh.h::Mesh::tiles", "mesh.cpp::Mesh::getTile#1@const") in edges
+        assert ("mesh.h::Mesh::tiles", "mesh.cpp::Mesh::getTile") not in edges
+
+    def test_only_a_declaration_before_the_call_decides_constness(self, tmp_path: Path) -> None:
+        caller = (
+            '#include "mesh.h"\n'
+            "void use(const Mesh& m, Mesh& t) { m.getTile(0); { Mesh& m = t; } }\n"
+            "void note(const Mesh& m) {\n  // Mesh& m;\n  m.getTile(0);\n}\n"
+        )
+        files = {"mesh.h": ("cpp", MESH_H), "mesh.cpp": ("cpp", MESH_CPP), "use.cpp": ("cpp", caller)}
+        edges = _edges(tmp_path, files)
+        assert ("use.cpp::use", "mesh.cpp::Mesh::getTile#1@const") in edges
+        assert ("use.cpp::note", "mesh.cpp::Mesh::getTile#1@const") in edges
+
+    def test_twins_through_an_alias_pair_by_constness(self, tmp_path: Path) -> None:
+        (tmp_path / "s.h").write_text(
+            "using Num = int;\nstruct S {\n  int get(Num n);\n  int get(Num n) const;\n};\n"
+        )
+        (tmp_path / "s.cpp").write_text(
+            '#include "s.h"\nint S::get(int n) { return 1; }\nint S::get(int n) const { return 2; }\n'
+        )
+        graph = TestCppOverloads._build(tmp_path)
+        assert graph.nodes["s.h::S::get"]["defined_by"] == "s.cpp::S::get"
+        assert graph.nodes["s.h::S::get#1@const"]["defined_by"] == "s.cpp::S::get#1@const"
+
+
+class TestCppPreprocessorArmTwins:
+    SOURCE = (
+        "struct Filter {\n"
+        "#ifdef VIRTUAL_FILTER\n"
+        "  virtual bool pass(int ref) const;\n"
+        "#else\n"
+        "  bool pass(int ref) const;\n"
+        "#endif\n"
+        "};\n"
+        "#ifdef VIRTUAL_FILTER\n"
+        "bool Filter::pass(int ref) const { return first(ref); }\n"
+        "#else\n"
+        "inline bool Filter::pass(int ref) const { return second(ref); }\n"
+        "#endif\n"
+        "#if 0\n"
+        "int hash(int a) { return dead(a); }\n"
+        "#elif defined(WIDE)\n"
+        "int hash(long a) { return wide(a); }\n"
+        "#else\n"
+        "int hash(int a) { return narrow(a); }\n"
+        "#endif\n"
+        "#ifdef WIN\n"
+        "void only_here() { first(1); }\n"
+        "#endif\n"
+        "int first(int a) { return a; }\n"
+        "int second(int a) { return a; }\n"
+    )
+
+    def test_the_first_live_arm_keeps_the_name(self) -> None:
+        symbols = _parse("f.h", "cpp", self.SOURCE).symbols
+        assert [(s.id, s.start_line) for s in symbols if s.name in ("pass", "hash", "only_here")] == [
+            ("f.h::Filter::pass", 3),
+            ("f.h::Filter::pass", 9),
+            ("f.h::hash", 16),
+            ("f.h::only_here", 21),
+        ]
+
+    def test_no_call_comes_from_a_dropped_arm(self) -> None:
+        calls = {(c.caller_symbol_id, c.target_name) for c in _parse("f.h", "cpp", self.SOURCE).calls}
+        assert {("f.h::Filter::pass", "first"), ("f.h::hash", "wide")} <= calls
+        assert not {name for _, name in calls} & {"second", "dead", "narrow"}
+
+    def test_an_arm_inside_a_dead_block_never_wins(self) -> None:
+        source = (
+            "#if 0 /* disabled */\nvoid f() { dead(); }\n#else\nvoid f() { live(); }\n#endif\n"
+            "#ifdef A\n#if 0\nvoid g() { dead(); }\n#endif\n#else\nvoid g() { live(); }\n#endif\n"
+        )
+        calls = {(c.caller_symbol_id, c.target_name) for c in _parse("d.h", "cpp", source).calls}
+        assert calls == {("d.h::f", "live"), ("d.h::g", "live")}
+
+    def test_a_declaration_in_the_live_arm_drops_a_later_definition(self) -> None:
+        source = "#ifdef EXTERN_F\nvoid f();\n#else\nvoid f() { later(); }\n#endif\nstruct Kept {};\n"
+        parsed = _parse("e.h", "cpp", source)
+        assert [(s.name, s.is_declaration) for s in parsed.symbols] == [("f", True), ("Kept", False)]
+        assert not parsed.calls
+
+    def test_a_type_on_a_dropped_twins_last_line_stays(self) -> None:
+        source = "#ifdef A\nvoid f() {}\n#else\nvoid f() {\n}  struct Fallback {};\n#endif\n"
+        assert [s.name for s in _parse("t.h", "cpp", source).symbols] == ["f", "Fallback"]
 
 
 class TestOtherLanguagesAreUntouched:
@@ -1143,11 +1550,159 @@ class TestCSharpArgumentShapes:
             "double", "float", "decimal", None, None,
         )
 
-    def test_a_named_argument_reads_no_position(self) -> None:
-        parsed = _parse("C.cs", "csharp", "class C { void R() { F(on: x => 1, 2); G(x => 1, new Ttl()); } }")
-        shapes = {c.target_name: c.argument_types for c in parsed.calls}
-        assert shapes["F"] is None
+    def test_a_named_argument_keeps_its_name_and_an_async_lambda_its_mark(self) -> None:
+        source = "class C { void R() { F(on: x => 1, 2); G(x => 1, new Ttl()); H(async () => 1, k: n); } }"
+        shapes = {c.target_name: c.argument_types for c in _parse("C.cs", "csharp", source).calls}
+        assert shapes["F"] == ("on:=>1", "int constant")
         assert shapes["G"] == ("=>1", "new Ttl")
+        assert shapes["H"] == ("async =>0", "k:")
+
+
+_CS_RETRY = (
+    "using System;\nusing System.Threading.Tasks;\nnamespace App;\n"
+    "public interface IBag { }\npublic class Ctx : IBag { }\npublic class Order { }\n"
+    "public interface IKey { string Get(int n); }\n"
+    "public static class R {\n"
+    "  public static void Run(IBag bag, int n) { }\n"
+    "  public static void Run(Ctx ctx, int n) { }\n"
+    "  public static void On(int n, Action<Exception, int> onRetry) { }\n"
+    "  public static void On(int n, Func<Exception, int, Task> onRetryAsync) { }\n"
+    "  public static void Key(IKey key) { }\n"
+    "  public static void Key(Func<int, string> key) { }\n"
+    "  public static void Ext(this Order o) { }\n"
+    "  public static void Ext(this Order o, int n) { }\n"
+    "  public static void Ext(this Order o, int n, Action<int> a) { }\n"
+    "}\n"
+)
+
+
+class TestCSharpBetterConversion:
+    """Same-count C# overloads that only C#'s better-conversion rules tell apart."""
+
+    def _callees(self, tmp_path: Path, members: str) -> set[tuple[str, str]]:
+        caller = "using System;\nusing System.Threading.Tasks;\nnamespace App;\npublic class C {\n" + members + "}\n"
+        edges = _edges(tmp_path, {"R.cs": ("csharp", _CS_RETRY), "C.cs": ("csharp", caller)})
+        return {
+            (a.removeprefix("C.cs::C::"), c.removeprefix("R.cs::R::"))
+            for a, c in edges
+            if a.startswith("C.cs") and c.startswith("R.cs::R::")
+        }
+
+    def test_an_argument_of_the_parameters_own_type_beats_a_conversion(self, tmp_path: Path) -> None:
+        members = (
+            "  public void Typed(Ctx ctx) { R.Run(ctx, 1); }\n"
+            "  public void Made() { R.Run(new Ctx(), 1); }\n"
+            "  public void Bag(IBag bag) { R.Run(bag, 1); }\n"
+        )
+        assert self._callees(tmp_path, members) == {
+            ("Typed", "Run#2(Ctx,int)"),
+            ("Made", "Run#2(Ctx,int)"),
+            ("Bag", "Run#2(IBag,int)"),
+        }
+
+    def test_an_unread_argument_the_members_type_differently_ranks_neither(self, tmp_path: Path) -> None:
+        holder = (
+            "namespace App;\npublic static class H {\n"
+            "  public static void M(int a, string s) { }\n"
+            "  public static void M(long a, object o) { }\n"
+            "  public static object Get() => null;\n"
+            "}\n"
+        )
+        caller = "namespace App;\npublic class C {\n  public void Run() { H.M(1, H.Get()); }\n}\n"
+        # ``int`` matches exactly, but the second argument may fit only ``object``:
+        # neither member is ranked, so the tie keeps its first member either way.
+        edges = _edges(tmp_path, {"H.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
+        assert ("C.cs::C::Run", "H.cs::H::M#2(int,string)") in edges
+        swapped = holder.replace("int a, string s", "@").replace("long a, object o", "int a, string s")
+        swapped = swapped.replace("@", "long a, object o")
+        edges = _edges(tmp_path, {"H.cs": ("csharp", swapped), "C.cs": ("csharp", caller)})
+        assert ("C.cs::C::Run", "H.cs::H::M#2(long,object)") in edges
+
+    def test_an_async_lambda_may_take_a_func_of_a_type_parameter(self, tmp_path: Path) -> None:
+        holder = (
+            "using System;\nnamespace App;\npublic static class G {\n"
+            "  public static void Go(Action a) { }\n"
+            "  public static void Go<T>(Func<T> f) { }\n"
+            "}\n"
+        )
+        caller = "namespace App;\npublic class C {\n  public void Run() { G.Go(async () => { }); }\n}\n"
+        edges = _edges(tmp_path, {"G.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
+        assert ("C.cs::C::Run", "G.cs::G::Go#1(Func)") in edges
+
+    def test_an_async_lambda_never_takes_a_func_of_a_value_and_prefers_a_nullable_task_func(
+        self, tmp_path: Path
+    ) -> None:
+        holder = (
+            "using System;\nusing System.Threading.Tasks;\nnamespace App;\npublic static class G {\n"
+            "  public static void Obj(Action a) { }\n"
+            "  public static void Obj(Func<object> f) { }\n"
+            "  public static void Nul(Action a) { }\n"
+            "  public static void Nul(Func<Task>? f) { }\n"
+            "}\n"
+        )
+        caller = (
+            "namespace App;\npublic class C {\n"
+            "  public void Run() { G.Obj(async () => { }); G.Nul(async () => { }); }\n}\n"
+        )
+        edges = _edges(tmp_path, {"G.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
+        assert ("C.cs::C::Run", "G.cs::G::Obj#1(Action)") in edges
+        assert ("C.cs::C::Run", "G.cs::G::Nul#1(Func?)") in edges
+
+    def test_the_receiver_counts_only_when_every_member_extends_one_type(self, tmp_path: Path) -> None:
+        holder = (
+            "namespace App;\npublic class Box { }\npublic class Box<T> { }\n"
+            "public static class Exts {\n"
+            "  public static void Ext(this Box x, int n = 0) { }\n"
+            "  public static void Ext(int n, int m) { }\n"
+            "  public static void Gen(this Box x, int n) { }\n"
+            "  public static void Gen<T>(this Box<T> x) { }\n"
+            "}\n"
+        )
+        caller = (
+            "namespace App;\npublic class C {\n"
+            "  public void Static(Box x) { x.Ext(1); }\n"
+            "  public void Generic(Box<int> x) { x.Gen(); }\n"
+            "}\n"
+        )
+        edges = _edges(tmp_path, {"E.cs": ("csharp", holder), "C.cs": ("csharp", caller)})
+        assert ("C.cs::C::Static", "E.cs::Exts::Ext#2(Box,int)") in edges
+        assert ("C.cs::C::Generic", "E.cs::Exts::Gen#1") in edges
+
+    def test_an_async_lambda_takes_only_the_task_returning_delegate(self, tmp_path: Path) -> None:
+        members = (
+            "  public void Async() { R.On(1, async (e, i) => { await Task.Yield(); }); }\n"
+            "  public void Plain() { R.On(1, (e, i) => { }); }\n"
+        )
+        callees = self._callees(tmp_path, members)
+        assert ("Async", "On#2(int,Func)") in callees
+        # A plain lambda may return a task too: still a tie, which keeps the first.
+        assert ("Plain", "On#2(int,Action)") in callees
+
+    def test_a_named_argument_takes_the_member_declaring_that_parameter(self, tmp_path: Path) -> None:
+        members = "  public void Named() { R.On(1, onRetryAsync: null); }\n"
+        assert self._callees(tmp_path, members) == {("Named", "On#2(int,Func)")}
+
+    def test_a_method_group_on_a_typed_name_takes_the_delegate(self, tmp_path: Path) -> None:
+        members = (
+            "  public void Group(IKey strategy) { R.Key(strategy.Get); }\n"
+            "  public void Value(IKey strategy) { R.Key(strategy); }\n"
+        )
+        assert self._callees(tmp_path, members) == {
+            ("Group", "Key#1(Func)"),
+            ("Value", "Key#1(IKey)"),
+        }
+
+    def test_an_extension_called_on_a_value_counts_its_receiver(self, tmp_path: Path) -> None:
+        members = (
+            "  public void One(Order o) { o.Ext(1); }\n"
+            "  public void Two(Order o) { o.Ext(1, x => { }); }\n"
+            "  public void Static(Order o) { R.Ext(o, 1); }\n"
+        )
+        assert self._callees(tmp_path, members) == {
+            ("One", "Ext#2"),
+            ("Two", "Ext#3"),
+            ("Static", "Ext#2"),
+        }
 
 
 class TestNarrowingShapes:

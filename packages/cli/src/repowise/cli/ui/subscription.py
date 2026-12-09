@@ -91,7 +91,6 @@ def model_call_count(plans: Iterable[object]) -> int:
     )
 
 
-
 def subscription_quota(
     provider_name: str,
     model_calls: int,
@@ -143,8 +142,9 @@ def subscription_note(
     auth = auth or agent_cli_auth(name)
     billing = auth.billing if auth is not None else PROVIDER_SPECS[name].note
     return (
-        f"{agent.display_name} is signed in ({billing}). Run [bold]{command} "
-        f"--provider {name}[/bold] to have it write the documentation."
+        f"{agent.display_name} is signed in ({billing}). Answers are code-only until "
+        f"a provider is set; run [bold]{command} --provider {name}[/bold] to have it "
+        "write the documentation and answers."
     )
 
 

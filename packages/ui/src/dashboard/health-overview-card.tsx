@@ -461,6 +461,7 @@ function PerformancePillarStat({
   const openOnly = causes == null ? open : null;
   const now = causes?.now ?? openOnly ?? 0;
   const production = causes?.production ?? openOnly ?? 0;
+  const investigate = causes?.investigate ?? 0;
   const clear = score != null && now === 0 && production === 0;
   return (
     <a
@@ -484,6 +485,7 @@ function PerformancePillarStat({
             {openOnly != null ? "open" : "worth fixing now"}
           </span>
           <span className="text-[10px] tabular-nums text-[var(--color-text-tertiary)]">
+            {investigate > 0 && <>· {formatNumber(investigate)} to investigate </>}
             {openOnly == null && <>· {formatNumber(production)} in production </>}· {formatScore(score)}/10
           </span>
         </span>

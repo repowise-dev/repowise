@@ -83,7 +83,7 @@ package is and where its code lives. The detail is in this document and in
 │  jobs, symbols,      │   │  (Next.js)  (18 tools)   (CI/CD)        │
 │  versions)           │   │                                         │
 │                      │   │  repowise CLI                           │
-│  Vector (LanceDB,    │   │  (init, update, watch,                  │
+│  Vector (numpy,      │   │  (init, update, watch,                  │
 │  semantic search,    │   │   search, export, serve, mcp)           │
 │  RAG ctx)            │   │                                         │
 │                      │   └─────────────────────────────────────────┘
@@ -109,102 +109,37 @@ different strategies:
 ```
 repowise/
 ├── packages/
-│   ├── core/                   # Python: ingestion + generation engine
+│   ├── core/          # Python: ingestion, analysis, generation, persistence, providers, pipeline
 │   │   ├── src/repowise/core/
-│   │   │   ├── ingestion/
-│   │   │   │   ├── traverser.py        # file tree walking + gitignore + per-dir .repowiseIgnore + extra exclude patterns
-│   │   │   │   ├── parser/             # ASTParser: one class, all languages; one module per pass (symbols, imports, calls, references)
-│   │   │   │   ├── parsers/            # per-language parser helpers
-│   │   │   │   ├── graph.py            # NetworkX dep graph builder; add_file(), _resolve_calls(), file_subgraph()
-│   │   │   │   ├── call_resolver.py    # CallResolver: origin-stamped call resolution
-│   │   │   │   ├── change_detector.py  # git diff + change propagation
-│   │   │   │   ├── git_indexer.py      # git history mining → git_metadata table
-│   │   │   │   ├── special_handlers.py # OpenAPI, Protobuf, GraphQL, Dockerfile, CI YAML
-│   │   │   │   └── models.py           # ParsedFile, FileInfo, Symbol, Import, CallSite, NamedBinding, EdgeType, etc.
-│   │   │   ├── analysis/
-│   │   │   │   └── dead_code.py        # dead code detection (graph + SQL, no LLM)
-│   │   │   ├── generation/
-│   │   │   │   ├── page_generator.py   # hierarchical page generator
-│   │   │   │   ├── context_assembler.py# context assembly (RAG + graph + git + source)
-│   │   │   │   ├── job_system.py       # resumable job state machine
-│   │   │   │   ├── models.py           # GeneratedPage, GenerationConfig, PageType, etc.
-│   │   │   │   ├── templates/          # Jinja2 prompt templates (one per page type)
-│   │   │   │   └── editor_files/       # CLAUDE.md / cursor.md generation (no LLM)
-│   │   │   │       ├── base.py         # BaseEditorFileGenerator (marker-merge, atomic write)
-│   │   │   │       ├── data.py         # EditorFileData + sub-dataclasses (frozen)
-│   │   │   │       ├── fetcher.py      # EditorFileDataFetcher (DB → EditorFileData)
-│   │   │   │       ├── tech_stack.py   # filesystem tech stack + build command detection
-│   │   │   │       └── claude_md.py    # ClaudeMdGenerator subclass
-│   │   │   ├── pipeline/
-│   │   │   │   ├── orchestrator.py     # run_pipeline(), PipelineResult
-│   │   │   │   ├── persist/            # persist_pipeline_result(): shared by CLI + server
-│   │   │   │   └── progress.py         # ProgressCallback protocol + LoggingProgressCallback
-│   │   │   ├── persistence/
-│   │   │   │   ├── models.py           # SQLAlchemy ORM models
-│   │   │   │   ├── crud.py             # async CRUD layer
-│   │   │   │   ├── database.py         # engine factory, session management
-│   │   │   │   ├── search.py           # SQLite FTS5 full-text search
-│   │   │   │   ├── vector_store.py     # VectorStore abstraction (LanceDB)
-│   │   │   │   └── embedder.py         # Embedder base class + MockEmbedder
-│   │   │   ├── providers/              # LLM provider abstraction
-│   │   │   │   ├── base.py             # BaseProvider, GeneratedResponse, ProviderError
-│   │   │   │   ├── anthropic.py
-│   │   │   │   ├── openai.py
-│   │   │   │   ├── ollama.py
-│   │   │   │   ├── litellm.py
-│   │   │   │   ├── mock.py
-│   │   │   │   └── registry.py         # get_provider(), register_provider(), list_providers()
-│   │   │   └── rate_limiter.py         # token-bucket RPM + TPM limiter
-│   │   └── queries/                    # tree-sitter .scm query files (one per language)
-│   │       ├── python.scm
-│   │       ├── typescript.scm
-│   │       ├── javascript.scm
-│   │       ├── go.scm
-│   │       ├── rust.scm
-│   │       ├── java.scm
-│   │       ├── cpp.scm
-│   │       ├── c.scm
-│   │       ├── ruby.scm
-│   │       ├── kotlin.scm
-│   │       ├── csharp.scm
-│   │       ├── swift.scm
-│   │       ├── scala.scm
-│   │       └── php.scm
-│   │
-│   ├── server/                 # Python: FastAPI REST API + MCP server
-│   │   └── src/repowise/server/
-│   │       ├── routers/         # FastAPI routers (repos, pages, jobs, symbols, graph, git, dead-code, doc-drift, decisions, search, claude-md)
-│   │       ├── mcp_server/      # MCP server package (11 default tools, split into focused modules)
-│   │       ├── webhooks/        # GitHub + GitLab handlers
-│   │       ├── job_executor.py  # Background pipeline executor: bridges REST to core pipeline
-│   │       └── scheduler.py     # APScheduler background jobs
-│   │
-│   ├── cli/                    # Python: repowise CLI (click + rich)
-│   │   └── src/repowise/cli/
-│   │       └── commands/        # init, update, watch, serve, search, export, status, doctor, dead-code, decision, mcp, reindex, generate-claude-md
-│   │
-│   └── web/                    # Next.js 15 frontend
-│       ├── src/app/             # App Router pages (dashboard, wiki, search, graph, symbols, overview, …)
-│       ├── src/components/      # UI primitives, layout, wiki, repos, jobs, settings, dashboard
-│       └── src/lib/             # API client, SWR hooks, utilities (health-score, format), design tokens
-│
-├── integrations/
-│   ├── github-action/           # action.yml + Dockerfile entrypoint
-│   └── github-app/              # GitHub App webhook handler
-│
-├── docker/
-│   ├── Dockerfile               # multi-stage: Python + Node build + final runtime
-│   └── docker-compose.yml       # with optional Redis profile
-│
-├── tests/
-│   ├── unit/                    # unit tests (no LLM calls, no filesystem)
-│   ├── integration/             # integration tests using sample_repo fixture
-│   ├── e2e/                     # full repowise init + update flows
-│   └── fixtures/
-│       └── sample_repo/         # 30-file multi-language fixture repo
-│
-└── docs/                        # repowise's own generated wiki (dogfooding)
+│   │   │   ├── ingestion/     # traverser, parser/, languages/, queries/ (.scm), graph/, call resolution, git_indexer/
+│   │   │   ├── analysis/      # dead_code/, health/, security/, decisions/, change_risk/, coupling/, test intelligence
+│   │   │   ├── generation/    # page_generator/, context_assembler.py, templates/, editor_files/ (CLAUDE.md, AGENTS.md)
+│   │   │   ├── persistence/   # SQLAlchemy models, crud/, search.py (FTS), vector_store/
+│   │   │   ├── providers/     # llm/ (one module per provider, registry.py) and embedding/
+│   │   │   ├── pipeline/      # orchestrator.py, phases/, incremental/, persist/
+│   │   │   ├── workspace/     # multi-repo workspaces
+│   │   │   └── ...            # distill, evidence, ownership, settings, ci, forges, and more
+│   │   └── alembic/           # database migrations
+│   ├── server/        # Python: FastAPI REST API (routers/), MCP server (mcp_server/), chat, job executor, scheduler
+│   ├── cli/           # Python: the repowise CLI (click + rich), commands/, agent_targets/, editor integrations
+│   ├── web/           # Next.js 15 web UI
+│   ├── ui/            # shared React components used by the web UI
+│   ├── api-client/    # TypeScript client for the REST API
+│   ├── types/         # shared TypeScript types
+│   └── vscode/        # VS Code extension
+├── plugins/           # agent plugins: claude-code, codex, cursor, shared
+├── ci/                # CI templates: github, gitlab
+├── docker/            # Dockerfile, Dockerfile.mcp, docker-compose.yml
+├── scripts/           # maintenance scripts (doc generators, checks)
+├── tests/             # unit, integration, e2e, core, providers; fixtures/ holds sample repos
+└── docs/              # start, agent, architecture, layers, reference, business, scale, design
 ```
+
+Each subsystem has its own page in this folder: see the [architecture index](README.md)
+(ingestion and languages in [language-support.md](language-support.md), graph in
+[graph-algorithms.md](graph-algorithms.md), health in [code-health.md](code-health.md),
+dead code in [dead-code.md](dead-code.md), decisions in [decisions.md](decisions.md),
+chat in [chat.md](chat.md), workspaces in [workspace.md](workspace.md)).
 
 ---
 
@@ -227,7 +162,7 @@ Key tables:
 |-------|---------|
 | `repos` | Registered repositories, sync state, provider config |
 | `wiki_pages` | All generated wiki pages with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
-| `page_versions` | Full version history of every page (for diff view) |
+| `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
 | `symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
 | `generation_jobs` | Job state machine with checkpoint fields for resumability |
@@ -239,25 +174,47 @@ Key tables:
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
-### 3.2 Vector Store (LanceDB embedded)
+### 3.2 Vector Store (numpy, embedded)
 
 **Answers: what is semantically similar to this query.**
 
-repowise uses a `VectorStore` abstraction. Search and generation use LanceDB with
-every SQL backend, SQLite or PostgreSQL:
+repowise uses a `VectorStore` abstraction. Search and generation use the local
+`NumpyVectorStore` with every SQL backend, SQLite or PostgreSQL:
 
-**LanceDB**
-LanceDB runs embedded as a library, no separate server process. Data is stored in
-`.repowise/lancedb/` using the Lance columnar format. This makes self-hosting trivial
-and keeps the Docker setup simple. LanceDB is significantly faster than ChromaDB on
-both write throughput (batch embedding) and ANN query latency, and it requires no
-C++ build tools to install.
+**NumpyVectorStore**
+The store runs in-process, with no server and no extra native library. Data lives in
+`.repowise/vectors/`: a `manifest.json` (format version, vector width, the embedder
+that wrote it, row count, generation) and immutable `seg-*` segments, each holding a
+float32 matrix, its page metadata and its snippets. Search is an exact cosine scan
+(`matrix @ query`), about a millisecond at 7.6k pages and under 40 ms at 100k.
+
+- **Atomic writes.** Each upsert or delete writes a new segment the size of the
+  change, then swaps the manifest in one `os.replace`. A crash mid-write leaves the
+  previous store. Small segments merge once there are more than eight or a quarter
+  of the stored rows are dead.
+- **One writer, any number of readers.** Writers take `.repowise/vectors/.write.lock`
+  (stale locks from a dead process are recovered); readers never wait. A reader
+  holds no file open between calls and checks the manifest on every search, so a
+  long-running MCP server or `repowise serve` sees an `update`'s vectors on its next
+  query.
+- **Embedder check.** The manifest records the embedder's width and model. A write
+  of a different width rebuilds the store. A write from a different model of the same
+  width keeps the existing rows and marks the store mixed, so no model reuses a vector
+  another one wrote; `repowise reindex` replaces it with a clean store.
+
+A repository indexed by an earlier version keeps its vectors in `.repowise/lancedb/`.
+The first command that opens the store converts it into `.repowise/vectors/` once,
+with no embedding or API calls, and checks the row count and a sample of top-10
+results against the source before committing. The old directory is left untouched;
+`repowise doctor` lists it and `repowise doctor --repair` removes it. lancedb stays installed in this
+release for that conversion. When a store cannot be converted, `repowise reindex`
+rebuilds it from the SQL pages.
 
 **pgvector (not used yet)**
 On PostgreSQL, the Alembic migration adds an `embedding vector(1536)` column to the
 `wiki_pages` table via the `pgvector` extension, and a `PgVectorStore` class exists,
 but no runtime path reads or writes that column yet: search still goes through
-LanceDB. Wiring pgvector in is tracked in
+the local store. Wiring pgvector in is tracked in
 [#3090](https://github.com/repowise-dev/repowise/issues/3090).
 
 Every generated wiki page is embedded and stored immediately after generation.
@@ -274,9 +231,9 @@ search page use the vector store to find the most semantically relevant pages fo
 natural language query. This is better than full-text search for questions like
 "how does authentication work?" or "where is rate limiting handled?".
 
-If you delete the vector store (the LanceDB directory), search
+If you delete the vector store (`.repowise/vectors/`), search
 quality degrades and generation context becomes shallower; rebuild it by running
-`repowise reindex` which re-embeds all existing SQL pages into LanceDB using
+`repowise reindex` which re-embeds all existing SQL pages into the store using
 the configured embedder (Gemini or OpenAI). No LLM calls, only embedding API calls.
 
 ### 3.3 Graph Store (NetworkX / SQLite-backed)
@@ -533,14 +490,14 @@ meaning is easy to get wrong:
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
 which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 39 values in
+with a `ResolutionOrigin`, a closed vocabulary of 40 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
 span runs from `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 39 are **receiver-typing** origins: they resolve a call on a
+Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, an
 enclosing class's field, or a type a framework decorator imposed), then resolving
 the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
@@ -620,7 +577,7 @@ lower-priority items if the token budget is exceeded):
 5. **Import summaries**: for each file this file imports from: the summary of
    that file's already-generated wiki page (if available), or just its public
    API signatures (if not yet generated)
-6. **RAG context**: vector store similarity search (LanceDB) using this file's top exported
+6. **RAG context**: vector store similarity search using this file's top exported
    symbols as the query. Returns the top 3 most relevant already-generated pages.
    This propagates understanding upward: `AuthService`'s page will know what
    `UserRepository` actually does, not just that it imports from it.
@@ -764,7 +721,8 @@ haven't actually changed in a meaningful way.
 ### 6.1 Change Detection
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
-and `HEAD`:
+and `HEAD`. A directory with no commit diffs content fingerprints against
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
@@ -993,7 +951,10 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `__init__.py` public re-exports
 - `@pytest.fixture`: `@pytest.mark.*` symbols
 - Files matching `*migrations*`, `*schema*`, `*seed*`
-- TypeScript `.d.ts` files
+- Schema migrations under other directory names (`alembic/versions/`,
+  `db/migrate/`, `db/migration/`, numbered entries of a singular
+  `migration/`), as `code_origin.is_migration_path` reads them
+- TypeScript declaration files (`.d.ts`, `.d.mts`, `.d.cts`)
 - Files where `is_api_contract == True`
 - Files named in the `whitelist` key of the analyzer's config argument (an API
   parameter; no CLI flag or config file populates it today)
@@ -1043,14 +1004,27 @@ describes *what*, decisions capture *why*.
 
 ### Capture Sources
 
-Decisions are extracted from four sources, each with a different confidence level:
+Sources are registered once, as `SourceSpec` entries in
+`analysis/decisions/policy.py` (`SOURCE_SPECS`), and one resolved policy backs the
+CLI, the REST API and the index pipeline:
 
-| Source | Confidence | Status | Trigger |
-|--------|-----------|--------|---------|
-| **Inline markers** (`# WHY:`, `# DECISION:`, `# TRADEOFF:`, `# ADR:`, `# RATIONALE:`, `# REJECTED:`) | 0.95 | `active` | File scanning during init/update |
-| **Git archaeology** (commit messages with migration/refactor signals) | 0.70–0.85 | `proposed` | Init only, reuses git layer data |
-| **README/docs mining** (implicit decisions in prose) | 0.60 | `proposed` | Init only, LLM extraction |
-| **CLI capture** (`repowise decision add`) | 1.00 | `active` | Manual entry |
+| Key | Captures | Default |
+|-----|----------|---------|
+| `inline_marker` | `WHY:` / `DECISION:` / `TRADEOFF:` / `ADR:` / `RATIONALE:` / `REJECTED:` comment markers | on |
+| `git_archaeology` | Commit messages carrying a decision verb | on |
+| `adr` | Nygard and MADR architecture decision records | on |
+| `pr` | Pull request bodies that read as a description | on |
+| `comment` | Rationale prose in comments on high-centrality files | on |
+| `session` | Durable choices mined from local coding-agent transcripts | off |
+| `session_discovery` | One broad model pass over new transcript prose each update | off |
+| `conventions` | Import patterns the graph proves (a wrapper most files reach a library through) | off |
+| `cli` | `repowise decision add` (manual entry) | always |
+| `agent` | `repowise decision add --agent` (a coding agent's entry) | always |
+
+Confidence is computed per record from the strongest source's rank, how many
+independent sources corroborate it, how complete it is, and whether its quote
+verifies against the source span. Stages, verification, ranks and the confidence
+formula are in [decisions.md](decisions.md).
 
 ### Data Model
 
@@ -1062,8 +1036,15 @@ affected files, modules, tags, and evidence commits. Deduplication key:
 
 Decisions have a `staleness_score` (0.0 = fresh, 1.0 = very stale) computed during
 `repowise init` and recomputed on every `repowise update`. Staleness rises when affected
-files receive commits after the decision was recorded. Decisions with `staleness_score > 0.5`
-are flagged as stale.
+files receive commits after the decision was recorded. Test and docs files never count.
+
+Once files move, a rule check (`analysis/decisions/rule_check.py`) reads whether the rule
+itself still holds: the identifiers and literals the record names and, for a record mined
+from a code comment, that comment. `holds` (nothing the rule points at changed, or the
+comment still sits on its code) keeps the decision active however many files moved;
+`drifted` (the comment, a cited name or a stated literal is gone) flags it for review.
+When the check cannot tell, `staleness_score >= 0.5` flags it, as before. An acceptance
+clears the verdict and the next index checks again from the acceptance.
 
 ### MCP Tools
 
@@ -1082,16 +1063,19 @@ repowise decision deprecate  # active → deprecated
 repowise decision health     # health summary
 ```
 
+These are the everyday commands; `repowise decision --help` lists the full group
+(config, sources, review, sync, import and export among them).
+
 ### Key Files
 
 | File | Purpose |
 |------|---------|
-| `core/analysis/decision_extractor.py` | All 4 capture sources + staleness computation |
+| `core/analysis/decisions/` | Source registry and policy, one module per source, provenance, lifecycle, staleness, rule check |
 | `core/persistence/models.py` | `DecisionRecord` ORM model |
-| `core/persistence/crud.py` | 8 decision CRUD functions |
+| `core/persistence/crud/decision_*.py`, `crud/decisions.py` | Decision ingest, evidence, staleness and health queries |
 | `server/mcp_server/tool_why/` | MCP tool `get_why` (package: one module per mode, plus shared loading, ranking, projection and caps) |
 | `server/routers/decisions.py` | REST API endpoints |
-| `cli/commands/decision_cmd.py` | CLI command group (7 subcommands) |
+| `cli/commands/decision_cmd.py` and `decision_*_cmd.py` | The `repowise decision` command group |
 
 ---
 
@@ -1153,7 +1137,7 @@ Served on port `7337` alongside the web UI. All endpoints are prefixed with `/ap
 Key routers:
 - `/api/repos`: register repos, trigger sync, full-resync (now launches background pipeline jobs with concurrent-run prevention)
 - `/api/pages`: read pages, version history, force-regenerate single page
-- `/api/search`: semantic (LanceDB) and full-text (SQLite FTS5 / PostgreSQL tsvector) search
+- `/api/search`: semantic (vector store) and full-text (SQLite FTS5 / PostgreSQL tsvector) search
 - `/api/jobs`: job status, SSE stream for live progress updates
 - `/api/symbols`: symbol lookup, dependency path queries
 - `/api/graph`: graph export in D3-compatible JSON format
@@ -1229,8 +1213,9 @@ file, tokens used, estimated cost, estimated time remaining).
 repowise includes an interactive chat interface that lets users ask questions about
 their codebase and receive answers grounded in the wiki, dependency graph, git
 history, and architectural decisions. The chat agent uses whichever LLM provider
-the user has configured and has access to **7 tools** from the MCP surface
-(see [`chat.md`](chat.md), not the full 11-tool MCP default).
+the user has configured and calls the repository's configured MCP surface (the
+ten task-shaped tools by default) plus three chat-only tools (`show_view`,
+`chart`, `find_suspects`).
 
 See [`docs/architecture/chat.md`](chat.md) for the full technical reference covering the
 backend agentic loop, SSE streaming protocol, provider abstraction extensions,
@@ -1241,9 +1226,11 @@ database schema, frontend component architecture, and artifact rendering system.
 - **Provider-agnostic**: the chat agent goes through the same provider abstraction
   as documentation generation. A `ChatProvider` protocol extends `BaseProvider` with
   `stream_chat()` for streaming + tool use without breaking existing callers.
-- **Tool reuse**: the 7 chat tools are called directly as Python functions (no
-  subprocess round-trip). Tool schemas are defined once in `chat_tools.py` and
-  fed to both the LLM and the executor.
+- **Tool reuse**: chat reads the same MCP tool registry and selection the MCP
+  server lists (`selected_tool_entries`), narrowed by the principal's scope and
+  the session policy, and calls the tools directly as Python functions (no
+  subprocess round-trip). Schemas come from FastMCP's generated contracts, so
+  the LLM and the executor see one definition.
 - **SSE streaming**: `POST /api/repos/{repo_id}/chat/messages` runs the agentic
   loop and streams back Server-Sent Events (`text_delta`, `tool_start`,
   `tool_result`, `done`, `error`).
@@ -1310,7 +1297,7 @@ JobSystem
        │                             ▼
        │                      WikiPage stored:
        │                        → SQL (content, metadata, confidence=1.0)
-       │                        → VectorStore (LanceDB: embedding for RAG)
+       │                        → VectorStore (embedding for RAG)
        │                        → Graph (node.page_id linked)
        │
        ├── Level 2: file pages (parallel, RAG pool growing with each completed page)
@@ -1418,7 +1405,7 @@ Claude Code: "how does the auth module work?"
 MCP client calls repowise tool: search_codebase(query="auth module")
     │
     ▼
-VectorStore similarity search (LanceDB) → top 5 page IDs
+VectorStore similarity search → top 5 page IDs
     │
     ▼
 SQL: fetch page content for those IDs
@@ -1473,29 +1460,32 @@ This means adding a new language requires no changes to Python business logic, j
 a new `.scm` file and a config entry. The `ASTParser` class itself never has
 `if lang == "python"` branches.
 
-### LanceDB (embedded) + pgvector, not ChromaDB
+### numpy exact search (embedded) + pgvector, not a vector database
 
-ChromaDB was the original choice but has notable drawbacks: slow write throughput on
-large repos, heavy C++ build dependencies (`chroma-hnswlib`), and a bloated dependency
-tree. LanceDB replaces it as the default embedded vector store:
+A repository's wiki is thousands of pages, rarely more than 100k. At that size an
+exact cosine scan over a float32 matrix is fast enough that an approximate index buys
+nothing:
 
-- **No build step**: pure Python wheel, no C++ compiler required on Windows
-- **Faster writes**: Lance columnar format is optimised for batch appends; embedding
-  50K pages during `repowise init` is measurably faster
-- **Faster queries**: IVF-PQ and HNSW index support with sub-millisecond ANN search
-- **Simpler data model**: tables are Arrow-native; filtering by `repo_id` or `page_type`
-  uses SQL-style predicates alongside the vector search, no separate metadata store needed
-- **Zero server process**: same embedded story as ChromaDB: data lives in
-  `.repowise/lancedb/`, no container needed
+- **Same results as a flat scan**: on a 7,578-page index, 500 stored-vector queries
+  and 50 natural-language questions return the same top-10 in the same order as the
+  LanceDB store it replaced (scores within 4e-7)
+- **Small**: numpy is the only dependency; 55 MB on disk for that index, against
+  284 MB for the LanceDB directory it was converted from
+- **Fast**: about one-millisecond queries at 7.6k pages, under 40 ms p95 at 100k, and a
+  0.2 s import
+- **No server process**: data lives in `.repowise/vectors/`, no container needed
+
+Exact search is the ceiling to watch: past roughly 250k rows the matrix stops fitting
+a sensible RAM budget, and an approximate index becomes worth adding.
 
 When PostgreSQL is already in use (multi-worker prod), **pgvector** is preferred because
 it eliminates the second storage system entirely: embeddings live as a `vector` column
 in the existing `wiki_pages` table, queries are plain SQL with `<=>` cosine distance,
 and backup/restore is a single `pg_dump`. The HNSW index (`CREATE INDEX ... USING hnsw`)
-gives query latency on par with LanceDB at typical repowise dataset sizes.
+gives query latency on par with the local store at typical repowise dataset sizes.
 
 That is the plan rather than current behaviour: today every SQL backend, PostgreSQL
-included, uses LanceDB for search, and the pgvector column is not read or written
+included, uses the local vector store for search, and the pgvector column is not read or written
 yet ([#3090](https://github.com/repowise-dev/repowise/issues/3090)).
 
 ### NetworkX + SQLite fallback, not Neo4j
@@ -1558,7 +1548,7 @@ humans decide before deleting anything.
 
 All database operations use async SQLAlchemy with `aiosqlite`. The event loop
 is never blocked. This matters during generation: the LLM call, the DB write,
-and the vector store embed (LanceDB) can overlap with the next file's context assembly.
+and the vector store embed can overlap with the next file's context assembly.
 
 ---
 
@@ -1594,7 +1584,7 @@ Key files:
 | `core/generation/editor_files/base.py` | `BaseEditorFileGenerator`, marker-merge logic shared by all editor-file generators |
 | `core/generation/editor_files/data.py` | `EditorFileData` frozen dataclass, the data contract between fetcher and template |
 | `core/generation/editor_files/fetcher.py` | `EditorFileDataFetcher`, queries DB for architecture summary, modules, hotspots, decisions |
-| `core/generation/editor_files/tech_stack.py` | Filesystem scan for languages, frameworks, build commands |
+| `core/ingestion/tech_stack.py` | Filesystem scan for languages, frameworks (nested `package.json` included), build commands; also the framework set the framework-edge handlers read |
 | `core/generation/editor_files/claude_md.py` | `ClaudeMdGenerator`, 30-line subclass that binds filename + template |
 | `core/generation/templates/_editor_block.j2` | Jinja2 template for the Repowise-managed section |
 | `cli/commands/claude_md_cmd.py` | `repowise generate-claude-md` CLI command |
@@ -1642,9 +1632,9 @@ CLI follows [agent-platform.md](agent-platform.md).
 Full configuration with defaults (`.repowise/config.yaml`):
 
 ```yaml
-provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | ollama | litellm | codex_cli | opencode | edenai | mock
-model: claude-sonnet-4-5    # passed through to the provider
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | mock
+provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
+model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true

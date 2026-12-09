@@ -1,29 +1,202 @@
-# Writing a repowise plugin
+# Plugins
 
-A plugin is a Python package that repowise imports at startup. It adds CLI
-commands, MCP tools, pipeline hooks, model providers, or an implementation of a
-named seam (an event sink, a report section, an authenticator, and so on),
-without a fork. The working example is
-[`examples/plugins/hello`](../../examples/plugins/hello/); this page explains
-each step.
+A plugin is a Python package that repowise imports at startup. Connected to
+the systems your code runs in and is tracked in (an error tracker, the
+production database, an issue tracker), it shows your agent what the code does
+in production and which changes fixed real bugs. A plugin can also add CLI
+commands, MCP tools, pipeline hooks and model providers, or plug into a named
+seam such as an event sink, a report section or an authenticator. You never
+fork repowise to do it.
 
-The plugin API is experimental. Read [Stability](#stability) before you publish.
+This page is about those Python plugins. The agent plugins for Claude Code,
+Codex and Cursor, which add slash commands, skills and hooks to your agent,
+are in [Agent integrations](../agent/INTEGRATIONS.md) and
+[Claude Code slash commands](../agent/CLAUDE_CODE_COMMANDS.md).
 
-## What a plugin can do
+The [plugin reference](PLUGINS_REFERENCE.md) has the full contract for every
+seam, the failure rules, the settings and sync details, and the testing
+helpers. The evidence, issue and settings contracts hold for every 0.64.x
+release. Read [Stability](#stability) before you publish.
 
-| Goal | Register with | Kind in `repowise plugins` |
-|------|---------------|----------------------------|
-| Add a CLI command | `register_command(cmd)` or `register_lazy_command(name, "module:attr")` | `cli-command` |
-| Add an MCP tool | `mcp_tool_registry.register(default=False)(fn)` | `mcp-tool` |
-| Run code before or after a pipeline phase | `register_hook(phase, callback, when="pre"\|"post")` | `pipeline-hook` |
-| Add an LLM provider | `register_provider(name, factory)` | `llm-provider` |
-| Add an embedding provider | `register_embedder(name, factory)` | `embedder` |
-| Add or replace an implementation of a seam | `<seam registry>.register(name, impl)` | the seam name, for example `event-sink` |
-| Create and change your own tables | `storage_migrations.register(StorageMigration(...))` | `storage-migration` |
+## Connect your running system
 
-Every row is listed in the [extension points catalog](#extension-points-catalog).
+The map shows how your code fits together. Connected to production, repowise
+also shows what it does when it runs, and your agent answers with it.
+`repowise plugins` lists these under Available, the ones this repository gives
+a reason for first, with the reason (`sentry-sdk in requirements.txt`).
+`repowise next` and the dashboard's Setup page list the suggested ones not yet
+connected on the running system step of the setup ladder, each with what it
+unlocks and its command, and the setup pass `repowise next --prompt setup`
+hands your agent walks through them. The dashboard's Settings > Plugins page
+leads with the same catalog, suggested plugins first.
 
-## Plugin ideas
+| Connect | What you get | Suggested when | Install |
+|---|---|---|---|
+| [Sentry](#sentry) | Each production error names the function it was raised in, the route it broke and the tests that cover it. | Production code declares a Sentry SDK | `repowise plugins add sentry` |
+| [OpenTelemetry](#opentelemetry-built-in) | Each production error your services report names the function it was raised in and the route it broke. | Production code declares an OpenTelemetry SDK | Built in |
+| [Postgres](#postgres) | Each function shows the database time it costs in production, and a query run once per item in a loop is named as N+1. | Production code declares a Postgres driver, or calls PostgREST | `repowise plugins add postgres` |
+| [Linear](#linear) | A commit tied to a Linear bug counts as a fix in prior defects, change risk and health, even when its message never says fix. | Add it when your bugs live in Linear | `repowise plugins add linear` |
+| [GitHub or GitLab issues](#github-and-gitlab-issues-built-in) | A commit linked to a bug or incident issue counts as a fix in prior defects, change risk and health. | The repository has a GitHub or GitLab remote | Built in |
+
+Each plugin from this repository connects in three steps. Install it, save its token with
+`repowise config set-secret`, then run its first sync, which says what it
+stored. Restart your agent's MCP server after an install, since it reads
+plugins when it starts.
+
+### Plugins from this repository
+
+Maintained here, under [`plugins/`](../../plugins/), each on its own version
+line and tested against every change to repowise. repowise-postgres and
+repowise-sentry need repowise 0.64 or later.
+
+#### Sentry
+
+[repowise-sentry](../../plugins/repowise-sentry/) reads a Sentry project's
+unresolved issues and each one's latest event, and stores each window since
+the last sync as a production `error_event` run, every group placed on the
+function that raises it. With the same settings, a commit Sentry records as
+resolving an error counts as a fix in prior defects, change risk and health.
+
+```bash
+repowise plugins add sentry
+repowise config set plugins.sentry.org acme
+repowise config set plugins.sentry.projects api
+repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN   # an internal-integration token with org:read, project:read, event:read
+repowise sources sync --source sentry
+```
+
+Set `plugins.sentry.runtime_root` when the deployed code lives outside the
+checkout (a container's `/app`). The token's scopes, setting the release to
+the commit SHA and the EU region are in its
+[README](../../plugins/repowise-sentry/README.md).
+
+#### Postgres
+
+[repowise-postgres](../../plugins/repowise-postgres/) reads
+`pg_stat_statements` through a read-only role and stores each window since the
+last sync as a production `statement_stats` run, joined to the function that
+issues each statement.
+
+```bash
+repowise plugins add postgres
+repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL   # the read-only role's postgresql:// URL
+repowise sources sync --source postgres
+```
+
+Creating the role and loading `pg_stat_statements` are in its
+[README](../../plugins/repowise-postgres/README.md). This plugin reads your
+production database. The `repowise[postgres]` extra is a different thing,
+which keeps repowise's own index in PostgreSQL
+([Large monorepos](../scale/LARGE_MONOREPOS.md#2-choose-the-database)).
+
+#### Linear
+
+[repowise-linear](../../plugins/repowise-linear/) links commits to Linear
+issues, by the identifier in the message or the pull request Linear's GitHub
+or GitLab integration attached. Labels decide which issues are bugs.
+
+```bash
+repowise plugins add linear
+repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN   # a personal API key with read access
+repowise config set plugins.linear.teams '["ENG"]'        # optional: the team keys commits name
+repowise sources sync --source linear
+```
+
+Settings and how bugs are decided: its
+[README](../../plugins/repowise-linear/README.md).
+
+### GitHub and GitLab issues, built in
+
+repowise ships one issue source, `forge`, so you need no plugin when your bugs
+live in the repository's own GitHub or GitLab project. Give it a token that can
+read pull or merge requests and issues, then sync:
+
+```bash
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or a GitLab token with read_api
+repowise sources sync --source forge
+```
+
+A commit linked to a `bug` or `incident` issue then counts as a fix in prior
+defects, change risk and health, once per issue per file. How commits are matched to issues, which
+labels count as bugs, and how to point it at a self-managed host are in
+[Issues from GitHub and GitLab](PLUGINS_REFERENCE.md#issues-from-github-and-gitlab).
+
+### OpenTelemetry, built in
+
+repowise reads the OTLP/JSON the Collector's `file` exporter writes, so there
+is nothing to install. Add `file` to the exporters your traces pipeline lists,
+then store what it wrote:
+
+```bash
+repowise evidence add traces.json --runtime-root /app
+```
+
+The Collector snippet, traces already in Grafana Tempo, and setting the
+service version to the commit SHA are in
+[Connect your error tracker](../layers/RUNTIME_EVIDENCE.md#connect-your-error-tracker).
+
+### Install and configure a plugin
+
+`repowise plugins add` installs a plugin into the environment repowise runs
+from (uv tool, pipx, a virtualenv or conda), then lists the settings it still
+needs and the command that verifies it. Installing by hand works too, as long
+as it lands where repowise runs (`pip install repowise-linear` in repowise's
+own environment).
+
+```bash
+repowise plugins add linear
+repowise plugins
+```
+
+Each plugin shows its status, such as `loaded` or `failed` with the error. A
+plugin that needs settings lists the missing ones with the command that sets
+each, so you or an agent can finish setup from the listing. Plain settings go in
+`.repowise/config.yaml`. A secret such as a token is saved by
+`repowise config set-secret`, which asks for it without showing it and keeps it
+in the repository's git-ignored `.repowise/.env`, so every later run and agent
+session has it. An agent hands that command to you to run in your own
+terminal. A URL a token is sent to (a destination setting) is different.
+Only the variable you export counts, never the repository's config or
+`.repowise/.env`, which anyone can commit.
+
+A source that fetches from another system (an issue tracker, a metrics
+service) runs once its required settings have a value. Run it by hand, or let
+`repowise update` run it for you. `repowise init` runs the issue sources before
+its first index, so with a source configured before init the first index counts
+linked bugs:
+
+```bash
+repowise sources sync
+repowise sources sync --source linear
+```
+
+A failing source prints one line and the init or update carries on. The
+repository's Settings > Plugins page in the web UI leads with the catalog,
+suggested plugins first, each with an agent prompt and its commands. Below it
+comes the same listing, with a Sync now button for each configured source.
+
+More detail: [settings for a plugin](PLUGINS_REFERENCE.md#settings-for-a-plugin),
+[the listing and its JSON](PLUGINS_REFERENCE.md#check-it-loaded), and
+[syncing a source](PLUGINS_REFERENCE.md#syncing-a-source).
+
+### Community plugins
+
+Plugins built and maintained outside this repository. Each is owned by its
+author, so read its README for install steps and supported versions.
+
+| Plugin | Uses | What it does |
+|--------|------|--------------|
+| [repowise-markitdown-plugin](https://github.com/digimangos/repowise-markitdown-plugin) | `document-extractors` | Indexes PDFs through Microsoft's MarkItDown, with results cited by the original PDF path |
+
+To list yours, open a pull request that adds a row here. To find others,
+search GitHub for the `repowise-plugin` topic or PyPI for the
+`repowise-plugin` keyword.
+
+## Write your own plugin
+
+Everything below gets you from nothing to a working, published plugin.
+
+### What a plugin can do
 
 | Idea | Uses | What it does |
 |------|------|--------------|
@@ -33,26 +206,43 @@ Every row is listed in the [extension points catalog](#extension-points-catalog)
 | Local embedding model | `embedder` | Embeds pages with a model that runs on your machines |
 | LDAP or Okta teams | `team-directory` | Reads team membership from your directory for declared ownership |
 | SSO for `repowise serve` | `authenticator` | Accepts your identity provider's tokens on the HTTP API |
-| Jira or Linear links | `change-metadata` | Fills linked issues, reviewers and labels on change records from your tracker |
+| Jira or another tracker's issues | `issue-source` | Links commits to your tracker's issues (GitHub and GitLab issues are built in, Linear is [`repowise-linear`](#linear)), so a commit tied to a Bug counts as a fix in prior defects, change risk and health, and decisions and changes show the issue |
 | Internal vulnerability feed | `advisory-source` | Reads advisories from your own feed for `repowise packages import` |
 | Compliance report section or format | `report-section`, `report-renderer` | Adds evidence your auditors ask for, or writes the report in their text format |
 | Internal API as an agent tool | `mcp-tool` | Gives agents a read-only tool that queries an internal service |
 | Team shortcut command | `cli-command` | Wraps a repowise workflow your team runs often in one command |
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
+| Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, use [`repowise-postgres`](#postgres) |
+| Production errors | `evidence-source` | Reads an error tracker's issues on a schedule and stores them as production `error_event` runs, each placed on the function that raised it. For Sentry, use [`repowise-sentry`](#sentry) |
 | Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
 
-## Community plugins
+### Quickstart
 
-Plugins built and maintained outside this repository. Each is owned by its
-author, so read its README for install steps and supported versions.
+Let repowise write the package for you. It installs, loads and passes the
+contract checks before you change a line:
 
-| Plugin | Uses | What it does |
-|--------|------|--------------|
-| [repowise-markitdown-plugin](https://github.com/digimangos/repowise-markitdown-plugin) | `document-extractors` | Indexes PDFs through Microsoft's MarkItDown, with results cited by the original PDF path |
+```bash
+repowise plugins new issue-source --name mytracker
+pip install -e repowise-mytracker
+repowise plugins check
+```
 
-To list yours, open a pull request that adds a row here.
+`repowise plugins new` takes `issue-source`, `evidence-source` or
+`authorizer`. The package has a working stub, a test, and an `AGENTS.md` that
+walks you (or a coding agent) through turning the stub into the real thing.
+It copies the seam's contract (the types, link rules and failure exceptions)
+from the repowise you have installed, so it matches your version, and for an
+issue or evidence source it ends after `repowise update`, with the command
+that shows the links or runs it stored.
+`repowise plugins check` inspects every seam implementation your plugin
+registers and prints the rule that broke and how to fix it. See
+[Check the contracts](PLUGINS_REFERENCE.md#check-the-contracts).
 
-## Build your first plugin
+### A complete example
+
+The smallest plugin adds one CLI command. The same package is in
+[`examples/plugins/hello`](../../examples/plugins/hello/), with an MCP tool,
+an event sink and a report section on top.
 
 1. Write a module with a `register()` function. repowise calls it once per
    process, with no arguments.
@@ -89,419 +279,46 @@ To list yours, open a pull request that adds a row here.
    hello = "repowise_hello:register"
    ```
 
-3. Install it into the environment repowise runs from.
+3. Install it and check it loaded.
 
    ```bash
    pip install -e .
+   repowise plugins
+   repowise hello
    ```
 
-For local work without installing, list targets in `REPOWISE_PLUGINS`
-(comma-separated, same `module` or `module:callable` form). The module must be
-importable, so put its source directory on `PYTHONPATH`:
-
-```bash
-PYTHONPATH=src REPOWISE_PLUGINS=repowise_hello:register repowise plugins
-```
-
-| Source | Form | Read from |
-|--------|------|-----------|
-| Entry point | `name = "module"` or `name = "module:callable"` in group `repowise.plugins` | installed package metadata |
-| `REPOWISE_PLUGINS` | `module` or `module:callable`, comma-separated | the process environment only, never a repository's `.repowise/.env` |
-
-A target listed both ways loads once. Register inside `register()`, not at
-module import time, so a test can import your module without side effects.
-
-## Check it loaded
-
-```bash
-repowise plugins
-repowise plugins --format json
-```
-
-The listing shows each plugin with its source, target, status (`loaded`,
-`failed` with the error, `skipped` for a duplicate, or `pending` when a
-[storage revision](#storage-revisions) it registered is not applied to the
-index in the current directory) and everything it registered as
-`"<kind>:<name>"` strings, followed by its storage revisions applied and
-pending. It then lists every seam with the
-implementation `get()` picks and all registered names. The JSON form carries
-the same data:
-
-```json
-{
-  "api_version": 1,
-  "plugins": [
-    {
-      "name": "hello",
-      "source": "entry point",
-      "target": "repowise_hello:register",
-      "status": "loaded",
-      "error": null,
-      "seams": ["cli-command:hello", "mcp-tool:hello_greet", "event-sink:hello-stderr", "report-section:hello"],
-      "storage": {"applied": [], "pending": []}
-    }
-  ],
-  "seams": {
-    "event-sink": {"default": "jsonl", "implementations": ["jsonl", "stdout", "hello-stderr"]}
-  }
-}
-```
-
-`api_version` is `PLUGIN_API_VERSION` from `repowise.core.registry`. Check it
-in your plugin if you depend on a contract that may change:
-
-```python
-from repowise.core.registry import PLUGIN_API_VERSION
-
-if PLUGIN_API_VERSION != 1:
-    raise RuntimeError(f"repowise-hello supports plugin API 1, found {PLUGIN_API_VERSION}")
-```
-
-An exception raised from `register()` (or at import) marks the plugin
-`failed`. repowise records it and carries on without it.
-
-## When plugins load
-
-Plugins load once per process, the first time repowise needs them:
-
-| Moment | What triggers loading |
-|--------|-----------------------|
-| CLI | an unknown command name or a command listing (`repowise --help`); a built-in command runs without loading plugins until it opens the index |
-| Opening the index | `init_db`, and the read path's check for a store that is behind, so the store sees every [storage revision](#storage-revisions) |
-| MCP server | server start, before tools attach |
-| `repowise serve` | app creation |
-| Index and update | each pipeline run, before hooks are wrapped |
-| A seam | `get()` or `all()` on any seam |
-| A provider | a lookup of an LLM provider or embedder name that is not built in |
-
-## Extension points catalog
-
-"One" means repowise uses a single selected implementation. "Every" means
-repowise runs each registered implementation in registration order.
-
-### Registries
-
-| Kind | Register with | One or every | When it runs | On failure | Defined in |
-|------|---------------|--------------|--------------|------------|------------|
-| `cli-command` | `register_command(cmd, parent=None)`, `register_lazy_command(name, "module:attr", parent=None)` from `repowise.core.registry` | every | when the command is invoked | a plugin command whose name a built-in already holds is ignored with a warning | `packages/core/src/repowise/core/registry/cli_registry.py` |
-| `mcp-tool` | `mcp_tool_registry.register(...)` from `repowise.core.registry` | every, filtered by tool selection | when an MCP client calls the tool | invalid `tier`/`safety` metadata raises `ValueError` at registration, so the plugin is recorded `failed` (registrations made before it stay) | `packages/core/src/repowise/core/registry/mcp_tool_registry.py` |
-| `pipeline-hook` | `register_hook(phase, callback, when=...)` from `repowise.core.registry` | every | before (`pre`) or after (`post`) the named phase of `repowise init` and `repowise update` | an exception is logged and the pipeline continues | `packages/core/src/repowise/core/registry/pipeline_hooks.py` |
-| `llm-provider` | `register_provider(name, factory)` from `repowise.core.providers.llm` | one, by name | when that provider name is selected | a name that a built-in provider holds raises `ValueError` | `packages/core/src/repowise/core/providers/llm/registry.py` |
-| `embedder` | `register_embedder(name, factory)` from `repowise.core.providers.embedding` | one, by name | when that embedder name is selected | a name that a built-in embedder holds raises `ValueError` | `packages/core/src/repowise/core/providers/embedding/registry.py` |
-| `storage-migration` | `storage_migrations.register(StorageMigration(...))` from `repowise.core.registry.storage_migrations` | every, in registration order within a namespace | when the index is opened, after the core schema, once per store | `StorageMigrationError` naming the plugin, namespace and revision; on a store that cannot take the write the plugin is `pending` instead | `packages/core/src/repowise/core/registry/storage_migrations.py` |
-
-`parent=` attaches a command under an existing Click group instead of the
-root. For `register_lazy_command`, `name` must equal the Click command's own
-name: the CLI lists it before importing the module.
-
-Plugin MCP tools join the server's registered surface. Register with
-`default=False` (an opt-in tool) and users enable it with
-`repowise mcp --tools "+your_tool"` or `mcp: {tools: ["+your_tool"]}` in
-`.repowise/config.yaml`. A tool registered with `default=True` joins every
-default surface, which costs every agent context.
-
-Phase names a hook can target include `traverse`, `parse`, `graph.metrics`,
-`git`, `co_change`, `dead_code`, `decisions`, `health`, `doc_drift`,
-`generation` and `embedding`. A phase that a run skips fires no hooks. The
-callback is a plain synchronous function that receives the phase name as its
-only argument; an `async def` callback never runs its body.
-
-```python
-from repowise.core.registry import register_hook
-
-
-def after_parse(phase: str) -> None:
-    print(f"{phase} finished")
-
-
-def register() -> None:
-    register_hook("parse", after_parse, when="post")
-```
-
-An LLM provider factory receives the keyword arguments repowise builds for it
-(`model`, plus `api_key` or `base_url` when set) and returns a
-`BaseProvider` (`repowise.core.providers.llm.base`). An embedder factory
-returns an `Embedder` (`repowise.core.providers.embedding.base`). Users select a
-registered provider by name like a built-in one, for example
-`REPOWISE_PROVIDER=<name>` or `REPOWISE_EMBEDDER=<name>`.
-
-### Storage revisions
-
-A plugin that keeps its own tables, such as the records an
-`index-persistence` implementation writes, registers a revision for each
-change to them. Registering touches no database:
-
-```python
-import hashlib
-from pathlib import Path
-
-from repowise.core.registry.storage_migrations import StorageMigration, storage_migrations
-
-from . import v1  # one module per revision, with `async def apply(connection)`
-
-
-def register() -> None:
-    checksum = hashlib.sha256(Path(v1.__file__).read_bytes()).hexdigest()
-    storage_migrations.register(StorageMigration("example.plugin", "v1", checksum, v1.apply))
-```
-
-Opening an index applies each revision not yet applied there, after the core
-schema, in its own transaction with its row in `plugin_storage_revisions`,
-under the writer lock (`BEGIN IMMEDIATE` on SQLite, an advisory lock on
-PostgreSQL). `apply` receives the `AsyncConnection` and must not commit or roll
-back. Revisions apply in the order a namespace registers them; namespaces are
-independent. Alembic never sees them, so removing the plugin leaves nothing for
-core to resolve. A failure raises `StorageMigrationError` naming the plugin,
-namespace and revision.
-
-- A changed checksum fails every open, and `repowise plugins` lists the plugin
-  as `failed`. Add a new revision instead of editing one. The checksum above
-  hashes the module's bytes, so a line-ending change or a comment edit to an
-  applied revision fails every open too: keep an applied revision's file
-  byte-stable, or hash a normalised string instead.
-- An index that cannot take the write (read-only, or a SQLite store another
-  writer holds past the busy timeout) still opens; the revision stays pending
-  there and the plugin is `pending` until a later open in the same process
-  applies it, or finds it applied, on every store where it was pending.
-- A pending plugin's seam implementations are unready: `all()` leaves them out
-  and `get()` raises `KeyError` naming the plugin and revision. Its MCP tools,
-  CLI commands and pipeline hooks stay registered.
+Register inside `register()`, not at module import time, so a test can import
+your module without side effects. To try a module without installing it, see
+[Loading a plugin](PLUGINS_REFERENCE.md#loading-a-plugin).
 
 ### Seams
 
-Each seam is a `SeamRegistry` instance. Import the registry object from the
-module in the last column and call `.register(name, impl)`, for example
-`from repowise.core.events.sinks import event_sinks`.
+A seam is a named point where repowise uses an implementation you register.
+For a "one" seam you can choose the implementation with `REPOWISE_SEAM_<NAME>`;
+for an "every" seam, registering is enough. The
+[extension points catalog](PLUGINS_REFERENCE.md#extension-points-catalog) has
+each seam's registry, timing, failure rule and source file.
 
-| Seam | Registry object | One or every | When it runs | On failure | Defined in |
-|------|-----------------|--------------|--------------|------------|------------|
-| `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores component events | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
-| `index-persistence` | `index_persistence` | every | `apply` inside each index write's transaction, before commit, including init's checkpoint (mode `checkpoint`); `publish` after commit and cleanup, except after the checkpoint | an `apply` failure rolls back and propagates, except in the checkpoint, which logs it and leaves the final write to apply; a `publish` failure propagates and the commit stays; a cleanup failure after the commit skips `publish` | `packages/core/src/repowise/core/pipeline/index_persistence.py` |
-| `report-section` | `report_sections` | every | `repowise report` builds a document | the section becomes one inconclusive item marked `failed`; other sections run | `packages/core/src/repowise/core/report/model.py` |
-| `report-renderer` | `report_renderers` | one, chosen by `repowise report assessment --format` | when a report is written | propagates | `packages/core/src/repowise/core/report/render.py` |
-| `change-outcome` | `change_outcome_providers` | every | when a change record's outcomes are read | `OutcomeUnknownError` marks the outcome unknown; any other exception propagates | `packages/core/src/repowise/core/changes/outcomes.py` |
-| `change-metadata` | `change_metadata_sources` | one | when change records are stored | propagates | `packages/core/src/repowise/core/changes/source.py` |
-| `profile-format` | `profile_formats` | every, sniffed in registration order (built-in formats first); `evidence add --input-format` picks one | `repowise evidence add` reads a profile or benchmark results that are not `repowise-evidence-v1` | `EvidenceFormatError` refuses the file with its hint; a format gives `read` (a profile run) or `to_v1` (a v1 document of another kind, such as benchmark results) | `packages/core/src/repowise/core/evidence/profile_formats/__init__.py` |
-| `suspect-signal` | `suspect_signals` | every | `repowise suspects` ranks candidate changes | that signal does not fire; the others still rank | `packages/core/src/repowise/core/suspects/rank.py` |
-| `advisory-source` | `advisory_sources` | one | `repowise packages import` reads an advisory file | propagates | `packages/core/src/repowise/core/inventory/advisories.py` |
-| `document-extractors` | `document_extractors` | every; later extension claim wins | During traversal and source reads for otherwise unsupported extensions | indexing propagates with plugin name and original path; optional previews omit unavailable content | `packages/core/src/repowise/core/ingestion/document_extractors.py` |
-| `team-directory` | `team_directories` | one | when components and declared owners load | propagates | `packages/core/src/repowise/core/ownership/directory.py` |
-| `authenticator` | `authenticators` | one | each `repowise serve` request and MCP HTTP request | propagates | `packages/server/src/repowise/server/auth.py` |
-| `authorizer` | `authorizers` | one | each repository or tool access check in `repowise serve`, MCP over HTTP and chat | propagates | `packages/server/src/repowise/server/auth.py` |
-| `chat-tools` | `tool_backends` | one | each chat turn builds its tool backend | propagates | `packages/server/src/repowise/server/chat_seams.py` |
-| `chat-store` | `conversation_stores` | one | each chat request opens its conversation store | propagates | `packages/server/src/repowise/server/chat_seams.py` |
-| `chat-hooks` | `turn_hooks` | one | each chat turn (preflight, usage, events) | an `on_event` failure ends the turn with an error; `preflight` and `on_usage` failures propagate | `packages/server/src/repowise/server/chat_seams.py` |
-| `chat-dataset` | `datasets` | every | the chat `chart` tool lists or loads a dataset | returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_datasets/__init__.py` |
-| `chat-view` | `view_builders` | every | chat builds a view of a tool result | logged and returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_views.py` |
+| Seam | Use it to |
+|------|-----------|
+| `cli-command`, `mcp-tool`, `pipeline-hook`, `llm-provider`, `embedder` | Add commands, agent tools, phase callbacks and model providers ([registries](PLUGINS_REFERENCE.md#registries)) |
+| `storage-migration` | Create and change your own tables ([storage revisions](PLUGINS_REFERENCE.md#storage-revisions)) |
+| `event-sink` | Deliver component events after an index run |
+| `index-persistence` | Write your own records inside each index write's transaction |
+| `report-section`, `report-renderer` | Add a section to `repowise report`, or write it in another format |
+| `first-look-section` | Add a section to `repowise report repo` |
+| `change-outcome`, `change-metadata` | Supply outcomes and metadata for change records |
+| `profile-format` | Read a profile or benchmark file format in `repowise evidence add` |
+| `evidence-source` | Fetch runtime evidence from a service ([guide](PLUGINS_REFERENCE.md#writing-an-evidence-source)) |
+| `issue-source` | Link commits to tracker issues ([guide](PLUGINS_REFERENCE.md#writing-an-issue-source)) |
+| `suspect-signal` | Add a signal to `repowise suspects` |
+| `advisory-source` | Read an advisory file for `repowise packages import` |
+| `document-extractors` | Turn an unsupported file type into Markdown ([rules](PLUGINS_REFERENCE.md#document-extractors)) |
+| `team-directory` | Read team membership for declared owners |
+| `authenticator`, `authorizer` | Sign in callers of `repowise serve` and decide what they reach ([guide](PLUGINS_REFERENCE.md#authenticator-and-authorizer)) |
+| `chat-tools`, `chat-store`, `chat-hooks`, `chat-dataset`, `chat-view` | Change chat's tools, storage, turn hooks, datasets and views |
 
-"Propagates" means the exception reaches the caller: the command, request or
-chat turn fails with it. `get(name)` with a name no implementation holds raises
-`KeyError` that lists the registered names; repowise never falls back to the
-local default silently.
-
-Each module defines the protocol its implementations follow next to the
-registry, for example `EventSink.deliver` in `events/sinks.py`, `Section` and
-`check()` in `report/model.py`, `TeamDirectory` in `ownership/directory.py`.
-Read that protocol before you write an implementation. The
-`chat-dataset` and `chat-view` seams have decorators,
-`register_dataset(...)` and `register_view_builder(...)`, in the same modules.
-
-### Authenticator and authorizer
-
-An `Authenticator` turns a bearer token or a request into a `Principal`. An
-`Authorizer` decides what that principal may reach. Both live in
-`repowise.server.auth`.
-
-| `Principal` field | Meaning |
-|-------------------|---------|
-| `id`, `kind` | Who is calling. `kind` is free text for your own principals, such as `"sso"` |
-| `repo_scope`, `tool_scope` | Built-in scopes. `None` means unrestricted |
-| `claims` | Your own data about the caller (roles, groups, tenant). repowise never reads it. It survives the MCP HTTP token round trip, so keep it JSON-serializable |
-
-| Authorizer method | Arguments |
-|-------------------|-----------|
-| `can_access_repo(principal, identifiers, action=Action.READ)` | `identifiers` are the forms one repo is known by: its id, stored name or workspace alias, any of which may be `None`. On a workspace MCP server the id is read from each repo's index, so a scope written in repo ids works there too. An empty tuple is a server-wide route that names no repo, such as registering one: decide from `action` alone |
-| `can_use_tool(principal, tool, action=Action.READ)` | `action` is `WRITE` for a tool registered with `safety="mutating"`, or a tool the registry does not know |
-
-`action` is `Action.READ` or `Action.WRITE`. A REST route's action follows its
-HTTP method: GET, HEAD and OPTIONS read, anything else writes. A POST route that
-only reads, such as chat, `generate/estimate` or `preflight`, declares it with
-`@read_route` under the router decorator. Webhook deliveries are writes.
-
-Declaring `action` opts in. An authorizer whose `can_access_repo` accepts an
-`action` keyword (or `**kwargs`) is asked on every call, for every principal,
-including routes that name no repo. One that does not keeps the original
-contract: called without `action`, and asked about repos only for a principal
-with a `repo_scope`. Both satisfy the `Authorizer` protocol, so an existing
-plugin needs no change.
-
-On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
-other principal, an action-aware authorizer must allow every repo it expands
-to, or the call is refused.
-
-A read-only role, with repos chosen by id:
-
-```python
-from repowise.server.auth import Action, authorizers
-
-
-class RoleAuthorizer:
-    def can_access_repo(self, principal, identifiers, action=Action.READ):
-        roles = principal.claims.get("roles", ())
-        if action is Action.WRITE and "writer" not in roles:
-            return False
-        allowed = principal.claims.get("repo_ids")
-        ids = [i for i in identifiers if i]
-        return allowed is None or not ids or any(i in allowed for i in ids)
-
-    def can_use_tool(self, principal, tool, action=Action.READ):
-        return action is Action.READ or "writer" in principal.claims.get("roles", ())
-
-
-def register():
-    authorizers.register("roles", RoleAuthorizer())
-```
-
-Pair it with an authenticator that returns
-`Principal(id=..., kind="sso", claims={"roles": [...], "repo_ids": [...]})`,
-then select both with `REPOWISE_SEAM_AUTHENTICATOR` and
-`REPOWISE_SEAM_AUTHORIZER`.
-
-The `document-extractors` seam is format-agnostic. A plugin claims lower-case
-extensions that Repowise does not already process and returns Markdown from
-`extract(path, data)`. Registration requires a non-empty set of valid
-single-suffix extensions (for example `.pptx`, not `.drawio.xml`), a non-empty
-string `version`, and a callable `extract` method.
-Supported language extensions and files whose bytes identify a supported
-language (including shebang scripts) keep their normal parser and cannot be
-claimed by an extractor.
-
-Repowise keeps the original path and owns discovery, exclusions, size checks,
-change detection and deletion handling. The same current plugin claim is used
-when parsing working-tree files and historical Git blobs. Historical blobs are
-converted with the currently installed extractor; Repowise does not retain
-historical plugin implementations. The extractor's name, version and original
-source bytes participate in the parse-cache fingerprint. Extracted Markdown is
-cached behind the shared source reader under `.repowise/document-cache/`, so
-ingestion, historical blob parsing and appropriate MCP reads reuse conversion.
-Entries are keyed by original path, source bytes, extractor name and version.
-Cache corruption or unavailable storage causes reconversion, not lost content.
-The converted Markdown also yields `documents` edges from the original path to
-the repository files it links to or names
-([edge types](../layers/GRAPH.md#edge-types)).
-The cache has no automatic eviction; removing this directory only causes
-reconversion. Bump `version` when
-extraction behaviour changes, then run `repowise init --force` to rebuild the
-repository index; an otherwise clean repository is not scanned just because a
-plugin version changed. Check `repowise plugins` to see which extractor owns a
-claimed extension. Change-history diffs use the current plugin for the
-historical blob's path and bytes; they do not replay old plugin versions or
-run a full repository traversal over each historical tree. Historical blob
-routing uses the changed path and that blob's bytes, applying the current
-invocation's exclusions, directory boundaries and source-size rules before
-conversion. It does not reconstruct historical ignore files or configuration.
-
-Size limits for claimed documents:
-
-| Limit | Default | Notes |
-|-------|---------|-------|
-| Source file | 500 KB, the limit for any file with no parser | Set `max_source_bytes` (a positive `int`) on the extractor to change it for the extensions it claims. Registration rejects any other value |
-| Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
-| Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
-
-The source limit is checked during traversal, for historical Git blobs and for
-MCP reads, before the extractor runs. A document whose Markdown is over 2 MB is
-not indexed and its Markdown is not cached. The run continues and reports it
-with the other skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`;
-traversal stats record the reason `extracted_over_max_size`. When an update
-finds that an indexed document has crossed either limit, the document is
-removed from the index as if it were deleted.
-
-Extraction runs in the existing spawned parse-worker pool with the
-`REPOWISE_PARSE_TIMEOUT_S` per-file deadline (60 seconds by default; `0`
-disables the deadline). A timeout, worker crash, unavailable pool or extractor
-exception fails the indexing run;
-Repowise deliberately does not retry plugin code in-process. Workers also check
-that the discovered extractor version matches the fingerprinted version. The
-existing worker memory cap (`REPOWISE_PARSE_WORKER_MEMORY_MB`, 2048 MiB by
-default; `0` disables it) is applied where the platform supports it, so these
-are best-effort resource bounds rather than a hard host-memory
-guarantee. Because workers use `spawn`, the plugin must be importable there:
-install its entry point or make its module available through `REPOWISE_PLUGINS`
-and the worker's environment. A registration made only dynamically in the
-parent process is not sufficient. The deadline terminates Repowise's worker
-processes, but cannot guarantee termination of a separate subprocess that a
-plugin starts and detaches. Crash recovery may retry in-flight work, so plugins
-must tolerate repeated calls. These limits do not bound aggregate extracted
-content held by the parent process.
-
-## Choosing an implementation
-
-For a "one" seam, `get()` picks, first match wins:
-
-| Order | Source | Example |
-|-------|--------|---------|
-| 1 | a name the caller passes, such as `--format html` | `report_renderers.get("html")` |
-| 2 | `REPOWISE_SEAM_<NAME>` (seam name upper-cased, `-` becomes `_`) | `REPOWISE_SEAM_TEAM_DIRECTORY=backstage` |
-| 3 | the last implementation registered with `default=True` | `team_directories.register("backstage", impl, default=True)` |
-| 4 | the first implementation registered | the local default |
-
-`REPOWISE_SEAM_<NAME>` is read from the process environment only, never from a
-repository's `.repowise/.env`, so a cloned repository cannot choose code to
-run. Register with `default=True` only when installing your package should
-switch the seam on its own; otherwise register plainly and let the user opt in
-with the variable.
-
-For an "every" seam, registering is enough: repowise reads
-`SeamRegistry.all()`, which loads plugins and returns every `(name, impl)` pair
-in registration order. Registering a name that already exists replaces that
-implementation.
-
-```python
-from repowise.core.report.model import report_sections
-
-for name, section in report_sections.all():
-    print(name, section.title)
-```
-
-## Testing a plugin
-
-Test your implementations directly, then add one test that loads the plugin
-the way repowise does.
-
-| Need | Use |
-|------|-----|
-| A registry with nothing in it | `CLIRegistry()`, `MCPToolRegistry()`, `PipelineHookRegistry()` from `repowise.core.registry` |
-| Load plugins again | `repowise.core.registry.plugins.reset()`, then `load_plugins()` |
-| Load only your plugin | set `REPOWISE_PLUGINS` with `monkeypatch.setenv` and patch `importlib.metadata.entry_points` to return `[]` |
-| What loaded | the `PluginRecord` list from `load_plugins()`: `status`, `error`, `seams` |
-
-```python
-import importlib.metadata
-
-from repowise.core.registry import plugins
-
-
-def test_plugin_loads(monkeypatch):
-    monkeypatch.syspath_prepend("src")  # not needed once the package is installed
-    monkeypatch.setenv(plugins.ENV_VAR, "repowise_hello:register")
-    monkeypatch.setattr(importlib.metadata, "entry_points", lambda **kw: [])
-    plugins.reset()
-    try:
-        [record] = plugins.load_plugins()
-        assert record.status == "loaded", record.error
-        assert "report-section:hello" in record.seams
-    finally:
-        plugins.reset()
-```
-
-Seams are process-wide: a section or sink your test registers stays registered
-for later tests in the same process. The repository's own test for the example,
-[`tests/unit/registry/test_example_plugin.py`](../../tests/unit/registry/test_example_plugin.py),
-shows how to restore each registry afterwards.
-
-## Publishing
+### Publishing
 
 1. Name the distribution `repowise-<thing>` (for example `repowise-backstage`)
    and the import package `repowise_<thing>`, so users find it and it does not
@@ -517,26 +334,20 @@ shows how to restore each registry afterwards.
 
 4. In your README, give the install line, the seam names or commands you add,
    and any `REPOWISE_SEAM_<NAME>` value a user sets.
+5. Add the `repowise-plugin` keyword to your `pyproject.toml` and the
+   `repowise-plugin` topic to your GitHub repository, so people searching for
+   plugins find it. A package from `repowise plugins new` already has the
+   keyword.
 
-## Stability
+### Stability
 
-The plugin API is experimental and can change in a minor release.
+The evidence-source and issue-source seams, the `repowise-evidence-v1`
+document, the error export formats and plugin settings do not break within
+0.64.x. A breaking change waits for a minor release, bumps
+`PLUGIN_API_VERSION` and is named in [CHANGELOG.md](../CHANGELOG.md). Set
+`MIN_PLUGIN_API_VERSION` in your module to the oldest version your plugin
+works with, and see [the version policy](PLUGINS_REFERENCE.md#stability) for
+what counts as breaking.
 
-- A breaking change to a registry or seam contract bumps `PLUGIN_API_VERSION`
-  and is named in [CHANGELOG.md](../CHANGELOG.md).
-- Additive changes (a new seam, a new optional field) keep the version.
-- Pin `repowise` to a range you test, and check `PLUGIN_API_VERSION` in
-  `register()` if a mismatch would break silently.
-
-## Proposing a new seam
-
-When the point you need to extend has no seam, open an issue before any code.
-Describe:
-
-- the contract: the protocol or callable an implementation provides,
-- when it runs and whether repowise uses one implementation or every one,
-- what a failure does: propagate, log and continue, or mark a result unknown,
-- the local default that ships in core.
-
-Core contributors add seams following
-[pluggable-storage.md](../architecture/pluggable-storage.md#adding-a-new-seam).
+Need a seam that does not exist yet? See
+[Proposing a new seam](PLUGINS_REFERENCE.md#proposing-a-new-seam).

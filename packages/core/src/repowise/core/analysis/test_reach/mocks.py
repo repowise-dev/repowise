@@ -35,6 +35,7 @@ from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialec
 from repowise.core.ingestion.languages.python_modules import build_python_module_index
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.typescript import resolve_ts_js_import
+from repowise.core.pyparse import parse_python
 
 from .mocks_java import replaced_java_files
 from .mocks_js import JS_SUFFIXES, replaced_specifiers
@@ -54,15 +55,24 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
     if not any(marker in text for marker in dialect.file_markers):
         return frozenset()
     try:
-        tree = ast.parse(text)
+        tree = parse_python(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return frozenset()
-    aliases = _import_aliases(tree)
-    found: set[str] = set()
+    # One walk feeds all three reads: on a repository with thousands of test
+    # files, walking each tree once per read was most of a cold build.
+    seen: dict[str, set[str | None]] = {}
+    imported: set[str] = set()
+    calls: list[ast.Call] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            found |= _patched(node, dialect, aliases)
-    return frozenset(found - _imported_modules(tree))
+            calls.append(node)
+        else:
+            _bind(node, seen, imported)
+    aliases = _single_aliases(seen)
+    found: set[str] = set()
+    for call in calls:
+        found |= _patched(call, dialect, aliases)
+    return frozenset(found - imported)
 
 
 # Test files :func:`replaced_files` reads; a caller need not read any other.
@@ -107,43 +117,44 @@ def replaced_files(
     return out
 
 
-def _import_aliases(tree: ast.AST) -> dict[str, str]:
+def _bind(node: ast.AST, seen: dict[str, set[str | None]], imported: set[str]) -> None:
+    """Record what one node binds and imports.
+
+    *seen* maps each local name to every dotted module an absolute import bound
+    it to, with ``None`` for any other binding. *imported* gathers every dotted
+    name the file imports: modules, and ``from`` names under them.
+    """
+    if isinstance(node, ast.Import):
+        for a in node.names:
+            imported.add(a.name)
+            if a.asname:
+                seen.setdefault(a.asname, set()).add(a.name)
+            else:
+                root = a.name.split(".", 1)[0]
+                seen.setdefault(root, set()).add(root)
+    elif isinstance(node, ast.ImportFrom):
+        absolute = node.module and not node.level
+        if absolute:
+            imported.add(node.module)
+        for a in node.names:
+            local = a.asname or a.name
+            dotted = f"{node.module}.{a.name}" if absolute else None
+            if dotted:
+                imported.add(dotted)
+            seen.setdefault(local, set()).add(dotted)
+    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        seen.setdefault(node.id, set()).add(None)
+    elif isinstance(node, ast.arg):
+        seen.setdefault(node.arg, set()).add(None)
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or (
+        isinstance(node, ast.ExceptHandler) and node.name
+    ):
+        seen.setdefault(node.name, set()).add(None)
+
+
+def _single_aliases(seen: Mapping[str, set[str | None]]) -> dict[str, str]:
     """``{local name: dotted module}`` for names the file binds once, by an absolute import."""
-    seen: dict[str, set[str | None]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.asname:
-                    seen.setdefault(a.asname, set()).add(a.name)
-                else:
-                    root = a.name.split(".", 1)[0]
-                    seen.setdefault(root, set()).add(root)
-        elif isinstance(node, ast.ImportFrom):
-            for a in node.names:
-                local = a.asname or a.name
-                dotted = f"{node.module}.{a.name}" if node.module and not node.level else None
-                seen.setdefault(local, set()).add(dotted)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            seen.setdefault(node.id, set()).add(None)
-        elif isinstance(node, ast.arg):
-            seen.setdefault(node.arg, set()).add(None)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or (
-            isinstance(node, ast.ExceptHandler) and node.name
-        ):
-            seen.setdefault(node.name, set()).add(None)
     return {name: next(iter(v)) for name, v in seen.items() if len(v) == 1 and None not in v}
-
-
-def _imported_modules(tree: ast.AST) -> set[str]:
-    """Every dotted name the file imports: modules, and ``from`` names under them."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            out.update(a.name for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            out.add(node.module)
-            out.update(f"{node.module}.{a.name}" for a in node.names)
-    return out
 
 
 def _dotted(node: ast.expr, aliases: Mapping[str, str] | None = None) -> str | None:

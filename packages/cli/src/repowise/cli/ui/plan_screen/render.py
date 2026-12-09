@@ -102,7 +102,18 @@ def _connect_rows(state: PlanState) -> list[tuple[str, str]]:
         if state.sync
         else "off: run repowise update yourself"
     )
-    return [("Connect", agents), ("Keep in sync", sync)]
+    rows = [("Connect", agents)]
+    if state.also_installed:
+        from repowise.cli.editor_setup import connect_command
+
+        names = ", ".join(escape(a["name"]) for a in state.also_installed)
+        codex = any(a["id"] == "codex" for a in state.also_installed)
+        hint = "--codex connects Codex now; " if codex else ""
+        command = escape(connect_command(a["id"] for a in state.also_installed))
+        rows.append(
+            ("Also installed", f"{names} [dim](not connected: {hint}later {command})[/dim]")
+        )
+    return [*rows, ("Keep in sync", sync)]
 
 
 def _keep_out_line(state: PlanState) -> str:

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from repowise.cli.helpers import console
@@ -224,24 +225,30 @@ def _download_web(version: str) -> bool:
 
 
 def _build_local_web(web_dir: Path, npm: str) -> bool:
-    """Build the Next.js frontend from source."""
-    console.print("[dim]Building web UI (first time only)...[/dim]")
+    """Build the Next.js frontend from source, one line per npm step and the time it took.
+
+    npm's own output is captured (it only matters on failure), so each step
+    says what runs and how long it usually takes rather than leaving a silent wait.
+    """
+    start = time.monotonic()
     try:
         # Install deps if needed
         if not (web_dir / "node_modules").exists():
+            console.print("[dim]Installing the web UI's packages (npm install)...[/dim]")
             subprocess.run(
                 [npm, "install"],
                 cwd=str(web_dir),
                 check=True,
                 capture_output=True,
             )
-        # Build
+        console.print("[dim]Building the web UI (npm run build, usually 1 to 3 minutes)...[/dim]")
         subprocess.run(
             [npm, "run", "build"],
             cwd=str(web_dir),
             check=True,
             capture_output=True,
         )
+        console.print(f"[dim]Built the web UI in {time.monotonic() - start:.0f}s.[/dim]")
         return True
     except subprocess.CalledProcessError as exc:
         console.print(f"[yellow]Web UI build failed: {exc}[/yellow]")

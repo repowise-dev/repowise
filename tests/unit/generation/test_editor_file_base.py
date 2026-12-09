@@ -79,6 +79,7 @@ def test_render_names_only_what_a_degraded_index_lacks(gen):
             "file_pages": {"eligible": 5, "generated": 0, "omitted": 5},
             "analysis": {"unavailable": [], "skipped": ["generation"]},
             "upgrade": {"status": "pending"},
+            "provider": {"name": "anthropic"},
         },
     )
     result = gen.render(data)
@@ -166,6 +167,14 @@ def test_index_only_keyless_names_the_fast_to_full_command(any_gen):
     result = any_gen.render(_scoped({**_KEYLESS_SCOPE, "content_provenance": "none"}))
     assert "`repowise update --full` adds a model" in result
     assert "Scope: Index only (no documentation, full-text search)." in result
+
+
+def test_template_index_with_semantic_search_is_not_pending_an_upgrade(any_gen):
+    # Keyless with an embedder on: no provider will take the stored "pending" up.
+    scope = {**_KEYLESS_SCOPE, "search": {"full_text": "available", "semantic": "available"}}
+    result = any_gen.render(_scoped(scope))
+    assert "model upgrade" not in result
+    assert "repowise update --full" not in result
 
 
 def test_keyed_index_keeps_model_guidance(any_gen):
@@ -404,6 +413,35 @@ def test_write_appends_when_no_markers(gen, tmp_path):
     assert existing_idx < marker_idx
 
 
+@pytest.mark.parametrize(
+    ("eol", "user", "expected_sep"),
+    [
+        (b"\n", b"# Notes\n\nEnd with a hard break  \n\n", b"\n"),
+        (b"\n", b"# Notes\nEnd with spaces  ", b"\n\n"),
+        (b"\r\n", b"# Notes\r\n\r\nEnd with a hard break  \r\n\r\n", b"\r\n"),
+    ],
+    ids=["lf-blank-lines", "lf-no-trailing-newline", "crlf-blank-lines"],
+)
+def test_write_appends_preserves_trailing_spaces_and_blank_lines(
+    gen, tmp_path, eol, user, expected_sep
+):
+    target = tmp_path / "TEST.md"
+    target.write_bytes(user)
+
+    data = _minimal_data()
+    preview = gen.render_full(tmp_path, data)
+    gen.write(tmp_path, data)
+    written = target.read_bytes()
+
+    assert written.startswith(user)
+    assert written[len(user) :].startswith(expected_sep + b"<!-- REPOWISE:START")
+    if eol == b"\r\n":
+        assert b"\n" not in written.replace(b"\r\n", b"")
+    else:
+        assert b"\r" not in written
+        assert preview == written.decode("utf-8")
+
+
 def test_write_replaces_between_markers(gen, tmp_path):
     marker_start = gen.MARKER_START_FMT.format(tag=gen.marker_tag)
     marker_end = gen.MARKER_END_FMT.format(tag=gen.marker_tag)
@@ -449,7 +487,7 @@ def test_managed_rewrite_preserves_literal_backslashes(
         expected = prefix + wrapped + suffix
     elif existing_kind == "unmarked":
         target.write_text(prefix, encoding="utf-8")
-        expected = prefix.rstrip() + "\n\n" + wrapped + "\n"
+        expected = prefix + "\n" + wrapped + "\n"
     else:
         expected = any_gen.user_placeholder + "\n" + wrapped + "\n"
 
@@ -572,3 +610,29 @@ def test_render_never_shows_a_fix_count_without_its_age(gen):
     assert "9 bug fixes" not in result
     assert "bug magnet" not in result
     assert "28 commits/90d" in result
+
+
+def test_write_keeps_a_crlf_files_line_endings(gen, tmp_path):
+    # A refresh rewrites only the managed section: the user's CRLF lines stay CRLF,
+    # and the section takes the file's own endings.
+    user = b"# Mine\r\n\r\nKeep these\r\nlines as they are.\r\n"
+    (tmp_path / "TEST.md").write_bytes(user)
+
+    gen.write(tmp_path, _minimal_data())
+    first = (tmp_path / "TEST.md").read_bytes()
+    assert first.startswith(user.rstrip())
+    assert b"\n" not in first.replace(b"\r\n", b"")
+
+    # Writing again replaces the section in place, still byte for byte outside it.
+    (tmp_path / "TEST.md").write_bytes(first.replace(b"Keep these", b"Edited"))
+    gen.write(tmp_path, _minimal_data())
+    second = (tmp_path / "TEST.md").read_bytes()
+    assert second == first.replace(b"Keep these", b"Edited")
+
+
+def test_write_keeps_an_lf_files_line_endings(gen, tmp_path):
+    (tmp_path / "TEST.md").write_bytes(b"# Mine\n\nKeep these.\n")
+
+    gen.write(tmp_path, _minimal_data())
+
+    assert b"\r" not in (tmp_path / "TEST.md").read_bytes()

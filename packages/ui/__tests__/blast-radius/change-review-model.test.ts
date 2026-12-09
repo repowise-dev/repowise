@@ -1,22 +1,27 @@
 import { describe, it, expect } from "vitest";
-import { notMeasured, riskLede, testsFigure, testsPlan } from "../../src/blast-radius/change-review-model.js";
+import { notMeasured, reasonHead, riskLede, testsFigure, testsPlan } from "../../src/blast-radius/change-review-model.js";
 import { makeReview } from "./review-fixture.js";
 
 
 describe("riskLede", () => {
   it("leads with the rank and names what raised it", () => {
     const lede = riskLede(makeReview().risk);
-    expect(lede.priority).toBe("high");
-    expect(lede.sentence).toBe("Riskier than 82% of this repo's recent commits, by size and spread.");
+    expect(lede.short).toBe("larger than 82% of recent commits");
+    expect(lede.sentence).toBe("Larger than 82% of this repo's recent commits, by size and spread.");
     // Only drivers that raised the score, strongest first.
     expect(lede.drivers).toBe("Mostly 400 lines added and 6 files touched.");
-    expect(lede.detail).toMatch(/^Change risk 6\.3 of 10 on a fixed scale/);
+    expect(lede.detail).toMatch(/^Change size 6\.3 of 10 on a fixed scale/);
   });
 
-  it("falls back to the score when there is no baseline to rank against", () => {
-    const lede = riskLede(makeReview({ risk: { risk_percentile: null, review_priority: null, fallback_band: "high", drivers: [] } }).risk);
-    expect(lede.priority).toBeNull();
-    expect(lede.sentence).toBe("Change risk 6.3 of 10, by size and spread.");
+  it("says not ranked, never the raw score, when there are too few commits to rank against", () => {
+    const lede = riskLede(
+      makeReview({ risk: { risk_percentile: null, review_priority: null, fallback_band: "high", baseline_sample_size: 3, drivers: [] } }).risk,
+    );
+    expect(lede.short).toBe("not ranked");
+    expect(lede.sentence).toBe("Not ranked: 3 scored commits in this repo, too few to rank against.");
+    expect(lede.sentence).not.toMatch(/of 10/);
+    // The score stays reachable, beside its scale.
+    expect(lede.detail).toMatch(/^Change size 6\.3 of 10/);
     expect(lede.drivers).toBeNull();
   });
 });
@@ -44,8 +49,26 @@ describe("testsPlan", () => {
   });
 
   it("says run everything, with the reasons, when the selection could not narrow it", () => {
-    const plan = testsPlan(makeReview({ tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], tests_to_run: [] } }));
-    expect(plan).toEqual({ kind: "run_all", reasons: ["conftest.py changed"], startWith: [] });
+    const plan = testsPlan(
+      makeReview({
+        tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], reasons_total: 4, tests_to_run: ["tests/a.py"], total: 120, tests_to_run_kind: "test_file" },
+      }),
+    );
+    expect(plan).toEqual({
+      kind: "run_all",
+      reasons: ["conftest.py changed"],
+      reasonsTotal: 4,
+      startWith: ["tests/a.py"],
+      startTotal: 120,
+      unit: "test file",
+    });
+  });
+
+  it("cuts a run-all reason to what happened, the why left for the fold", () => {
+    expect(reasonHead("docs/CHANGELOG.md changed: it is named by whats_new.py and 26 more; 2356 test file(s) run for it.")).toBe(
+      "docs/CHANGELOG.md changed",
+    );
+    expect(reasonHead("Timed out.")).toBe("Timed out");
   });
 
   it("treats a selection that never ran as run everything, never as no tests", () => {
@@ -74,7 +97,7 @@ describe("notMeasured", () => {
   it("says why a change has no review, and never reads it as clean", () => {
     const lanes = notMeasured({ review: null, reviewUnavailable: "The change could not be scored: bad object.", health: "not_run", notIndexed: 0 });
     expect(lanes.map((l) => `${l.name}: ${l.state} (${l.reason ?? ""})`)).toEqual([
-      "Change risk and test selection: not measured (The change could not be scored: bad object)",
+      "Change size and test selection: not measured (The change could not be scored: bad object)",
       "Code health: not checked yet ()",
     ]);
   });

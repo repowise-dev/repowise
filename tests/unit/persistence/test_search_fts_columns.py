@@ -224,6 +224,32 @@ async def test_rebuild_discards_orphans_instead_of_refusing(
     assert await _indexed_ids(async_engine) == {"file_page:src/main.py"}
 
 
+async def test_rebuild_leaves_tombstoned_pages_out(async_engine, async_session, repo):
+    """A tombstone leaves the index, so the refill must not put it back.
+
+    Refilling from every ``wiki_pages`` row re-indexed each tombstone, and
+    doctor then reported it as an orphaned full-text row.
+    """
+    await _seed_page(async_session, repo.id)
+    await _seed_page(
+        async_session,
+        repo.id,
+        page_id="file_page:src/gone.py",
+        title="File: src/gone.py",
+        target_path="src/gone.py",
+    )
+    async with async_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE wiki_pages SET freshness_status = 'tombstone' WHERE id = :p"),
+            {"p": "file_page:src/gone.py"},
+        )
+    await _downgrade_to_old_schema(async_engine)
+
+    await FullTextSearch(async_engine).ensure_index()
+
+    assert await _indexed_ids(async_engine) == {"file_page:src/main.py"}
+
+
 async def test_rebuild_reports_the_orphans_it_dropped(async_engine, async_session, repo, caplog):
     """Silently discarding indexed rows is how the next drift goes unnoticed."""
     await _seed_page(async_session, repo.id)

@@ -140,3 +140,85 @@ def test_config_embedding_failure_retains_previous_fingerprint(indexed_template_
     assert result.exit_code != 0
     assert load_state(repo)["config_fingerprint"] == before
     assert before != config_fingerprint(repo)
+
+
+def test_config_embedding_failure_saves_the_sync_and_embeds_on_the_next_run(
+    indexed_template_repo,
+):
+    """A failed config re-embed exits with embed_failed but keeps the rest of the run.
+
+    Raising before the save left the sync pointer behind and failed every later
+    update. The fingerprint stays at its stored value, so the next update
+    embeds again and only then stamps it.
+    """
+    repo, store = indexed_template_repo
+    before = load_state(repo)
+    store.fail = True
+    result = _update(repo)
+    assert result.exit_code != 0
+    assert "Embedding failed" in result.output
+    assert not isinstance(result.exception, RuntimeError)
+    after = load_state(repo)
+    assert after["config_fingerprint"] == before["config_fingerprint"]
+    assert after["index_scope"]["search"]["semantic"] == "unavailable"
+
+    release_update_lock(repo)
+    store.fail = False
+    result = _update(repo)
+    assert result.exit_code == 0, result.output
+    assert store.items
+    assert load_state(repo)["config_fingerprint"] == config_fingerprint(repo)
+
+
+def test_docs_config_embedding_failure_keeps_the_fingerprint(tmp_path, monkeypatch):
+    """The model-written path keeps the stored fingerprint after a failed embed too."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "alpha.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "seed"],
+    ):
+        subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+    store = RecordingStore()
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *_a, **_k: MockEmbedder())
+    monkeypatch.setattr("repowise.cli.providers.build_vector_store", lambda *_a, **_k: store)
+    common = ["--no-workspace", "--no-agents"]
+    result = CliRunner().invoke(
+        cli,
+        [
+            "init",
+            str(repo),
+            "--yes",
+            "--provider",
+            "mock",
+            "--embedder",
+            "ollama",
+            "--no-editor-setup",
+            "--no-hook",
+            "--no-onboarding",
+            "--commit-limit",
+            "1",
+            "--no-cost-tracking",
+            *common,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    release_update_lock(repo)
+    before = load_state(repo)["config_fingerprint"]
+    save_config_partial(repo, wiki_style="reference")
+    store.fail = True
+    try:
+        result = CliRunner().invoke(cli, ["update", str(repo), "--yes", *common])
+    finally:
+        release_update_lock(repo)
+    assert result.exit_code != 0
+    assert "Embedding failed" in result.output
+    assert not isinstance(result.exception, RuntimeError)
+    assert load_state(repo)["config_fingerprint"] == before

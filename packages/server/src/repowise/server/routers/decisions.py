@@ -21,8 +21,10 @@ from repowise.core.analysis.decisions.review_queue import ReviewSignals, review_
 from repowise.core.persistence import crud, decision_graph
 from repowise.core.persistence.crud.decision_digest import recent_decisions
 from repowise.core.persistence.crud.decision_health import decision_hotspot_files
+from repowise.core.persistence.crud.issue_links import decision_issues
 from repowise.core.persistence.models import DecisionEvidence, DecisionRecord
 from repowise.core.sessions.deliveries import decision_deliveries
+from repowise.server.auth import LOCAL_PRINCIPAL, Principal
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.routers._local_git import local_repo_path
 from repowise.server.schemas import (
@@ -47,12 +49,21 @@ from repowise.server.schemas import (
     DecisionSourceState,
     DecisionStatusUpdate,
 )
-from repowise.server.schemas.decisions import DecisionAgentPromptResponse, EvidencePreview
+from repowise.server.schemas.decisions import (
+    DecisionAgentPromptResponse,
+    DecisionLinkedIssue,
+    EvidencePreview,
+)
 
 router = APIRouter(
     tags=["decisions"],
     dependencies=[Depends(verify_api_key)],
 )
+
+
+def _accepter(principal: Principal | None) -> str:
+    # Authentication kind describes a credential, not whether its holder is an agent.
+    return principal.id if principal is not None and principal != LOCAL_PRINCIPAL else "web"
 
 
 def _attach_signature(item: DecisionRecordResponse, signature) -> None:
@@ -627,6 +638,7 @@ def _apply_settings_update(policy, body: DecisionSettingsUpdate):
                 update_mining=policy.update_mining,
                 session_start=policy.session_start,
                 upkeep_prompt=policy.upkeep_prompt,
+                stop_prompt=policy.stop_prompt,
                 mode=policy.mode,
             )
     if body.enabled is not None:
@@ -720,6 +732,9 @@ async def get_decision(
     rec = await _decision_in_repo(session, repo_id, decision_id)
     item = await _one_with_signature(session, repo_id, rec)
     await _attach_deliveries(session, repo_id, [item])
+    issues = await decision_issues(session, repo_id, {rec.id: item.evidence_commits})
+    if rec.id in issues:
+        item.linked_issues = [DecisionLinkedIssue(**i) for i in issues[rec.id]]
     return item
 
 
@@ -784,6 +799,7 @@ async def create_decision(
     repo_id: str,
     body: DecisionCreate,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Create a decision record, accepting it when it names a scope.
 
@@ -846,7 +862,7 @@ async def create_decision(
     if scoped:
         # A refused acceptance (e.g. no rationale) keeps the record as a candidate.
         with contextlib.suppress(crud.AcceptanceRefusedError):
-            await crud.accept_decision(session, rec, accepter="web", kind="person")
+            await crud.accept_decision(session, rec, accepter=_accepter(principal), kind="person")
     item = await _one_with_signature(session, repo_id, rec)
     if item.currency is None:
         item.blockers = crud.record_blockers(rec)
@@ -859,6 +875,7 @@ async def _transition_status(
     decision_id: str,
     status: str,
     superseded_by: str | None,
+    accepter: str,
     reason: str = "",
 ):
     """Move a decision to *status* as a person on the web, or 400/404.
@@ -882,7 +899,7 @@ async def _transition_status(
             decision_id,
             status,
             superseded_by=superseded_by,
-            accepter="web",
+            accepter=accepter,
             kind="person",
             reason=reason,
             # A person on the page: retiring a pinned decision is theirs to do.
@@ -912,6 +929,7 @@ async def patch_decision(
     decision_id: str,
     body: DecisionStatusUpdate,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Update a decision record.
 
@@ -931,6 +949,7 @@ async def patch_decision(
             decision_id,
             body.status,
             body.superseded_by,
+            _accepter(principal),
             body.reason or "",
         )
     elif body.superseded_by is not None:
@@ -961,6 +980,7 @@ async def reaffirm_decision(
     repo_id: str,
     decision_id: str,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Re-accept a governing decision after review, as a person on the web.
 
@@ -971,14 +991,15 @@ async def reaffirm_decision(
     """
     rec = await _decision_in_repo(session, repo_id, decision_id)
     try:
-        await crud.reaffirm_decision(session, rec, accepter="web", kind="person")
+        await crud.reaffirm_decision(session, rec, accepter=_accepter(principal), kind="person")
     except crud.AcceptanceRefusedError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await _one_with_signature(session, repo_id, rec)
 
 
 async def _set_pin(
-    session: AsyncSession, repo_id: str, decision_id: str, pinned: bool, body: DecisionPinUpdate | None
+    session: AsyncSession, repo_id: str, decision_id: str, pinned: bool,
+    body: DecisionPinUpdate | None, accepter: str,
 ) -> DecisionRecordResponse:
     rec = await _decision_in_repo(session, repo_id, decision_id)
     try:
@@ -986,7 +1007,7 @@ async def _set_pin(
             session,
             rec,
             pinned,
-            accepter="web",
+            accepter=accepter,
             kind="person",
             reason=(body.reason or "") if body else "",
         )
@@ -1004,13 +1025,14 @@ async def pin_decision(
     decision_id: str,
     body: DecisionPinUpdate | None = None,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Pin a decision in force, as a person on the web: it is law until unpinned.
 
     An agent that tries to replace or retire a pinned decision is refused and
     told to ask. 400 for a record not in force, or one already pinned.
     """
-    return await _set_pin(session, repo_id, decision_id, True, body)
+    return await _set_pin(session, repo_id, decision_id, True, body, _accepter(principal))
 
 
 @router.post(
@@ -1022,6 +1044,7 @@ async def unpin_decision(
     decision_id: str,
     body: DecisionPinUpdate | None = None,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Unpin a decision, as a person on the web. It stays in force. 400 if not pinned."""
-    return await _set_pin(session, repo_id, decision_id, False, body)
+    return await _set_pin(session, repo_id, decision_id, False, body, _accepter(principal))

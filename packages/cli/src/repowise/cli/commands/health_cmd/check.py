@@ -26,6 +26,7 @@ from repowise.cli.ci import (
     repo_root,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, silence_logs_for_machine_output_until_close
 from repowise.cli.output import emit_json, format_option
 
@@ -123,7 +124,8 @@ def health_check(
         cannot_evaluate(fmt, "internal_error", f"health check failed unexpectedly: {exc!r}")
     _EMITTERS.get(fmt, _print_table)(replace(verdict, diff_risk=diff_risk))
     if not verdict.result.passed:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        # The check ran and the change failed it: a result, not a crash.
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 @dataclass(frozen=True)

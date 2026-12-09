@@ -31,8 +31,9 @@ from repowise.core.persistence.crud import (
     upsert_kg_project_meta,
     upsert_kg_tour_steps,
 )
-from repowise.core.persistence.crud.analysis.shown import ungated
-from repowise.core.persistence.models import DeadCodeFinding, GitMetadata, Page
+from repowise.core.persistence.crud.analysis.dead_code import dead_file_paths
+from repowise.core.persistence.models import GitMetadata, Page
+from repowise.server.services.file_edges import load_file_edges
 
 from .models import (
     ArchEdge,
@@ -480,8 +481,21 @@ async def _view_edges(
     The endpoint tests are correlated ``EXISTS`` probes of the node key, not
     ``IN (subquery)``: with two ``IN`` lists SQLite may drive the read from
     their cross product (a minute on an 8k-file repository) where a probe per
-    edge is bounded by the edge count.
+    edge is bounded by the edge count. The file-only view reads the same
+    probes through :func:`load_file_edges`, kept per index state.
     """
+    if not include_symbols:
+        # The file layer is read once per index state and shared with the
+        # other graph views; the type filter and the key order below are the
+        # query's, in Python.
+        skip = NON_CODE_EDGE_TYPES | _SYMBOL_EDGE_TYPES
+        return sorted(
+            (source, target, edge_type, confidence)
+            for _id, source, target, _names, edge_type, confidence in await load_file_edges(
+                session, repo_id
+            )
+            if edge_type not in skip
+        )
     query = select(
         GraphEdge.source_node_id,
         GraphEdge.target_node_id,
@@ -494,8 +508,6 @@ async def _view_edges(
         # A doc naming a file, or a co-change partner, is not an architecture arrow, nor a degree.
         GraphEdge.edge_type.not_in(NON_CODE_EDGE_TYPES),
     )
-    if not include_symbols:
-        query = query.where(GraphEdge.edge_type.not_in(_SYMBOL_EDGE_TYPES))
     query = query.order_by(GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type)
     return [tuple(row) for row in await session.execute(query)]
 
@@ -529,15 +541,7 @@ async def _load_enrichment(
     )
     git_by_path = {row[0]: _GitFacts(*row) for row in git_result}
 
-    dead_result = await session.execute(
-        select(DeadCodeFinding.file_path).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-            DeadCodeFinding.kind == "unreachable_file",
-        )
-    )
-    dead_files: set[str] = {row[0] for row in dead_result.all()}
+    dead_files = await dead_file_paths(session, repo_id)
 
     page_result = await session.execute(
         select(Page.target_path, Page.summary).where(

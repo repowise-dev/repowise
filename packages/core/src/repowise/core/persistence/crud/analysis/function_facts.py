@@ -44,6 +44,7 @@ LINEAGE_EVENT_CAP = 5_000
 
 def _row(repository_id: str, row: Mapping[str, Any], tests: Mapping[str, str]) -> dict[str, Any]:
     assigns = row.get("receiver_assigns")
+    eager = row.get("eager_defaults")
     return {
         "repository_id": repository_id,
         "symbol_id": row["symbol_id"],
@@ -61,6 +62,37 @@ def _row(repository_id: str, row: Mapping[str, Any], tests: Mapping[str, str]) -
         "body_tokens": row.get("body_tokens"),
         "lineage_id": row.get("lineage_id"),
         "tests_json": tests.get(row["symbol_id"]),
+        "eager_defaults_json": json.dumps([list(d) for d in eager]) if eager else None,
+    }
+
+
+def stored_fact_row(stored: Any) -> dict[str, Any]:
+    """A stored ``FunctionFact`` row back in the shape the health analyzer emits
+    (``FunctionComplexity.fact_row``), for a report read back from the store.
+
+    The inverse of what :func:`write_function_facts` stores: ``receiver_assigns``
+    is NULL for both "none assigned" and "unknown", and the known flag tells
+    them apart.
+    """
+    assigns = stored.receiver_assigns_json
+    eager = stored.eager_defaults_json
+    return {
+        "symbol_id": stored.symbol_id,
+        "awaits": stored.awaits,
+        "is_generator": stored.is_generator,
+        "uses_receiver": stored.uses_receiver,
+        "receiver_assigns": (
+            tuple(json.loads(assigns)) if assigns else (() if stored.receiver_assigns_known else None)
+        ),
+        "receiver_assigns_known": stored.receiver_assigns_known,
+        "early_exits": stored.early_exits,
+        "ccn": stored.ccn,
+        "nloc": stored.nloc,
+        "params": stored.params,
+        "max_nesting": stored.max_nesting,
+        "body_digest": stored.body_digest,
+        "body_tokens": stored.body_tokens,
+        "eager_defaults": tuple(tuple(d) for d in json.loads(eager)) if eager else (),
     }
 
 
@@ -356,6 +388,7 @@ __all__ = [
     "get_function_facts",
     "key_range",
     "stored_bodies",
+    "stored_fact_row",
     "tests_for_functions",
     "tests_in_files",
     "write_function_facts",

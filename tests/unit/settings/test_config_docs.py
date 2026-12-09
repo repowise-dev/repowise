@@ -16,6 +16,9 @@ from pathlib import Path
 import pytest
 
 from repowise.core.settings import AREAS, all_settings, by_env
+from tests.unit.settings import plugin_double
+
+installed = plugin_double.installed
 
 ROOT = Path(__file__).resolve().parents[3]
 FIX = "Run: python scripts/gen_config_docs.py"
@@ -47,6 +50,14 @@ def test_config_md_matches_the_registry() -> None:
 
 def test_check_mode_passes_on_a_clean_tree() -> None:
     assert GEN.main(["--check"]) == 0
+
+
+def test_an_installed_plugins_settings_stay_out_of_config_md(installed) -> None:
+    """The docs are the same whatever plugins this environment has installed."""
+    assert plugin_double.DB in all_settings()
+    assert GEN.render(_on_disk()) == _on_disk()
+    blocks = GEN.rendered_blocks().values()
+    assert not any(plugin_double.DB.key in line for lines in blocks for line in lines)
 
 
 def test_check_mode_fails_and_names_the_fix_when_a_table_drifts(

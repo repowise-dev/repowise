@@ -10,6 +10,8 @@ export interface RepoIdentityMeta {
   title?: string;
   /** Renders monospaced. Use for machine-produced values: SHAs, counts, paths. */
   mono?: boolean;
+  /** Makes the label a link, e.g. the repository's remote. */
+  href?: string;
 }
 
 export interface RepoIdentityHeaderProps {
@@ -68,21 +70,31 @@ export function RepoIdentityHeader({
         )}
         {meta.length > 0 && (
           <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--color-text-tertiary)]">
-            {meta.map((m) => (
-              <span
-                key={m.label}
-                title={m.title}
-                className={`inline-flex items-center ${m.mono ? "font-mono tabular-nums" : ""}`}
-              >
-                {m.dot && (
-                  <span
-                    aria-hidden
-                    className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-accent-fill)]"
-                  />
-                )}
-                {m.label}
-              </span>
-            ))}
+            {meta.map((m) => {
+              const cls = `inline-flex items-center ${m.mono ? "font-mono tabular-nums" : ""}`;
+              return m.href ? (
+                <a
+                  key={m.label}
+                  href={m.href}
+                  title={m.title}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`${cls} min-w-0 text-[var(--color-text-secondary)] [overflow-wrap:anywhere] hover:text-[var(--color-accent-primary)] hover:underline`}
+                >
+                  {m.label}
+                </a>
+              ) : (
+                <span key={m.label} title={m.title} className={cls}>
+                  {m.dot && (
+                    <span
+                      aria-hidden
+                      className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-accent-fill)]"
+                    />
+                  )}
+                  {m.label}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>

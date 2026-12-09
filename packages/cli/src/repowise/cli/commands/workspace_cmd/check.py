@@ -8,10 +8,16 @@ from typing import TYPE_CHECKING
 import click
 from rich.markup import escape
 
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, resolve_repo_path
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
-from ._shared import _print_evidence, _report_artifact_provenance, _require_workspace
+from ._shared import (
+    _print_evidence,
+    _report_artifact_provenance,
+    _require_system_graph,
+    _require_workspace,
+)
 from .group import workspace_group
 
 if TYPE_CHECKING:
@@ -46,24 +52,16 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     ``--no-breaking`` is there for a pipeline that wants only its own rules
     enforced. They are read from that update's report, not recomputed here.
     """
-    import sys
-
     from repowise.core.workspace.conformance import (
         build_conformance_report,
         tags_by_repo_from_config,
     )
-    from repowise.core.workspace.system_graph import load_system_graph
 
     fmt = resolve_format(fmt, as_json)
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
 
-    graph = load_system_graph(ws_root)
-    if graph is None:
-        raise click.ClickException(
-            "No system graph found. Run 'repowise update --workspace' to build "
-            "cross-repo relationships first."
-        )
+    graph = _require_system_graph(ws_root)
 
     report = build_conformance_report(
         graph,
@@ -80,7 +78,7 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
     if fmt == "json":
         _emit_check_json(report, breaking, bc_report, bc_ran, breaking_changes)
         if report.has_findings or breaking_changes:
-            sys.exit(1)
+            raise IntendedExit(1, "check_failed")
         return
 
     _print_check_scope(ws_root, ws_config, graph, report)
@@ -98,7 +96,8 @@ def workspace_check(path: str | None, breaking: bool, fmt: str, as_json: bool) -
         f"\n[red]Architecture check failed:[/red] {len(report.violations)} violation(s), "
         f"{_cycle_count(report)} cycle(s){tail}."
     )
-    sys.exit(1)
+    # The check ran and found problems: a verdict, not a crash.
+    raise IntendedExit(1, "check_failed")
 
 
 def _load_breaking_report(ws_root: Path) -> BreakingChangeReport | None:

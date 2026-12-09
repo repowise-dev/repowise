@@ -6,6 +6,7 @@ score, so a stubbed subprocess would only test the plumbing.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.server.mcp_server.tool_why import dashboard
 from repowise.server.mcp_server.tool_why.dashboard import _stale_row_currency
 
 _T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -88,3 +90,41 @@ def test_reports_served_files_that_are_gone(repo: Path) -> None:
 def test_omits_the_count_when_git_cannot_answer(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("a = 0\n", encoding="utf-8")
     assert _stale_row_currency(tmp_path, _decision(["a.py"]), ["a.py"]) == {}
+
+
+def test_each_served_row_gets_the_count_its_own_read_gives(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rows read side by side; each must come back as reading it alone did,
+    # on its own row. Row "a" cites a branch commit merged after the record was
+    # written, so its count starts at the merge.
+    async def no_grants(session: object, repository_id: str, ids: list[str]) -> dict:
+        return {}
+
+    monkeypatch.setattr(dashboard, "latest_grant_times", no_grants)
+    _git(repo, "checkout", "-q", "-b", "topic")
+    _commit(repo, "a.py", "a = 1\n", _T0)
+    branch = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "land topic", "topic", when=_LATER)
+    _commit(repo, "a.py", "a = 2\n", _ACCEPTED)
+    _commit(repo, "b.py", "b = 1\n", _ACCEPTED)
+    a = SimpleNamespace(id="a", **vars(_decision(["a.py", "gone.py"])))
+    a.evidence_commits_json = json.dumps([branch[:12]])
+    stale = [SimpleNamespace(id="b", **vars(_decision(["b.py"]))), a]
+    rows = [
+        {"id": "a", "affected_files": ["a.py", "gone.py"]},
+        {"id": "x", "affected_files": ["a.py"]},
+        {"id": "b", "affected_files": ["b.py"]},
+    ]
+    alone = {d.id: _stale_row_currency(repo, d, json.loads(d.affected_files_json)) for d in stale}
+    asyncio.run(dashboard._add_stale_row_currency(None, "r", repo, rows, stale))
+    assert alone == {
+        "a": {"commits_since": 1, "moved_files": ["gone.py"]},
+        "b": {"commits_since": 1},
+    }
+    assert rows == [
+        {"id": "a", "affected_files": ["a.py", "gone.py"], **alone["a"]},
+        {"id": "x", "affected_files": ["a.py"]},
+        {"id": "b", "affected_files": ["b.py"], **alone["b"]},
+    ]

@@ -18,7 +18,7 @@ namespace with ``page_type="decision_record"``. Two consequences, both wanted:
   leak: a query like "why Redis?" can return the decision record directly.
 
 All backends return cosine similarity from ``search`` (InMemory/pgvector
-natively; LanceDB normalised in ``lancedb_store``), so a single similarity
+natively; the numpy store normalised in ``numpy_store``), so a single similarity
 threshold applies uniformly.
 """
 

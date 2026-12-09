@@ -11,7 +11,12 @@ from rich.table import Table
 from repowise.cli.helpers import console, resolve_repo_path
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
-from ._shared import _print_evidence, _report_artifact_provenance, _require_workspace
+from ._shared import (
+    _print_evidence,
+    _report_artifact_provenance,
+    _require_system_graph,
+    _require_workspace,
+)
 from .group import workspace_group
 
 if TYPE_CHECKING:
@@ -40,18 +45,12 @@ def workspace_diagnostics(
     during 'repowise update --workspace'.
     """
     from repowise.core.workspace.graph_evidence import graph_evidence
-    from repowise.core.workspace.system_graph import load_system_graph
 
     fmt = resolve_format(fmt, as_json)
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
 
-    graph = load_system_graph(ws_root)
-    if graph is None:
-        raise click.ClickException(
-            "No system graph found. Run 'repowise update --workspace' to build "
-            "cross-repo contracts and diagnostics first."
-        )
+    graph = _require_system_graph(ws_root)
 
     diag = graph.diagnostics
     breakdown, unmatched, orphans, in_service = _filter_to_repo(diag, repo_alias)
@@ -212,7 +211,9 @@ def _print_call_coverage(diag: ExtractionDiagnostics) -> None:
         return
     seen = diag.http_calls_seen
     if seen is None:
-        console.print("    HTTP calls  none located, and no file makes a recognisable network call.")
+        console.print(
+            "    HTTP calls  none located, and no file makes a recognisable network call."
+        )
         return
     linked = diag.http_consumers_linked
     if linked is None:
@@ -355,9 +356,7 @@ def _print_unmatched(unmatched: list[UnmatchedConsumer]) -> None:
         if reason == "external_host":
             continue
         _print_rows([r for r in rows if r.contract_type != _DATA_TYPE], "      ")
-        _print_tables(
-            [r for r in rows if r.contract_type == _DATA_TYPE], "      ", "reads", ""
-        )
+        _print_tables([r for r in rows if r.contract_type == _DATA_TYPE], "      ", "reads", "")
 
 
 def _print_in_service(in_service: list[UnmatchedConsumer]) -> None:

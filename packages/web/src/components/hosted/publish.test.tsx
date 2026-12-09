@@ -7,14 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   identity: vi.fn(),
   publishRepo: vi.fn(),
+  onboarding: vi.fn(),
+  hide: vi.fn(),
 }));
 
 vi.mock("@/lib/hooks/use-hosted-identity", () => ({
   useHostedIdentity: () => ({ identity: mocks.identity() }),
 }));
 vi.mock("@/lib/api/platform", () => ({ publishRepo: mocks.publishRepo }));
+vi.mock("@/components/setup/use-setup", () => ({
+  useOnboardingState: () => ({ data: mocks.onboarding() }),
+  useHideOnThisMachine: () => ({ hide: mocks.hide, hiddenNow: new Set() }),
+}));
 
-import { PublishPanel } from "./publish";
+import { NextIntlClientProvider } from "next-intl";
+import enMessages from "../../../messages/en.json";
+import { PublishOverviewSection, PublishPanel } from "./publish";
 
 const BUTTON = "Publish to repowise.dev";
 
@@ -38,9 +46,9 @@ describe("PublishPanel", () => {
     mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
     render(<PublishPanel repoId="r1" />);
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
-    expect(screen.getByText(/Sign in first: run/).textContent).toContain(
-      "Sign in first: run repowise login in a terminal.",
-    );
+    expect(screen.getByText("Sign in to publish")).toBeTruthy();
+    expect(screen.getByText("repowise login")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
     expect(screen.getByText(/Only what's pushed to GitHub is published/)).toBeTruthy();
   });
 
@@ -109,6 +117,51 @@ describe("PublishPanel", () => {
   it("renders nothing while identity is unknown", () => {
     mocks.identity.mockReturnValue(null);
     const { container } = render(<PublishPanel repoId="r1" />);
+    expect(container.textContent).toBe("");
+  });
+});
+
+describe("PublishOverviewSection", () => {
+  const renderCard = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PublishOverviewSection repoId="r1" />
+      </NextIntlClientProvider>,
+    );
+
+  it("lists what hosted adds and links to it, with the publish button when signed in", async () => {
+    renderCard();
+    expect(await screen.findByText("Indexed on every push")).toBeTruthy();
+    expect(screen.getByText("Pull request reviews")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See what hosted adds" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: BUTTON })).toBeTruthy();
+  });
+
+  it("offers Start free when signed out", async () => {
+    mocks.identity.mockReturnValue({ signed_in: false, hints_enabled: true });
+    renderCard();
+    expect(await screen.findByRole("link", { name: "Start free" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
+  });
+});
+
+describe("PublishOverviewSection hiding", () => {
+  const renderCard = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PublishOverviewSection repoId="r1" />
+      </NextIntlClientProvider>,
+    );
+
+  it("hides with the X, using the Setup page's hosted-card flag", async () => {
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Hide on this machine" }));
+    expect(mocks.hide).toHaveBeenCalledWith("hosted_card_hidden");
+  });
+
+  it("stays hidden once the hosted card was hidden", () => {
+    mocks.onboarding.mockReturnValue({ hosted_card_hidden: true });
+    const { container } = renderCard();
     expect(container.textContent).toBe("");
   });
 });

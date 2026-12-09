@@ -16,6 +16,7 @@ from rich.table import Table
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.decision_batch import (
+    ID_REMEDY,
     _emit_batch,
     _emit_single,
     _open_store,
@@ -27,6 +28,8 @@ from repowise.cli.commands.decision_batch import (
     _signing_options,
     _split_ids_and_path,
 )
+from repowise.cli.errors import reasoned_error
+from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
 from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
@@ -46,6 +49,8 @@ from repowise.core.analysis.decisions.lifecycle import (
     NO_EVIDENCE_BLOCKER,
     NO_RATIONALE_BLOCKER,
     NO_SCOPE_BLOCKER,
+    RULE_DRIFTED,
+    rule_drift_reason,
 )
 from repowise.core.analysis.decisions.provenance import LISTABLE_SOURCES
 from repowise.core.precedent.currency import describe_decision_currency
@@ -99,7 +104,7 @@ def _checkout_with_index(repo_path: Path, fmt: str) -> Path:
         fmt,
         remedy="Run `repowise init` first.",
     )
-    raise click.exceptions.Exit(1)  # emit_refusal already exits; keeps the return type honest
+    raise AssertionError("unreachable")  # emit_refusal exits; keeps the return type honest
 
 
 def _describe_signature(acceptance) -> dict | None:
@@ -341,6 +346,11 @@ def decision_add(
         )
 
     warnings = _collect_add_warnings(repo_path, fields, stored.kind)
+    if stored.vector_write_deferred:
+        warnings.append(
+            "Search indexing was deferred by a running update. "
+            "Repeat this decision add command when the update finishes."
+        )
     _report_added(repo_path, stored, fmt, warnings=warnings, commits=evidence_commits)
 
 
@@ -516,6 +526,7 @@ def _refuse_partial_flags(fmt: str, *given) -> None:
                 "guidance": guidance,
             },
             fmt,
+            reason="invalid_args",
         )
 
 
@@ -592,6 +603,7 @@ class _Persisted(NamedTuple):
     kept: list[str]
     blockers: tuple[str, ...] = ()
     agent: str = ""
+    vector_write_deferred: bool = False
 
 
 #: Restatable fields, and the column each list field is stored in.
@@ -683,6 +695,7 @@ async def _persist_decision(
                 await _accept_answered_prompts(session, rec, repo_path)
 
             embed = (rec.id, rec.title, rec.decision or "", rec.evidence_file)
+            repository_id = repo.id
             # A different title means the derived id folded this onto a record
             # stating the same decision, which is an update too.
             from repowise.core.persistence.crud.authority import record_blockers
@@ -695,8 +708,8 @@ async def _persist_decision(
 
         # After the session commits, so a network embed never holds the write
         # transaction or vectors an uncommitted record.
-        await _embed_decision(repo_path, *embed)
-    return stored
+        deferred = await _embed_decision(repo_path, *embed, repository_id=repository_id)
+    return stored._replace(vector_write_deferred=deferred)
 
 
 async def _note_agent_signer(session, rec, signer: _Signer) -> None:
@@ -723,7 +736,9 @@ async def _accept_answered_prompts(session, rec, repo_path: Path) -> None:
     try:
         await accept_decision(session, rec, accepter=resolve_accepter(repo_path))
     except AcceptanceRefusedError as exc:
-        raise click.ClickException(f"Cannot accept this decision: {exc}.") from exc
+        raise reasoned_error(
+            f"Cannot accept this decision: {exc}.", reason="acceptance_refused"
+        ) from exc
 
 
 async def _embed_decision(
@@ -732,8 +747,10 @@ async def _embed_decision(
     title: str,
     decision: str,
     evidence_file: str | None,
-) -> None:
-    """Write a record's ``decision:`` vector, or leave the store untouched.
+    *,
+    repository_id: str | None = None,
+) -> bool:
+    """Write the record's vector and report whether an active writer deferred it.
 
     Without it a manual entry is invisible to semantic dedup in both
     directions until the next reindex: it can neither find a duplicate nor be
@@ -742,32 +759,56 @@ async def _embed_decision(
     record a decision.
     """
     from repowise.cli.providers.embedders import build_embedder, resolve_embedder_for_repo
-    from repowise.cli.providers.vector_store import build_vector_store
+    from repowise.cli.providers.vector_store import (
+        build_vector_store,
+        recover_pending_decision_vectors,
+    )
     from repowise.core.analysis.decisions.semantic_match import upsert_decision_vector
     from repowise.core.providers.embedding import is_semantic_embedder
+    from repowise.core.update_lock import holding_update_lock
 
     try:
         # Before building the store, which would create its directory for a
         # repo whose embedder cannot fill it.
         embedder = build_embedder(resolve_embedder_for_repo(repo_path), repo_path)
         if not is_semantic_embedder(embedder):
-            return
-        store = build_vector_store(repo_path, embedder)
-        if store is None:
-            return
-        await upsert_decision_vector(
-            store,
-            decision_id,
-            title=title,
-            decision=decision,
-            evidence_file=evidence_file,
-        )
+            return False
+        with holding_update_lock(repo_path) as locked:
+            if not locked:
+                return True
+            store = build_vector_store(repo_path, embedder)
+            if store is None:
+                return False
+            try:
+                await recover_pending_decision_vectors(repo_path, store)
+                if repository_id is not None:
+                    from repowise.cli.helpers import repo_index_session
+                    from repowise.core.persistence.models import DecisionRecord
+
+                    async with repo_index_session(repo_path) as opened:
+                        if opened is None or opened[1] != repository_id:
+                            return False
+                        record = await opened[0].get(DecisionRecord, decision_id)
+                        if record is None or (
+                            record.title, record.decision or "", record.evidence_file
+                        ) != (title, decision, evidence_file):
+                            return False
+                await upsert_decision_vector(
+                    store,
+                    decision_id,
+                    title=title,
+                    decision=decision,
+                    evidence_file=evidence_file,
+                )
+            finally:
+                await store.close()
     except Exception as err:
         # Covers resolving and building the store. The embed call itself
         # swallows its own failures, so this does not see those.
         structlog.get_logger(__name__).debug(
             "decision.embed_skipped", decision_id=decision_id, error=str(err)
         )
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -979,13 +1020,14 @@ def _print_decision_table(decisions: list, delivered=None) -> None:
 def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
     """Show full details of a decision record."""
     repo_path = _resolve_decision_repo(path, fmt)
-    rec, signed, accepted_at = run_async(_load_decision(repo_path, decision_id))
+    rec, signed, accepted_at, issues = run_async(_load_decision(repo_path, decision_id))
     if rec is None:
         emit_refusal(
             "decision_not_found",
             f"Decision not found: {decision_id}",
             fmt,
             query=decision_id,
+            remedy=ID_REMEDY,
         )
 
     # Asked of git at read time: affordable for one record on demand, never on
@@ -1000,9 +1042,12 @@ def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
     delivered = run_async(_deliveries(repo_path, [rec.id]))
     if fmt == "json":
         payload = _decision_json(rec, signed, currency) | _delivery_json(delivered, rec.id)
+        if issues:
+            payload["linked_issues"] = issues
         emit_json({"query": decision_id, "decision": payload})
         return
     lines = _decision_header_lines(rec, signed, currency) + _decision_body_lines(rec)
+    lines.extend(_issue_lines(issues))
     shown_line = _delivery_line(delivered, rec.id)
     if shown_line:
         lines.insert(lines.index(""), shown_line)
@@ -1010,13 +1055,15 @@ def decision_show(decision_id: str, path: str | None, fmt: str) -> None:
 
 
 async def _load_decision(repo_path: Path, decision_id: str):
-    """The record *decision_id* names, its signature and its last grant time.
+    """The record *decision_id* names, its signature, its last grant time and
+    the tracker issues its evidence commits link to.
 
-    ``(None, None, None)`` when nothing resolves.
+    ``(None, None, None, [])`` when nothing resolves.
     """
     from repowise.core.persistence import get_decision, get_session
     from repowise.core.persistence.crud.authority import is_pinned, latest_acceptance
     from repowise.core.persistence.crud.decision_staleness import latest_grant_times
+    from repowise.core.persistence.crud.issue_links import decision_issues
     from repowise.core.persistence.models import DecisionCandidateMeta
 
     async with _open_store(repo_path) as sf, get_session(sf) as session:
@@ -1030,9 +1077,37 @@ async def _load_decision(repo_path: Path, decision_id: str):
             # A candidate's dismissal is signed on its review row, not the log.
             signed = _describe_review(rec, await session.get(DecisionCandidateMeta, rec.id))
         if rec is None:
-            return None, None, None
+            return None, None, None, []
         grants = await latest_grant_times(session, rec.repository_id, [rec.id])
-        return rec, signed, grants.get(rec.id)
+        issues = await decision_issues(
+            session, rec.repository_id, {rec.id: _evidence_commits(rec)}
+        )
+        return rec, signed, grants.get(rec.id), issues.get(rec.id, [])
+
+
+def _evidence_commits(rec) -> list:
+    """The record's evidence commits, or none when the column does not parse."""
+    try:
+        commits = json.loads(rec.evidence_commits_json or "[]")
+    except ValueError:
+        return []
+    return commits if isinstance(commits, list) else []
+
+
+def _issue_lines(issues: list[dict[str, str]]) -> list[str]:
+    """``Linked issues:`` and one line per issue, or nothing without a stored link."""
+    if not issues:
+        return []
+    lines = ["[cyan]Linked issues:[/cyan]"]
+    for issue in issues:
+        facts = ", ".join(v for v in (issue.get("type"), issue.get("status")) if v)
+        text = f"  - {issue['key']} ({facts})"
+        if issue.get("title"):
+            text += f": {issue['title']}"
+        if issue.get("url"):
+            text += f"  {issue['url']}"
+        lines.append(escape(text))
+    return lines
 
 
 def _describe_review(rec, meta) -> dict[str, str] | None:
@@ -1391,10 +1466,14 @@ def decision_dismiss(
 def _refuse_agent_force(force: bool, signer: _Signer) -> None:
     """``--force`` retires a pinned decision, which is a person's call, never an agent's."""
     if force and signer.agent:
-        raise click.ClickException(
+        refusal = reasoned_error(
             "--force is for a person: a pinned decision is replaced only by one. "
-            "Ask them, or have them unpin it with `repowise decision unpin <id>`."
+            "Ask them, or have them unpin it with `repowise decision unpin <id>`.",
+            reason="agent_cannot_force",
         )
+        # The next step is a person's, so an agent hands it over, not retries.
+        refusal.exit_code = EXIT_NEEDS_HUMAN
+        raise refusal
 
 
 def _dismissal_confirmed(ids: list[str], *, yes: bool, preview: bool, fmt: str) -> bool:
@@ -1588,6 +1667,13 @@ def _print_health_summary(summary: dict) -> None:
     console.print(stats_table)
 
 
+def _stale_reason(d) -> str:
+    """Why a decision reads stale: what left its rule, else how much of its code moved."""
+    if getattr(d, "rule_check", None) == RULE_DRIFTED:
+        return f"rule changed: {rule_drift_reason(d.rule_check_basis)}"
+    return f"staleness: {d.staleness_score:.2f}"
+
+
 def _print_health_lists(health: dict) -> None:
     """Stale, ungoverned and proposed, each capped so the report stays short."""
     _print_capped(
@@ -1595,7 +1681,7 @@ def _print_health_lists(health: dict) -> None:
         "Stale decisions",
         health["stale_decisions"],
         5,
-        lambda d: f"{d.id[:8]}  {escape(d.title)}  (staleness: {d.staleness_score:.2f})",
+        lambda d: f"{d.id[:8]}  {escape(d.title)}  ({escape(_stale_reason(d))})",
     )
     _print_capped("yellow", "Ungoverned hotspots", health["ungoverned_hotspots"], 10, str)
     _print_capped(

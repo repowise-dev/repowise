@@ -24,21 +24,22 @@ from repowise.server.mcp_server import _server, _state
 from repowise.server.mcp_server._server import StoreUnavailableError
 
 
-async def _no_warm() -> None:
-    """Skip the lancedb import but signal it done, as ``_warm_lancedb`` always does.
+async def _no_warm(_repo_paths=()) -> None:
+    """Skip the converter's lancedb import but signal it done, as
+    ``_warm_store_converter`` always does.
 
     Tool dispatch waits on this event before any handler runs; a stub that
     never sets it makes every tool call sit out the full warmup ceiling.
     """
-    if _state._lancedb_ready is not None:
-        _state._lancedb_ready.set()
+    if _state._converter_import_ready is not None:
+        _state._converter_import_ready.set()
 
 
 def _single_repo(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     for name in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(_state, "_repo_path", str(repo))
-    monkeypatch.setattr(_server, "_warm_lancedb", _no_warm)
+    monkeypatch.setattr(_server, "_warm_store_converter", _no_warm)
     monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (None, None, None))
 
 
@@ -65,7 +66,30 @@ async def test_a_store_that_cannot_open_is_served_with_the_path_and_the_fix(
     assert "repowise init" in result["error"]
     assert "restart the MCP server" in result["remedy"]
     assert _state._serving_no_index is True
-    assert _state._lancedb_ready is None
+    assert _state._converter_import_ready is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_started_in_home_serves_no_index_and_writes_nothing_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/.repowise`` is the user config dir, even when a stray wiki.db sits in it."""
+    home = tmp_path / "home"
+    config_dir = home / ".repowise"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("provider: none\n")
+    (config_dir / "wiki.db").write_bytes(b"")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _single_repo(monkeypatch, home)
+    before = sorted(p.name for p in config_dir.rglob("*"))
+
+    async with _server._lifespan(_server.mcp):
+        result = await _tool_answer()
+        assert _state._serving_no_index is True
+
+    assert "no repowise index" in result["error"].lower()
+    assert sorted(p.name for p in config_dir.rglob("*")) == before
+    assert _server._has_index(str(home), workspace=False) is False
 
 
 @pytest.mark.asyncio
@@ -109,7 +133,7 @@ async def test_lifespan_raises_when_even_the_empty_store_cannot_open(
     # The failure path never reaches the teardown, so it has to leave the
     # warmup event cleared itself. A leaked event stays bound to this test's
     # loop and makes every later tool call raise inside the failure shield.
-    assert _state._lancedb_ready is None
+    assert _state._converter_import_ready is None
 
 
 @pytest.mark.asyncio
@@ -128,7 +152,7 @@ async def test_unindexed_directory_starts_and_reports_no_index(
     for name in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
-    monkeypatch.setattr(_server, "_warm_lancedb", _no_warm)
+    monkeypatch.setattr(_server, "_warm_store_converter", _no_warm)
     monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (None, None, None))
 
     async with _server._lifespan(_server.mcp):
@@ -138,7 +162,7 @@ async def test_unindexed_directory_starts_and_reports_no_index(
     assert "repowise init" in result["remedy"]
     assert _state._serving_no_index is True
     assert not (tmp_path / ".repowise").exists()
-    assert _state._lancedb_ready is None
+    assert _state._converter_import_ready is None
 
 
 def test_missing_tool_dependency_skips_that_tool_and_keeps_the_rest(
@@ -153,6 +177,7 @@ def test_missing_tool_dependency_skips_that_tool_and_keeps_the_rest(
         return real_import(name, package)
 
     monkeypatch.setattr(mcp_pkg, "_surface_applied", False)
+    monkeypatch.setattr(mcp_pkg, "_surface_complete", False)
     monkeypatch.setattr(importlib, "import_module", _import)
 
     with caplog.at_level(logging.WARNING, logger="repowise.mcp"):
@@ -177,7 +202,7 @@ async def test_configured_database_failure_names_the_url_not_the_directory(
             raise OSError("connection refused")
         await real_init_db(engine)
 
-    monkeypatch.setattr(_server, "_warm_lancedb", _no_warm)
+    monkeypatch.setattr(_server, "_warm_store_converter", _no_warm)
     monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (None, None, None))
     monkeypatch.setattr(_server, "init_db", _refuse)
 
@@ -212,7 +237,7 @@ async def test_workspace_default_store_failure_is_served(
     for name in ("REPOWISE_DB_URL", "REPOWISE_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
-    monkeypatch.setattr(_server, "_warm_lancedb", _no_warm)
+    monkeypatch.setattr(_server, "_warm_store_converter", _no_warm)
     monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (tmp_path, _Config(), None))
     monkeypatch.setattr("repowise.core.workspace.registry.RepoRegistry", _Registry)
 
@@ -237,7 +262,7 @@ async def test_workspace_startup_failure_cancels_the_background_tasks(
         started.append(task)
         return task
 
-    async def _no_warm() -> None:
+    async def _no_warm(_repo_paths=()) -> None:
         await asyncio.sleep(3600)
 
     class _Registry:
@@ -253,7 +278,7 @@ async def test_workspace_startup_failure_cancels_the_background_tasks(
         def get_repo(self, _alias):
             return None
 
-    monkeypatch.setattr(_server, "_warm_lancedb", _no_warm)
+    monkeypatch.setattr(_server, "_warm_store_converter", _no_warm)
     monkeypatch.setattr(_server, "_detect_workspace", lambda _p: (tmp_path, _Config(), None))
     monkeypatch.setattr("repowise.core.workspace.registry.RepoRegistry", _Registry)
     monkeypatch.setattr(_server.asyncio, "create_task", _spy)

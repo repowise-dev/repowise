@@ -38,12 +38,17 @@ STALE_INDEX_MESSAGE = (
 class StaleIndexError(click.ClickException):
     """The store lacks a table or column this version reads, and could not be repaired."""
 
+    #: Read by the root group as the run's telemetry ``failure_reason``.
+    reason = "stale_index"
+
     def __init__(self) -> None:
         super().__init__(STALE_INDEX_MESSAGE)
 
 
 @contextlib.asynccontextmanager
-async def repo_index_session(root: Path) -> AsyncIterator[tuple[AsyncSession, str] | None]:
+async def repo_index_session(
+    root: Path, *, reconcile: bool = True
+) -> AsyncIterator[tuple[AsyncSession, str] | None]:
     """Open the repo-local store for reading, yielding ``(session, repo_id)`` or ``None``.
 
     A scoring or scanning command must never fail because the index is absent
@@ -52,19 +57,17 @@ async def repo_index_session(root: Path) -> AsyncIterator[tuple[AsyncSession, st
     reconcile costs a read command 0.3 s and writes to the store, so a current
     store skips it. A store still behind after it raises :class:`StaleIndexError`,
     since every answer read from it would be missing what it lacks.
+
+    ``reconcile=False`` never writes: a store behind the models yields ``None``.
+    For a store this checkout only borrows (a linked worktree reading its main
+    checkout's index), which must be read without being changed.
     """
-    from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli import helpers as _facade  # patch point for tests
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.persistence.database import (
-        get_configured_db_url,
-        has_db_store,
-        schema_behind,
-    )
-    from repowise.core.persistence.models import Repository
+    from repowise.core.persistence.database import has_db_store, schema_behind
 
     # The configured store, which may live outside the repo (REPOWISE_DB_URL).
     if not has_db_store(root):
@@ -79,19 +82,15 @@ async def repo_index_session(root: Path) -> AsyncIterator[tuple[AsyncSession, st
             engine = create_engine(url)
             stack.push_async_callback(engine.dispose)
             if await schema_behind(engine):
+                if not reconcile:
+                    raise LookupError("store behind the models, not reconciled")
                 await _facade.reconcile_schema_best_effort(url)
                 if await schema_behind(engine):
                     raise StaleIndexError
             factory = create_session_factory(engine)
             session = await stack.enter_async_context(get_session(factory))
+            # Adopts a moved or copied store's only row when it is this checkout's.
             repo = await get_repository_by_path(session, str(root))
-            if repo is None and get_configured_db_url() is None:
-                # A moved repo carries its local store but retains the old
-                # local_path. Never infer identity in a configured/shared store
-                # or when the local store contains more than one repository.
-                repos = (await session.scalars(select(Repository).limit(2))).all()
-                if len(repos) == 1:
-                    repo = repos[0]
             if repo is not None:
                 opened = (session, repo.id)
         except (SQLAlchemyError, OSError, LookupError):

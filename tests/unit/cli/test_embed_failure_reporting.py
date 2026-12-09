@@ -47,11 +47,9 @@ def test_only_a_real_embedder_that_failed_is_an_error():
     assert message is not None
     assert "5 page(s)" in message
     assert "repowise reindex" in message
-    assert "pip install --force-reinstall lancedb" in message
-    # The reinstall is advice for one cause, not the fix for any failed embed
-    # (issue #5738: a refused dimension setting was sent to reinstall LanceDB).
-    assert message.index("repowise reindex") < message.index("lancedb")
-    assert "Only when that warning names LanceDB" in message
+    # No reinstall advice: the store needs no package of its own, and a refused
+    # dimension setting was once sent to reinstall one (issue #5738).
+    assert "reinstall" not in message
 
 
 def test_the_full_init_scope_marks_a_failed_embed_unavailable(tmp_path):
@@ -200,9 +198,10 @@ def test_card_does_not_ask_for_an_embedder_the_run_used(tmp_path, monkeypatch):
     assert "Semantic search is off" not in out
 
 
-def test_card_keeps_the_keyless_note(tmp_path, monkeypatch):
+def test_card_names_full_text_search_without_a_reindex_hint(tmp_path, monkeypatch):
     out = _closing_card(tmp_path, monkeypatch, semantic="unavailable", failed=0)
-    assert "Semantic search is off: repowise reindex turns it on" in out
+    assert "full-text only" in out
+    assert "Semantic search is off" not in out
     assert "Semantic search is unavailable" not in out
 
 
@@ -212,12 +211,12 @@ def test_card_keeps_the_keyless_note(tmp_path, monkeypatch):
 
 
 def _broken_store(monkeypatch):
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
 
     async def _boom(self, items):
         raise RuntimeError("LanceDB is missing or broken (AttributeError: connect_async)")
 
-    monkeypatch.setattr(LanceDBVectorStore, "embed_batch", _boom)
+    monkeypatch.setattr(NumpyVectorStore, "embed_batch", _boom)
 
 
 def test_init_with_a_real_embedder_exits_degraded_when_embedding_fails(tmp_path, monkeypatch):
@@ -342,7 +341,7 @@ def test_reindex_clears_the_unavailable_stamp(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "repowise.cli.providers.embedders.build_embedder",
-        lambda name, _p=None: _RealEmbedder(),
+        lambda name, _p=None, **_kw: _RealEmbedder(),
     )
     repowise_dir = tmp_path / ".repowise"
     repowise_dir.mkdir()

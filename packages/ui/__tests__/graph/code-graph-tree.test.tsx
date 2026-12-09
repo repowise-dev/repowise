@@ -73,6 +73,14 @@ describe("buildCodeGraphTree", () => {
     expect(flat).toContain("external:react");
   });
 
+  it("counts no unread import target as a file", () => {
+    // A directory an import names is a node the index never read.
+    const nodes = [...payload.nodes, node("src/vendor", { language: "unknown" })];
+    const tree = buildCodeGraphTree(nodes, [...payload.links, link("src/app.ts", "src/vendor", ["x"])]);
+    expect(tree[0]!.fileCount).toBe(3);
+    expect(JSON.stringify(tree)).not.toContain('"id":"src/vendor"');
+  });
+
   it("attaches each file's imported names, sorted, and ignores co_changes", () => {
     const tree = buildCodeGraphTree(payload.nodes, payload.links);
     const src = tree[0]!;
@@ -184,7 +192,7 @@ describe("CodeGraphTree", () => {
 
   it("says it is loading rather than reporting an empty graph", () => {
     render(<CodeGraphTree graph={undefined} isLoading />);
-    expect(screen.getByLabelText("Loading the code graph tree")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/Reading the files and the links/);
     expect(screen.queryByText("No files to outline")).toBeNull();
   });
 

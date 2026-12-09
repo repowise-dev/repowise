@@ -8,6 +8,7 @@ from typing import Any
 
 from rich.table import Table
 
+from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
 from repowise.cli.cost_gate import spend_phrase
 from repowise.cli.helpers import console, load_config, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
@@ -322,6 +323,9 @@ def _run_generation_phase(
     embedding = embedding_note(est)
     if embedding:
         console.print(f"  [dim]{embedding}[/dim]")
+    first_look = first_look_plan_line(repo_path, provider)
+    if first_look:
+        console.print(f"  [dim]{first_look}[/dim]")
     if cost_gate_declined(est, yes=yes, message="  Continue?"):
         console.print("  Skipping the model. [dim]Building documentation from code instead.[/dim]")
         console.print(
@@ -386,7 +390,7 @@ def _generate_with_model(run: InitRun) -> bool:
         wiki_style=opts.wiki_style,
         max_file_pages=run.max_file_pages,
         folder_coverage_rules=opts.folder_coverage_rules,
-        yes=opts.yes,
+        yes=opts.approve_spend,
         dry_run=opts.dry_run,
         skip_tests=opts.skip_tests,
         skip_infra=opts.skip_infra,
@@ -411,7 +415,7 @@ def _generate_with_model(run: InitRun) -> bool:
 def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
     kept = run.prior_docs_mode == "llm"
-    if not sys.stdin.isatty():
+    if not sys.stdin.isatty() or run.opts.progress == "json":
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
         # Declining new pages is no request to replace the written ones.

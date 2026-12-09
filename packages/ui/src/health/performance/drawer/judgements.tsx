@@ -21,6 +21,9 @@ import {
   contextLabel,
   FACET_GLOSSARY,
   humanizeToken,
+  isMeasuredHotspot,
+  observationsText,
+  shownActionability,
   whyRankedLabel,
 } from "../presentation";
 import { Field, Section } from "./layout";
@@ -54,8 +57,12 @@ export function ChangeabilitySection({ current }: { current: PerformanceOpportun
       <dl className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
         <Field
           label="Actionability"
-          value={ACTIONABILITY_LABEL[current.actionability_state]}
-          detail={humanizeToken(current.actionability_reason)}
+          value={ACTIONABILITY_LABEL[shownActionability(current)]}
+          detail={
+            current.actionability_reason && !current.investigate
+              ? humanizeToken(current.actionability_reason)
+              : undefined
+          }
         />
         <Field
           label="Actionability confidence"
@@ -128,7 +135,11 @@ export function EvidenceSection({ current }: { current: PerformanceOpportunity }
         <Field
           label="Affected"
           value={affectedSummary(current)}
-          detail={`${formatNumber(current.observations_total)} observation${current.observations_total === 1 ? "" : "s"} fold into this cause.`}
+          detail={
+            isMeasuredHotspot(current)
+              ? "No static observation folds into this cause: the run that measured it is its evidence."
+              : `${observationsText(current)} fold into this cause.`
+          }
         />
         <Field
           label="Amplification"

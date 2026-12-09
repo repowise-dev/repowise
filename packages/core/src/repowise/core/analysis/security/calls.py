@@ -10,6 +10,7 @@ from repowise.core.pyparse import parse_python
 
 from .credentials import _snippet
 from .masking import source_lines
+from .paths import _is_native_source
 from .patterns import _CALL_PATTERNS
 
 # ``exec`` is not a global in JavaScript; the name belongs to
@@ -201,6 +202,140 @@ def _tls_verify_off_lines(source: str) -> set[int] | None:
     return found
 
 
+# Only the builtins run a string. ``model.eval()`` (a PyTorch mode switch), a Qt
+# dialog's ``exec()`` and any other method named ``eval`` or ``exec`` do not.
+_PYTHON_EVAL_OWNERS = frozenset({"builtins", "__builtins__"})
+
+
+def _python_call_name(func: ast.expr) -> str | None:
+    """``eval`` or ``exec`` when *func* calls one that runs code, else None."""
+    if isinstance(func, ast.Name):
+        return func.id
+    if not isinstance(func, ast.Attribute):
+        return None
+    owner = func.value
+    return func.attr if isinstance(owner, ast.Name) and owner.id in _PYTHON_EVAL_OWNERS else None
+
+
+def _is_python_method_call(masked_source: str, match: re.Match) -> bool:
+    """Is a lexical ``eval(`` or ``exec(`` match a method call rather than the builtin?"""
+    qualifier = re.sub(r"\s+", "", match.group(0)).rpartition("(")[0][:-4]
+    if qualifier and qualifier.rstrip(".") not in _PYTHON_EVAL_OWNERS:
+        return True
+    # ``Net().eval(``: the pattern's qualifier only spans names, so a call or
+    # subscript in front of the dot leaves it empty. An ellipsis (``...``) on
+    # the line before is a statement, not a method dot.
+    prefix = masked_source[: match.start()].rstrip()
+    return not qualifier and prefix.endswith(".") and not prefix.endswith("...")
+
+
+# Words that put a name in an expression or a statement, never in a declaration.
+_EXPRESSION_KEYWORDS = frozenset(
+    {
+        "and",
+        "as",
+        "await",
+        "case",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "defer",
+        "delete",
+        "do",
+        "else",
+        "for",
+        "go",
+        "if",
+        "in",
+        "is",
+        "match",
+        "new",
+        "not",
+        "or",
+        "return",
+        "sizeof",
+        "switch",
+        "throw",
+        "try",
+        "unsafe",
+        "when",
+        "while",
+        "yield",
+    }
+)
+# Where the statement holding the name starts: ``;``, a brace, a label's or a
+# case's ``:`` (not ``::``), or the end of a preprocessor line.
+_STATEMENT_START = re.compile(r"[;{}]|(?<!:):(?!:)|^[ \t]*#.*$", re.M)
+# Only names, ``::``, template brackets and pointer or reference marks: the
+# return type and qualifiers of a declaration (``static std::vector<T> *``).
+_DECLARATOR_PREFIX = re.compile(r"[A-Za-z_][\w:<>,*&\s]*")
+_QUALIFIER_TAIL = re.compile(r"(?:[A-Za-z_]\w*\s*::\s*)+$")
+_GO_RECEIVER = re.compile(r"\bfunc\s*\([^()]*\)\s*$")
+_LOOKBEHIND = 200  # a return type or receiver sits well within this
+
+
+def _is_native_declaration(before: str) -> bool:
+    """Whether a name in compiled-language source is being declared, not called.
+
+    *before* is the masked source up to the name. A declaration's statement
+    holds only a return type and qualifiers before the name (``T eval(float t)``,
+    ``Variant Bridge::eval(...)``, ``fn eval(``, ``func (c *Calc) eval(``). An
+    operator, a call, an assignment or a control keyword there makes it a call
+    (``x = eval(s)``, ``if eval(x) {``, ``return eval(x)``, ``ns::eval(src)``).
+    """
+    tail = before[-_LOOKBEHIND:]
+    starts = list(_STATEMENT_START.finditer(tail))
+    head = tail[starts[-1].end() :] if starts else tail
+    if _GO_RECEIVER.search(head):
+        return True
+    # A ``Class::`` right before the name qualifies it; what precedes that decides.
+    head = _QUALIFIER_TAIL.sub("", head.rstrip()).strip()
+    if not _DECLARATOR_PREFIX.fullmatch(head) or head.count(">") > head.count("<"):
+        return False
+    return _EXPRESSION_KEYWORDS.isdisjoint(re.findall(r"\w+", head))
+
+
+def _is_php_method_call(masked_source: str, match: re.Match[str]) -> bool:
+    """Whether a PHP ``eval(`` match is a method call, not the language construct.
+
+    PHP's ``eval`` is a construct called bare, ``eval($code)``. After ``->``,
+    ``?->`` or ``::`` it is a method, such as Redis ``EVAL`` running a Lua
+    script (``$this->redis->eval($script)``, ``Redis::eval(...)``).
+
+    A ``->`` can also be the tail of a decrement: ``$n-->eval($x)`` is
+    ``($n--) > eval($x)``, a bare eval. PHP's lexer pairs a run of dashes into
+    ``--`` from the left, so the last dash before ``>`` starts an arrow only
+    when the run is odd.
+    """
+    eval_at = masked_source.rfind("eval", match.start(), match.end())
+    before = masked_source[:eval_at].rstrip()
+    if before.endswith("::"):
+        return True
+    if not before.endswith("->"):
+        return False
+    dashes = len(before[:-1]) - len(before[:-1].rstrip("-"))
+    return dashes % 2 == 1
+
+
+def _is_lexical_method_or_declaration(
+    file_path: str, kind: str, masked_source: str, match: re.Match[str]
+) -> bool:
+    """Whether a lexical eval/exec match is a method or a declaration, so runs no code."""
+    lowered = file_path.lower()
+    if lowered.endswith((".py", ".pyi")):
+        return _is_python_method_call(masked_source, match)
+    if kind != "eval_call":
+        return False
+    if lowered.endswith(".php"):
+        return _is_php_method_call(masked_source, match)
+    if not _is_native_source(file_path):
+        return False
+    # A compiled language has no eval of its own: a member call is an
+    # expression library's (``coeff.eval(t)``), a declaration is no call.
+    before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
+    return before.rstrip().endswith((".", "->")) or _is_native_declaration(before)
+
+
 def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> list[dict]:
     """Find executable eval/exec calls with AST or bounded lexical fallback.
 
@@ -226,12 +361,7 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
-                if isinstance(node.func, ast.Name):
-                    call_name = node.func.id
-                elif isinstance(node.func, ast.Attribute):
-                    call_name = node.func.attr
-                else:
-                    continue
+                call_name = _python_call_name(node.func)
                 if call_name not in {"eval", "exec"}:
                     continue
                 findings.append(
@@ -261,7 +391,8 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
         if kind == "exec_call" and not is_python:
             continue  # handled below, gated on child_process
         for match in pattern.finditer(masked_source):
-            add(kind, severity, match.start())
+            if not _is_lexical_method_or_declaration(file_path, kind, masked_source, match):
+                add(kind, severity, match.start())
 
     if not is_python:
         for offset in _child_process_exec_calls(source, masked_source):

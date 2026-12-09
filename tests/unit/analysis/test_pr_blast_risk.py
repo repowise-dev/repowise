@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.pr_blast import PRBlastRadiusAnalyzer
 from repowise.core.analysis.risk_semantics import (
     structural_impact_band,
@@ -277,3 +279,24 @@ async def test_score_files_emits_the_rank_and_the_index_verdict() -> None:
     assert missing["churn_percentile"] == 0.0
     assert missing["is_hotspot"] is False
     assert missing["centrality"] == 0.02
+
+
+@pytest.mark.parametrize(
+    ("score", "dependents", "band"),
+    [
+        (0.5, 0, "localized"),
+        (0.5, 25, "localized"),
+        (0.5, 26, "moderate"),
+        (0.5, 200, "moderate"),
+        (0.5, 201, "broad"),
+        (4.5, 0, "moderate"),
+        (7.5, 0, "broad"),
+    ],
+)
+def test_a_wide_blast_never_reads_localized(score: float, dependents: int, band: str) -> None:
+    """The score's reach term saturates at 20 dependents, so a low-centrality file
+    with hundreds of them scored "localized"; the count floors the band."""
+    assert structural_impact_band(score, dependents) == band
+    assert (
+        structural_impact_contract(score, dependents=dependents)["structural_impact_band"] == band
+    )

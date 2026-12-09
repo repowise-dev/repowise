@@ -47,6 +47,7 @@ from repowise.cli.ci import (
     repo_root,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, repo_index_session, run_async
 from repowise.cli.output import emit_json, format_option
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
@@ -196,7 +197,7 @@ def coverage_check(
         cannot_evaluate(fmt, exc.code, str(exc))
     _emit(pc, fmt)
     if pc.gate == "fail":
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _evaluate(

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   welcomeSeen: {} as Record<string, string>,
   getRepoSetup: vi.fn(),
   updateOnboardingState: vi.fn(),
+  isWorkspace: false,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -20,6 +21,7 @@ vi.mock("@/lib/api/setup", () => ({
   getRepoSetup: mocks.getRepoSetup,
   updateOnboardingState: mocks.updateOnboardingState,
 }));
+vi.mock("@/lib/api/workspace", () => ({ getWorkspace: async () => ({ is_workspace: mocks.isWorkspace }) }));
 vi.mock("@/lib/api/meta", () => ({ getMetaVersion: async () => ({ server_version: "0.59.0" }) }));
 vi.mock("@/lib/api/dead-code", () => ({ getDeadCodeSummary: async () => Promise.reject(new Error("x")) }));
 vi.mock("@/lib/api/blast-radius", () => ({ analyzeBlastRadius: async () => Promise.reject(new Error("x")) }));
@@ -27,7 +29,8 @@ vi.mock("@/lib/api/code-health", () => ({ getHealthCoverage: async () => Promise
 vi.mock("@/lib/api/stats", () => ({ getStatsHighlights: async () => Promise.reject(new Error("x")) }));
 // The dialog itself is covered in welcome-dialog.test.tsx.
 vi.mock("./welcome-dialog", () => ({
-  WelcomeDialog: ({ open }: { open: boolean }) => (open ? <div role="dialog">welcome</div> : null),
+  WelcomeDialog: ({ open, startAt }: { open: boolean; startAt: string }) =>
+    open ? <div role="dialog">welcome from {startAt}</div> : null,
 }));
 
 const FIGURES = { health: null, decisionsToReview: null, docPages: 10, coveragePct: null };
@@ -45,6 +48,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   mocks.search = "";
   mocks.welcomeSeen = {};
+  mocks.isWorkspace = false;
   mocks.getRepoSetup.mockImplementation(async () => ({
     onboarding: { welcome_seen: mocks.welcomeSeen, hints_enabled: true, signed_in: false },
   }));
@@ -83,5 +87,26 @@ describe("WelcomeMoment", () => {
     expect(mocks.updateOnboardingState).not.toHaveBeenCalled();
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBe("0.58.0");
     expect(sessionMomentTaken()).toBe(false);
+  });
+
+  it("opens on the agent step with ?tour=agent", async () => {
+    mocks.search = "tour=agent";
+    renderMoment();
+    expect((await screen.findByRole("dialog")).textContent).toBe("welcome from agent");
+  });
+
+  it("leaves a workspace member to the workspace's own welcome, but still replays on request", async () => {
+    mocks.isWorkspace = true;
+    renderMoment();
+    await waitFor(() => expect(mocks.getRepoSetup).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.updateOnboardingState).not.toHaveBeenCalled();
+    expect(sessionMomentTaken()).toBe(false);
+    cleanup();
+
+    mocks.search = "tour=1";
+    renderMoment();
+    await screen.findByRole("dialog");
   });
 });

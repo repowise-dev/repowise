@@ -103,14 +103,14 @@ def _current_embedding_model(repo_path: Path | None = None) -> str | None:
 
 
 def _vector_dims(repo_path: Path) -> tuple[int | None, int | None]:
-    """Return ``(width of the stored table, width the pinned embedder makes)``.
+    """Return ``(width of the stored vectors, width the pinned embedder makes)``.
 
     Deliberately answers only one question: are these vectors still the mock's,
     on a repo that now pins a real embedder? That is the drift left over from a
     keyless index, and it is the only comparison here that rests on facts.
 
     Everything else is refused on purpose. The stored width is ground truth —
-    it is read off the table. The current width is not: ``dimensions`` is a
+    it is read off the store. The current width is not: ``dimensions`` is a
     lookup against a short hardcoded table, so ``OpenAIEmbedder`` reports 1536
     for any model outside its three-entry dict and ``OllamaEmbedder`` reports
     768 for any name it does not recognise. Comparing two real widths would
@@ -119,24 +119,23 @@ def _vector_dims(repo_path: Path) -> tuple[int | None, int | None]:
     unlisted model would re-embed their whole wiki on every single ``update``,
     forever, and an OpenAI-compatible endpoint would bill them for it.
 
-    So: ``None`` unless the table is mock-width and the pin is real. That case
+    So: ``None`` unless the store is mock-width and the pin is real. That case
     cannot loop (the re-embed replaces 8 with something that is not 8, whatever
     it truly is) and cannot be wrong (no real embedder emits 8 dimensions).
-    Re-embedding *down* to the mock is never proposed either — it destroys a
+    Re-embedding *down* to the mock is never proposed either: it destroys a
     working index and gains nothing.
 
-    The pin is checked before the table. Reading the stored width costs an
-    ``import lancedb`` (1.7s measured, versus 0.09s for the connect and schema
-    read it exists for) whenever the store has no recorded width yet, and ``assess_store`` runs on every ``update`` including
-    the no-op path a post-commit hook fires on. Keyless repos resolve the mock
-    here and never pay it. A repo that does pin a real embedder now builds it
-    where it used to short-circuit, which imports that provider's module, but
-    that replaces the lancedb import rather than adding to it. The order is
+    The pin is checked before the store. The stored width is a read of the
+    store's manifest (no numpy, no lancedb), and ``assess_store`` runs on every
+    ``update`` including the no-op path a post-commit hook fires on, so keyless
+    repos resolve the mock here and skip even that. A repo that does pin a real
+    embedder builds it, which imports that provider's module. The order is
     free to change because both guards are
     conjuncts of one predicate: past ``stored == MockEmbedder.dimensions``, the
     ``current == stored`` refusal below is exactly ``current == 8``, so neither
     guard reads the other's value.
     """
+    from repowise.core.persistence.vector_store.numpy_store import VECTORS_DIRNAME
     from repowise.core.providers.embedding.base import MockEmbedder
 
     from .providers.embedders import build_embedder, resolve_embedder_for_repo
@@ -151,7 +150,7 @@ def _vector_dims(repo_path: Path) -> tuple[int | None, int | None]:
     current = getattr(embedder, "dimensions", None)
     if not isinstance(current, int) or current <= 0 or current == MockEmbedder.dimensions:
         return None, None
-    stored = existing_vector_dim(repo_path / REPOWISE_DIR / "lancedb")
+    stored = existing_vector_dim(repo_path / REPOWISE_DIR / VECTORS_DIRNAME)
     if stored != MockEmbedder.dimensions:
         return None, None
     return stored, current

@@ -40,6 +40,14 @@ def test_no_repowise_dir_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / ".repowise").exists()
 
 
+def test_the_user_config_dir_is_not_a_repo_log(tmp_path: Path, monkeypatch) -> None:
+    """A server started in home finds ``~/.repowise`` there: config, not an index."""
+    (tmp_path / ".repowise").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert mcp_latency.record_call(tmp_path, "t", 1) is False
+    assert list((tmp_path / ".repowise").iterdir()) == []
+
+
 def test_log_is_trimmed_to_the_last_rows_past_the_bound(tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     for i in range(mcp_latency.MAX_LINES + 1):

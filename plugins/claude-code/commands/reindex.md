@@ -11,7 +11,7 @@ Rebuild the vector store (embeddings) without regenerating documentation.
 This is useful when:
 - You want semantic search on an index built without an embedder key
 - You switched embedding providers
-- The LanceDB vector data got corrupted
+- The vector store (`.repowise/vectors`) got corrupted, or an old LanceDB store could not be converted
 
 ## Steps
 
@@ -19,16 +19,16 @@ This is useful when:
 
 2. Run: `repowise reindex`, or `repowise reindex --embedder <name>` when the user named one.
 
-   This re-embeds all existing documentation pages into LanceDB. No LLM generation calls, only embedding API calls.
+   This re-embeds all existing documentation pages into the vector store. No LLM generation calls, only embedding API calls.
 
 ## Available flags
 
-- `--embedder gemini|openai|openrouter|ollama|edenai|mock|auto`: embedding provider. `auto` (the default) keeps the repo's embedder, or picks one from the keys present when the repo has none yet
+- `--embedder gemini|openai|openrouter|ollama|fastembed|edenai|mock|auto`: embedding provider. `auto` (the default) keeps the repo's embedder, or picks one from the keys present when the repo has none yet
 - `--batch-size N`: pages per embedding batch, must be 1 or greater (default: 32)
 
 ## Requirements
 
-Semantic search needs a real embedder: a key for `gemini` (`GEMINI_API_KEY`/`GOOGLE_API_KEY`), `openai`, `openrouter` or `edenai`, or a local Ollama with `OLLAMA_EMBEDDING_MODEL` set. When none is available, `repowise reindex` exits 1 and prints the command that turns semantic search on; relay it and ask the user to set the key themselves, never in the chat. On an Index only repo there is no documentation to embed yet: `repowise update --full` builds it first.
+Semantic search needs a real embedder: a key for `gemini` (`GEMINI_API_KEY`/`GOOGLE_API_KEY`), `openai`, `openrouter` or `edenai`, a local Ollama with `OLLAMA_EMBEDDING_MODEL` set, or `fastembed` in process after `pip install "repowise[local-embed]"` (Python 3.11 and 3.12, no key). When none is available, `repowise reindex` exits 1 and prints the command that turns semantic search on; relay it and ask the user to set the key themselves, never in the chat. On an Index only repo there is no documentation to embed yet: `repowise update --full` builds it first.
 
 ## Handling $ARGUMENTS
 

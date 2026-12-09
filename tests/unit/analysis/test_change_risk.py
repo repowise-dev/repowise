@@ -146,6 +146,47 @@ def test_payload_includes_friendly_repo_relative_classification() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_lines_that_ship_nothing_are_not_the_change_size() -> None:
+    """Prose, a lockfile, generated and vendored code count no lines, test code a
+    quarter; every file still counts toward the spread, so a docs-only change is
+    a scored change of size zero. Without *by_origin* (stored commit rows) every
+    line counts."""
+    f = features_from_file_changes(
+        [
+            ("src/app.py", 10, 2),
+            ("tests/test_app.py", 40, 8),
+            ("README.md", 44, 3),
+            ("Cargo.lock", 46, 120),
+            ("vendor/lib/x.js", 5, 5),
+        ],
+        by_origin=True,
+    )
+    assert (f.la, f.ld, f.nf) == (20, 4, 5)
+    assert dict(f.lines_set_aside) == {"docs": 47, "generated": 166, "test": 36, "vendored": 10}
+    raw = features_from_file_changes([("README.md", 44, 3), ("Cargo.lock", 46, 120)])
+    assert (raw.la, raw.ld, raw.lines_set_aside) == (90, 123, ())
+    moved = features_from_file_changes([("{src => tests}/test_x.py", 8, 0)], by_origin=True)
+    assert moved.la == 2
+    # Fix history weighs each file by how much of it changed, which is not the size.
+    assert dict(f.file_churn)["Cargo.lock"] == 166
+
+    docs_only = features_from_file_changes([("docs/guide.md", 300, 40)], by_origin=True)
+    assert (docs_only.la, docs_only.ld, docs_only.nf) == (0, 0, 1)
+    assert (
+        score_change(docs_only).score
+        < score_change(features_from_file_changes([("src/a.py", 3, 0)])).score
+    )
+
+
+def test_small_test_edits_add_up_before_rounding() -> None:
+    """Ten one-line test edits are 2.5 counted lines, not ten rounded zeros."""
+    f = features_from_file_changes(
+        [(f"tests/test_m{i}.py", 1, 0) for i in range(10)], by_origin=True
+    )
+    assert (f.la, f.ld) == (2, 0)
+    assert dict(f.lines_set_aside) == {"test": 7}  # floored: never past the diff
+
+
 def test_features_from_file_changes_aggregates_diffusion() -> None:
     f = features_from_file_changes(
         [
@@ -213,6 +254,43 @@ def test_repowise_state_alone_does_not_make_the_tree_dirty(git_repo: Path) -> No
     (git_repo / ".repowise" / "wiki.db").write_text("x", encoding="utf-8")
     assert not working_tree_is_dirty(str(git_repo))
     (git_repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo))
+
+
+def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """init's editor files hold only repowise's entry; that is not a code change."""
+    (git_repo / ".vscode").mkdir()
+    mcp = git_repo / ".vscode" / "mcp.json"
+    mcp.write_text('{"servers": {"repowise": {"command": "repowise"}}}', encoding="utf-8")
+    assert not working_tree_is_dirty(str(git_repo))
+    # The user's own entry in the same file is their change.
+    mcp.write_text(
+        '{"servers": {"repowise": {"command": "repowise"}, "mine": {"command": "x"}}}',
+        encoding="utf-8",
+    )
+    assert working_tree_is_dirty(str(git_repo))
+
+
+def test_init_files_at_the_root_do_not_hide_a_package_s_change(git_repo: Path) -> None:
+    """Asked about a package below the root, the root's managed files still drop out."""
+    (git_repo / "pkg").mkdir()
+    (git_repo / ".vscode").mkdir()
+    (git_repo / ".vscode" / "mcp.json").write_text(
+        '{"servers": {"repowise": {"command": "repowise"}}}', encoding="utf-8"
+    )
+    assert not working_tree_is_dirty(str(git_repo / "pkg"))
+    (git_repo / "pkg" / "b.py").write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo / "pkg"))
+
+
+def test_a_line_ending_only_change_does_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """status lists a file autocrlf normalises back to HEAD; git diff does not."""
+    _git(["config", "core.autocrlf", "true"], git_repo)
+    _commit(git_repo, {"a.py": "x = 1\ny = 2\n"}, "feat: a")
+    # Mixed endings: status keeps listing the file, the content is HEAD's.
+    (git_repo / "a.py").write_bytes(b"x = 1\r\ny = 2\n")
+    assert not working_tree_is_dirty(str(git_repo))
+    (git_repo / "a.py").write_bytes(b"x = 1\r\ny = 3\n")
     assert working_tree_is_dirty(str(git_repo))
 
 
@@ -637,7 +715,9 @@ def test_untracked_files_are_one_file_set_for_score_lines_and_delta(git_repo: Pa
 
     assert result.working_tree is True
     assert _working_tree_file_sets(git_repo, result) == ({"src/new.py", "notes.md"},) * 2
-    assert result.features.la == 3
+    # The note is a file of the change, but prose lines are not its size.
+    assert result.features.la == 2
+    assert result.features.lines_set_aside == (("docs", 1),)
 
 
 def test_a_tracked_edit_and_an_untracked_file_both_count(git_repo: Path) -> None:
@@ -800,3 +880,113 @@ def test_top_driver_is_the_argmax_of_the_shown_contributions(features) -> None:
     assert risk.top_driver is not None
     assert risk.top_driver.contribution == max(d.contribution for d in shown)
     assert risk.top_driver in shown
+
+
+@pytest.fixture
+def diverged_repo(git_repo: Path) -> Path:
+    """``feature`` forks from main and adds one file, then main moves on."""
+    _git(["branch", "-M", "main"], git_repo)
+    _commit(git_repo, {"app.py": "def run():\n    return 1\n"}, "init app")
+    _git(["switch", "-qc", "feature"], git_repo)
+    _commit(git_repo, {"feature.py": "def feature():\n    return 2\n"}, "add feature")
+    _git(["switch", "-q", "main"], git_repo)
+    _commit(git_repo, {"app.py": "def run():\n    return 1\n\ndef stop():\n    return 0\n"}, "m1")
+    _commit(git_repo, {"billing.py": "def charge():\n    return 3\n"}, "m2")
+    return git_repo
+
+
+def test_branch_change_range_reads_a_moved_base_as_three_dots(diverged_repo: Path) -> None:
+    from repowise.core.git_refs import branch_change_range
+
+    spec, note = branch_change_range(str(diverged_repo), "main..feature")
+    assert spec == "main...feature"
+    assert note is not None and "main" in note and "feature" in note
+
+
+def test_branch_change_range_keeps_an_ancestor_base(diverged_repo: Path) -> None:
+    from repowise.core.git_refs import branch_change_range
+
+    _git(["switch", "-q", "feature"], diverged_repo)
+    _git(["rebase", "-q", "main"], diverged_repo)
+    assert branch_change_range(str(diverged_repo), "main..feature") == ("main..feature", None)
+
+
+@pytest.mark.parametrize("spec", ["main...feature", "feature", "main..nope", "nope..feature"])
+def test_branch_change_range_leaves_other_specs_alone(diverged_repo: Path, spec: str) -> None:
+    from repowise.core.git_refs import branch_change_range
+
+    assert branch_change_range(str(diverged_repo), spec) == (spec, None)
+
+
+def test_the_branchs_own_change_is_scored_once_main_moved(diverged_repo: Path) -> None:
+    from repowise.core.git_refs import branch_change_range
+
+    spec, _ = branch_change_range(str(diverged_repo), "main..feature")
+    features = score_live_change(str(diverged_repo), spec, baseline=0).features
+    assert features.nf == 1
+    assert [p for p, _ in features.file_churn] == ["feature.py"]
+
+
+def test_branch_change_range_preserves_two_dot_range_in_shallow_repo(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    from repowise.core.git_refs import branch_change_range
+
+    source = tmp_path / "source"
+    shallow = tmp_path / "shallow"
+    source.mkdir()
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    git(source, "init", "-q", "-b", "main")
+    git(source, "config", "user.email", "test@example.com")
+    git(source, "config", "user.name", "test")
+
+    (source / "base.txt").write_text("base\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "base")
+
+    git(source, "switch", "-qc", "feature")
+    (source / "feature.txt").write_text("feature\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "feature")
+
+    git(source, "switch", "-q", "main")
+    (source / "main.txt").write_text("main change\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "main moves")
+
+    git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--depth=1",
+        "--no-local",
+        "--branch",
+        "feature",
+        str(source),
+        str(shallow),
+    )
+
+    git(shallow, "fetch", "-q", "--depth=1", "origin", "main:refs/heads/main")
+    assert (
+        subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=shallow,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        == "true"
+    )
+
+    assert branch_change_range(str(shallow), "main..feature") == ("main..feature", None)

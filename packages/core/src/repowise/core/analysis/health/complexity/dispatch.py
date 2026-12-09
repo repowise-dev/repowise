@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import is_named_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .cyclomatic import (
     _ELSE_IF_NODE_KINDS,
     _collect_case_children,
@@ -430,6 +430,7 @@ def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
             for c in children
             if c.type not in descend_past
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return best
 
@@ -876,8 +877,27 @@ def _is_copy_guard(node: Node, lmap: LanguageNodeMap) -> bool:
     return any(_reads(statement, v) or _sets_mirror(target, v) for v in values)
 
 
+def _child_points(child: Node, lmap: LanguageNodeMap, points: dict[int, int]) -> int:
+    """``_points([child])`` for a run break, walked once per body for both guard passes.
+
+    Each pass asks for every statement of every nested list, and each answer
+    walks that statement's whole subtree, so the exit and copy passes over one
+    body would otherwise walk it all twice. ``_points`` is a pure function of
+    the node, so the kept answer is the one a second walk would give. The
+    guard predicates still walk their own candidate ``if`` once each; that is
+    a small share of the time.
+    """
+    found = points.get(child.id)
+    if found is None:
+        found = points[child.id] = _points([child], lmap)
+    return found
+
+
 def _repeated_guards(
-    children: list[Node], lmap: LanguageNodeMap, is_guard: Callable[[Node, LanguageNodeMap], bool]
+    children: list[Node],
+    lmap: LanguageNodeMap,
+    is_guard: Callable[[Node, LanguageNodeMap], bool],
+    points: dict[int, int],
 ) -> int:
     """Decision points of the guards among *children* past the first of their run.
 
@@ -890,25 +910,31 @@ def _repeated_guards(
     for child in children:
         if is_guard(child, lmap):
             # A guarded fill tests two values (``a == null && b != null``).
-            repeats += _points([child], lmap) if in_run else 0
+            repeats += _child_points(child, lmap, points) if in_run else 0
             in_run = True
-        elif child.type in breaks or _points([child], lmap) > 0:
+        elif child.type in breaks or _child_points(child, lmap, points) > 0:
             in_run = False
     return repeats
 
 
-def exit_guard_repeats(body: Node, lmap: LanguageNodeMap) -> int:
+def exit_guard_repeats(
+    body: Node, lmap: LanguageNodeMap, points: dict[int, int] | None = None
+) -> int:
     """Decision points of guards that repeat one already counted in their run.
 
     Per sibling list, the error-guard reading or the back-to-back reading,
-    whichever is larger: both can cover the same guards.
+    whichever is larger: both can cover the same guards. *points* is a memo of
+    each statement's decision points that a caller may share with
+    :func:`copy_guard_repeats` over the same body.
     """
-    return _guard_repeats(body, lmap, _is_exit_guard, back_to_back=True)
+    return _guard_repeats(body, lmap, _is_exit_guard, {} if points is None else points, True)
 
 
-def copy_guard_repeats(body: Node, lmap: LanguageNodeMap) -> int:
+def copy_guard_repeats(
+    body: Node, lmap: LanguageNodeMap, points: dict[int, int] | None = None
+) -> int:
     """Decision points of guarded copies that repeat one already counted in their run."""
-    return _guard_repeats(body, lmap, _is_copy_guard)
+    return _guard_repeats(body, lmap, _is_copy_guard, {} if points is None else points)
 
 
 def _run_children(node: Node) -> list[Node]:
@@ -927,7 +953,7 @@ def _guard_repeats(
     body: Node,
     lmap: LanguageNodeMap,
     is_guard: Callable[[Node, LanguageNodeMap], bool],
-    *,
+    points: dict[int, int],
     back_to_back: bool = False,
 ) -> int:
     lambda_kinds = lmap.lambda_kinds
@@ -935,7 +961,7 @@ def _guard_repeats(
     stack: list[Node] = [body]
     while stack:
         children = _run_children(stack.pop())
-        repeats = _repeated_guards(children, lmap, is_guard)
+        repeats = _repeated_guards(children, lmap, is_guard, points)
         if back_to_back:
             repeats = max(repeats, _consecutive_guards(children, lmap))
         total += repeats
@@ -944,6 +970,7 @@ def _guard_repeats(
             for c in children
             if c.type not in lmap.function_kinds
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return total
 

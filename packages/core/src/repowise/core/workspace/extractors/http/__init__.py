@@ -171,7 +171,7 @@ class HttpExtractor:
         these contracts states its own denominator.
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
-        mounts = self._collect_mounts(scanned, repo_alias)
+        mounts = self._collect_mounts(scanned, repo_alias, Path(repo_path))
 
         from ..from_index import (
             CONSUMER_INDEX_SUFFIXES,
@@ -182,7 +182,9 @@ class HttpExtractor:
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path))
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path)
+            )
             # Python sits in both sets now, so one test covers the provider
             # pass (which reads the declarations above a span) and the consumer
             # pass (which reads the span itself).
@@ -230,7 +232,9 @@ class HttpExtractor:
                 contracts.extend(found)
         return contracts
 
-    def _collect_mounts(self, files: list[SourceFile], repo_alias: str) -> dict[str, str]:
+    def _collect_mounts(
+        self, files: list[SourceFile], repo_alias: str, repo_root: Path
+    ) -> dict[str, str]:
         """Build the unambiguous repo-wide ``router-var -> mount-prefix`` map.
 
         Any dialect may expose ``collect_mounts(ctx)``: a router mount, where
@@ -245,7 +249,7 @@ class HttpExtractor:
         ]
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in files:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content)
+            ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=repo_root)
             for dialect in collectors:
                 # A collector may gate its repo-wide pass apart from extraction.
                 gate = getattr(dialect, "mount_requires", dialect.requires)

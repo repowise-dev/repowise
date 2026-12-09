@@ -48,6 +48,10 @@ def test_a_secret_deleted_inside_the_change_exits_one(repo):
     assert finding["kind"] == "aws_access_key" and finding["commit"]
     assert doc["gate"]["passed"] is False and doc["commits_scanned"] == 2
     assert KEY not in result.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(result.exception, IntendedExit) and result.exception.status == "check_failed"
 
 
 def test_fail_on_decides_what_fails(repo):

@@ -58,10 +58,14 @@ def strip_type_arguments(raw: str) -> str:
     for opener, closer in _TYPE_ARGUMENT_BRACKETS:
         out: list[str] = []
         depth = 0
+        previous = ""
         for char in text:
+            # The ``>`` of ``->`` and of ``=>`` is an arrow, and closes no ``<``.
+            arrow = char == ">" and previous in ("-", "=")
+            previous = char
             if char == opener:
                 depth += 1
-            elif char == closer:
+            elif char == closer and not arrow:
                 # An unbalanced closer means the text was already truncated
                 # upstream; dropping it is better than keeping a stray bracket.
                 depth = max(0, depth - 1)
@@ -157,6 +161,14 @@ def type_qualifier(raw: str) -> str:
     return head.rstrip("".join(_QUALIFIER_SEPARATORS))
 
 
+def scoped_type_segments(raw: str) -> list[str]:
+    """``::Billing::Invoice`` -> ``["Billing", "Invoice"]``: a ``::`` path, segment by segment.
+
+    A leading ``::`` (Ruby's top-level scope, C++'s global namespace) is dropped.
+    """
+    return [s.strip() for s in strip_type_arguments(raw.strip()).removeprefix("::").split("::")]
+
+
 def dotted_type_segments(raw: str) -> list[str]:
     """``ns.Outer.Inner<T>`` -> ``["ns", "Outer", "Inner"]``: a dotted type path, segment by segment."""
     return [segment.strip() for segment in strip_type_arguments(raw.strip()).split(".")]
@@ -183,6 +195,20 @@ POINTER_LIKE_MEMBERS = frozenset({
     "get_deleter", "value", "has_value", "value_or", "emplace",
     "and_then", "transform", "or_else",
 })
+
+# The methods a Rust ``Box<T>``, ``Arc<T>`` or ``Rc<T>`` may answer itself,
+# through a trait the wrapper implements, instead of auto-derefing to ``T``:
+# ``a.clone()`` copies the handle, ``as_ref`` / ``borrow`` / ``deref`` hand
+# back a reference, and the comparison and formatting traits are the
+# wrapper's impls. Refused on a wrapped receiver; every other method is ``T``'s.
+RUST_SHARED_MEMBERS = frozenset(
+    {
+        "clone", "clone_from", "as_ref", "as_mut", "borrow", "borrow_mut", "deref",
+        "deref_mut", "to_owned", "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt",
+        "ge", "max", "min", "clamp", "hash", "fmt", "to_string", "into", "try_into",
+        "into_iter", "type_id",
+    }
+)  # fmt: skip
 
 
 def unwrap_pointer_like(raw: str) -> str | None:
@@ -264,10 +290,12 @@ def builtin_type_spelling(name: str, language: str) -> str | None:
 # parser keeps no modifiers, so this is the only surviving evidence a method is
 # one. Matched against the parameter list alone, because a default value may
 # hold a parenthesised string. An array receiver is captured so it can be
-# refused: ``this Order[]`` extends the array, not the element.
+# refused: ``this Order[]`` extends the array, not the element. Type arguments
+# nest three deep (``Expression<Func<T, List<X>>>``), so the arity is counted
+# on the whole list; a deeper list matches nothing, never the bare name.
 _CSHARP_EXTENSION_RECEIVER = re.compile(
     r"\s*this\s+(?:(?:ref|in|scoped|readonly)\s+)*"
-    r"(?P<type>[\w.]+(?:<[^>]*>)?(?:\s*\[[,\s]*\])*\??)"
+    r"(?P<type>[\w.]+(?:<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?(?![\w.]|\s*<)(?:\s*\[[,\s]*\])*\??)"
 )
 
 
@@ -299,11 +327,18 @@ def kotlin_extension_receiver(header: str, name: str) -> tuple[str, str | None] 
     return bare + nullable, None if bare in declared else bare
 
 
-def csharp_extension_receiver(signature: str) -> str | None:
-    """The bare type a C# extension method extends, or None if it is not one.
+def is_csharp_extension(signature: str | None) -> bool:
+    """Is the first parameter in *signature* a C# ``this`` one? An array receiver counts."""
+    _, opened, params = (signature or "").partition("(")
+    return bool(opened) and re.match(r"\s*this\s", params) is not None
 
-    Shape only, in keeping with this module: whether the name could resolve is
-    the caller's policy, not this module's.
+
+def csharp_extension_receiver(signature: str) -> str | None:
+    """The type a C# extension method extends, or None if it is not one.
+
+    Spelled as receiver lookups key it, generic arity kept (``PolicyBuilder`1``),
+    so ``this Foo`` and ``this Foo<T>`` extend two types. Shape only, in keeping
+    with this module: whether the name could resolve is the caller's policy.
     """
     _, opened, params = (signature or "").partition("(")
     match = _CSHARP_EXTENSION_RECEIVER.match(params) if opened else None
@@ -312,4 +347,5 @@ def csharp_extension_receiver(signature: str) -> str | None:
     raw = match.group("type")
     if "[" in raw:
         return None
-    return bare_type_name(raw.rstrip("?")) or None
+    bare = bare_type_name(raw.rstrip("?"))
+    return written_type_key(bare, raw, "csharp") if bare else None

@@ -594,11 +594,8 @@ async def test_no_decision_and_unsupported_modes_remain_compatible(
 
     unsupported = await get_why(repo="all")
     assert unsupported == {
-        "error": (
-            "repo='all' is not supported for get_why (health dashboard). "
-            "Specify a repo alias instead. Available: [] "
-            "To search all repositories, pass a query."
-        )
+        "error": "get_why (health dashboard) reads one repo at a time, not repo='all'.",
+        "remedy": "Omit repo: this server serves one repository.",
     }
 
 

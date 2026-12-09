@@ -1,21 +1,30 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
-import { RowPromptAction } from "@repowise-dev/ui/health/row-prompt-action";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
+import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import { cn } from "@/lib/utils/cn";
 import type { SetupMsg, SetupRow, SetupTone } from "./setup-rows";
 
+/**
+ * Status dots from the palette's fixed jobs: green done, amber attention,
+ * violet model work. A step that is ready or optional is a neutral mark,
+ * never a colour of its own.
+ */
 const DOT: Record<SetupTone, string> = {
   done: "bg-[var(--color-success)]",
   waiting: "bg-[var(--color-warning)]",
   attention: "bg-[var(--color-warning)]",
   off: "bg-[var(--color-text-tertiary)]",
-  found: "bg-[var(--color-info)]",
+  found: "bg-[var(--color-text-secondary)]",
   model: "bg-[var(--color-model)]",
 };
+
+/** Hidden until the row is hovered or focused; always shown where there is no hover. */
+const REVEAL =
+  "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100";
 
 /** The same quiet underlined toggle as "Show files". */
 const TOGGLE =
@@ -46,31 +55,35 @@ interface Props {
   row: SetupRow;
   /** The row's one primary action (a button or switch), if it has one. */
   action?: ReactNode;
-  /** Opens the prompt modal; rows outside "Needs attention" use it. */
-  onOpenPrompt: () => void;
   /** Extra content under the detail, e.g. the skipped files. */
   children?: ReactNode;
 }
 
 /**
- * One Setup row, the same for every section: a status dot and the title,
- * one line of detail (the rest behind "Show details"), then the terminal
- * command; actions sit on the right. The status word is for screen readers;
- * the dot carries it on screen. A "Needs attention" row's action copies its
- * prompt; elsewhere the prompt shows on row hover, focus, and on touch.
+ * One Setup row, the same for every rung: a status dot (or a plugin's mark)
+ * and the title, one line of detail (the rest behind "Show details"), then
+ * the terminal command; actions sit on the right. The status word is for
+ * screen readers; the dot carries it on screen. Every row's prompt is the
+ * same quiet copy button: shown on a row whose step is the prompt, revealed
+ * on hover, focus and touch elsewhere.
  */
-export function SetupRowView({ row, action, onOpenPrompt, children }: Props) {
+export function SetupRowView({ row, action, children }: Props) {
   const text = useSetupText();
   const attention = row.action?.kind === "prompt";
   const title = text(row.title);
   return (
     <div
+      id={row.id}
       data-row={row.id}
-      className="group/row flex flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-accent-muted)] motion-safe:transition-colors motion-safe:duration-700"
     >
+      {/* Rule ids as extra anchors, so `#sync_hook_missing` lands here too. */}
+      {row.anchors?.map((rule) => (
+        <span key={rule} id={rule} aria-hidden className="absolute top-0 scroll-mt-24" />
+      ))}
       <div className="min-w-0 flex-1">
         <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-          <StatusDot tone={row.tone} />
+          {row.mark ? <PluginMark mark={row.mark} title={title} size={20} className="rounded" /> : <StatusDot tone={row.tone} />}
           <span className="min-w-0">{title}</span>
           <span className="sr-only">: {text(row.status)}</span>
         </h3>
@@ -82,11 +95,23 @@ export function SetupRowView({ row, action, onOpenPrompt, children }: Props) {
         <div className="mt-1.5">
           <SetupCommand command={row.command} />
         </div>
+        {row.secret && <SecretLine secret={row.secret} />}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        {attention ? <AttentionPrompt row={row} /> : action}
-        {!attention && <RowPromptAction onClick={onOpenPrompt} subject={title} />}
+        {!attention && action}
+        <SetupPrompt row={row} quiet={!attention} />
       </div>
+    </div>
+  );
+}
+
+/** A secret the person sets in their own terminal, said to be on purpose. */
+function SecretLine({ secret }: { secret: NonNullable<SetupRow["secret"]> }) {
+  const t = useTranslations("setup.row.plugin");
+  return (
+    <div className="mt-1.5 flex flex-col items-start gap-1">
+      <p className="text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{t("secret", { key: secret.key })}</p>
+      <SetupCommand command={secret.command} />
     </div>
   );
 }
@@ -133,16 +158,58 @@ function RowDetail({ detail }: { detail: string }) {
   );
 }
 
-/** Copies the row's prompt; the button itself says "Copied". */
-function AttentionPrompt({ row }: { row: SetupRow }) {
+/**
+ * Copies the row's prompt; the button itself says "Copied". One label and one
+ * weight on every Setup row; `quiet` reveals it on hover and focus.
+ */
+export function SetupPrompt({ row, quiet = false }: { row: SetupRow; quiet?: boolean }) {
   const t = useTranslations("setup");
   return (
     <AiPromptButton
+      variant="ghost"
       label={t("copyPrompt")}
       copiedLabel={t("copied")}
       failedLabel={t("copyFailed")}
       ariaLabel={`${t("copyPrompt")}: ${row.prompt.title}`}
-      copyText={() => buildSetupAiPrompt(row.prompt)}
+      copyText={() => (row.buildPrompt ? row.buildPrompt() : buildSetupAiPrompt(row.prompt))}
+      className={cn("whitespace-nowrap", quiet && REVEAL)}
     />
   );
+}
+
+/** How long a linked row stays marked after the page scrolls to it. */
+const LINKED_MS = 2400;
+
+/**
+ * Scrolls to the row a `#<row id>` or `#<setup rule>` link names and marks it
+ * for a moment, on load (once `ready`) and on every hash change. Rows render
+ * after the setup payload loads, so the browser's own jump finds nothing.
+ */
+export function useLinkedRow(ready: boolean) {
+  useEffect(() => {
+    if (!ready) return;
+    const timers: number[] = [];
+    const go = () => {
+      const raw = window.location.hash.slice(1);
+      let id = raw;
+      try {
+        id = decodeURIComponent(raw);
+      } catch {
+        /* a malformed escape: look the fragment up as written */
+      }
+      if (!id) return;
+      const row = document.getElementById(id)?.closest<HTMLElement>("[data-row]");
+      if (!row) return;
+      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      row.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
+      row.dataset.linked = "true";
+      timers.push(window.setTimeout(() => delete row.dataset.linked, LINKED_MS));
+    };
+    go();
+    window.addEventListener("hashchange", go);
+    return () => {
+      window.removeEventListener("hashchange", go);
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [ready]);
 }

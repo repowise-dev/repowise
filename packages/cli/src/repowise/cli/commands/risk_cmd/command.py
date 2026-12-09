@@ -6,6 +6,7 @@ import click
 
 from repowise.cli.ci import CI_FORMATS, EXIT_GATE_FAILED
 from repowise.cli.commands import _tool_adapters as _ta
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.output import format_option, full_option
 
 from .change import _resolve_subject, _score
@@ -113,8 +114,8 @@ def risk_command(
     # ``--full`` means the complete payload as JSON on every command; the
     # REVSPEC path has a full payload too, so the flag is honoured here.
     fmt = _ta.resolve_format_for(fmt, full)
-    subject = _resolve_subject(repo_path, revspec, fmt, fail_above)
     extensions = tuple(e.strip() for e in ext.split(",")) if ext else ()
+    subject = _resolve_subject(repo_path, revspec, fmt, fail_above, extensions)
     result = _score(subject, extensions, exclude, baseline)
     failed = fail_above is not None and result.percentile > fail_above
     if fmt == "table":
@@ -122,4 +123,4 @@ def risk_command(
     else:
         _emit_machine(subject, result)
     if failed:
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")

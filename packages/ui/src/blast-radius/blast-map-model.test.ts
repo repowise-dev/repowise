@@ -37,6 +37,9 @@ describe("a paged change", () => {
     expect(reach.files.map((f) => f.path)).toEqual(["src/a.py"]);
     expect([reach.filesTotal, reach.testsTotal, reach.direct, reach.modules, reach.maxHop]).toEqual([900, 40, 300, 12, 3]);
     expect([...reach.imported]).toEqual(["src/core.py"]);
+    // A page alone cannot count the steps: an older server's summary leaves them uncounted.
+    expect(reach.byDepth).toEqual([]);
+    expect(readReach({ ...page, reach_summary: { ...SUMMARY, by_depth: [300, 450, 150] } }, ["src/core.py"]).byDepth).toEqual([300, 450, 150]);
     // The map waits for its edges.
     expect(hasEdges(page)).toBe(false);
   });
@@ -177,6 +180,21 @@ describe("reviewStatus", () => {
       ["src/a.py"],
     );
     expect(reviewStatus(facts({ reach: hot })).reason).toBe("1 changed file changes often or has poor health.");
+    // The files one import away that Look at first lists are counted too, so the reason matches the list.
+    const near = readReach(
+      result([{ path: "src/b.py", depth: 1, via: "src/a.py" }, { path: "src/c.py", depth: 2, via: "src/b.py" }], {
+        affected_signals: [
+          { path: "src/a.py", is_hotspot: true, health_score: 9, module: null },
+          { path: "src/b.py", is_hotspot: false, health_score: 3, module: null },
+          { path: "src/c.py", is_hotspot: true, health_score: 9, module: null },
+        ],
+      }),
+      ["src/a.py"],
+    );
+    expect(reviewStatus(facts({ reach: near })).reason).toBe(
+      "1 changed file changes often or has poor health, and 1 file one import away does too.",
+    );
+    expect(near.byDepth).toEqual([1, 1]);
     const wide = readReach(
       result(Array.from({ length: 2400 }, (_, i) => ({ path: `src/m/f${i}.py`, depth: 2 }))),
       ["src/a.py"],

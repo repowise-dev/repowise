@@ -82,6 +82,10 @@ def test_gate_fails_below_threshold(repo) -> None:
     failed = _run(repo, "main...feat", "--report", report, "--fail-under", "80")
     assert failed.exit_code == 1
     assert "below the 80.0% gate" in failed.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(failed.exception, IntendedExit) and failed.exception.status == "check_failed"
 
 
 def test_threshold_defaults_to_repo_config(repo) -> None:

@@ -17,6 +17,7 @@ from repowise.core.analysis.dead_code.serving import (
     build_summary,
     build_tiers,
     compute_impact,
+    coverage_line,
     dead_code_finding_id,
     excluded_kinds,
     merge_summary_counts,
@@ -24,14 +25,20 @@ from repowise.core.analysis.dead_code.serving import (
     rollup_by_owner,
     serialize_finding,
     serve_findings,
+    split_production,
     summary_counts,
 )
-from repowise.core.analysis.finding_registry import excluded_types, served_previews
+from repowise.core.analysis.finding_registry import excluded_types, is_shown, served_previews
+from repowise.core.components.store import dead_code_failed
 from repowise.core.persistence.crud import get_dead_code_findings
+from repowise.core.persistence.crud.analysis.dead_code import (
+    finding_origins,
+    production_languages,
+)
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server._basis import call_resolution_bases
+from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._federation import Federation, merge_findings
 from repowise.server.mcp_server._helpers import (
@@ -57,9 +64,12 @@ async def _get_dead_code_all_repos(
 ) -> dict:
     """Aggregate dead-code findings across every repo in the workspace."""
 
-    async def _one_repo(ctx: Any) -> tuple[list[dict], dict[str, Any], dict, dict]:
+    async def _one_repo(
+        ctx: Any,
+    ) -> tuple[list[dict], dict[str, Any], dict, dict, dict[str, int], bool]:
         async with get_session(ctx.session_factory) as session:
             repository = await _get_repo(session)
+            failed = await dead_code_failed(session, repository.id)
             repo_findings = filter_rows_by_attr(
                 await get_dead_code_findings(session, repository.id, include_withheld=True),
                 "file_path",
@@ -67,24 +77,28 @@ async def _get_dead_code_all_repos(
             )
             repo_findings, withheld = filters.split_withheld(repo_findings)
             repo_findings, gated = filters.split_gated(repo_findings)
-            git_meta_map = await _load_git_meta_map(session, repository.id, repo_findings)
-        served = serve_findings(repo_findings, **_cross_repo_cut(ctx.alias))
+            origins = await finding_origins(session, repository.id, repo_findings)
+        served, outside = split_production(
+            serve_findings(repo_findings, **_cross_repo_cut(ctx.alias)), origins
+        )
         serialized = [
-            serialize_finding(f, git_meta_map, repository=ctx.alias)
-            for f in apply_filters(served, filters)
+            serialize_finding(f, repository=ctx.alias) for f in apply_filters(served, filters)
         ]
-        return serialized, summary_counts(served), withheld, gated
+        return serialized, summary_counts(served), withheld, gated, outside, failed
 
     fed = Federation()
     answered = await fed.run(_one_repo)
     merged_findings = merge_findings((ctx.alias, part[0]) for ctx, part in answered)
     merged_withheld: dict[str, dict] = {}
     merged_gated: dict[str, dict] = {}
-    for _, (_, _, withheld, gated) in answered:
+    merged_outside: dict[str, int] = {}
+    for _, (_, _, withheld, gated, outside, _) in answered:
         for into, held in ((merged_withheld, withheld), (merged_gated, gated)):
             for name, entry in held.items():
                 merged = into.setdefault(name, {**entry, "count": 0})
                 merged["count"] += entry["count"]
+        for origin, count in outside.items():
+            merged_outside[origin] = merged_outside.get(origin, 0) + count
 
     summary = build_summary(
         merge_summary_counts([part[1] for _, part in answered]),
@@ -92,12 +106,14 @@ async def _get_dead_code_all_repos(
         filters,
         merged_withheld,
         merged_gated,
+        merged_outside,
     )
     tiers = build_tiers(merged_findings, limit, tier)
     _drop_empty_tier_descriptions(tiers)
 
+    unfinished = [ctx.alias for ctx, part in answered if part[5]]
     result_ws: dict[str, Any] = {
-        "headline": _headline(summary, tiers),
+        "headline": _headline(summary, tiers, unfinished=unfinished),
         "workspace": True,
         "summary": summary,
         "tiers": tiers,
@@ -156,7 +172,7 @@ async def get_dead_code(
     kind: str | None = None,
     min_confidence: float | str = RISK_CAP_CONFIDENCE,
     safe_only: bool = False,
-    limit: int = 20,
+    limit: int = 10,
     tier: str | None = None,
     directory: str | None = None,
     owner: str | None = None,
@@ -170,7 +186,9 @@ async def get_dead_code(
 ) -> dict:
     """Unused exports, unreachable files, zombie packages — tiered by confidence.
 
-    For a cleanup sweep, not a targeted fix.
+    For a cleanup sweep, not a targeted fix. Production code only; the
+    summary counts the rest by origin. Unbound call sites are not counted;
+    summary.call_resolution_basis names only languages with 10%+ guessed edges.
 
     Args:
         kind: unreachable_file | unused_export | unused_internal | zombie_package.
@@ -183,7 +201,7 @@ async def get_dead_code(
         include_internals: also scan private symbols.
         include_zombie_packages, no_unreachable, no_unused_exports,
             include_unverified: switch finding kinds on or off.
-        finding_id: one finding by its ``id``.
+        finding_id: one finding by its ``id``, any status, every field.
         repo: usually omitted.
     """
     # MCP transport rejects payloads above ~25k tokens. A single serialized
@@ -263,11 +281,14 @@ async def get_dead_code(
 
     # --- Single repo path ---
     ctx = await _resolve_repo_context(repo)
+    if finding_id:
+        return await _finding_by_id(ctx, finding_id, filters)
     # Findings beyond the per-tier limit are persisted, not silently dropped —
     # the response carries an expandable [repowise#<ref>] marker for them.
     collector = OmissionCollector("get_dead_code", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
+        failed = await dead_code_failed(session, repository.id)
 
         # Fetch all open findings for summary computation. Withheld kinds are
         # read too, so the summary can count what it leaves out.
@@ -282,55 +303,18 @@ async def get_dead_code(
                 },
             )
         every_shown_kind, withheld = filters.split_withheld(every_finding)
-        # A lookup by id still answers for a gated finding; lists do not show it.
         all_findings, gated = filters.split_gated(every_shown_kind)
-
-        # Phase 4: load git metadata for "last meaningful change" enrichment,
-        # over the gated rows too so a lookup by id is enriched the same way.
-        git_meta_map = await _load_git_meta_map(session, repository.id, every_shown_kind)
-        resolution_basis = (
-            []
-            if finding_id
-            else await call_resolution_bases(
-                session, repository.id, cache_key=index_state_key(repository)
-            )
+        resolution_basis = await call_resolution_bases(
+            session, repository.id, cache_key=index_state_key(repository)
         )
+        origins = await finding_origins(session, repository.id, all_findings)
 
-    reference_repository = ctx.alias or repository.name
-    cut = _cross_repo_cut(ctx.alias)
-    if finding_id:
-        match = next(
-            (
-                row
-                for row in serve_findings(every_shown_kind, **cut)
-                if finding_id in {row.id, dead_code_finding_id(row, reference_repository)}
-            ),
-            None,
-        )
-        return {
-            "mode": "finding",
-            "finding_id": finding_id,
-            "finding": (
-                serialize_finding(
-                    match,
-                    git_meta_map,
-                    repository=reference_repository,
-                )
-                if match
-                else None
-            ),
-            "resolved": match is not None,
-            "_meta": _build_meta(
-                repository=repository,
-                targets=[match.file_path] if match else None,
-            ),
-        }
-
-    served = serve_findings(all_findings, **cut)
+    served, outside = split_production(
+        serve_findings(all_findings, **_cross_repo_cut(ctx.alias)), origins
+    )
     filtered = apply_filters(served, filters)
-    serialized = [
-        serialize_finding(f, git_meta_map, repository=reference_repository) for f in filtered
-    ]
+    reference_repository = ctx.alias or repository.name
+    serialized = [serialize_finding(f, repository=reference_repository) for f in filtered]
 
     def _keep_overflow(name: str, beyond: list[dict]) -> None:
         collector.add(
@@ -340,7 +324,7 @@ async def get_dead_code(
 
     tiers = build_tiers(serialized, limit, tier, on_overflow=_keep_overflow)
     counts = summary_counts(served)
-    summary = build_summary(counts, len(serialized), filters, withheld, gated)
+    summary = build_summary(counts, len(serialized), filters, withheld, gated, outside)
 
     result: dict[str, Any] = {"summary": summary, "tiers": tiers}
     if group_by == "directory":
@@ -355,13 +339,65 @@ async def get_dead_code(
     # reachability finding is only as strong as the edges that reached.
     _attach_resolution_basis(summary, resolution_basis)
     _drop_empty_tier_descriptions(tiers)
-    result = {"headline": _headline(summary, tiers), **result}
+    result = {"headline": _headline(summary, tiers, unfinished=failed), **result}
+    # A list that holds every match can read as exhaustive; say what no pass judged.
+    if _shows_every_match(tiers) and (
+        line := coverage_line(
+            await _production_languages(ctx),
+            private_listed=_private_shown(include_internals, filters),
+            private_opt_in=("include_internals=true" if _private_shown(True, filters) else None),
+        )
+    ):
+        result = {"headline": result["headline"], "coverage": line, **result}
 
     result["_meta"] = _build_meta(repository=repository)
     _attach_preview(result)
     attach_ignored_arguments(result, ignored)
     collector.attach(result)
     return result
+
+
+async def _finding_by_id(ctx: Any, finding_id: str, filters: FindingFilters) -> dict:
+    """One finding by its ``id``, whatever its triage status, with every field.
+
+    A finding resolved, dismissed or acknowledged since it was listed still
+    answers, and says its ``status``. A gated finding answers too; a kind the
+    registry withholds does not, as lists never showed it.
+    """
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        rows = await get_dead_code_findings(
+            session, repository.id, status=None, include_withheld=True
+        )
+        rows, _withheld = filters.split_withheld(rows)
+        reference_repository = ctx.alias or repository.name
+        match = next(
+            (
+                row
+                for row in serve_findings(rows, **_cross_repo_cut(ctx.alias))
+                if finding_id in {row.id, dead_code_finding_id(row, reference_repository)}
+            ),
+            None,
+        )
+        git_meta_map = await _load_git_meta_map(session, repository.id, [match] if match else [])
+    finding = None
+    if match is not None:
+        finding = serialize_finding(
+            match, git_meta_map, repository=reference_repository, detail=True
+        )
+        finding["status"] = match.status
+        if match.note:
+            finding["note"] = match.note
+    return {
+        "mode": "finding",
+        "finding_id": finding_id,
+        "finding": finding,
+        "resolved": match is not None,
+        "_meta": _build_meta(
+            repository=repository,
+            targets=[match.file_path] if match else None,
+        ),
+    }
 
 
 async def _knows_directory(
@@ -384,9 +420,43 @@ async def _knows_directory(
     return row.first() is not None
 
 
-def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
+async def _production_languages(ctx: Any) -> list[str]:
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        return await production_languages(session, repository.id)
+
+
+def _private_shown(include_internals: bool, filters: FindingFilters) -> bool:
+    """Whether a call with *include_internals* lists ``unused_internal``: the
+    registry withholds a hidden type even when asked for it."""
+    return include_internals and is_shown(
+        "unused_internal",
+        requested=["unused_internal"],
+        include_provisional=filters.include_unverified,
+    )
+
+
+def _shows_every_match(tiers: dict[str, Any]) -> bool:
+    """Whether the tiers list every finding that matched, none cut by the limit."""
+    return all(len(t["findings"]) == t["count"] for t in tiers.values())
+
+
+#: Said when the last index run did not finish the pass: its zero is not a
+#: clean result, and any rows are an earlier run's.
+UNFINISHED = (
+    "Dead-code analysis did not finish on the last index run{where}, so this is not a "
+    "clean result. Run `repowise init` to rerun it."
+)
+
+
+def _headline(
+    summary: dict[str, Any], tiers: dict[str, Any], *, unfinished: bool | list[str] = False
+) -> str:
     """One line on what the call shows and what it left out, so an empty list
-    beside withheld findings never reads as "no dead code"."""
+    beside withheld findings never reads as "no dead code".
+
+    *unfinished* is True, or the workspace repos, when the last index run did
+    not finish the pass."""
     shown = sum(len(t["findings"]) for t in tiers.values())
     matching = sum(t["count"] for t in tiers.values())
     line = f"{shown} shown" + (f" of {matching} matching" if matching > shown else "")
@@ -394,16 +464,46 @@ def _headline(summary: dict[str, Any], tiers: dict[str, Any]) -> str:
     held = sum(int(entry.get("count") or 0) for entry in withheld.values())
     if held:
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
-    return line + "."
+    if outside := sum((summary.get("outside_production") or {}).values()):
+        line += f", {outside} outside production code (see summary.outside_production)"
+    return line + "." + _unfinished_note(unfinished)
+
+
+def _unfinished_note(unfinished: bool | list[str]) -> str:
+    if not unfinished:
+        return ""
+    where = f" for {', '.join(unfinished)}" if isinstance(unfinished, list) else ""
+    return " " + UNFINISHED.format(where=where)
+
+
+#: A language whose call edges are at least this share guesses is listed in
+#: ``summary.call_resolution_basis``. Measured over the per-language call
+#: graphs of 40 local indexes: Python, Go, TypeScript and PHP sit at 0 to 0.09,
+#: while the graphs where name matches carry real weight (C++ 0.11 to 0.49,
+#: Java 0.24, some JavaScript 0.20 to 0.81, C# 0.60) all start at 0.1.
+#: Compared on the share as reported, to two decimals.
+MATERIAL_GUESSED_SHARE = 0.1
 
 
 def _attach_resolution_basis(summary: dict[str, Any], bases: list[dict[str, Any]]) -> None:
-    """Per-language call-graph basis, with a note every language shares said once."""
-    notes = {entry.get("note") for entry in bases}
-    if len(notes) == 1 and None not in notes:
-        summary["call_resolution_note"] = notes.pop()
-        bases = [{k: v for k, v in entry.items() if k != "note"} for entry in bases]
-    summary["call_resolution_basis"] = bases
+    """Per-language call-graph basis, for the languages it should warn about.
+
+    A finding rests on resolved edges only, and unbound call sites are never
+    counted; the tool description says so once instead of every reply. A
+    language with a material guessed share is still listed, so an agent is
+    warned where a finding is weak.
+    """
+    material = [
+        {
+            k: v
+            for k, v in entry.items()
+            if k != "unresolved_call_sites" and (k, v) != ("note", RESOLVED_NOTE)
+        }
+        for entry in bases
+        if entry.get("guessed_share") is None or entry["guessed_share"] >= MATERIAL_GUESSED_SHARE
+    ]
+    if material:
+        summary["call_resolution_basis"] = material
 
 
 def _drop_empty_tier_descriptions(tiers: dict[str, Any]) -> None:

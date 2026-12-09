@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -45,11 +46,13 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         }
         click.echo(json.dumps(payload, indent=2))
     else:
-        line = suggested_line(len(suggested), path)
+        from repowise.core.setup_state import suggestions_unlocked
+
+        line = suggested_line(len(suggested), path) if suggestions_unlocked(repo_path) else None
         if line:
             console.print(f"[dim]{line}[/dim]")
     if not all_ok:
-        raise SystemExit(1)
+        raise IntendedExit(1, "check_failed")
 
 
 @click.command("doctor")
@@ -91,7 +94,14 @@ def doctor_command(
     fmt: str,
     quick: bool,
 ) -> None:
-    """Run health checks on the wiki setup.
+    """Check the install, the index and every agent's wiring.
+
+    Prints the CLI version and whether `repowise` is on PATH, then one row per
+    check: the git repo and .repowise/, settings, the database and its sync
+    with the vector and full-text stores, providers, the post-commit and agent
+    hooks, the Claude Code MCP server (started once, unless --quick), and each
+    agent's MCP entry, including whether its command can be found. A failed
+    check exits 1; a warning does not. --repair fixes what it can.
 
     Auto-detects workspace mode when invoked from a workspace root. In
     workspace mode, runs the full check battery against each indexed repo
@@ -168,7 +178,7 @@ def doctor_command(
             }
             click.echo(json.dumps(payload, indent=2))
             if not all_ok:
-                raise SystemExit(1)
+                raise IntendedExit(1, "check_failed")
             return
 
         console.print()
@@ -188,4 +198,4 @@ def doctor_command(
             console.print("[bold yellow]All indexed repos healthy; some repos unindexed.[/bold yellow]")
         else:
             console.print("[bold yellow]Some checks failed across the workspace.[/bold yellow]")
-            raise SystemExit(1)
+            raise IntendedExit(1, "check_failed")

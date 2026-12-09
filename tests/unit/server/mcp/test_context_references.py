@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from datetime import UTC, datetime
 
@@ -361,9 +362,7 @@ async def test_a_typescript_namespace_handed_on_is_incomplete(session, repo_id, 
     out = await edit_set_block(session, repo_id, tmp_path, node)
 
     assert out["complete"] is False
-    assert out["reasons"] == [
-        "may be called through a module object outside an import: web/b.ts"
-    ]
+    assert out["reasons"] == ["may be called through a module object outside an import: web/b.ts"]
 
 
 @pytest.mark.asyncio
@@ -406,9 +405,15 @@ async def test_a_typescript_namespace_not_handed_on_stays_complete(
             '["catalog"]',
         ),
         # An object use with no module import of a file holding the name.
-        ("from pkg.catalog import MODELS\n\ndef f(ctx):\n    return ctx.backend_of()\n", '["MODELS"]'),
+        (
+            "from pkg.catalog import MODELS\n\ndef f(ctx):\n    return ctx.backend_of()\n",
+            '["MODELS"]',
+        ),
         # A call's result, in a file that never hands the module on.
-        ("from pkg import catalog\n\ndef f(make):\n    return make().backend_of()\n", '["catalog"]'),
+        (
+            "from pkg import catalog\n\ndef f(make):\n    return make().backend_of()\n",
+            '["catalog"]',
+        ),
     ],
 )
 async def test_object_use_without_a_module_object_stays_complete(
@@ -578,7 +583,11 @@ _PICK = "export function pick(x: number) { return x }\n"
 @pytest.mark.parametrize(
     ("rel", "text", "alias_line"),
     [
-        ("web/b.ts", "import { pick as choose } from './a'\n\nexport const f = () => choose(1)\n", 3),
+        (
+            "web/b.ts",
+            "import { pick as choose } from './a'\n\nexport const f = () => choose(1)\n",
+            3,
+        ),
         (
             "web/b.ts",
             "import {\n  other,\n  pick as choose,\n} from './a'\nfunction f() {\n  return choose(1)\n}\n",
@@ -586,7 +595,11 @@ _PICK = "export function pick(x: number) { return x }\n"
         ),
         ("web/b.js", "const { pick: choose } = require('./a')\nchoose(1)\n", 2),
         ("web/b.ts", "import { pick as choose } from './a'\nconst k = new choose()\n", 2),
-        ("web/b.tsx", "import { pick as choose } from './a'\nconst e = <choose a={1}></choose>\n", 2),
+        (
+            "web/b.tsx",
+            "import { pick as choose } from './a'\nconst e = <choose a={1}></choose>\n",
+            2,
+        ),
         ("web/b.ts", "import { pick as choose } from './a'\nchoose.mockReset()\n", 2),
         ("web/b.ts", "import { pick as choose } from './a'\nconst n = choose?.length\n", 2),
     ],
@@ -846,7 +859,10 @@ async def test_a_failed_enclosing_read_leaves_the_block_and_session_usable(
     from sqlalchemy import text
 
     node = await _seed_js(
-        session, repo_id, tmp_path, {"web/a.ts": _PICK, "web/b.ts": "import { pick } from './a'\npick(1)\n"}
+        session,
+        repo_id,
+        tmp_path,
+        {"web/a.ts": _PICK, "web/b.ts": "import { pick } from './a'\npick(1)\n"},
     )
 
     async def _broken(s, _repo_id, _paths):
@@ -882,7 +898,10 @@ async def test_prose_mentions_are_counted_and_listed_only_when_asked(session, re
     # A type written as a string is a reference; a name or dotted target in a
     # string is its own kind.
     assert out["files"][_USER] == {
-        "import": [3], "call": [9], "reference": [18], "string": [10, 17, 19]
+        "import": [3],
+        "call": [9],
+        "reference": [18],
+        "string": [10, 17, 19],
     }
     assert out["complete"] is True
     assert wide["files"][_USER]["prose"] == [13, 15, 16]
@@ -986,7 +1005,9 @@ async def test_spy_targets_in_typescript_are_strings(session, repo_id, tmp_path)
 
     # A string subscript is a member access, not a string target.
     assert out["files"]["web/a.test.ts"] == {
-        "import": [2], "reference": [5, 6, 7], "string": [3, 4]
+        "import": [2],
+        "reference": [5, 6, 7],
+        "string": [3, 4],
     }
 
 
@@ -1170,7 +1191,9 @@ async def test_java_same_package_subclasses_are_listed_and_complete(session, rep
                 "class Vet extends org.sp.petclinic.model.BaseEntity {\n}\n"
             ),
             # A subpackage holding another BaseEntity is not a use.
-            f"{_MODEL}/sub/Other.java": _model("BaseEntity", "Object", "org.sp.petclinic.model.sub"),
+            f"{_MODEL}/sub/Other.java": _model(
+                "BaseEntity", "Object", "org.sp.petclinic.model.sub"
+            ),
         },
         "java",
         (f"{_MODEL}/BaseEntity.java", "BaseEntity", 3, 4),
@@ -1234,6 +1257,120 @@ async def test_go_package_is_its_live_directory(session, repo_id, tmp_path):
     assert ("zz_generated.go", 3, "reference") in _sites(out)
     assert not any(p == "doc/gen.go" for p, _n, _k in _sites(out))
     assert out["complete"] is True, out.get("reasons")
+
+
+_TOKEN = "package token\n\nfunc NewServer() *Server {\n\treturn nil\n}\n"
+_TOKEN_TEST = """package token_test
+
+import (
+	"testing"
+
+	authn "example.com/app/internal/authn"
+	"example.com/app/internal/oidc"
+	"example.com/app/internal/token"
+	tok "example.com/app/internal/token"
+)
+
+func TestServers(t *testing.T) {
+	_ = token.NewServer()
+	_ = tok.NewServer()
+	_ = authn.NewServer()
+	_ = oidc.NewServer()
+}
+"""
+
+
+@pytest.mark.asyncio
+async def test_go_use_qualified_by_another_package_is_not_a_site(session, repo_id, tmp_path):
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "internal/token/server.go": _TOKEN,
+            "internal/token/server_test.go": _TOKEN_TEST,
+        },
+        "go",
+        ("internal/token/server.go", "NewServer", 3, 5),
+        git=False,
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == "internal/token/server_test.go"}
+    # token.NewServer and the aliased tok.NewServer; never authn's or oidc's.
+    assert lines == {13, 14}
+    assert out["complete"] is True, out.get("reasons")
+
+
+_MAGEFILE = """package main
+
+import (
+	"fmt"
+
+	mg "github.com/magefile/mage/mg"
+)
+
+type UI mg.Namespace
+
+func Build() error {
+	mg.Deps(Clean)
+	return nil
+}
+
+func (u UI) Deps() error {
+	fmt.Println("deps")
+	return nil
+}
+
+func (u UI) Run() error {
+	mg.Deps(u.Deps)
+	return nil
+}
+"""
+
+
+@pytest.mark.asyncio
+async def test_go_method_is_never_named_through_an_import(session, repo_id, tmp_path):
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {"go.mod": "module example.com/app\n", "magefile.go": _MAGEFILE},
+        "go",
+        ("magefile.go", "Deps", 16, 19),
+        git=False,
+    )
+    node.node_id, node.kind = "magefile.go::UI::Deps", "method"
+    # The graph bound ``mg.Deps(Clean)`` to the method by its name alone.
+    session.add(
+        _edge(1, repo_id, "magefile.go::Build", node.node_id, "calls", call_lines_json="[12]")
+    )
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == "magefile.go"}
+    assert 12 not in lines
+    assert {16, 22} <= lines
+
+
+def test_go_method_named_on_a_local_that_shadows_an_import_is_kept():
+    from repowise.server.mcp_server._edit_sites_go import GoForeign, GoTarget
+
+    lines = [
+        "package main",
+        'import "example.com/app/config"',
+        "func run() {",
+        "	config := load()",
+        "	config.Reload()",
+        "}",
+    ]
+    judge = GoForeign(lines, {2}, GoTarget("example.com/app", "", "main"), member=True)
+    text = lines[4]
+    m = next(re.finditer(r"\bReload\b", text))
+    assert judge(text, m) is False
 
 
 @pytest.mark.asyncio
@@ -1503,7 +1640,9 @@ async def _seed_method(session, repo_id, tmp_path, outside: str):
     session.add_all(
         [
             node,
-            _edge(1, repo_id, "app/use.py", "pkg/store.py", "imports", imported_names_json='["Store"]'),
+            _edge(
+                1, repo_id, "app/use.py", "pkg/store.py", "imports", imported_names_json='["Store"]'
+            ),
             _edge(2, repo_id, "app/use.py::__module__", sym, "calls", call_lines_json="[3]"),
         ]
     )
@@ -1609,9 +1748,7 @@ async def test_member_accessed_on_an_untyped_receiver_names_the_file(session, re
     out = await reference_edit_set(session, repo_id, tmp_path, node)
 
     assert out["complete"] is False
-    assert "member: an unscanned file names it: app/other.py" in (
-        out["reasons"]
-    )
+    assert "member: an unscanned file names it: app/other.py" in (out["reasons"])
 
 
 @pytest.mark.asyncio
@@ -1685,9 +1822,7 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
 
 
 @pytest.mark.asyncio
-async def test_a_typescript_mock_key_is_a_site_and_a_local_mock_is_not(
-    session, repo_id, tmp_path
-):
+async def test_a_typescript_mock_key_is_a_site_and_a_local_mock_is_not(session, repo_id, tmp_path):
     node = await _seed_js(
         session,
         repo_id,
@@ -1725,7 +1860,9 @@ async def test_another_class_member_of_the_same_name_is_not_listed(session, repo
         "        return store.fetch_rows()\n",
     )
     session.add(
-        _edge(92, repo_id, "app/other.py", "pkg/store.py", "imports", imported_names_json='["Store"]')
+        _edge(
+            92, repo_id, "app/other.py", "pkg/store.py", "imports", imported_names_json='["Store"]'
+        )
     )
     await session.flush()
 
@@ -1771,12 +1908,14 @@ async def test_another_class_member_of_the_same_name_is_not_listed(session, repo
         # A Python module named index is imported by that name.
         ("pkg/index.py", "from pkg import index\nm = index\n", True),
         # A keyword argument passes the module to a call, as a positional one does.
-        ("pkg/catalog.py", "from pkg import catalog\npatch.object(target=catalog, attr='x')\n", False),
+        (
+            "pkg/catalog.py",
+            "from pkg import catalog\npatch.object(target=catalog, attr='x')\n",
+            False,
+        ),
     ],
 )
-def test_a_module_handed_on_is_found_by_the_name_its_import_spells(
-    tmp_path, holder, user, handed
-):
+def test_a_module_handed_on_is_found_by_the_name_its_import_spells(tmp_path, holder, user, handed):
     rel = "web/u.ts" if holder.startswith("web/") else "app/u.py"
     (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / rel).write_text(user, encoding="utf-8")
@@ -1809,3 +1948,745 @@ async def test_a_budget_cut_beside_another_reason_still_gives_the_hint(
     assert "files shown to fit" in out["reasons"][-1]
     assert out["hint"] == _edit_sites.incomplete_hint("pick")
     assert r'query="\bpick\b"' in out["hint"]
+
+
+def test_go_method_named_on_a_parameter_alone_on_its_line_is_kept():
+    from repowise.server.mcp_server._edit_sites_go import GoForeign, GoTarget
+
+    lines = [
+        "package main",
+        'import "example.com/app/config"',
+        "func run(",
+        "\tconfig *Config,",
+        ") {",
+        "\tconfig.Reload()",
+        "}",
+    ]
+    judge = GoForeign(lines, {2}, GoTarget("example.com/app", "", "main"), member=True)
+    text = lines[5]
+    assert judge(text, next(re.finditer("Reload", text))) is False
+
+
+def test_go_root_package_without_a_module_is_not_judged():
+    from repowise.server.mcp_server._edit_sites_go import GoTarget, go_judge
+
+    target = GoTarget(None, "", "repo")
+    assert go_judge("cmd/main.go", ['import "x/repo"'], {1}, target, member=False) is None
+
+
+def test_go_method_named_on_a_grouped_parameter_is_kept():
+    from repowise.server.mcp_server._edit_sites_go import GoForeign, GoTarget
+
+    lines = [
+        "package main",
+        'import "example.com/app/cfg"',
+        "func run(cfg, other *Config) {",
+        "\tcfg.Reload()",
+        "}",
+    ]
+    judge = GoForeign(lines, {2}, GoTarget("example.com/app", "", "main"), member=True)
+    text = lines[3]
+    assert judge(text, next(re.finditer("Reload", text))) is False
+
+
+def test_go_quoted_module_path_is_read_unquoted(tmp_path):
+    from repowise.server.mcp_server._edit_sites_go import go_target
+
+    (tmp_path / "go.mod").write_text('module "example.com/app"\n', encoding="utf-8")
+    target = go_target(tmp_path, "pkg/a.go", ["package pkg"])
+    assert target.import_path == "example.com/app/pkg"
+
+
+def test_go_method_on_a_guessed_qualifier_is_kept():
+    from repowise.server.mcp_server._edit_sites_go import GoForeign, GoTarget
+
+    # The package may declare another name, and ``config`` be a package-level value.
+    lines = ["package main", 'import "example.com/app/config"', "\tconfig.Load()"]
+    judge = GoForeign(lines, {2}, GoTarget("example.com/app", "", "main"), member=True)
+    assert judge(lines[2], next(re.finditer("Load", lines[2]))) is False
+
+
+# Two classes each with their own ``_init`` (httpx's Client/AsyncClient).
+_TWINS = """class Base:
+    pass
+
+
+class Client(Base):
+    def __init__(self):
+        self._init(1)
+
+    def _init(self, x):
+        return x
+
+
+class AsyncClient(Base):
+    def __init__(self):
+        self._init(2)
+
+    def _init(self, x):
+        return x
+
+
+class SyncClient(Client):
+    def _init(self, x):
+        return self._init(x)
+"""
+
+
+async def _seed_twins(session, repo_id, tmp_path, rel: str, text: str, language: str, symbols):
+    """Write *rel* and index its symbols ``(node_id, kind, start, end)``; the first is the target."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / rel).write_text(text, encoding="utf-8")
+    nodes = [
+        GraphNode(
+            id=f"twin_{i}",
+            repository_id=repo_id,
+            node_id=f"{rel}::{sid}",
+            node_type="symbol",
+            name=sid.split("::")[-1],
+            file_path=rel,
+            kind=kind,
+            language=language,
+            start_line=start,
+            end_line=end,
+            created_at=_NOW,
+        )
+        for i, (sid, kind, start, end) in enumerate(symbols)
+    ]
+    session.add_all(nodes)
+    await session.flush()
+    return nodes[0]
+
+
+_TWIN_SYMBOLS = [
+    ("AsyncClient::_init", "method", 17, 18),
+    ("Base", "class", 1, 2),
+    ("Client", "class", 5, 10),
+    ("Client::_init", "method", 9, 10),
+    ("AsyncClient", "class", 13, 18),
+    ("SyncClient", "class", 21, 23),
+    ("SyncClient::_init", "method", 22, 23),
+]
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_class_s_same_named_member_is_not_a_site(session, repo_id, tmp_path):
+    rel = "pkg/client.py"
+    node = await _seed_twins(session, repo_id, tmp_path, rel, _TWINS, "python", _TWIN_SYMBOLS)
+    session.add_all(
+        [
+            _edge(1, repo_id, f"{rel}::Client", f"{rel}::Base", "extends"),
+            _edge(2, repo_id, f"{rel}::AsyncClient", f"{rel}::Base", "extends"),
+            _edge(3, repo_id, f"{rel}::SyncClient", f"{rel}::Client", "extends"),
+        ]
+    )
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == rel}
+    # Its own definition and the self-call in its own class stay.
+    assert {17, 15} <= lines
+    # Client's definition and Client's self-call are Client's member.
+    assert not {9, 7} & lines
+    # SyncClient (headed ``class SyncClient(Client)``) is not related to AsyncClient.
+    assert not {22, 23} & lines
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_override_in_the_definition_file_stays_listed(session, repo_id, tmp_path):
+    rel = "pkg/client.py"
+    target = ("Client::_init", "method", 9, 10)
+    symbols = [target] + [s for s in _TWIN_SYMBOLS if s != target]
+    node = await _seed_twins(session, repo_id, tmp_path, rel, _TWINS, "python", symbols)
+    session.add_all(
+        [
+            _edge(1, repo_id, f"{rel}::Client", f"{rel}::Base", "extends"),
+            _edge(2, repo_id, f"{rel}::AsyncClient", f"{rel}::Base", "extends"),
+        ]
+    )
+    await session.flush()
+    # No extends edge for SyncClient: its header naming Client keeps it related.
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == rel}
+    assert {9, 7, 22, 23} <= lines
+    assert not {17, 15} & lines
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_by_extends_edge_stays_listed(session, repo_id, tmp_path):
+    rel = "pkg/client.py"
+    text = _TWINS.replace("class SyncClient(Client):", "class SyncClient(Mixed):")
+    target = ("Client::_init", "method", 9, 10)
+    symbols = [target] + [s for s in _TWIN_SYMBOLS if s != target]
+    node = await _seed_twins(session, repo_id, tmp_path, rel, text, "python", symbols)
+    session.add(_edge(1, repo_id, f"{rel}::SyncClient", f"{rel}::Client", "extends"))
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert {22, 23} <= {n for p, n, _k in _sites(out) if p == rel}
+
+
+_GO_TWINS = """package main
+
+type Go struct{}
+
+type UI struct{}
+
+func (g Go) Lint() error {
+	return nil
+}
+
+func (u UI) Lint() error {
+	return nil
+}
+
+type Linter interface {
+	Lint() error
+}
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("implements", [False, True])
+async def test_a_go_receiver_twin_stays_listed(session, repo_id, tmp_path, implements):
+    rel = "magefile.go"
+    node = await _seed_twins(
+        session,
+        repo_id,
+        tmp_path,
+        rel,
+        _GO_TWINS,
+        "go",
+        [
+            ("Go::Lint", "method", 7, 9),
+            ("Go", "struct", 3, 3),
+            ("UI", "struct", 5, 5),
+            ("UI::Lint", "method", 11, 13),
+            ("Linter", "interface", 15, 17),
+            ("Linter::Lint", "method", 16, 16),
+        ],
+    )
+    if implements:
+        session.add(_edge(1, repo_id, f"{rel}::Go", f"{rel}::Linter", "method_implements"))
+        await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == rel}
+    # A receiver's calls cannot be told apart, so its definition stays with them.
+    assert {7, 11, 16} <= lines
+
+
+@pytest.mark.asyncio
+async def test_a_cousin_override_of_an_inherited_member_stays_listed(session, repo_id, tmp_path):
+    rel = "pkg/client.py"
+    text = _TWINS.replace("    pass\n", "    def _init(self, x): ...\n", 1)
+    symbols = [*_TWIN_SYMBOLS, ("Base::_init", "method", 2, 2)]
+    node = await _seed_twins(session, repo_id, tmp_path, rel, text, "python", symbols)
+    session.add_all(
+        [
+            _edge(1, repo_id, f"{rel}::Client", f"{rel}::Base", "extends"),
+            _edge(2, repo_id, f"{rel}::AsyncClient", f"{rel}::Base", "extends"),
+        ]
+    )
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    # Both override Base._init: a rename of one reaches the whole family.
+    assert {2, 7, 9} <= {n for p, n, _k in _sites(out) if p == rel}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unresolved", ["Client", "AsyncClient"])
+async def test_a_declared_base_the_index_lacks_keeps_the_twin(
+    session, repo_id, tmp_path, unresolved
+):
+    rel = "pkg/client.py"
+    node = await _seed_twins(session, repo_id, tmp_path, rel, _TWINS, "python", _TWIN_SYMBOLS)
+    # The twin's class (Client) or the symbol's (AsyncClient) declares ``(Base)``
+    # with no extends edge: their inheritance is unknown.
+    resolved = {"Client", "AsyncClient"} - {unresolved}
+    session.add_all(
+        _edge(i, repo_id, f"{rel}::{c}", f"{rel}::Base", "extends") for i, c in enumerate(resolved)
+    )
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert {7, 9} <= {n for p, n, _k in _sites(out) if p == rel}
+
+
+_NESTED = """class Target:
+    def run(self):
+        return 1
+
+
+class Outer:
+    def run(self):
+        return 2
+
+    class Inner(Target):
+        def go(self):
+            return self.run()
+"""
+
+
+@pytest.mark.asyncio
+async def test_self_uses_in_a_twin_class_holding_a_nested_class_are_kept(
+    session, repo_id, tmp_path
+):
+    rel = "pkg/nested.py"
+    node = await _seed_twins(
+        session,
+        repo_id,
+        tmp_path,
+        rel,
+        _NESTED,
+        "python",
+        [
+            ("Target::run", "method", 2, 3),
+            ("Target", "class", 1, 3),
+            ("Outer", "class", 6, 12),
+            ("Outer::run", "method", 7, 8),
+            ("Outer::Inner", "class", 10, 12),
+        ],
+    )
+    session.add(_edge(1, repo_id, f"{rel}::Outer::Inner", f"{rel}::Target", "extends"))
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    lines = {n for p, n, _k in _sites(out) if p == rel}
+    # Inner inherits Target: its ``self.run()`` is the symbol.
+    assert 12 in lines
+    # Outer's calls cannot be told apart, so its definition stays with them.
+    assert 7 in lines
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_without_indexed_lines_has_no_twins(session, repo_id, tmp_path):
+    from repowise.server.mcp_server._edit_sites_twins import sibling_twins
+
+    rel = "pkg/client.py"
+    node = await _seed_twins(session, repo_id, tmp_path, rel, _TWINS, "python", _TWIN_SYMBOLS)
+    node.start_line = None
+
+    assert await sibling_twins(session, repo_id, node, "_init", set(), frozenset()) is None
+
+
+_DENSE_C = """/*
+ * dense_alloc - carve a chunk
+ */
+static void *
+dense_alloc(int size)
+{
+\treturn 0;
+}
+
+/* dense_alloc but for shared memory. */
+void *
+shared_alloc(int size)
+{
+\t// falls back to dense_alloc
+\treturn dense_alloc(size);
+}
+"""
+
+
+@pytest.mark.asyncio
+async def test_c_comments_are_prose_not_references(session, repo_id, tmp_path):
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {"hash.c": _DENSE_C},
+        "c",
+        ("hash.c", "dense_alloc", 4, 8),
+        git=False,
+    )
+
+    out = await edit_set_block(session, repo_id, tmp_path, node)
+
+    assert out["files"]["hash.c"] == {"definition": [5], "reference": [15]}
+    assert out["prose_lines"] == 3
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "#error don't do this\nfoo(x);",
+        "int a = 1'000; foo(x);",
+        "char c = '\\''; foo(x);",
+        '#define Q "\nfoo(x);',
+    ],
+)
+def test_a_c_literal_never_masks_the_next_line(text):
+    from repowise.server.mcp_server._c_masks import c_family_masks
+
+    full, _comments = c_family_masks(text)
+    assert full is not None and "foo(x);" in full.split("\n")[-1]
+
+
+def test_a_cpp_raw_string_leaves_the_file_unmasked():
+    from repowise.server.mcp_server._c_masks import c_family_masks
+
+    assert c_family_masks('auto s = R"x(a " b)x"; foo(x);') == (None, None)
+
+
+def test_c_mask_reads_openers_splices_and_prefixes():
+    from repowise.server.mcp_server._c_masks import c_family_masks
+
+    # ``/*/`` does not close on its own opener.
+    full, _ = c_family_masks("/*/ still a comment\nname here */ code();")
+    assert full.split("\n") == [" " * 19, " " * 12 + " code();"]
+    # A ``//`` comment ending in a backslash runs on into the next line.
+    full, _ = c_family_masks("// note \\\nname\ncode();")
+    assert full.split("\n")[1:] == ["    ", "code();"]
+    # An encoding prefix opens a string; a word or number before a quote does not.
+    full, _ = c_family_masks('x = L"name"; y = u8"name"; z = 1\'000;')
+    assert "name" not in full and "1'000" in full
+
+
+def test_c_mask_carries_a_spliced_string_and_reads_keyword_literals():
+    from repowise.server.mcp_server._c_masks import c_family_masks
+
+    # A string continued by a backslash stays a string on the next line.
+    full, _ = c_family_masks('s = "first \\\nname here";\ncode();')
+    assert full.split("\n")[1:] == [" " * 10 + ";", "code();"]
+    # A keyword may run straight into a literal.
+    full, _ = c_family_masks("return\"name\"; case'n': code();")
+    assert "name" not in full and "code();" in full
+
+
+@pytest.mark.asyncio
+async def test_block_greps_the_name_once_for_its_files_and_documents(
+    session, repo_id, tmp_path, monkeypatch
+):
+    from repowise.server.mcp_server import _line_hits
+
+    node = await _seed_method(session, repo_id, tmp_path, "x = 1\n")
+    (tmp_path / "README.md").write_text("Call `fetch_rows` for the rows.\n", encoding="utf-8")
+    calls = []
+    real = _line_hits._git_files_holding
+
+    def counted(root, needle, **kw):
+        calls.append(needle)
+        return real(root, needle, **kw)
+
+    monkeypatch.setattr(_line_hits, "_git_files_holding", counted)
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, _collector(tmp_path))
+
+    assert out["files"]["README.md"] == {"doc": [1]}
+    assert out["files"]["app/use.py"]["call"] == [3]
+    assert calls == ["fetch_rows"]
+    # No grep answer outlives the block.
+    assert _line_hits._HOLDING_MEMO.get() is None
+
+
+def _edits(out, path):
+    return {e["line"]: (e["old"], e["new"]) for e in out["files"][path].get("edits", [])}
+
+
+@pytest.mark.asyncio
+async def test_rename_to_previews_each_listed_line_with_its_indentation(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+    plain = await edit_set_block(session, repo_id, tmp_path, node)
+    rows = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert _edits(out, _DEF) == {
+        2: ('    return backend_of("x")', '    return engine_of("x")'),
+        5: ("def backend_of(name):", "def engine_of(name):"),
+    }
+    assert _edits(out, _USER) == {
+        3: ("    backend_of,", "    engine_of,"),
+        9: ('        self.b = backend_of("m")', '        self.b = engine_of("m")'),
+        10: ('        self.label = "backend_of"', '        self.label = "engine_of"'),
+    }
+    assert out["complete"] is True, out.get("reasons")
+    assert not any("edits" in kinds for kinds in plain["files"].values())
+    assert not any({"cols", "source"} & set(s) for s in rows["sites"])
+
+
+@pytest.mark.asyncio
+async def test_rename_to_leaves_the_module_path_and_alias_uses(session, repo_id, tmp_path):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[
+            ("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'}),
+            ("app/mod.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'}),
+        ],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of as pick_backend\n\nx = pick_backend(1)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "mod.py").write_text(
+        "from pkg.backend_of import backend_of\n", encoding="utf-8"
+    )
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert _edits(out, "app/api.py") == {
+        1: (
+            "from pkg.catalog import backend_of as pick_backend",
+            "from pkg.catalog import engine_of as pick_backend",
+        )
+    }
+    assert _edits(out, "app/mod.py") == {
+        1: ("from pkg.backend_of import backend_of", "from pkg.backend_of import engine_of")
+    }
+
+
+@pytest.mark.asyncio
+async def test_rename_to_skips_same_name_lines_and_edits_every_doc_line(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "other.py").write_text("def backend_of():\n    pass\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "use.md").write_text(
+        "Call `backend_of`.\n\nThen backend_of again.\n", encoding="utf-8"
+    )
+    other = GraphNode(
+        id="ref_other",
+        repository_id=repo_id,
+        node_id="lib/other.py::backend_of",
+        node_type="symbol",
+        name="backend_of",
+        file_path="lib/other.py",
+        kind="function",
+        language="python",
+        start_line=1,
+        end_line=2,
+        created_at=_NOW,
+    )
+    session.add(other)
+    await session.flush()
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert out["files"]["lib/other.py"] == {"same_name": [1]}
+    assert _edits(out, "docs/use.md") == {
+        1: ("Call `backend_of`.", "Call `engine_of`."),
+        3: ("Then backend_of again.", "Then engine_of again."),
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_context_rename_to_alone_serves_references_with_edits(
+    setup_mcp, session, tmp_path
+):
+    from repowise.server.mcp_server import get_context
+
+    await _seed(session, setup_mcp, tmp_path)
+    await session.commit()
+
+    resp = await get_context([_SYM], rename_to="engine_of")
+    refs = resp["targets"][_SYM]["references"]
+
+    assert refs["files"][_DEF]["edits"][0] == {
+        "line": 2,
+        "old": '    return backend_of("x")',
+        "new": '    return engine_of("x")',
+    }
+    assert "ignored_arguments" not in resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "targets"),
+    [("", [_SYM]), ("engine of", [_SYM]), ("backend_of", [_SYM]), ("engine_of", [_SYM, _DEF])],
+)
+async def test_get_context_ignores_a_rename_to_that_names_nothing_new(
+    setup_mcp, session, tmp_path, value, targets
+):
+    from repowise.server.mcp_server import get_context
+
+    await _seed(session, setup_mcp, tmp_path)
+    await session.commit()
+
+    resp = await get_context(targets, rename_to=value)
+
+    [entry] = resp["ignored_arguments"]
+    assert entry["argument"] == "rename_to"
+    assert entry["values"] == [value]
+    assert "references" not in resp["targets"][_SYM]
+
+
+@pytest.mark.asyncio
+async def test_rename_to_keeps_a_module_that_shares_the_name(session, repo_id, tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "slugify.py").write_text("def slugify(s):\n    pass\n", encoding="utf-8")
+    (tmp_path / "test_s.py").write_text(
+        "from pkg.slugify import slugify\n\n"
+        '@patch("pkg.slugify.slugify")\n'
+        "def test_x(m):\n    slugify(m)\n    pkg.slugify(m)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "s.md").write_text("See pkg/slugify.py for `slugify`.\n", encoding="utf-8")
+    node = GraphNode(
+        id="slug_sym",
+        repository_id=repo_id,
+        node_id="pkg/slugify.py::slugify",
+        node_type="symbol",
+        name="slugify",
+        file_path="pkg/slugify.py",
+        kind="function",
+        language="python",
+        start_line=1,
+        end_line=2,
+        created_at=_NOW,
+    )
+    imp = _edge(
+        1, repo_id, "test_s.py", "pkg/slugify.py", "imports", imported_names_json='["slugify"]'
+    )
+    session.add_all([node, imp])
+    await session.flush()
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine")
+
+    assert _edits(out, "test_s.py") == {
+        1: ("from pkg.slugify import slugify", "from pkg.slugify import engine"),
+        3: ('@patch("pkg.slugify.slugify")', '@patch("pkg.slugify.engine")'),
+        5: ("    slugify(m)", "    engine(m)"),
+        6: ("    pkg.slugify(m)", "    pkg.engine(m)"),
+    }
+    assert _edits(out, "docs/s.md") == {
+        1: ("See pkg/slugify.py for `slugify`.", "See pkg/slugify.py for `engine`.")
+    }
+
+
+@pytest.mark.asyncio
+async def test_rename_to_edits_never_cost_a_file_its_lines(
+    session, repo_id, tmp_path, monkeypatch
+):
+    body = "export function pick(x) { return x }\n" + "".join(
+        f"const value_{i:03} = pick({i}) // a fairly long trailing comment\n" for i in range(150)
+    )
+    files = {"web/a.ts": body, "web/u.ts": "import { pick } from './a'\npick(1)\n"}
+    node = await _seed_js(session, repo_id, tmp_path, files)
+    monkeypatch.setattr(_edit_sites, "effective_char_budget", lambda: 4000)
+    collector = _collector(tmp_path)
+
+    plain = await edit_set_block(session, repo_id, tmp_path, node)
+    out = await edit_set_block(session, repo_id, tmp_path, node, collector, rename_to="choose")
+
+    lines_only = {p: {k: v for k, v in f.items() if k != "edits"} for p, f in out["files"].items()}
+    assert lines_only == plain["files"]
+    assert out["complete"] == plain["complete"] and out.get("reasons") == plain.get("reasons")
+    assert "edits" not in out["files"]["web/a.ts"]
+    assert out["edits_omitted"] == ["web/a.ts"]
+    assert _edits(out, "web/u.ts") == {
+        1: ("import { pick } from './a'", "import { choose } from './a'"),
+        2: ("pick(1)", "choose(1)"),
+    }
+    response: dict = {}
+    collector.attach(response)
+    assert response["_meta"]["omitted"]["refs"]
+
+
+@pytest.mark.parametrize(
+    ("def_path", "name", "new_name", "old", "new"),
+    [
+        ("web/Button.tsx", "Button", "Ok", "<Button f={f}>Go</Button>", "<Ok f={f}>Go</Ok>"),
+        ("pkg/s/__init__.py", "s", "eng", 'p("pkg.s.s")', 'p("pkg.s.eng")'),
+        ("slugify.py", "slugify", "eng", 'p("slugify.slugify")', 'p("slugify.eng")'),
+        ("src/response.js", "response", "reply", "return response.json()", "return reply.json()"),
+        ("src/count.ts", "count", "n", "x = total/count", "x = total/n"),
+        ("scripts/deploy", "deploy", "ship", "deploy()", "ship()"),
+        ("web/pick.ts", "pick", "go", "jest.mock('./pick'); pick(1)", "jest.mock('./pick'); go(1)"),
+        ("Button.tsx", "Button", "Ok", "<Button>Go</Button>", "<Ok>Go</Ok>"),
+        ("count.py", "count", "n", "x = total/count", "x = total/n"),
+        ("pkg/name.py", "name", "new", "from pkg.name import name", "from pkg.name import new"),
+        ("pkg/name.py", "name", "new", "from .name import name", "from .name import new"),
+        ("p/nm.py", "nm", "n", "import p.nm; p.nm.nm()", "import p.nm; p.nm.n()"),
+        # A Java class is its file: a dotted path names the class, not a module.
+        ("com/foo/B.java", "B", "Ok", "import com.foo.B; foo.B.X", "import com.foo.Ok; foo.Ok.X"),
+        ("views/index.py", "index", "home", "views.index.index", "views.index.home"),
+    ],
+)
+def test_rename_edits_keep_only_the_definition_module_path(
+    tmp_path, def_path, name, new_name, old, new
+):
+    site = {"path": "x", "line": 1, "kind": "reference", "source": old}
+    node = GraphNode(node_id=f"{def_path}::{name}", name=name, file_path=def_path)
+
+    out = _edit_sites._rename_edits(tmp_path, [site], node, new_name)
+
+    assert out["x"] == [{"line": 1, "old": old, "new": new}]
+
+
+@pytest.mark.asyncio
+async def test_get_context_rename_to_takes_one_target_across_repos(monkeypatch):
+    from repowise.server.mcp_server.tool_context import context as ctx_mod
+
+    routed = ctx_mod.get_context
+    passed = []
+
+    async def one_repo(local, **kw):
+        passed.append(kw["rename_to"])
+        return {"targets": {}}
+
+    async def run_grouped(routes, call):
+        await call("b", ["y.py::bar"])
+        return {"targets": {}}
+
+    async def route_targets(targets):
+        return targets
+
+    monkeypatch.setattr(ctx_mod, "route_targets", route_targets)
+    monkeypatch.setattr(ctx_mod, "needs_routing", lambda routes: True)
+    monkeypatch.setattr(ctx_mod, "run_grouped", run_grouped)
+    monkeypatch.setattr(ctx_mod, "get_context", one_repo)
+
+    resp = await routed(["a:x.py::foo", "b:y.py::bar"], rename_to="baz")
+
+    assert passed == [None]
+    [entry] = resp["ignored_arguments"]
+    assert entry["argument"] == "rename_to"
+
+
+@pytest.mark.parametrize("target", ["A.java::A::m#1", "a.cs::Foo::m`1"])
+def test_rename_target_reads_the_name_past_an_overload_or_generic_mark(target):
+    from repowise.server.mcp_server.tool_context.context import _rename_target
+
+    ignored: list = []
+
+    assert _rename_target("m", [target], ignored) is None
+    assert ignored[0]["reason"] == "it is the target's own name"
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "reason"),
+    [
+        ("a.b", "x.py::foo", "it is not an identifier"),
+        ("1x", "x.ts::foo", "it is not an identifier"),
+        ("", "x.py::foo", "it is not an identifier"),
+        ("class", "x.py::foo", "it is a Python keyword"),
+        ("class", "parse_config", "it is a Python keyword"),
+        ("class", "x.ts::foo", None),  # only Python keywords are checked
+        ("ok?", "user.rb::valid?", None),
+    ],
+)
+def test_rename_target_refuses_a_name_that_is_not_an_identifier(name, target, reason):
+    from repowise.server.mcp_server.tool_context.context import _rename_target
+
+    ignored: list = []
+
+    if reason is None:
+        assert _rename_target(name, [target], ignored) == name
+        assert ignored == []
+    else:
+        assert _rename_target(name, [target], ignored) is None
+        assert ignored[0]["reason"] == reason

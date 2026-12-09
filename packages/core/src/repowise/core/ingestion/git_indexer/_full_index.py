@@ -53,20 +53,21 @@ def merge_code_signals(
 
 
 def build_commit_tables(
-    commit_sink: list[dict], path_prefix: str = ""
+    commit_sink: list[dict], path_prefix: str = "", risk_excludes: tuple[str, ...] = ()
 ) -> tuple[list[dict], list[dict]]:
     """Per-commit rows and their file detail from the commit-index walk's parsed diffs.
 
     Empty in rename-tracking mode (no batched commit index). Failure-isolated
     so a change_risk hiccup never breaks file-level git metadata. *path_prefix*
-    narrows the per-file detail (not the commit rows) to one directory.
+    narrows the per-file detail (not the commit rows) to one directory;
+    *risk_excludes* leaves files out of the commit rows' score, not the detail.
     """
     if not commit_sink:
         return [], []
     try:
         from .commit_rows import build_commit_file_rows, build_commit_rows
 
-        built = build_commit_rows(commit_sink)
+        built = build_commit_rows(commit_sink, risk_excludes)
         built_files = build_commit_file_rows(commit_sink, path_prefix)
     except Exception as exc:
         logger.debug("commit_rows_build_failed", error=str(exc))

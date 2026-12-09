@@ -70,6 +70,14 @@ export interface RiskCoverageScatterProps {
  * the mass. Random jitter would move every dot on each re-render, which is the
  * same class of problem the memo boundary above exists for.
  */
+const CAPTION_HALO = {
+  stroke: "var(--color-bg-root)",
+  strokeWidth: 5,
+  strokeLinejoin: "round",
+  paintOrder: "stroke",
+  pointerEvents: "none",
+} as const;
+
 export function RiskCoverageScatter({
   points,
   onSelect,
@@ -252,20 +260,22 @@ export function RiskCoverageScatter({
 
           {/* Region captions. These stay on the canvas because they name a part
               of it; the chart's key, which does not, sits underneath. */}
-          {inferred ? (
+          {inferred && (
             <text x={padL + 8} y={H - padB - 8} fontSize={10} className="fill-[var(--color-text-tertiary)]">
               Weak, and nothing runs it
             </text>
-          ) : (
-            <>
-              <text x={padL + 8} y={padT + 14} fontSize={10} className="fill-[var(--color-text-tertiary)]">Risky, needs tests</text>
-              <text x={W - padR - 8} y={padT + 14} fontSize={10} textAnchor="end" className="fill-[var(--color-text-tertiary)]">Sweet spot</text>
-              <text x={padL + 8} y={H - padB - 8} fontSize={10} className="fill-[var(--color-text-tertiary)]">Critical hotspot</text>
-              <text x={W - padR - 8} y={H - padB - 8} fontSize={10} textAnchor="end" className="fill-[var(--color-text-tertiary)]">Tested but messy</text>
-            </>
           )}
 
           {field}
+
+          {!inferred && (
+            <>
+              <text x={padL + 8} y={padT + 14} fontSize={10} {...CAPTION_HALO} className="fill-[var(--color-text-tertiary)]">Risky, needs tests</text>
+              <text x={W - padR - 8} y={padT + 14} fontSize={10} textAnchor="end" {...CAPTION_HALO} className="fill-[var(--color-text-tertiary)]">Sweet spot</text>
+              <text x={padL + 8} y={H - padB - 8} fontSize={10} {...CAPTION_HALO} className="fill-[var(--color-text-tertiary)]">Critical hotspot</text>
+              <text x={W - padR - 8} y={H - padB - 8} fontSize={10} textAnchor="end" {...CAPTION_HALO} className="fill-[var(--color-text-tertiary)]">Tested but messy</text>
+            </>
+          )}
 
           {/* The hover ring is drawn over the field rather than by re-rendering
               the hovered dot, which would take the whole field with it. */}

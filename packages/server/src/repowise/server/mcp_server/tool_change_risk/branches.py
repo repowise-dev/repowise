@@ -13,6 +13,8 @@ from repowise.server.mcp_server import tool_change_risk as _pkg
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._call_tasks import start_call_task
 
+from . import cache as _cache
+
 #: Ceiling on the branch scan, bounded so a repository with hundreds of refs
 #: cannot hold the response.
 _BRANCH_OVERLAP_TIMEOUT_SECONDS = 20
@@ -20,8 +22,8 @@ _BRANCH_OVERLAP_TIMEOUT_SECONDS = 20
 #: Caps on the branch-overlap block. It answers "is anyone else editing these
 #: files", not "list every branch", so both lists stay short and their tails go
 #: to the omission store.
-_BRANCH_OVERLAP_LIMIT = 5
-_BRANCH_OVERLAP_FILES_LIMIT = 10
+_BRANCH_OVERLAP_LIMIT = 3
+_BRANCH_OVERLAP_FILES_LIMIT = 5
 
 #: Cap on the files the index cannot link. The count is already in the block's
 #: summary, so the names are supporting detail and their tail is recoverable.
@@ -71,25 +73,40 @@ async def _independent_changes_block(
     return block
 
 
-def _scan_from_trunk(path: str, files: list[str], current: str) -> Any:
+def _scan_from_trunk(
+    path: str, files: list[str], current: str, branches: str | None = None
+) -> Any:
     """The base lookup and the scan, both git, in one hop off the event loop.
 
     *current* is the reviewed change's head, so a branch reviewed from another
     worktree is the change itself, not a rival to the served checkout's branch.
+
+    A repeat over unmoved tips and the same head is answered from the process's
+    kept scans. A scan that outruns the block's timeout still finishes here and
+    is kept, so the next call has it. *branches* is the branch-tip digest the
+    caller already read before starting the scan, read here when not given.
     """
     from repowise.core.analysis.branch_overlap import scan_branches
     from repowise.core.git_refs import default_base
 
-    return scan_branches(path, files, base=default_base(path), current=current)
+    # Read before the scan, so tips that move during it miss next time.
+    key = _cache.scan_key(path, files, current, branches)
+    scan = _cache.remembered_scan(key)
+    if scan is None:
+        scan = scan_branches(path, files, base=default_base(path), current=current)
+        _cache.remember_scan(key, scan)
+    return scan
 
 
-async def _scan_overlap(ctx: Any, files: list[str], current: str = "HEAD") -> Any:
+async def _scan_overlap(
+    ctx: Any, files: list[str], current: str = "HEAD", branches: str | None = None
+) -> Any:
     """Run the branch scan, with the index when one opens and without when it does not."""
     from repowise.core.analysis.branch_overlap import rank_with_index
     from repowise.core.persistence.database import get_session
 
     path = str(ctx.path)
-    scan = await asyncio.to_thread(_pkg._scan_from_trunk, path, files, current)
+    scan = await asyncio.to_thread(_pkg._scan_from_trunk, path, files, current, branches)
     session_factory = getattr(ctx, "session_factory", None)
     if session_factory is not None:
         try:
@@ -102,18 +119,22 @@ async def _scan_overlap(ctx: Any, files: list[str], current: str = "HEAD") -> An
 
 
 def _start_overlap_scan(
-    ctx: Any, changed: dict[str, set[int]], current: str = "HEAD"
+    ctx: Any,
+    changed: dict[str, set[int]],
+    current: str = "HEAD",
+    branches: str | None = None,
 ) -> asyncio.Task | None:
     """Start the branch scan now, ``None`` with nothing changed.
 
     The scan is git work, so it runs beside the index-bound blocks instead of
-    after them; :func:`_branch_overlap_block` collects it.
+    after them; :func:`_branch_overlap_block` collects it. *branches* is the
+    branch-tip digest the caller read before starting it, when it has one.
     """
     if not changed:
         return None
     return start_call_task(
         asyncio.wait_for(
-            _pkg._scan_overlap(ctx, sorted(changed), current),
+            _pkg._scan_overlap(ctx, sorted(changed), current, branches),
             timeout=_BRANCH_OVERLAP_TIMEOUT_SECONDS,
         )
     )

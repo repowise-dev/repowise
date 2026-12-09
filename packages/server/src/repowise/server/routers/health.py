@@ -92,7 +92,7 @@ async def coordinator_health(
 ) -> CoordinatorHealthResponse:
     """Return coordinator drift health for a repository."""
     coord = AtomicStorageCoordinator(session, graph_builder=None, vector_store=vector_store)
-    result = await coord.health_check()
+    result = await coord.health_check(repository_id=repo_id)
 
     sql_pages: int | None = result.get("sql_pages")
     sql_decisions: int | None = result.get("sql_decisions")

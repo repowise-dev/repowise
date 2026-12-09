@@ -61,7 +61,7 @@ Repowise handles this with multiple layers of filtering, including **dynamic imp
 | Test files | Tests import production code, not the other way around |
 | `__init__.py` | Package initializers, loaded by Python automatically |
 | Config files (`setup.py`, `next.config.js`, `vite.config.ts`) | Loaded by frameworks |
-| Migrations (`*migrations*`) | Run by migration tools, not imported |
+| Migrations (`*migrations*`, `alembic/versions/`, `db/migrate/`, numbered entries of `migration/`) | Run by migration tools, not imported |
 | Schema/seed files | Data definitions, not code |
 | Fixture directories (`fixtures/`, `testdata/`, `sample_repo/`) | Test data, not production code |
 | Non-code languages (JSON, YAML, Markdown, SQL, Terraform) | No import semantics |
@@ -639,38 +639,27 @@ def _cosine(a, b):
 
 **Time complexity:** O(N × D) per search, where N = number of pages, D = vector dimensions.
 
-For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search — trivial. For 100,000 pages, you'd want something smarter. That's where LanceDB comes in.
+For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search, which is trivial. Pure Python stops being enough well before 100,000 pages; the same exact scan in numpy does not.
 
-#### LanceDBVectorStore
+#### NumpyVectorStore
 
-Embedded vector database stored as local files in `.repowise/lancedb/`. Uses Apache Arrow columnar format with an IVF-PQ (Inverted File Index with Product Quantization) index for fast approximate nearest neighbor search.
+The local store, kept in `.repowise/vectors/`. Search is the same exact cosine scan as above, done as one matrix product: `scores = (matrix @ query) / (row_norms * query_norm)`, then `argpartition` for the top-k. That is about a millisecond at 7.6k pages and under 40 ms p95 at 100k.
 
-**Schema:**
+**Layout:**
 
 ```
-page_id:         string
-vector:          list<float32>[dim]
-title:           string
-page_type:       string
-target_path:     string
-content_snippet: string (first 200 chars)
+manifest.json      format, store_id, dim, dtype, embedder, generation, rows, segments[]
+seg-<gen>.npy      float32 matrix, one row per page
+seg-<gen>.json     page_id, title, page_type, target_path, snippet offsets, deleted ids
+seg-<gen>.snip     snippets as one UTF-8 blob (up to 2,000 chars per row)
+.write.lock        writer lock (pid + creation token)
 ```
 
-**Upsert strategy:**
+**Upsert strategy:** every write adds one segment holding just the changed rows (and, for a delete, the ids it removes from earlier segments), then replaces `manifest.json` atomically. A page's newest row wins. Readers see the old manifest or the new one, never a half-written store, so there is no window where a page is missing. Segments merge when there are more than eight, or a quarter of the stored rows are superseded or deleted.
 
-```python
-# LanceDB 0.12+: atomic merge_insert
-table.merge_insert("page_id")
-    .when_matched_update_all()      # existing page → update vector + metadata
-    .when_not_matched_insert_all()  # new page → insert
-    .execute([row])
+**Readers** load the segments into RAM with `np.load` and keep no file open, which lets a writer on Windows replace the manifest and sweep old segments while an MCP server is running. Each search stats the manifest and reloads when its generation changed.
 
-# Fallback for older LanceDB: two operations
-table.delete(f"page_id = '{safe_id}'")    # delete old
-table.add([row])                           # insert new
-```
-
-**Why merge_insert matters:** Without it, there's a window between delete and add where the page doesn't exist. If a search runs during that window, it misses the page. merge_insert is atomic — the old and new versions are swapped in one operation.
+**Converting a LanceDB store:** a repository indexed by an earlier version has its vectors in `.repowise/lancedb/`. The first open converts them into a segment, with no embedding calls, and checks the row count and a sample of top-10 results against LanceDB before writing the manifest. The old directory is not touched.
 
 #### PgVectorStore
 
@@ -752,6 +741,8 @@ The MCP `search_codebase` tool applies additional ranking on top of raw search s
 **Step 1: Try semantic search** (vector store, 8-second timeout)
 
 **Step 2: Fallback to FTS** if semantic fails or returns empty
+
+**Name what a concept question asks for.** A "where is X computed" or "how is X built" question lifts the files that define a symbol named only by the question's words (`_bus_factor` for "where is bus factor computed", not `BusFactorPanel`). A question about the entry point lifts the repository's curated entry points, the list `get_overview` serves, and words past "entry point" narrow them by path.
 
 **Step 3: Freshness boost** — recently modified files rank higher:
 
@@ -1036,7 +1027,7 @@ decay_only = sorted_by_pagerank[cascade_budget:] ∪ two_hop ∪ co_change
 
 **Why sort by PageRank?** If the budget is 50 and there are 80 candidates, you want to regenerate the 50 most important files first. A high-PageRank file is imported by many others — if its documentation is wrong, the error propagates further. Low-PageRank leaf files can wait.
 
-**Adaptive budget:** The budget is no longer fixed. `compute_adaptive_budget()` scales it based on change magnitude:
+**Adaptive budget:** `compute_adaptive_budget()` scales the budget with change magnitude:
 
 | Files changed | Budget |
 |---------------|--------|

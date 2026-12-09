@@ -289,6 +289,8 @@ def discover_command(path: str | None, agreements: bool, review_all: bool, fmt: 
         try:
             async with get_session(sf) as session:
                 repo_id = await _repository_id(session, repo_path)
+                if kind == "discover":
+                    await _record_discover_ran(session, repo_id, repo_path)
                 return await decision_prompt_for(session, repo_id, kind)
         finally:
             await engine.dispose()
@@ -303,6 +305,16 @@ def discover_command(path: str | None, agreements: bool, review_all: bool, fmt: 
         return
     # Plain, not through rich: the text is pasted as is, so no wrapping or markup.
     click.echo(prompt.text)
+
+
+async def _record_discover_ran(session, repo_id: str, repo_path) -> None:
+    """Settle the setup step that runs this prompt: it cannot see records left as background."""
+    from repowise.core.persistence.crud.decision_discovery import background_records
+    from repowise.core.setup_state import record_step_ran
+
+    record_step_ran(
+        repo_path, "decisions_unchecked", len(await background_records(session, repo_id))
+    )
 
 
 def _review_signature(meta) -> dict | None:

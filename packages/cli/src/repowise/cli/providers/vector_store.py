@@ -5,58 +5,125 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-_TABLE_NAME = "wiki_pages"
 
-
-def existing_vector_dim(lance_dir: Path) -> int | None:
-    """Return the width of the vectors already stored at *lance_dir*.
-
-    The table records what built it, which makes this the one embedder fact
-    that cannot drift from reality. ``None`` means "could not establish" — no
-    directory, no lancedb installed, no table yet, or a schema without a
-    fixed-width vector column — and every caller treats that as "do not act",
-    never as a difference.
-
-    The width the writer recorded beside the table is read first, so the
-    steady state never imports lancedb. A store written before that record
-    existed is probed once and the answer recorded; the writer re-stamps it
-    on its next write, so a stale record cannot outlive one.
-    """
-    if not lance_dir.exists():
-        return None
-    from repowise.core.persistence.vector_store.lancedb_store import (
-        read_recorded_vector_dim,
-        record_vector_dim,
+async def recover_pending_decision_vectors(repo_path: Path, store: Any = None) -> None:
+    """Settle interrupted decision writes while the caller holds the update lock."""
+    from repowise.core.persistence.decision_id_migration import (
+        DecisionVectorRecoveryError,
+        recover_decision_vector_undo,
+    )
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        has_pending_decision_rekey,
+        vectors_dir,
     )
 
-    recorded = read_recorded_vector_dim(lance_dir, _TABLE_NAME)
-    if recorded is not None:
-        return recorded
+    if store is None:
+        store_dir = vectors_dir(repo_path)
+        if not has_pending_decision_rekey(store_dir):
+            return
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        store = NumpyVectorStore(store_dir, MockEmbedder())
+        try:
+            await recover_pending_decision_vectors(repo_path, store)
+        finally:
+            await store.close()
+        return
+
+    if not isinstance(store, NumpyVectorStore) or not store.decision_rekey_pending():
+        return
+
+    from repowise.cli.helpers import repo_index_session
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            raise DecisionVectorRecoveryError(
+                "Cannot find the repository for the pending decision rekey"
+            )
+        session, repository_id = opened
+        await recover_decision_vector_undo(session, repository_id, store)
+
+
+def _legacy_recorded_dim(store_dir: Path) -> int | None:
+    """The width a LanceDB store beside *store_dir* recorded, without lancedb.
+
+    Only consulted before that store is converted (the first open of the new
+    store converts it). A store written before the record existed answers
+    ``None``, which every caller treats as "do not act".
+    """
+    from repowise.core.persistence.vector_store.numpy_store import (
+        LEGACY_LANCEDB_DIRNAME,
+        LEGACY_TABLE_NAME,
+        legacy_store_present,
+    )
+
+    if not legacy_store_present(store_dir):
+        return None
+    record = store_dir.parent / LEGACY_LANCEDB_DIRNAME / f"{LEGACY_TABLE_NAME}.vector_dim"
     try:
-        import lancedb  # type: ignore[import]
-
-        db = lancedb.connect(str(lance_dir))
-        if _TABLE_NAME not in db.table_names():
-            return None
-        field = db.open_table(_TABLE_NAME).schema.field("vector")
-        dim = getattr(field.type, "list_size", None)
-    except Exception:
+        dim = int(record.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
         return None
-    # pyarrow reports -1 for variable-length lists, which tells us nothing.
-    if not (isinstance(dim, int) and dim > 0):
-        return None
-    record_vector_dim(lance_dir, _TABLE_NAME, dim)
-    return dim
+    return dim if dim > 0 else None
 
 
-def semantic_search_status(embedder: str | None, embed_failed_pages: int) -> str:
+def store_holds_vectors(store_dir: Path) -> bool:
+    """Whether *store_dir*, or a LanceDB store waiting to convert into it, holds vectors."""
+    from repowise.core.persistence.vector_store.numpy_store import (
+        legacy_store_present,
+        read_vector_manifest,
+    )
+
+    manifest = read_vector_manifest(store_dir)
+    if manifest is not None:
+        return bool(manifest.get("segments"))
+    return legacy_store_present(store_dir)
+
+
+def existing_vector_dim(store_dir: Path) -> int | None:
+    """Return the width of the vectors already stored at *store_dir*.
+
+    The store records what built it, which makes this the one embedder fact
+    that cannot drift from reality. ``None`` means "could not establish" (no
+    store, or a store with no vectors yet) and every caller treats that as
+    "do not act", never as a difference. Read from the store's manifest, so
+    it never imports numpy.
+
+    A keyless run writes no store, only a marker (see
+    :func:`build_vector_store`). No vectors plus that marker answers the
+    mock's width, which is what a keyless run's store used to hold. "No
+    vectors" rather than "no directory": a real-embedder run that failed
+    before its first write must still re-embed on the next run.
+    """
+    from repowise.core.persistence.vector_store.numpy_store import (
+        keyless_store_marked,
+        read_recorded_vector_dim,
+        read_vector_manifest,
+    )
+
+    if not store_holds_vectors(store_dir) and keyless_store_marked(store_dir):
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        return MockEmbedder.dimensions
+    if read_vector_manifest(store_dir) is None:
+        return _legacy_recorded_dim(store_dir)
+    return read_recorded_vector_dim(store_dir)
+
+
+def semantic_search_status(embedder: str | None, embed_failed_pages: int, store: Any = None) -> str:
     """Whether a run left semantic search usable: ``available`` or not.
 
     Read from what the run did, not only from the embedder's name: a real
     embedder whose vector writes failed leaves the same empty index the mock
-    does, and calling it available hid exactly that.
+    does, and calling it available hid exactly that. Likewise a named embedder
+    that could not be built: the run's *store* then embedded keyless vectors.
     """
+    from repowise.core.providers.embedding import store_has_semantic_vectors
+
     if not embedder or embedder == "mock" or embed_failed_pages:
+        return "unavailable"
+    if store is not None and not store_has_semantic_vectors(store):
         return "unavailable"
     return "available"
 
@@ -72,52 +139,87 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     return (
         f"Embedding failed for {embed_failed_pages} page(s), so semantic search is "
         "unavailable (full-text search still works). Fix the cause in the warning "
-        "above, then run: repowise reindex. Only when that warning names LanceDB "
-        "as missing or broken: pip install --force-reinstall lancedb"
+        "above, then run: repowise reindex."
     )
 
 
-def _mock_would_clobber(lance_dir: Path, embedder: Any) -> bool:
-    """True when writing *embedder* into the store at *lance_dir* would drop it.
+def truncated_embed_warning(count: int) -> str | None:
+    """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``."""
+    if count <= 0:
+        return None
+    from repowise.core.persistence.vector_store import EMBED_TEXT_MAX_CHARS
+
+    if count == 1:
+        return (
+            f"1 page was longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+            "embedding input and was embedded from its start. Run with -v to list it."
+        )
+    return (
+        f"{count:,} pages were longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+        "embedding input and were embedded from their start. Run with -v to list them."
+    )
+
+
+def warn_truncated_embed_pages() -> int:
+    """Emit one ``warn()`` line when embedded inputs were capped, returning the count."""
+    from repowise.cli._helpers.console import warn
+    from repowise.core.persistence.vector_store import consume_truncated_embed_count
+
+    count = consume_truncated_embed_count()
+    message = truncated_embed_warning(count)
+    if message is not None:
+        warn(message)
+    return count
+
+
+def _mock_would_clobber(store_dir: Path, embedder: Any) -> bool:
+    """True when writing *embedder* into the store at *store_dir* would drop it.
 
     The mock is the keyless default, and its 8-wide vectors written into a
-    table some earlier run filled at 1536 make the LanceDB writer drop the
-    table, taking every page *and* decision embedding with it. That is the
+    store some earlier run filled at 1536 would rebuild the store at the new
+    width, taking every page *and* decision embedding with it. That is the
     right call when a real embedder changes model, and never the right call
     for the mock: nothing is gained, a working index is lost, and the user is
-    told nothing. So only the mock is refused here — a real-to-real width
+    told nothing. So only the mock is refused here; a real-to-real width
     change is still the intended rebuild.
     """
     from repowise.core.providers.embedding.base import MockEmbedder
 
     if not isinstance(embedder, MockEmbedder):
         return False
-    existing = existing_vector_dim(lance_dir)
+    existing = existing_vector_dim(store_dir)
     return existing is not None and existing != embedder.dimensions
 
 
-def build_vector_store(repo_path: Path, embedder: Any) -> Any | None:
-    """Build the repo-local vector store, preferring LanceDB.
+def build_vector_store(repo_path: Path, embedder: Any, *, summaries: bool = False) -> Any | None:
+    """Build the repo-local vector store at ``.repowise/vectors``.
 
-    Uses LanceDB at ``.repowise/lancedb`` so previously-embedded pages and
-    decisions stay matchable across runs. There is no in-memory fallback:
-    the store imports lancedb on first use, so a missing or broken install
-    fails there with a named error, which the embed step reports as a failed
-    embed rather than a run that only looked healthy.
+    Persistent, so previously-embedded pages and decisions stay matchable
+    across runs. There is no in-memory fallback: a store that cannot be read
+    fails on first use with a named error, which the embed step reports as a
+    failed embed rather than a run that only looked healthy.
 
     Returns ``None`` when handing back a store would destroy the existing one
-    (see :func:`_mock_would_clobber`). Every caller already treats ``None`` as
-    "embedding is off for this run"; full-text search is unaffected either way.
-    """
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    (see :func:`_mock_would_clobber`), and for the keyless embedder on a repo
+    with no vectors yet: nothing searches its vectors, and writing them cost a
+    store on disk for no reader. Every caller already treats ``None`` as "embedding
+    is off for this run"; full-text search is unaffected either way.
 
-    lance_dir = repo_path / ".repowise" / "lancedb"
-    if _mock_would_clobber(lance_dir, embedder):
+    *summaries* is for a run whose model generation reads earlier pages'
+    summaries back from the store (dependency context, and the overview's
+    corpus of pages the run did not rewrite). That reader needs no semantic
+    vectors, so it still gets a store when the embedder is keyless.
+    """
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+    from repowise.core.providers.embedding.base import is_semantic_embedder
+
+    store_dir = vectors_dir(repo_path)
+    if _mock_would_clobber(store_dir, embedder):
         # Say it once, here, rather than in each caller: skipping silently is
         # how someone ends up wondering why search went quiet. Worded as
         # "not updating" rather than "skipped" because the generation phase
         # substitutes a throwaway in-memory store for a None one, so this run
-        # does still embed — it just does not persist anywhere.
+        # does still embed; it just does not persist anywhere.
         #
         # stderr, not stdout: this fires two modules below whichever command
         # asked for a store, so a command-level "divert notices in --format
@@ -132,5 +234,18 @@ def build_vector_store(repo_path: Path, embedder: Any) -> Any | None:
             "Set an\nembedder key and run [cyan]repowise reindex[/cyan] to refresh it."
         )
         return None
-    lance_dir.mkdir(parents=True, exist_ok=True)
-    return LanceDBVectorStore(str(lance_dir), embedder=embedder)
+    if not summaries and not store_holds_vectors(store_dir) and not is_semantic_embedder(embedder):
+        # The marker records what a keyless run's store used to tell later
+        # runs: these pages were embedded keyless, so the first real-embedder
+        # ``update`` re-embeds every page. A store an earlier run wrote is
+        # still kept current (retired pages leave it, ``doctor --repair`` can
+        # clean it, later model runs read its summaries), so only repos that
+        # have none skip the store.
+        from repowise.core.persistence.vector_store.numpy_store import mark_keyless_store
+
+        mark_keyless_store(store_dir)
+        return None
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    # Nothing is created on disk until the store's first write.
+    return NumpyVectorStore(store_dir, embedder=embedder)

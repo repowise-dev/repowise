@@ -166,10 +166,15 @@ def _look_reason(r: ChangeBlastRadiusResponse, reach: _Reach) -> str | None:
     """Why a change asks to be read first, or ``None`` when nothing does."""
     risky = sum(1 for m in reach.changed if m.hotspot or m.weak)
     if risky:
-        return (
+        head = (
             f"{plural(risky, 'changed file')} {_says(risky, 'changes', 'change')} often "
-            f"or {_says(risky, 'has', 'have')} poor health."
+            f"or {_says(risky, 'has', 'have')} poor health"
         )
+        # Look at first lists the marked files one import away too, so the reason counts them.
+        near = sum(1 for f in reach.direct if f.marks.hotspot or f.marks.weak)
+        if not near:
+            return f"{head}."
+        return f"{head}, and {plural(near, 'file')} one import away {_says(near, 'does', 'do')} too."
     wide = _reached(r, reach)[0]
     if r.structural_impact_band == "broad" or wide > _WIDE_REACH:
         return f"{plural(wide, 'source file')} {_says(wide, 'depends', 'depend')} on it."
@@ -197,34 +202,23 @@ def _tests_plan(r: ChangeBlastRadiusResponse) -> tuple[bool, int]:
     return False, t.total + (t.broadcast_total or 0) + (t.import_closure_total or 0)
 
 
-def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str, str]:
-    """The page's one-line verdict: a word, the fact behind it, and what to do first."""
+def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str]:
+    """The page's one-line verdict: a word and the fact behind it. The sections
+    under it are the next steps, so it names none of its own."""
     untested = sum(m.untested for m in reach.changed)
     if untested:
-        return (
-            "Needs tests",
-            f"{plural(untested, 'changed file')} with no test found.",
-            "Add or point to a test for it before merging, then read the files under Look at first.",
-        )
+        return "Needs tests", f"{plural(untested, 'changed file')} with no test found."
     reason = _look_reason(r, reach)
     if reason:
-        return "Look first", reason, "Read the files under Look at first, then run the tests."
+        return "Look first", reason
     run_all, tests = _tests_plan(r)
     small = total <= _SMALL_FILES and _reached(r, reach)[0] <= _SMALL_REACH
     word = "Small change" if small else "Contained"
     if run_all:
-        return (
-            word,
-            f"{plural(total, 'file')} changed, the whole test suite to run.",
-            "Run the whole suite and merge when it passes.",
-        )
+        return word, f"{plural(total, 'file')} changed, the whole test suite to run."
     if not tests:
-        return word, f"{plural(total, 'file')} changed, no test found to run.", "Nothing here asks for a closer look."
-    return (
-        word,
-        f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run.",
-        "Run the tests below and merge when they pass.",
-    )
+        return word, f"{plural(total, 'file')} changed, no test found to run."
+    return word, f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run."
 
 
 def _change_name(change_id: str) -> str:
@@ -251,7 +245,7 @@ def _capped(rows: list[str], limit: int, noun: str, total: int | None = None) ->
 
 def _head(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     total = r.changed_files_total
-    word, reason, next_step = _verdict(r, reach, total)
+    word, reason = _verdict(r, reach, total)
     run_all, tests = _tests_plan(r)
     analyzed = len(r.changed_files)
     changed = plural(total, "file")
@@ -267,7 +261,6 @@ def _head(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
         f"# Change review: {_change_name(r.change_id)}",
         "",
         f"**{word}.** {reason}",
-        f"Next: {next_step}",
         "",
         f"- Changed: {changed}",
         f"- Source files that depend on it: {files}, {direct} directly",
@@ -297,7 +290,10 @@ def _score(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     out += ["", tests.summary]
     if _tests_plan(r)[0]:
         reasons = [f"- {cell(reason)}" for reason in tests.reasons if reason]
-        out += ["", "Run the whole suite:", *_capped(reasons, REASONS_LIMIT, "reasons")]
+        first = max(tests.total, len(tests.tests_to_run))
+        unit = "test file" if tests.tests_to_run_kind == "test_file" else "test"
+        count = f", starting with {plural(first, unit)}" if first else ""
+        out += ["", f"Run all tests{count}. Why:", *_capped(reasons, REASONS_LIMIT, "reasons")]
         return out
     out += _command(review.test_commands)
     shown = tests.tests_to_run[:TESTS_LIMIT]

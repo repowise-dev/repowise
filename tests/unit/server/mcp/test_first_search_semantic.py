@@ -180,8 +180,7 @@ def test_warm_up_skips_a_keyless_or_missing_embedder() -> None:
 
 
 def test_the_store_is_ready_only_after_the_warm_up(loading_server, tmp_path, monkeypatch) -> None:
-    pytest.importorskip("lancedb")  # imported up front so the warm-up is the slow step
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.server.mcp_server import _server
 
     order: list[str] = []
@@ -193,11 +192,12 @@ def test_the_store_is_ready_only_after_the_warm_up(loading_server, tmp_path, mon
         await asyncio.sleep(0.3)
         order.append(f"warm:{type(embedder).__name__}")
 
-    monkeypatch.setattr(LanceDBVectorStore, "_ensure_connected", connected)
+    monkeypatch.setattr(NumpyVectorStore, "open", connected)
     monkeypatch.setattr(_server, "warm_query_embedder", warm)
     monkeypatch.setattr(_server, "_query_embedder", MockEmbedder)
     monkeypatch.setattr(_state, "_vector_store_errors", {}, raising=False)
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
+    (tmp_path / ".repowise" / "vectors").mkdir(parents=True)
+    (tmp_path / ".repowise" / "vectors" / "manifest.json").write_text("{}", encoding="utf-8")
 
     async def go():
         _state._vector_store_ready = asyncio.Event()
@@ -206,4 +206,4 @@ def test_the_store_is_ready_only_after_the_warm_up(loading_server, tmp_path, mon
 
     assert asyncio.run(go())
     assert order == ["connect", "warm:MockEmbedder"]
-    assert isinstance(_state._vector_store, LanceDBVectorStore)
+    assert isinstance(_state._vector_store, NumpyVectorStore)

@@ -138,42 +138,29 @@ def _check_mcp_registered(ws_root: _DoctorPath) -> None:
     The check is advisory: a missing entry is not an error, since the user
     may use the HTTP server or a different MCP client. We just print a
     helpful hint so the workspace can be wired up if the user wants it.
+
+    Reads the entry the way init writes it and the per-repo "Claude Desktop
+    MCP entry" row reads it, so the two lines agree. Comparing raw argument
+    text missed an entry written with forward slashes on Windows.
     """
-    import json as _json
-    import os as _os
-
-    candidates: list[_DoctorPath] = []
-    appdata = _os.environ.get("APPDATA")
-    if appdata:
-        candidates.append(_DoctorPath(appdata) / "Claude" / "claude_desktop_config.json")
-    home = _DoctorPath.home()
-    candidates.extend(
-        [
-            home / ".claude" / "claude_desktop_config.json",
-            home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json",
-            home / ".config" / "Claude" / "claude_desktop_config.json",
-        ]
+    from repowise.cli.editor_integrations.claude_config import (
+        _claude_desktop_config_path,
+        _entry_repo_target,
+        _stored_repowise_entry,
     )
+    from repowise.cli.helpers import _same_path
 
-    found_paths: list[str] = []
-    for cfg in candidates:
-        if not cfg.is_file():
-            continue
-        try:
-            data = _json.loads(cfg.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        servers = data.get("mcpServers", {}) or {}
-        for name, spec in servers.items():
-            args = spec.get("args", []) if isinstance(spec, dict) else []
-            arg_str = " ".join(str(a) for a in args)
-            if str(ws_root) in arg_str or str(ws_root.resolve()) in arg_str:
-                found_paths.append(f"{cfg.name}:{name}")
-
-    if found_paths:
-        console.print(f"  [dim]MCP: registered ({', '.join(found_paths)})[/dim]")
-    else:
+    entry = _stored_repowise_entry(_claude_desktop_config_path())
+    if entry is None:
         console.print(
             "  [dim]MCP: no claude_desktop_config.json entry found — run "
             "`repowise init` to register.[/dim]"
+        )
+        return
+    target = _entry_repo_target(entry)
+    if target is not None and _same_path(_DoctorPath(target), ws_root):
+        console.print("  [dim]MCP: Claude Desktop entry serves this workspace[/dim]")
+    else:
+        console.print(
+            f"  [dim]MCP: Claude Desktop entry serves {target or 'no fixed repo'}[/dim]"
         )

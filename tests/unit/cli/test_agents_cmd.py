@@ -119,6 +119,24 @@ def test_add_reports_every_file_and_action_as_json(repo: Path) -> None:
     assert actions == {"created"}
 
 
+def test_add_ends_with_the_restart_and_the_first_question(repo: Path) -> None:
+    """Like init: the agents it wrote need a restart, then one question to ask."""
+    output = _run(["agents", "add", str(repo), "--target", "vscode", "-y"]).output
+    assert "Restart VS Code" in output
+    assert "Then ask your agent" in output
+
+    payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
+    # Already wired and unchanged: no restart, still the question.
+    assert payload["restart_hosts"] == []
+    assert payload["first_prompt"].startswith("Use Repowise to")
+
+
+def test_add_json_names_the_hosts_it_wrote(repo: Path) -> None:
+    payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
+    assert payload["restart_hosts"] == [{"id": "vscode", "name": payload["agents"][0]["display_name"]}]
+    assert repo.name in payload["first_prompt"]
+
+
 def test_add_is_idempotent_and_says_so(repo: Path) -> None:
     """A re-run must report unchanged rather than an update it did not make."""
     _run(["agents", "add", str(repo), "--target", "vscode", "-y"])

@@ -79,13 +79,11 @@ export function CommitDetailSheet({ repoId }: { repoId: string }) {
 
   // Only for the fix-density percentile, which needs live scoring. The file
   // list itself is stored, so a server with no checkout still renders it.
+  // Scored as one commit rather than `sha^..sha`, so a root commit answers
+  // too; the server memoizes the history walks per parent commit.
   const { data: range } = useSWR(
     selectedSha ? `commit-fixes:${repoId}:${selectedSha}` : null,
-    () =>
-      getRiskRange(repoId, {
-        base: `${selectedSha}^`,
-        head: selectedSha as string,
-      }),
+    () => getRiskRange(repoId, { head: selectedSha as string }),
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
 

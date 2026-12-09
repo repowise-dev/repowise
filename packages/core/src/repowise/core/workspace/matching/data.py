@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.origins import LinkStrategy
 
 from .common import internal
@@ -68,3 +69,31 @@ def shared_table_pass(state: MatchState) -> None:
         for other in best:
             if other is not owner and not internal(owner, other) and accepts(owner, other):
                 state.add(other, owner, LinkStrategy.SHARED_TABLE)
+
+
+def qualified_table_pass(state: MatchState) -> None:
+    """Link a schema-qualified consumer the exact pass missed to a bare table name.
+
+    One side of a workspace can qualify where the other does not: a migration
+    or ORM records ``owners`` while another repo's SQL reads ``core.owners``.
+    The bare name is the same table only when exactly one repo declares it:
+    two repos with ``owners`` are two tables far more often than one, the same
+    uniqueness rule :func:`shared_table_pass` applies to declarations. Only
+    consumers no provider claimed are tried, and the link is ``exact_id`` for
+    the reason the gRPC matcher folds a qualified service name onto its bare
+    one: under the uniqueness rule the two spellings are one table.
+    """
+    for consumer in state.unmatched("data"):
+        own = normalize_contract_id(consumer.contract_id)
+        if not own.startswith("data::"):
+            continue
+        schema, dot, bare = own[len("data::") :].partition(".")
+        if not dot or not schema or not bare:
+            continue
+        providers = state.provider_index.get(f"data::{bare}", [])
+        if len({p.repo for p in providers}) != 1:
+            continue
+        for provider in providers:
+            if internal(provider, consumer) or not accepts(provider, consumer):
+                continue
+            state.add(consumer, provider, LinkStrategy.EXACT_ID)

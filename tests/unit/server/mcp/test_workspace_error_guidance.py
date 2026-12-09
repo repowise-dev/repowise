@@ -26,9 +26,10 @@ class TestWorkspaceErrors:
         result = await get_why(repo="all")
 
         assert result["error"] == (
-            "repo='all' is not supported for get_why (health dashboard). "
-            "Specify a repo alias instead. Available: ['backend', 'frontend'] "
-            "To search all repositories, pass a query."
+            "get_why (health dashboard) reads one repo at a time, not repo='all'."
+        )
+        assert result["remedy"] == (
+            "Pass one of backend, frontend as repo, or pass a query to search them all."
         )
 
     async def test_why_all_still_accepts_a_query(self):
@@ -40,17 +41,17 @@ class TestWorkspaceErrors:
         result = await get_why(id="decision_x", repo="all")
 
         assert result["error"] == (
-            "repo='all' is not supported for get_why (reference lookup). "
-            "Specify a repo alias instead. Available: ['backend', 'frontend']"
+            "get_why (reference lookup) reads one repo at a time, not repo='all'."
         )
 
     @pytest.mark.parametrize("include", [None, ["evidence"]])
     async def test_answer_error_has_no_fallback_or_evidence_hint(self, include):
         result = await get_answer("how does routing work", repo="all", include=include)
 
-        assert result["error"] == (
-            "repo='all' is not supported for get_answer. "
-            "Specify a repo alias instead. Available: ['backend', 'frontend']"
+        assert result["error"] == "get_answer reads one repo at a time, not repo='all'."
+        assert result["remedy"] == (
+            "Pass one of backend, frontend as repo, or search every repo with "
+            "search_codebase(query=..., repo='all')."
         )
         assert "answer" not in result
         assert "next_action_hint" not in result
@@ -66,15 +67,15 @@ class TestWorkspaceErrors:
         assert cards["src/probe.py"].get("unresolved_reason") is None
         assert cards["missing.py"]["hint"] == _MISS_HINT
 
-    async def test_change_risk_unknown_ref_keeps_fatal_without_cli_advice(self):
+    async def test_change_risk_unknown_ref_names_it_without_cli_advice(self):
+        """The member's own repository is read: the ref is named, with MCP arguments to pass."""
         result = await get_change_risk(revspec="not-a-ref", repo="backend")
 
-        assert result["error"] == (
-            "Could not read change 'not-a-ref': fatal: ambiguous argument 'not-a-ref': "
-            "unknown revision or path not in the working tree."
-        )
-        assert "Use '--'" not in result["error"]
-        assert "git <command>" not in result["error"]
+        assert result["error"] == "Could not read change 'not-a-ref': 'not-a-ref' names no commit here."
+        assert result["remedy"].startswith("Pass a commit sha, a ref, or a base..head range.")
+        for text in (result["error"], result["remedy"]):
+            assert "Use '--'" not in text
+            assert "git <command>" not in text
 
     async def test_change_risk_error_leaves_no_task_to_race_the_workspace_close(
         self, workspace_mcp

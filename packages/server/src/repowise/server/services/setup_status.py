@@ -11,6 +11,15 @@ one builds in the background, and only a repo with none waits for the build.
 The probe runs ``doctor --quick``; the full doctor (it starts the MCP server and
 reconciles the stores, tens of seconds) runs in the background after it, and
 its extra rows join the checks once it lands. Every write drops both.
+
+The setup steps' checkout reads (git, the settings suggestions, the ledger,
+the sources) are cached the same way, keyed by the index facts that pick them
+and by the files a person edits to change them (the repo's config, keys,
+state and decisions, and HEAD), so such an edit is read on the next request.
+The two discovery walks (coverage reports, profiles) hold the GIL for seconds
+on a large checkout, beside every request the page makes: they run at most every
+:data:`DISCOVERY_SECONDS`, shared by the probe and the steps, and again after
+a write.
 """
 
 from __future__ import annotations
@@ -19,6 +28,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
@@ -30,6 +40,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GraphNode, Repository
 from repowise.server.services import setup_cli
 
@@ -42,6 +53,10 @@ SETUP_CACHE_SECONDS = 60.0
 SETUP_STALE_SECONDS = 300.0
 #: How often the full doctor runs again for the same repo.
 FULL_CHECK_SECONDS = 300.0
+#: How often the discovery walks run again for the same repo. Seconds of
+#: GIL-bound Python on a large checkout, so not on the probe's minute: a report
+#: written outside repowise shows within this, a write through the API at once.
+DISCOVERY_SECONDS = 300.0
 
 #: Bounds on the lists the payload carries.
 _PARSE_ERROR_FILES_LIMIT = 50
@@ -59,7 +74,24 @@ class _Probe:
     local: tuple[Any, Any, tuple[bool, dict[str, Any]]]
 
 
+@dataclass(frozen=True)
+class _Entry:
+    """One cached answer: when it was built, and what it is valid for."""
+
+    built_at: float
+    key: Any
+    value: Any
+
+
 _probes: dict[str, _Probe] = {}
+#: The setup steps' checkout reads, by repo (see :func:`_checkout_facts`).
+_checkouts: dict[str, _Entry] = {}
+#: Discovery walk answers by ``(repo, kind, globs)``; ``key`` is the
+#: :func:`_walk_epoch` they were read in.
+_discovered: dict[tuple[str, str, Any], _Entry] = {}
+#: One walk per repo at a time: a second reader waits and takes the first one's
+#: answer. Per repo, so one large checkout's walk never holds up another's.
+_discovery_locks: dict[str, threading.Lock] = {}
 #: Rows from the last full doctor, by repo: ``(monotonic time, rows)``. A
 #: failed run keeps the old rows with a new time, so it is not retried on
 #: every rebuild.
@@ -70,6 +102,10 @@ _inflight: dict[tuple[str, str], asyncio.Task] = {}
 _running: set[asyncio.Task] = set()
 #: Bumped by every write, so a build that started before it is not cached.
 _generation = 0
+#: Writes per repo, so a write to one repo never re-walks another's checkout.
+_repo_writes: dict[str, int] = {}
+#: Writes that drop every repo's answers (``invalidate()``).
+_all_writes = 0
 
 
 def invalidate(repo_id: str | None = None) -> None:
@@ -82,10 +118,7 @@ def invalidate(repo_id: str | None = None) -> None:
     """
     global _generation
     _generation += 1
-    if repo_id is None:
-        _probes.clear()
-    else:
-        _probes.pop(repo_id, None)
+    _drop_answers(repo_id)
     for key, (_at, rows) in list(_full_checks.items()):
         if repo_id is None or key == repo_id:
             _full_checks[key] = (float("-inf"), rows)
@@ -93,16 +126,33 @@ def invalidate(repo_id: str | None = None) -> None:
         del _inflight[key]
 
 
+def _drop_answers(repo_id: str | None) -> None:
+    """Forget the probes, checkout reads and walks of *repo_id* (``None``: all)."""
+    global _all_writes
+    if repo_id is None:
+        _all_writes += 1
+        _probes.clear()
+        _checkouts.clear()
+        _discovered.clear()
+        return
+    _repo_writes[repo_id] = _repo_writes.get(repo_id, 0) + 1
+    _probes.pop(repo_id, None)
+    _checkouts.pop(repo_id, None)
+    # list() copies without letting a walk's worker thread insert midway.
+    for key in [k for k in list(_discovered) if k[0] == repo_id]:
+        _discovered.pop(key, None)
+
+
 async def setup_payload(session: AsyncSession, repo: Repository) -> dict[str, Any]:
     """The payload for *repo*; only a repo with no probe yet waits for one."""
     probe = await _current_probe(repo.id, Path(repo.local_path))
-    index = await _index_section(session, repo)
+    index = await index_section(session, repo)
     coverage_stored = await _coverage_ingested_at(session, repo.id)
     full = _full_checks.get(repo.id)
     return _assemble(repo.id, probe, index, coverage_stored, full[1] if full else None)
 
 
-def _start(kind: str, repo_id: str, make: Callable[[], Coroutine[Any, Any, Any]]) -> asyncio.Task:
+def _start(kind: Any, repo_id: str, make: Callable[[], Coroutine[Any, Any, Any]]) -> asyncio.Task:
     """The build of *kind* for *repo_id* in flight, started if there is none."""
     key = (kind, repo_id)
     task = _inflight.get(key)
@@ -114,7 +164,7 @@ def _start(kind: str, repo_id: str, make: Callable[[], Coroutine[Any, Any, Any]]
     return task
 
 
-def _finished(key: tuple[str, str], task: asyncio.Task) -> None:
+def _finished(key: tuple[Any, str], task: asyncio.Task) -> None:
     _running.discard(task)
     if _inflight.get(key) is task:
         del _inflight[key]
@@ -123,17 +173,24 @@ def _finished(key: tuple[str, str], task: asyncio.Task) -> None:
 
 
 async def _current_probe(repo_id: str, repo_path: Path) -> _Probe:
-    def build() -> Coroutine[Any, Any, _Probe]:
-        return _build_probe(repo_id, repo_path)
+    return await _served(
+        "probe", repo_id, _probes.get(repo_id), lambda: _build_probe(repo_id, repo_path)
+    )
 
-    hit = _probes.get(repo_id)
-    age = time.monotonic() - hit.built_at if hit else None
+
+async def _served(
+    kind: Any, repo_id: str, hit: Any, make: Callable[[], Coroutine[Any, Any, Any]]
+) -> Any:
+    """*hit* (anything with a ``built_at``) while fresh, and while a rebuild
+    runs once it is older; a wait for a build when there is none or it is past
+    the stale limit."""
+    age = time.monotonic() - hit.built_at if hit is not None else None
     if age is None or age >= SETUP_STALE_SECONDS:
         # Shielded: a request that gives up must not cancel the build that
         # the other loads are waiting on.
-        return await asyncio.shield(_start("probe", repo_id, build))
+        return await asyncio.shield(_start(kind, repo_id, make))
     if age >= SETUP_CACHE_SECONDS:
-        _start("probe", repo_id, build)
+        _start(kind, repo_id, make)
     return hit
 
 
@@ -205,24 +262,245 @@ def _assemble(
     }
 
 
+# -- setup steps ----------------------------------------------------------------
+
+
+async def setup_facts(session: AsyncSession, repo: Repository) -> Any | None:
+    """The live setup facts for *repo*, or ``None`` when its checkout is not on this machine.
+
+    The rewrite hook's state, and the agents whose config names the server,
+    come from the last probe when there is one; the server never reads the
+    agent's settings itself.
+    """
+    from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
+
+    root = Path(repo.local_path)
+    if not root.is_dir():
+        return None
+
+    async def checkout(known: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        return await _checkout_facts(repo.id, root, known)
+
+    probe = _probes.get(repo.id)
+    return await load_setup_facts(
+        session,
+        repo.id,
+        root,
+        rewrite_hook=_cached_rewrite_hook(repo.id),
+        checkout=checkout,
+        # A probe whose agent listing failed knows nothing: the stored answer stands.
+        configured_agents=None
+        if probe is None or probe.agents is None
+        else lambda: _configured_agents(probe),
+    )
+
+
+def _configured_agents(probe: _Probe) -> list[str]:
+    """The agents the probe's ``repowise agents`` listing shows registered, by name."""
+    return [
+        str(row.get("display_name", ""))
+        for row in _listing_rows(probe.agents)
+        if row.get("registrations") and row.get("display_name")
+    ]
+
+
+async def _checkout_facts(
+    repo_id: str, root: Path, known: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The setup steps' checkout reads, served the way the probe is.
+
+    Keyed by what a person changes on purpose, so such a change is read on the
+    next request: the index facts that pick which reads run, the repo's
+    config, keys, state and tracked decisions files, and HEAD. The rest (the
+    ledger, the hooks, the sources) is as fresh as the probe.
+    """
+    from repowise.core.persistence.crud.analysis.setup_facts import checkout_facts
+
+    key = _checkout_key(root, known)
+    hit = _checkouts.get(repo_id)
+
+    async def build() -> _Entry:
+        started = _generation
+        value = await asyncio.to_thread(
+            checkout_facts,
+            root,
+            known,
+            find_reports=lambda r, globs: _find_reports(repo_id, r, globs),
+            find_evidence=lambda r: _find_evidence(repo_id, r),
+        )
+        entry = _Entry(time.monotonic(), key, value)
+        if started == _generation:
+            _checkouts[repo_id] = entry
+        return entry
+
+    current = hit if hit is not None and hit.key == key else None
+    return (await _served(("checkout", key), repo_id, current, build)).value
+
+
+def _checkout_key(root: Path, known: dict[str, Any]) -> tuple[Any, ...]:
+    from repowise.core.analysis.actions.setup import SYNCED_COMMITS_UNLOCK
+    from repowise.core.git_head import read_head_commit
+
+    files: list[tuple[int, int] | None] = []
+    for name in ("config.yaml", ".env", "state.json", "decisions.yaml"):
+        try:
+            st = (root / ".repowise" / name).stat()
+        except OSError:
+            files.append(None)
+            continue
+        files.append((st.st_mtime_ns, st.st_size))
+    return (
+        known.get("coverage_ingested"),
+        known.get("runtime_stored"),
+        (known.get("synced_commits") or 0) >= SYNCED_COMMITS_UNLOCK,
+        # The plugin rows: which entries the index gives a reason for, and errors stored.
+        known.get("errors_stored"),
+        tuple(sorted((known.get("plugin_signals") or {}).items())),
+        tuple(files),
+        read_head_commit(str(root)),
+    )
+
+
+def _walk_epoch(repo_id: str) -> tuple[int, int]:
+    """Moves with every write to *repo_id* and with every write to all repos."""
+    return _all_writes, _repo_writes.get(repo_id, 0)
+
+
+def _find_reports(repo_id: str, root: Path, globs: tuple[str, ...] | None) -> list[Path]:
+    """``discover_artifacts(root, globs=globs)``, walked at most every :data:`DISCOVERY_SECONDS`."""
+    from repowise.core.analysis.health.coverage import discover_artifacts
+
+    return _discovery(repo_id, "reports", globs, lambda: discover_artifacts(root, globs=globs))
+
+
+def _find_evidence(repo_id: str, root: Path) -> list[tuple[Path, str]]:
+    """``discover_evidence(root)``, walked at most every :data:`DISCOVERY_SECONDS`."""
+    from repowise.core.evidence.found import discover_evidence
+
+    return _discovery(repo_id, "evidence", None, lambda: discover_evidence(root))
+
+
+def _discovery(repo_id: str, kind: str, globs: Any, walk: Callable[[], Any]) -> Any:
+    """The kept walk answer, or a new walk. Blocking: worker threads only.
+    A walk that raises keeps nothing."""
+    with _discovery_locks.setdefault(repo_id, threading.Lock()):
+        hit = _discovered.get((repo_id, kind, globs))
+        if (
+            hit is not None
+            and hit.key == _walk_epoch(repo_id)
+            and time.monotonic() - hit.built_at < DISCOVERY_SECONDS
+        ):
+            return hit.value
+        started = _walk_epoch(repo_id)
+        value = walk()
+        if started == _walk_epoch(repo_id):
+            _discovered[(repo_id, kind, globs)] = _Entry(time.monotonic(), started, value)
+        return value
+
+
+#: The ``hooks.*`` flags that let the augment hook serve Read and search results.
+READ_HOOK_FLAGS = ("read_skeleton", "read_reread", "search_digest")
+
+
+async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, Any]:
+    """The Setup payload's ``setup`` and ``read_hooks`` sections, each with its flag.
+
+    ``setup`` is the same ranked view Do next reads (``load_actions_view``):
+    the steps are its visible ``improve_signal`` actions, in its order, each
+    with its rung, every one of them past the list's cap, and the onboarding
+    step ``repowise next`` leads with. ``plugins`` carries each plugin row's
+    catalog entry (title, payoff, mark), so no surface keeps its own copy.
+    """
+    from repowise.core.analysis.actions.setup import (
+        AGENT_CALLS_UNLOCK,
+        SYNCED_COMMITS_UNLOCK,
+        view_onboarding,
+    )
+    from repowise.core.persistence.crud.analysis.actions import load_actions_view
+
+    out: dict[str, Any] = {"setup_available": False, "setup": None}
+    try:
+        async with session.begin_nested():
+            facts = await setup_facts(session, repo)
+            view = (
+                await load_actions_view(session, repo.id, setup=facts, keep_setup=True)
+                if facts is not None
+                else None
+            )
+        step = view_onboarding(view, repo.local_path) if view is not None else None
+    except Exception:  # the rest of the page must not fail on its account
+        logger.warning("setup: setup steps unavailable for %s", repo.id, exc_info=True)
+        view = None
+    if view is not None and view.get("setup") is not None:
+        week = view["horizons"]["week"]["actions"]
+        steps = [a for a in week if a["tier"] == "improve_signal"]
+        out["setup_available"] = True
+        out["setup"] = {
+            **view["setup"],
+            "actions": steps,
+            "plugins": _plugin_entries(steps),
+            "onboarding_step": step,
+            "thresholds": {
+                "agent_calls": AGENT_CALLS_UNLOCK,
+                "synced_commits": SYNCED_COMMITS_UNLOCK,
+            },
+        }
+    out["read_hooks_available"], out["read_hooks"] = _read_hooks(Path(repo.local_path))
+    return out
+
+
+def _plugin_entries(steps: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """The catalog entry of each plugin a step connects, by id."""
+    from repowise.core.plugins.catalog import entry
+
+    out: dict[str, dict[str, str]] = {}
+    for step in steps:
+        item = entry(step.get("plugin") or "")
+        if item is not None:
+            out[item.id] = {
+                "title": item.title,
+                "unlocks": item.unlocks,
+                "mark": item.mark,
+                "docs": item.docs,
+            }
+    return out
+
+
+def _read_hooks(root: Path) -> tuple[bool, dict[str, bool]]:
+    """Whether each Read/search hook surface is switched on for this repo (registry flags)."""
+    from repowise.core.repo_config import load_repo_config
+    from repowise.core.settings import resolve
+
+    try:
+        config = load_repo_config(root)
+        return True, {f: bool(resolve(f"hooks.{f}", config).value) for f in READ_HOOK_FLAGS}
+    except (OSError, ValueError):
+        logger.warning("setup: could not read the hook flags in %s", root, exc_info=True)
+        return False, dict.fromkeys(READ_HOOK_FLAGS, False)
+
+
+def _cached_rewrite_hook(repo_id: str) -> bool | None:
+    probe = _probes.get(repo_id)
+    if probe is None:
+        return None
+    state = _rewrite_hook(_checks(probe.doctor), [])["state"]
+    return {"installed": True, "not_installed": False}.get(state)
+
+
 # -- index -------------------------------------------------------------------
 
+#: ``(file count, files that failed to parse)`` per index state: only an index
+#: run rewrites the file nodes.
+_file_rows = IndexStampCache(16)
 
-async def _index_section(session: AsyncSession, repo: Repository) -> dict[str, Any]:
+
+async def index_section(session: AsyncSession, repo: Repository) -> dict[str, Any]:
     from repowise.core.git_head import read_head_commit
     from repowise.core.index_freshness import index_state, indexed_commit_missing
     from repowise.core.persistence.crud import index_synced_at
     from repowise.core.workspace.update import resolve_indexed_commit
 
-    is_file = (GraphNode.repository_id == repo.id) & (GraphNode.node_type == "file")
-    file_count = (await session.execute(select(func.count()).where(is_file))).scalar_one()
-    error_rows = await session.execute(
-        select(GraphNode.node_id).where(is_file, GraphNode.has_error.is_(True)).order_by(
-            GraphNode.node_id
-        )
-    )
-    error_files = [row[0] for row in error_rows]
-
+    file_count, error_files = await _file_nodes(session, repo.id)
     indexed = resolve_indexed_commit(Path(repo.local_path), repo.head_commit).sha
     live = read_head_commit(repo.local_path)
     synced_at = index_synced_at(repo)
@@ -239,6 +517,21 @@ async def _index_section(session: AsyncSession, repo: Repository) -> dict[str, A
         "parse_error_count": len(error_files),
         "parse_error_files": error_files[:_PARSE_ERROR_FILES_LIMIT],
     }
+
+
+async def _file_nodes(session: AsyncSession, repo_id: str) -> tuple[int, list[str]]:
+    key = await _file_rows.key(session, repo_id)
+    if key in _file_rows:
+        return _file_rows.get(key)
+    is_file = (GraphNode.repository_id == repo_id) & (GraphNode.node_type == "file")
+    file_count = (await session.execute(select(func.count()).where(is_file))).scalar_one()
+    error_rows = await session.execute(
+        select(GraphNode.node_id).where(is_file, GraphNode.has_error.is_(True)).order_by(
+            GraphNode.node_id
+        )
+    )
+    _file_rows.drop_repo(repo_id)
+    return _file_rows.remember(key, (file_count, [row[0] for row in error_rows]))
 
 
 async def _coverage_ingested_at(session: AsyncSession, repo_id: str) -> tuple[bool, str | None]:
@@ -270,7 +563,7 @@ def _local_sections(
     Each comes back ``None`` (or flagged) when it could not be read, so the
     page can say so instead of showing an empty section.
     """
-    return _agent_calls(repo_path), _coverage_files(repo_path), _model(repo_id, repo_path)
+    return _agent_calls(repo_path), _coverage_files(repo_id, repo_path), _model(repo_id, repo_path)
 
 
 def _agent_calls(repo_path: Path) -> dict[str, tuple[str, str]] | None:
@@ -284,14 +577,14 @@ def _agent_calls(repo_path: Path) -> dict[str, tuple[str, str]] | None:
         return None
 
 
-def _coverage_files(repo_path: Path) -> dict[str, Any] | None:
+def _coverage_files(repo_id: str, repo_path: Path) -> dict[str, Any] | None:
     """Configured report paths and the reports discovery finds; ``None`` when unreadable."""
-    from repowise.core.analysis.health.coverage import CoverageConfig, discover_artifacts
+    from repowise.core.analysis.health.coverage import CoverageConfig
     from repowise.core.repo_config import load_repo_config
 
     try:
         cfg = CoverageConfig.from_repo_config(load_repo_config(repo_path))
-        found = discover_artifacts(repo_path, globs=cfg.artifacts or None)
+        found = _find_reports(repo_id, repo_path, cfg.artifacts or None)
     except (OSError, ValueError):
         # ValueError covers an unparsable .repowise/config.yaml (RepoConfigError).
         logger.warning("setup: could not look for coverage in %s", repo_path, exc_info=True)

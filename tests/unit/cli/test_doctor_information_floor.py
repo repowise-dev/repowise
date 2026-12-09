@@ -47,7 +47,7 @@ async def _build_repo(tmp_path: Path) -> Path:
     )
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo_path = (tmp_path / "repo").resolve()
@@ -87,7 +87,7 @@ async def _build_repo(tmp_path: Path) -> Path:
     await fts.index(THICK, "File: thick.py", THICK_BODY, summary="", target_path="thick.py")
     await engine.dispose()
 
-    store = LanceDBVectorStore(str(repowise_dir / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.embed_and_upsert(THICK, THICK_BODY, {"title": "File: thick.py"})
     await store.close()
 

@@ -22,9 +22,15 @@ from repowise.core.agent_prompts.decisions import (
 from repowise.core.analysis.decisions.lifecycle import AGREEMENT_KIND, RETIRED_STATUSES
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import stored_origin
-from repowise.core.code_origin import path_origin
+from repowise.core.code_origin import unscored_origin
 
-from ..models import DecisionCandidateMeta, DecisionRecord, GitMetadata, HealthFileMetric
+from ..models import (
+    DecisionCandidateMeta,
+    DecisionRecord,
+    GitMetadata,
+    HealthFileMetric,
+    Repository,
+)
 from .authority import accepted_predicate, candidate_predicate
 
 #: Paths per ``IN`` clause, under SQLite's bound-parameter ceiling.
@@ -61,10 +67,12 @@ async def _production_heat(
 ) -> dict[str, tuple[bool, float, float]]:
     """``(is_hotspot, score, churn)`` for each of *paths* that is production code with history.
 
-    Origin is the stored ``code_origin``, and the path decides for a file with
-    no health row. A file git holds no history for is absent: nothing says it
-    is busy.
+    Origin is the stored ``code_origin``, and the path and head decide for a
+    file with no health row. A file git holds no history for is absent:
+    nothing says it is busy.
     """
+    repo = await session.get(Repository, repository_id)
+    root = getattr(repo, "local_path", None)
     heat: dict[str, tuple[bool, float, float]] = {}
     for start in range(0, len(paths), _PATH_CHUNK):
         chunk = paths[start : start + _PATH_CHUNK]
@@ -88,7 +96,7 @@ async def _production_heat(
             .where(GitMetadata.repository_id == repository_id, GitMetadata.file_path.in_(chunk))
         )
         for path, hot, score, churn, health_path, origin, is_test in rows.all():
-            found = stored_origin(origin, is_test) if health_path else path_origin(path)
+            found = stored_origin(origin, is_test) if health_path else unscored_origin(path, root)
             if found == "production":
                 heat[path] = (bool(hot), float(score or 0.0), float(churn or 0.0))
     return heat

@@ -17,12 +17,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..perf.io_boundaries import _finish_io_names, _io_visit
-from .ast_utils import _UNIT_LAMBDA_KINDS
+from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
 from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
-from .nloc import CodeLineIndex, _source_lines, is_docstring_stmt
+from .nloc import CodeLineIndex, _source_lines, is_comment_kind, is_docstring_stmt
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -121,7 +121,8 @@ def scan_file(
 
     eh_kinds = _eh_node_kinds(language, lmap)
     class_kinds = lmap.class_kinds
-    unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS)
+    extra_unit_kinds = lmap.extra_unit_kinds
+    unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS) | extra_unit_kinds
     is_rust = language == "rust"
 
     stack: list[tuple[Node, int]] = [(root, 0)]
@@ -136,7 +137,9 @@ def scan_file(
             _eh_visit(node, language, lmap, hits)
         if class_kinds and t in class_kinds and node.is_named:
             class_nodes.append(node)
-        if t in unit_kinds:
+        if t in unit_kinds and (
+            not extra_unit_kinds or t not in extra_unit_kinds or is_extra_function_unit(node, lmap)
+        ):
             function_nodes.append(node)
         if (
             is_rust
@@ -147,13 +150,13 @@ def scan_file(
             rust_ranges.append((node.start_point[0] + 1, node.end_point[0] + 1))
             ctx |= _IN_RUST_TEST
         if not ctx & _IN_DOCSTRING:
-            if "comment" in t:
+            if is_comment_kind(t):
                 ctx |= _IN_COMMENT | _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
             elif t == "expression_statement" and is_docstring_stmt(node):
                 ctx |= _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
-        elif not ctx & _IN_COMMENT and "comment" in t:
+        elif not ctx & _IN_COMMENT and is_comment_kind(t):
             ctx |= _IN_COMMENT
         if (
             t in LITERAL_KINDS

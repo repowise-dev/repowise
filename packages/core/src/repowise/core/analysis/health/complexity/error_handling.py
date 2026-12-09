@@ -100,6 +100,15 @@ _PY_LOGGER_RE = re.compile(r"(?:^|_)log(?:ger|ging)?$", re.IGNORECASE)
 _PY_LOG_METHODS = frozenset(
     {"info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
 )
+# A comment that is a tool pragma or a to-do, not a reason for dropping the error.
+_EH_NOT_A_REASON_RE = re.compile(
+    r"^(?:type:|pylint:|ts-|(?:noqa|nosec|pragma|eslint|istanbul|nosonar|nolint|rubocop"
+    r"|todo|fixme|xxx|hack)\b)",
+    re.IGNORECASE,
+)
+# Ceiling: a reason is told apart from a label ("ignore", "expected") by its
+# length alone. Upgrade path: a lexicon of intent words if labels slip through.
+_EH_REASON_MIN_WORDS = 3
 
 
 def _eh_text(node: Node) -> str:
@@ -208,6 +217,32 @@ def _eh_ruby_modifier_visit(node: Node, hits: list[ErrorHandlingHit]) -> None:
     handler = node.child_by_field_name("handler")
     if handler is not None and handler.type == "nil":
         hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
+
+
+def _eh_handler_comments(clause: Node, language: str, block: Node | None) -> list[str]:
+    """Comments on a handler's catch line and inside its body."""
+    if language == "dart":
+        block = clause.next_named_sibling
+    elif language == "ruby":
+        block = clause.child_by_field_name("body")
+    elif language == "swift":
+        block = next((c for c in clause.children if c.type == "statements"), None)
+    nodes = list(clause.children) + (list(block.children) if block is not None else [])
+    return [_eh_text(c) for c in nodes if c.type in _EH_TRIVIAL_STMT and c.type != "pass_statement"]
+
+
+def _eh_is_reason(comment: str) -> bool:
+    """A comment that says why the error is dropped (``# If the method is
+    somehow not hashable``), not a pragma, a to-do or a one-word label."""
+    text = comment.strip().lstrip("#/*-! ").rstrip("*/ ").strip()
+    return not _EH_NOT_A_REASON_RE.match(text) and (
+        len(re.findall(r"\w+", text)) >= _EH_REASON_MIN_WORDS
+    )
+
+
+def _eh_swallow_explained(clause: Node, language: str, block: Node | None) -> bool:
+    """An empty handler whose comment states why dropping the error is safe."""
+    return any(_eh_is_reason(c) for c in _eh_handler_comments(clause, language, block))
 
 
 def _eh_handler_is_empty(node: Node, language: str, block: Node | None) -> bool:
@@ -351,7 +386,9 @@ def _eh_documented_fallback(clause: Node, block: Node | None) -> bool:
 def _eh_called_function(stmt: Node) -> Node | None:
     """The callee of a statement that is a bare call, else ``None``."""
     call = _eh_named(stmt)[0] if stmt.type == "expression_statement" and _eh_named(stmt) else None
-    return call.child_by_field_name("function") if call is not None and call.type == "call" else None
+    return (
+        call.child_by_field_name("function") if call is not None and call.type == "call" else None
+    )
 
 
 def _eh_is_log_call(stmt: Node) -> bool:
@@ -373,6 +410,24 @@ def _eh_logs(block: Node | None) -> bool:
     hidden; what it does next (continue, return a fallback) is its choice."""
     real = _eh_real_stmts(block, "python") if block is not None else []
     return any(_eh_is_log_call(s) for s in real)
+
+
+def _eh_is_bare_exit(stmt: Node) -> bool:
+    """``return`` / ``return None`` / ``continue`` / ``break``: leaving the
+    handler with nothing in hand."""
+    if stmt.type in ("continue_statement", "break_statement"):
+        return True
+    if stmt.type != "return_statement":
+        return False
+    value = _eh_named(stmt)
+    return not value or value[0].type == "none"
+
+
+def _eh_supplies_fallback(block: Node | None) -> bool:
+    """The handler does work in place of the failed call (``tb = <fallback>``,
+    ``return default``): the error is handled, only broadly."""
+    real = _eh_real_stmts(block, "python") if block is not None else []
+    return any(not (_eh_is_log_call(s) or _eh_is_bare_exit(s)) for s in real)
 
 
 def _eh_broad_is_handled(clause: Node, block: Node | None) -> bool:
@@ -457,9 +512,7 @@ def _eh_rust_append(node: Node, hits: list[ErrorHandlingHit]) -> None:
         return
     else:
         kind = "unsafe_unwrap"
-    hits.append(
-        ErrorHandlingHit(kind, rust_unwrap.anchor_line(node), rust_unwrap.idiom(node))
-    )
+    hits.append(ErrorHandlingHit(kind, rust_unwrap.anchor_line(node), rust_unwrap.idiom(node)))
 
 
 def _eh_go_cond_is_err_check(cond_text: str) -> bool:
@@ -631,12 +684,22 @@ def _eh_broad_except_hit(
     )
     if suppress or (kind == "broad_except" and _eh_broad_is_handled(node, block)):
         return None
-    return ErrorHandlingHit(kind, node.start_point[0] + 1)
+    # A deliberate broad catch stays listed but is no "handle the error" work.
+    idiom = None
+    if kind == "broad_except":
+        if _eh_supplies_fallback(block):
+            idiom = "fallback"
+        elif _eh_swallow_explained(node, "python", block):
+            idiom = "explained"
+    return ErrorHandlingHit(kind, node.start_point[0] + 1, idiom)
 
 
-def _eh_swallow_expected(node: Node, language: str) -> bool:
+def _eh_swallow_expected(node: Node, language: str, block: Node | None) -> bool:
     """An empty handler that is the intended landing spot: a Java/Apex test's
-    expected throw, or a caught cancellation or other expected outcome."""
+    expected throw, a caught cancellation or other expected outcome, or one
+    whose comment says why the error is dropped."""
+    if _eh_swallow_explained(node, language, block):
+        return True
     if language in ("java", "apex"):
         return _eh_java_try_ends_in_fail(node, language)
     return _eh_catches_only_expected(node, language)
@@ -650,7 +713,7 @@ def _eh_catch_visit(node: Node, language: str, hits: list[ErrorHandlingHit]) -> 
     if (
         _eh_handler_is_empty(node, language, block)
         and swallowed_unsuppressed
-        and not _eh_swallow_expected(node, language)
+        and not _eh_swallow_expected(node, language, block)
     ):
         hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
     if (

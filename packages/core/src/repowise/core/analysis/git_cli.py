@@ -8,8 +8,13 @@ baseline and, through it, GitPython.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
+import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import TypeVar
 
@@ -80,8 +85,12 @@ def run_git(
     unless *input* is given: on MCP stdio transport a child that inherits the
     JSON-RPC pipe can wedge the session. Spawn errors and timeouts propagate.
     """
+    reads = _SHARED_READS.get() if input is None and env is None else None
+    key = _read_key(args, cwd, text) if reads is not None else None
+    if reads is not None and key in reads:
+        return reads[key]
     decode = {"text": True, "encoding": "utf-8", "errors": "replace"} if text else {}
-    return subprocess.run(
+    proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         input=input,
@@ -92,6 +101,129 @@ def run_git(
         check=False,
         **decode,
     )
+    # A failed read may be a transient lock; the next asker runs it again.
+    if reads is not None and key is not None and proc.returncode == 0:
+        reads[key] = proc
+    return proc
+
+
+#: Answers of the read-only git commands run inside :func:`shared_git_reads`.
+_SHARED_READS: contextvars.ContextVar[dict[tuple, subprocess.CompletedProcess] | None] = (
+    contextvars.ContextVar("repowise_shared_git_reads", default=None)
+)
+
+#: Subcommands that only read. ``config`` reads too, but only as ``config <key>``
+#: or with ``--get``; see :func:`_read_key`.
+_READ_COMMANDS = frozenset(
+    {
+        "cat-file",
+        "diff",
+        "for-each-ref",
+        "log",
+        "ls-files",
+        "merge-base",
+        "rev-list",
+        "rev-parse",
+        "show",
+        "status",
+        "symbolic-ref",
+    }
+)
+
+
+def _read_key(args: Sequence[str], cwd: str | Path | None, text: bool) -> tuple | None:
+    """The memo key of a read-only git call, ``None`` for anything else.
+
+    ``-C <dir>`` is folded into the directory, so the same read spelled either
+    way is one entry.
+    """
+    rest = list(args)
+    where = str(cwd or "")
+    if rest[:1] == ["-C"] and len(rest) > 1:
+        where = str(Path(where, rest[1]))
+        rest = rest[2:]
+    if not _reads_only(rest):
+        return None
+    # git's own toplevel (C:/a/b) and a caller's path (C:\a\b) name one directory.
+    return (_same_dir(where), tuple(rest), text)
+
+
+def _reads_only(rest: list[str]) -> bool:
+    """Whether git *rest* (the subcommand and its arguments) only reads."""
+    if rest[:1] == ["config"]:
+        return "--get" in rest or len(rest) == 2
+    return bool(rest) and rest[0] in _READ_COMMANDS
+
+
+@functools.lru_cache(maxsize=64)
+def _same_dir(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path)) if path else ""
+
+
+@contextlib.contextmanager
+def shared_git_reads() -> Iterator[None]:
+    """Run each identical read-only git command once inside the block.
+
+    One review of a change asks git the same questions from several readers
+    (the score, the changed lines, the health delta, the test selection): is
+    the tree dirty, which files are untracked, what is the diff against
+    ``HEAD``. Inside this block the first answer is reused, so the readers also
+    agree with each other. Threads and tasks started inside it share the same
+    answers (``asyncio.to_thread`` and task creation copy the context).
+
+    Ceiling: answers are kept for the whole block, so an edit made while it
+    runs is not seen by a later read in it. Use it around one review, never
+    around work that writes and then reads back.
+    """
+    token = _SHARED_READS.set({})
+    try:
+        yield
+    finally:
+        _SHARED_READS.reset(token)
+
+
+#: Calendar days between writing and landing past which a date names both
+#: (one day absorbs a timezone apart).
+AUTHORED_GAP_DAYS = 1
+
+
+def landed_apart(landed: str, authored: str | None) -> bool:
+    """Whether *authored* (ISO) falls more than :data:`AUTHORED_GAP_DAYS` from *landed*."""
+    if not authored:
+        return False
+    gap = date.fromisoformat(landed[:10]) - date.fromisoformat(authored[:10])
+    return abs(gap.days) > AUTHORED_GAP_DAYS
+
+
+def landing_date(
+    repo_path: str, sha: str, committed: str, timeout: float, head: str = "HEAD"
+) -> str | None:
+    """When the change holding *sha* reached *head*'s branch, as git's ISO
+    committer date; ``None`` when git cannot tell.
+
+    That is the committer date of the oldest first-parent commit descending
+    from *sha*: the merge that brought its branch in, or *sha* itself (its
+    committer date *committed*) when it is *head* or sits on the first-parent
+    line (a squash, rebase or direct commit, whose committer date is when it
+    was applied). Ceiling: a fast-forward of an unrebased branch leaves no
+    record of when it happened in the history, so it keeps the commit's own
+    committer date; only the reflog of the machine that ran it knows more.
+    """
+    try:
+        proc = run_git(
+            ["log", "--first-parent", "--ancestry-path", "--format=%H %P%x09%cI", f"{sha}..{head}"],
+            repo_path,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    lines = [ln for ln in proc.stdout.splitlines() if "\t" in ln]
+    if not lines:
+        return committed  # *sha* is *head*
+    ids, when = lines[-1].split("\t", 1)
+    return committed if ids.split()[1:2] == [sha] else when.strip()
 
 
 def _git(args: list[str], cwd: str, *, check: bool = True) -> str:
@@ -121,9 +253,7 @@ def checkout_relative(repo_path: str, by_path: Mapping[str, _V]) -> dict[str, _V
     if not prefix:
         return dict(by_path)
     up = "../" * prefix.count("/")
-    return {
-        p[len(prefix) :] if p.startswith(prefix) else up + p: v for p, v in by_path.items()
-    }
+    return {p[len(prefix) :] if p.startswith(prefix) else up + p: v for p, v in by_path.items()}
 
 
 def untracked_paths(

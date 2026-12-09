@@ -497,7 +497,22 @@ def _dart_signature_name(sig: Node) -> str:
     return _find_name(sig)
 
 
+def is_extra_function_unit(node: Node, lmap: LanguageNodeMap) -> bool:
+    """True for a non-declaration block/call that acts as a function unit."""
+    return (
+        node.type in lmap.extra_unit_kinds
+        and lmap.extra_unit_name is not None
+        and lmap.extra_unit_name(node) is not None
+    )
+
+
 def _find_function_entry_name(node: Node, lmap: LanguageNodeMap) -> str:
+    if (
+        lmap.extra_unit_name is not None
+        and node.type in lmap.extra_unit_kinds
+        and (name := lmap.extra_unit_name(node)) is not None
+    ):
+        return name
     if node.type not in lmap.lambda_kinds:
         if node.type == "function_body":
             sig = _dart_signature_sibling(node)
@@ -521,6 +536,8 @@ def is_function_node(node: Node, lmap: LanguageNodeMap) -> bool:
     """True for a function definition, False for a scope the grammar misread as
     one, a declaration with no body (abstract, interface, extern) or a value
     binding that shares a function's node type (F# ``let v = ...``)."""
+    if is_extra_function_unit(node, lmap):
+        return True
     return (
         node.type in lmap.function_kinds
         and not is_misread_scope(node, lmap)
@@ -577,6 +594,12 @@ def unit_extent(node: Node) -> Node:
     """
     holder = _binding_holder(node)
     if holder is None or holder.type not in _UNIT_LAMBDA_HOLDERS:
+        if (
+            node.type in ("do_block", "block")
+            and node.parent is not None
+            and node.parent.type == "call"
+        ):
+            return node.parent
         return node
     statement = holder.parent
     if statement is None or holder.type == "pair":

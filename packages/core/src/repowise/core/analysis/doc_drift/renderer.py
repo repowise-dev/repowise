@@ -19,18 +19,24 @@ whole class down, losing every real finding outside the site directory. A
 marker governs the directory that contains it, and documents
 outside every marked subtree are rendered by the forge.
 
-Adding MkDocs or Docusaurus support later means implementing its slug function
-here and dropping its tag from :data:`UNSUPPORTED_RENDERERS`. No other module
-changes.
+GitHub and VitePress/VuePress slugs are implemented. Adding MkDocs or
+Docusaurus support later means implementing its slug function here, listing it
+in ``_SLUGGERS`` and dropping its tag from :data:`UNSUPPORTED_RENDERERS`. No
+other module changes.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Callable, Iterable
 
 #: Renderer whose slug algorithm is implemented and measured.
 GITHUB = "github"
+
+#: VitePress and VuePress 2 share one slug function (``@mdit-vue/shared``).
+VITEPRESS = "vitepress"
+VUEPRESS = "vuepress"
 
 #: Renderers this module can *detect* but cannot slug for. Detecting one is
 #: what makes the anchor class stand down for the documents it governs; the
@@ -46,6 +52,16 @@ _MARKERS: dict[str, str] = {
     "docusaurus.config.ts": "docusaurus",
     "docusaurus.config.mjs": "docusaurus",
     "_config.yml": "jekyll",
+}
+
+#: Config directory -> renderer tag. The site root is the directory that holds
+#: it (``docs/.vitepress/config.mts`` publishes ``docs/``).
+# Shortcut: a VitePress site with no ``.vitepress/`` dir (``vitepress`` in
+# package.json only, default config) reads as GitHub. Detecting that means
+# reading package.json contents here; add it if such a site shows up.
+_MARKER_DIRS: dict[str, str] = {
+    ".vitepress": VITEPRESS,
+    ".vuepress": VUEPRESS,
 }
 
 
@@ -80,12 +96,19 @@ class RendererMap:
             prefix, _, name = path.rpartition("/")
             renderer = _MARKERS.get(name)
             if renderer is None:
-                continue
+                parts = path.split("/")
+                hit = next((i for i, p in enumerate(parts[:-1]) if p in _MARKER_DIRS), None)
+                if hit is None:
+                    continue
+                renderer = _MARKER_DIRS[parts[hit]]
+                prefix = "/".join(parts[:hit])
             if prefix and set(prefix.split("/")) & VENDORED_DIR_PARTS:
                 continue
             if is_test_related_path(path):
                 continue
-            zones.append((f"{prefix}/" if prefix else "", renderer))
+            zone = (f"{prefix}/" if prefix else "", renderer)
+            if zone not in zones:
+                zones.append(zone)
         # Longest prefix first. The repo root ("") sorts last and so acts as
         # the fallback zone when a site is configured at the root.
         zones.sort(key=lambda z: len(z[0]), reverse=True)
@@ -104,7 +127,14 @@ class RendererMap:
 
     def checkable(self, doc_path: str) -> bool:
         """Whether the anchor class may produce findings about *doc_path*."""
-        return self.for_document(doc_path) == GITHUB
+        return self.for_document(doc_path) in _SLUGGERS
+
+    def slugger(self, doc_path: str) -> Callable[[str], str]:
+        """The heading slug function of the renderer that publishes *doc_path*.
+
+        Only meaningful where :meth:`checkable` holds; GitHub otherwise.
+        """
+        return _SLUGGERS.get(self.for_document(doc_path), github_slug)
 
     def summary(self) -> str:
         """A short label for the report, naming what was detected.
@@ -142,15 +172,8 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _CODE_SPAN_RE = re.compile(r"`([^`]*)`")
 
 
-def github_slug(heading: str) -> str:
-    """GitHub's heading-anchor slug for *heading*.
-
-    Each whitespace character becomes its own dash. Collapsing runs instead
-    turns ``SQL + dbt`` into ``sql-dbt`` where GitHub produces ``sql--dbt``,
-    because the ``+`` is stripped and the two spaces around it each survive as
-    a dash. That one character of regex --- ``\\s`` rather than ``\\s+`` ---
-    accounted for 70% of this class's findings in Phase 1's first run.
-    """
+def _rendered_text(heading: str) -> str:
+    """*heading* reduced to the text a reader sees, code spans kept verbatim."""
     # Rendered text first, but ONLY outside inline code spans. Inside a span
     # the angle brackets are literal: ``### `repowise distill <command>` ``
     # renders the word "command" and GitHub slugs it in, so treating it as a
@@ -165,7 +188,51 @@ def github_slug(heading: str) -> str:
         part = _MD_IMAGE_RE.sub("", part)
         part = _MD_LINK_TEXT_RE.sub(r"\1", part)
         rendered.append(_HTML_TAG_RE.sub("", part))
-    s = "".join(rendered).lower()
+    return "".join(rendered)
+
+
+def github_slug(heading: str) -> str:
+    """GitHub's heading-anchor slug for *heading*.
+
+    Each whitespace character becomes its own dash. Collapsing runs instead
+    turns ``SQL + dbt`` into ``sql-dbt`` where GitHub produces ``sql--dbt``,
+    because the ``+`` is stripped and the two spaces around it each survive as
+    a dash. That one character of regex --- ``\\s`` rather than ``\\s+`` ---
+    accounted for 70% of this class's findings in Phase 1's first run.
+    """
+    s = _rendered_text(heading).lower()
     s = _MARKUP_RE.sub("", s)
     s = _NON_WORD_RE.sub("", s)
     return _WHITESPACE_RE.sub("-", s).strip("-")
+
+
+# ---------------------------------------------------------------------------
+# VitePress / VuePress 2 slug algorithm (``@mdit-vue/shared`` ``slugify``)
+# ---------------------------------------------------------------------------
+
+_VP_COMBINING_RE = re.compile(r"[\u0300-\u036f]")
+_VP_CONTROL_RE = re.compile(r"[\u0000-\u001f]")
+_VP_SPECIAL_RE = re.compile(r"[\s~`!@#$%^&*()\-_+=\[\]{}|\\;:\"'\u201c\u201d\u2018\u2019<>,.?/]+")
+
+
+def vitepress_slug(heading: str) -> str:
+    """VitePress's heading-anchor slug for *heading*.
+
+    Unlike GitHub, runs of punctuation and whitespace collapse to one dash, and
+    a leading digit is prefixed with ``_``.
+    """
+    s = unicodedata.normalize("NFKD", _rendered_text(heading))
+    s = _VP_COMBINING_RE.sub("", s)
+    s = _VP_CONTROL_RE.sub("", s)
+    s = _VP_SPECIAL_RE.sub("-", s).strip("-")
+    s = re.sub(r"^(\d)", r"_\1", s)
+    return s.lower()
+
+
+#: Renderers whose slug algorithm is implemented. Anything else detected
+#: stands the anchor class down for the documents it governs.
+_SLUGGERS: dict[str, Callable[[str], str]] = {
+    GITHUB: github_slug,
+    VITEPRESS: vitepress_slug,
+    VUEPRESS: vitepress_slug,
+}

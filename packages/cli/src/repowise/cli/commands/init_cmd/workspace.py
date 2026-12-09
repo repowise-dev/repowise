@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
@@ -27,8 +28,10 @@ from repowise.cli.editor_integrations.defaults import (
     get_default_project_file_overrides,
 )
 from repowise.cli.editor_setup import (
+    is_editor_setup_disabled,
     register_editor_clients,
     resolve_editor_setup_options,
+    snapshot_agent_configs,
     write_editor_project_files,
 )
 from repowise.cli.git_exclude import keep_workspace_data_out
@@ -36,6 +39,7 @@ from repowise.cli.helpers import (
     console,
     ensure_repowise_dir,
     get_head_commit,
+    get_repowise_dir,
     load_config,
     load_state,
     resolve_explicit_provider_or_prompt,
@@ -67,10 +71,14 @@ from repowise.cli.ui import (
 )
 from repowise.cli.ui.glyphs import glyph
 from repowise.cli.ui.mode_names import pages
+from repowise.core.analysis.decisions import mining_state
+from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.source_sync import LEDGER_KEY
+from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
 from ._exit import COST_UNCONFIRMED_BUILT, exit_on_gaps
@@ -80,7 +88,7 @@ from ._interactive import (
     offer_hook_install,
     warn_unresolved_hooks,
 )
-from ._workspace_config import WorkspacePick, build_workspace_config
+from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
 from ._workspace_plan import WorkspaceAnswers, WorkspacePlan, run_workspace_plan_screen
 from ._workspace_repos import repos_primary_line, select_workspace_repos
 from .generation import (
@@ -99,6 +107,8 @@ from .persistence import (
     stamp_fresh_index,
 )
 from .reporting import show_workspace_completion
+
+logger = structlog.get_logger(__name__)
 
 
 def _run_workspace_generation(
@@ -230,9 +240,9 @@ def _run_workspace_deterministic_generation(
     # and semantic search can be built later with ``repowise reindex``.
     # A previously-persisted embedder on THIS repo counts as requested (re-init
     # case): silently dropping it to the mock would re-embed the store at a
-    # different vector width, which the LanceDB writer resolves by dropping the
-    # table. The workspace flag is computed once, before any repo config loads,
-    # so only the per-repo pin is folded in here — the flag already accounts for
+    # different vector width, which the vector store resolves by rebuilding at
+    # the new width. The workspace flag is computed once, before any repo config
+    # loads, so only the per-repo pin is folded in here: the flag already accounts for
     # the flag and env var, and re-reading them would override a caller that
     # decided otherwise. ``mock`` is not a pin anyone chose, so it does not count.
     from repowise.cli.providers.embedders import pin_names_an_embedder, template_run_embedder
@@ -322,6 +332,11 @@ class _WorkspaceCtx:
     save_key: bool = True
     #: Asked-for work a repo did not get; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
+    #: The primary's agent config bytes before any repo's editor files were
+    #: written, to name every host to restart, not only Claude Code.
+    agent_configs_before: dict[str, Any] | None = None
+    #: Explicit spend consent (``--yes``), kept separate from ``--progress json``.
+    approve_spend: bool | None = None
 
 
 @dataclass
@@ -366,6 +381,26 @@ class _RepoDocs:
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
+    """Protect a workspace member with the same writer lock as single-repo init."""
+    if ctx.dry_run:
+        return _run_workspace_member(repo, idx, total, ctx)
+
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
+
+    with init_in_progress(repo.path):
+        if try_acquire_update_lock(repo.path, None) is not None:
+            return _RepoOutcome(error="Another repowise update is writing this index. Retry init when it finishes.")
+        try:
+            run_async(recover_pending_decision_vectors(repo.path))
+            return _run_workspace_member(repo, idx, total, ctx)
+        except DecisionVectorRecoveryError as exc:
+            return _RepoOutcome(error=str(exc))
+        finally:
+            release_update_lock(repo.path)
+
+
+def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
     """Index (and optionally generate docs for) one repo in a workspace init.
 
     On pipeline failure the outcome carries ``error`` and nothing is persisted.
@@ -374,6 +409,8 @@ def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCt
         f"  [{BRAND}][{idx}/{total}][/] Indexing [bold]{repo.alias}[/bold] ({repo.path.name}){glyph('ellipsis')}"
     )
     ensure_repowise_dir(repo.path)
+    if not ctx.dry_run:
+        sweep_orphan_temps(get_repowise_dir(repo.path))
 
     # The index phase mines decisions with a model too, so it needs the provider,
     # bound to this repo: a provider that shells out runs in the repo's directory.
@@ -447,6 +484,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     from repowise.core.pipeline.modes import OrchestratorMode
 
     cost_tracker = run_cost_tracker(repo.path, repo_provider)
+    if not ctx.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -520,7 +562,7 @@ def _generate_repo_with_model(
             embedder_name_resolved=ctx.embedder_name_resolved,
             timings=index.callback.table,
             concurrency=ctx.concurrency,
-            yes=ctx.yes,
+            yes=ctx.yes if ctx.approve_spend is None else ctx.approve_spend,
             resume=ctx.resume,
             skip_tests=ctx.skip_tests,
             skip_infra=ctx.skip_infra,
@@ -546,7 +588,9 @@ def _generate_repo_with_model(
     except CostGateDeclined:
         # Declining only meant "not at that price": fall back to the free
         # template renderer rather than leave the repo with no wiki.
-        if not sys.stdin.isatty():
+        from repowise.cli.agent_events import active
+
+        if not sys.stdin.isatty() or active() is not None:
             ctx.gaps.append(f"{repo.alias}: {COST_UNCONFIRMED_BUILT}")
         console.print(
             "    [dim]Building this repo's documentation from code instead. Run "
@@ -635,8 +679,14 @@ def _repo_state(
     if repo_phase_timings:
         state["phase_timings"] = repo_phase_timings
     apply_git_history_coverage_state(state, result)
+    # Same ledger write the single-repo paths make (#6031).
+    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
-    keep_prior_documentation(state, load_state(repo_path), ctx.run_mode)
+    prior = load_state(repo_path)
+    keep_prior_documentation(state, prior, ctx.run_mode)
+    # Where each source's sync stopped, the one before the walk included.
+    if LEDGER_KEY in prior:
+        state[LEDGER_KEY] = prior[LEDGER_KEY]
     kg = getattr(result, "knowledge_graph_result", None)
     if kg is not None:
         state["knowledge_graph"] = build_kg_state(kg)
@@ -659,7 +709,11 @@ def _stamp_repo_scope(
     configured_cap = resolve_max_file_pages(config=scope_config)
     scope_embedder = _scope_embedder(ctx, docs)
     semantic = (
-        semantic_search_status(scope_embedder, getattr(result, "embed_failed_pages", 0))
+        semantic_search_status(
+            scope_embedder,
+            getattr(result, "embed_failed_pages", 0),
+            getattr(result, "vector_store", None),
+        )
         if result.generated_pages
         else "unavailable"
     )
@@ -821,6 +875,7 @@ def _workspace_init(
     test_run: bool = False,
     reasoning: str | None = None,
     yes: bool = False,
+    approve_spend: bool | None = None,
     dry_run: bool = False,
     resume: bool = False,
     force: bool = False,
@@ -874,7 +929,10 @@ def _workspace_init(
     )
     if picked is None:
         return
-    pick, plan = picked
+    named_pick, plan = picked
+    # The primary the config will end up with, so provider, embedder and editor
+    # setup read the same repo the workspace names.
+    pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
     if plan is not None:
         answers = plan.answers
@@ -898,7 +956,7 @@ def _workspace_init(
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
     ws_config = _workspace_config(pick, ask=sys.stdin.isatty() and not yes, dry_run=dry_run)
     if repo_names:
-        console.print(repos_primary_line(ws_config.default_repo, pick))
+        console.print(repos_primary_line(ws_config.default_repo, named_pick))
 
     from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
 
@@ -919,6 +977,7 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
+        approve_spend=yes if approve_spend is None else approve_spend,
         resume=resume,
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,
@@ -930,11 +989,16 @@ def _workspace_init(
         run_mode=run_mode,
         first_index=first_index,
     )
+    if not dry_run and not is_editor_setup_disabled(not editor_setup):
+        # A failed snapshot only costs the restart list its non-Claude hosts.
+        with contextlib.suppress(Exception):
+            ctx.agent_configs_before = snapshot_agent_configs(primary_repo.path)
     totals = _index_workspace_repos(selected, ctx)
 
     # A dry run writes nothing for any repo, so nothing at the workspace level.
+    repointed = False
     if not dry_run:
-        _save_workspace(
+        repointed = _save_workspace(
             ws_config,
             root,
             selected,
@@ -954,8 +1018,9 @@ def _workspace_init(
             editor_setup=editor_setup,
         )
 
-    # Last, so Connected and Auto-sync read what the hook offers left behind.
-    show_workspace_completion(
+    # Last, so Connected reads what the hook offers left behind.
+    setup = _workspace_setup(primary_repo.path, ctx, repointed=repointed)
+    completion = show_workspace_completion(
         selected=selected,
         errors=totals.errors,
         total_files=totals.total_files,
@@ -966,13 +1031,26 @@ def _workspace_init(
         provider=provider,
         docs_outcomes=totals.docs_outcomes,
         dry_run=dry_run,
-        setup=_workspace_setup(primary_repo.path, ctx),
+        setup=setup,
+        cross_repo=None if dry_run else cross_repo_finding(root),
     )
     console.print()
-    exit_on_gaps(_workspace_gaps(ctx, totals))
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    if not dry_run:
+        warn_truncated_embed_pages()
+    gaps = _workspace_gaps(ctx, totals)
+    from repowise.cli.agent_events import active
+
+    events = active()
+    if events is not None:
+        from ._agent_summary import workspace_summary
+
+        events.summary(workspace_summary(setup, completion.steps, completion.first_prompt, gaps))
+    exit_on_gaps(gaps)
 
 
-def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx) -> Any:
+def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx, *, repointed: bool) -> Any:
     """What editor setup left for the primary repo; None on a dry run, which set nothing up."""
     if ctx.dry_run:
         return None
@@ -983,7 +1061,59 @@ def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx) -> Any:
         interactive=sys.stdin.isatty() and not ctx.yes,
         first_index=ctx.first_index,
         no_editor_setup=not ctx.editor_setup,
+        configs_before=ctx.agent_configs_before,
+        claude_repointed=repointed,
     )
+
+
+def cross_repo_finding(root: Path) -> str | None:
+    """The workspace's one cross-repo finding, worded; None when none was measured.
+
+    The repo pair whose files changed together in the most work sessions, else
+    the count of contracts matched across repos. Reads what cross-repo
+    analysis just wrote.
+    """
+    try:
+        pair = _busiest_repo_pair(root)
+        links = 0 if pair else _contract_links(root)
+    except Exception:
+        # Analysis wrote these moments ago; an unreadable one costs the panel
+        # a line, never the run. Logged so a bug here is still visible.
+        logger.warning("workspace_cross_repo_finding_failed", root=str(root), exc_info=True)
+        return None
+    if pair:
+        (first, second), sessions = pair
+        noun = "work session" if sessions == 1 else "work sessions"
+        return f"{first} and {second} changed together in {sessions:,} {noun}"
+    if links:
+        noun = "contract link" if links == 1 else "contract links"
+        return f"{links:,} {noun} between repos"
+    return None
+
+
+def _busiest_repo_pair(root: Path) -> tuple[tuple[str, str], int] | None:
+    """The repo pair of the file pair that changed together in the most work sessions.
+
+    An edge's ``frequency`` counts the sessions one file pair shared. Summing
+    edges would count a session once per file pair it touched, so the largest
+    single edge is the honest count: both repos changed in at least that many
+    sessions. The dashboard's workspace welcome reads the same edge.
+    """
+    from repowise.core.workspace.cross_repo import load_overlay
+
+    overlay = load_overlay(root)
+    edges = overlay.co_changes if overlay is not None else []
+    if not edges:
+        return None
+    top = max(edges, key=lambda e: e.frequency)
+    return tuple(sorted((top.source_repo, top.target_repo))), top.frequency
+
+
+def _contract_links(root: Path) -> int:
+    from repowise.core.workspace.contracts import load_contract_store
+
+    store = load_contract_store(root)
+    return len(store.contract_links) if store is not None else 0
 
 
 def _settle_repos(
@@ -1022,9 +1152,9 @@ def _settle_repos(
         )
         if plan is not None:
             primary_repo = next(r for r in plan.selected if r.alias == plan.primary_alias)
-            # The screen defaults to the first repo; only a changed primary replaces
-            # the one an existing workspace config names.
-            primary_picked = plan.primary_alias != plan.selected[0].alias
+            # Only a primary changed from the screen's default replaces the one an
+            # existing workspace config names.
+            primary_picked = plan.primary_alias != plan.primary_default
             pick = WorkspacePick(
                 plan.selected, scan.root, plan.primary_alias, primary_repo, primary_picked
             )
@@ -1046,23 +1176,25 @@ def _save_workspace(
     editor_setup: bool,
     yes: bool,
     global_consent: bool | None = None,
-) -> None:
+) -> bool:
     """Save the indexed timestamps, run cross-repo analysis, register the primary.
 
     *global_consent* is the plan screen's answer for the global MCP entry;
-    ``None`` when the screen did not ask.
+    ``None`` when the screen did not ask. True when registering wrote a new or
+    moved global entry, which Claude Code loads only on a restart.
     """
     ws_config.save(root)
     _run_cross_repo_analysis(ws_config, root, selected, errors)
     primary_entry = ws_config.get_primary()
     if not primary_entry:
-        return
+        return False
     from repowise.cli.editor_integrations.global_mcp import (
         REGISTER_LATER_COMMAND,
         confirm_global_mcp,
     )
 
     primary_path = (root / primary_entry.path).resolve()
+    repointed = False
     if global_consent is False:
         console.print(
             "  [dim]Global Claude config left as is (this workspace only). Run "
@@ -1075,6 +1207,9 @@ def _save_workspace(
         yes=yes or global_consent is True,
         no_editor_setup=not editor_setup,
     ):
+        from ._finish import _mcp_entry_moves
+
+        repointed = _mcp_entry_moves(primary_path)
         register_editor_clients(console, primary_path)
         # The repos' .mcp.json files were written before the user-scope entry
         # existed; drop each one that entry now serves, as single-repo init does.
@@ -1084,6 +1219,7 @@ def _save_workspace(
             # Best effort: a malformed .mcp.json was already reported when written.
             with contextlib.suppress(Exception):
                 sync_project_mcp_config(Path(repo.path))
+    return repointed
 
 
 def _resolve_workspace_provider(
@@ -1109,7 +1245,9 @@ def _resolve_workspace_provider(
             # Re-resolve: interactive provider selection may just have set the
             # provider's API key in os.environ.
             answers.embedder_name_resolved = resolve_embedder(
-                answers.embedder_name, repo_path=primary_repo.path
+                answers.embedder_name,
+                repo_path=primary_repo.path,
+                provider=provider.provider_name,
             )
             console.print(
                 f"  Provider: [{VALUE}]{provider.provider_name}[/] / "
