@@ -1190,12 +1190,14 @@ def _never_flag_suffix_index(
     scans the whole path.
 
     The filter is sound because ``fnmatch.translate`` ends *each* alternative
-    with ``\\Z`` and the join keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z``),
-    so every branch has to match the whole string. A pattern whose text after
-    its last ``*`` is the literal ``S`` can therefore only match a path ending
-    in ``S``: testing it against a path that does not end in ``S`` is wasted
-    work, never a dropped match. Patterns ending in ``*`` constrain nothing at
-    the tail and stay in one always-tried group.
+    with ``\\Z`` (before Python 3.14) or ``\\z`` (Python 3.14+), and the join
+    keeps that per-branch (``(?s:A)\\Z|(?s:B)\\Z`` or
+    ``(?s:A)\\z|(?s:B)\\z``), so every branch has to match the whole string.
+    A pattern whose text after its last ``*`` is the literal ``S`` can
+    therefore only match a path ending in ``S``: testing it against a path
+    that does not end in ``S`` is wasted work, never a dropped match. Patterns
+    ending in ``*`` constrain nothing at the tail and stay in one always-tried
+    group.
 
     Branches keep their translated form, so ``fnmatch``'s atomic groups
     behave as in the single alternation; order is irrelevant to a boolean.
