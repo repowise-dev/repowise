@@ -182,6 +182,18 @@ def test_a_production_run_names_its_window_and_deploy() -> None:
     )
 
 
+def test_an_error_run_claims_each_samples_release_not_an_unknown_deploy() -> None:
+    def error(commit: str | None) -> dict:
+        run = _production(commit)
+        run.kind = "error_event"
+        return run_status(run, None)["window"]
+
+    assert error(None)["claim"] == (
+        "in production over 2026-10-30 to 2026-11-26, each sample read at the release it names"
+    )
+    assert error("b" * 40)["claim"].endswith(f"deployed {'b' * 12}")
+
+
 def test_only_a_production_run_carries_a_window() -> None:
     for workload_class in ("entry_point", "load_test", "unit_test", "benchmark"):
         run = run_status(_run("r1", "w", "a" * 40, workload_class=workload_class), None)

@@ -51,6 +51,47 @@ DOCTOR_COMMAND = "repowise doctor"
 #: Brings an index written by an older repowise up to date.
 UPDATE_COMMAND = "repowise update"
 
+#: Error trackers by the name a person knows them by.
+ERROR_TRACKERS = {"sentry": "Sentry", "opentelemetry": "OpenTelemetry"}
+#: The secret the ``repowise-sentry`` plugin reads its token from.
+SENTRY_TOKEN_ENV = "REPOWISE_PLUGIN_SENTRY_TOKEN"
+#: What the OpenTelemetry Collector adds to write what ``evidence add`` reads.
+OTEL_COLLECTOR_SNIPPET = """exporters:
+  file:
+    path: ./traces.json
+service:
+  pipelines:
+    traces: {exporters: [file]}"""
+_SENTRY_PURPOSE = (
+    "Connect production errors from Sentry, so each error group names the function it was "
+    "raised in. Ask the person once for the Sentry organization and project slugs (<org>, "
+    "<project>) and to create a Sentry internal-integration token (scopes org:read, "
+    f"project:read, event:read) and save it themselves as {SENTRY_TOKEN_ENV}=<token> in "
+    ".repowise/.env, so later syncs have it. Never ask for the token in the chat and never "
+    "make one up; once it is saved, run the sync without setting it. Replace <path> with the "
+    "directory the deployed app's code lives in (a container's /app; leave that step out when "
+    "the app runs from this checkout). A group names a function only when its sample's "
+    "release is the deployed commit's full SHA: check that the code or its deploy sets the "
+    "SDK's release to it (release= in the SDK's init, or SENTRY_RELEASE=<sha> where it "
+    "deploys), and tell the person when it does not. With no token, store any event's JSON "
+    "(the event page's JSON link) instead: "
+    "repowise evidence add event.json --workload <service> --runtime-root <path>."
+)
+#: Appended to the OpenTelemetry offer's purpose: the commit each sample is placed at.
+_OTEL_RELEASE = (
+    " A group names a function only when the service reports the deployed commit's full SHA: "
+    "check that its deploy sets OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=<sha> (or "
+    "service.version to the SHA), and tell the person when it does not."
+)
+_OTEL_PURPOSE = (
+    "Connect production errors from OpenTelemetry, so each error group names the function it "
+    "was raised in. Add this file exporter to the Collector's config (keep the exporters its "
+    "traces pipeline already lists), copy the traces.json it writes here and replace <path> "
+    "with the directory the service's code lives in (a container's /app; leave "
+    "--runtime-root out when it runs from this checkout). The run is named after the "
+    "service.name the file holds."
+)
+
 # A report glob ``coverage add`` expands itself, so no shell may expand it first.
 _GLOB = re.compile(r"[*?\[\]{}]")
 
@@ -420,9 +461,14 @@ def evidence_setup(
         if covered and unit.get("test_timings") and _timings_ran(root, stack, head)
     }
     leads = runtime is None or runtime.leads
-    first = _next_call(
+    errors = (
+        None if coverage_only or runtime is None else errors_offer(root, runtime.error_reporters)
+    )
+    # The error tracker comes last: it needs the person's token, everything runnable first.
+    runnable = _next_call(
         root, planned, indexed=indexed, covered=covered, done=done, ran=ran, leads=leads
     )
+    first = runnable or _errors_call(errors)
     # The entry point a call leads with is its steps, so ``optional`` names only the others.
     lead = None if leads else _lead_target(planned)
     led = lead if lead is not None and _leads_with(first, lead) else None
@@ -453,6 +499,8 @@ def evidence_setup(
         "next_call": next_call,
         "reason": reason,
     }
+    if errors is not None:
+        plan["errors"] = _errors_block(errors, called=runnable is None)
     if ci is not None:
         plan["ci"] = ci_snippet(stacks, ci, branch)
     return plan
@@ -497,6 +545,74 @@ def _timings_ran(repo_root: Path, stack: Stack, head: str | None) -> bool:
     found = discover_artifacts(repo_root, globs=[pattern])
     rel = [p.resolve().relative_to(repo_root.resolve()).as_posix() for p in found]
     return bool(rel) and _measures(repo_root, rel, head)
+
+
+def errors_reporter(reporters: Iterable[tuple[str, str]]) -> tuple[str, list[str]] | None:
+    """The one error tracker to offer and the manifests that declare it, from
+    ``(source, manifest)`` pairs (:func:`~.runtime_setup.error_reporters`): Sentry
+    when declared, whose plugin syncs every window, else OpenTelemetry."""
+    pairs = list(reporters)
+    if not pairs:
+        return None
+    source = "sentry" if any(s == "sentry" for s, _ in pairs) else "opentelemetry"
+    return source, sorted({m for s, m in pairs if s == source})
+
+
+def errors_offer(root: Path, reporters: Iterable[tuple[str, str]]) -> dict[str, Any] | None:
+    """How to connect the error tracker the code reports to, as a call; None with none.
+
+    Sentry: install ``repowise-sentry``, name the organization and project, then
+    sync with the token in the environment. OpenTelemetry: the Collector's
+    ``file`` exporter, then ``evidence add`` on what it wrote.
+    """
+    chosen = errors_reporter(reporters)
+    if chosen is None:
+        return None
+    source, declared = chosen
+    if source == "sentry":
+        steps = [
+            _step(root, "", "pip install repowise-sentry"),
+            _step(root, "", "repowise config set plugins.sentry.org <org>"),
+            _step(root, "", "repowise config set plugins.sentry.projects <project>"),
+            _step(root, "", "repowise config set plugins.sentry.runtime_root <path>"),
+            # No `env`: the person saves the token in .repowise/.env, which the
+            # plugin reads; a placeholder set here would win over it.
+            _step(root, "", "repowise sources sync --source sentry"),
+        ]
+        return {
+            "source": source,
+            "declared_in": declared,
+            "purpose": _SENTRY_PURPOSE,
+            "steps": steps,
+        }
+    return {
+        "source": source,
+        "declared_in": declared,
+        "purpose": _OTEL_PURPOSE + _OTEL_RELEASE,
+        "collector": OTEL_COLLECTOR_SNIPPET,
+        "steps": [
+            _step(
+                root,
+                "",
+                "repowise evidence add traces.json --runtime-root <path>",
+            )
+        ],
+    }
+
+
+def _errors_block(errors: dict[str, Any], *, called: bool) -> dict[str, Any]:
+    """The plan's ``errors``: the tracker and where it is declared, and its call
+    unless ``next_call`` already is that call (one copy of it in the plan)."""
+    if called:
+        return {"source": errors["source"], "declared_in": errors["declared_in"]}
+    return errors
+
+
+def _errors_call(errors: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The offer as a ``next_call``: what it is for and its steps."""
+    if errors is None:
+        return None
+    return {k: v for k, v in errors.items() if k in ("purpose", "collector", "steps")}
 
 
 def _offers_runtime(planned: Sequence[dict[str, Any]]) -> bool:
@@ -736,11 +852,14 @@ __all__ = [
     "COVERAGE_SETUP",
     "COVERAGE_STATUS_COMMAND",
     "DOCTOR_COMMAND",
+    "ERROR_TRACKERS",
     "EVIDENCE_SETUP",
     "INIT_COMMAND",
     "SETUP_COMMAND",
     "UPDATE_COMMAND",
     "coverage_ingest_line",
+    "errors_offer",
+    "errors_reporter",
     "evidence_setup",
     "load_runtime_offer",
     "offered_classes",

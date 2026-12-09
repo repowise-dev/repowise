@@ -223,9 +223,8 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # Its test runs on each side as the behaviour check.
     assert serve["verify"] == (
         "repowise perf measure --save before "
-        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
-        "before the change, "
-        "then --against before after it"
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>\n'
+        "repowise perf measure --against before -- <command that runs w-r1>"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
     assert (serve["share"], serve["share_low"], serve["share_high"]) == (0.1, 0.08, 0.12)

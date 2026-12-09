@@ -28,6 +28,7 @@ The plugin API is experimental. Read [Stability](#stability) before you publish.
 | Team shortcut command | `cli-command` | Wraps a repowise workflow your team runs often in one command |
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
 | Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, install [`repowise-postgres`](../../plugins/repowise-postgres/) |
+| Production errors | `evidence-source` | Reads an error tracker's issues on a schedule and stores them as production `error_event` runs, each placed on the function that raised it. For Sentry, install [`repowise-sentry`](../../plugins/repowise-sentry/) |
 | Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
 
 ## Quickstart
@@ -199,6 +200,7 @@ own and tested against every change to repowise:
 |--------|------|--------------|
 | [repowise-linear](../../plugins/repowise-linear/) | `issue-source` | Links commits to Linear issues, by the identifier in the message or the pull request Linear's GitHub or GitLab integration attached, so a commit tied to a Linear bug counts as a fix in prior defects, change risk and health. Labels decide which issues are bugs ([README](../../plugins/repowise-linear/README.md)) |
 | [repowise-postgres](../../plugins/repowise-postgres/) | `evidence-source` | Reads `pg_stat_statements` through a read-only role and stores each window since the last sync as a production `statement_stats` run |
+| [repowise-sentry](../../plugins/repowise-sentry/) | `evidence-source`, `issue-source` | Reads a Sentry project's unresolved issues and each one's latest event, and stores each window since the last sync as a production `error_event` run: the function that raises each error, the route it breaks, the tests that cover it. With the same settings, a commit Sentry records as resolving an error counts as a fix in prior defects, change risk and health ([README](../../plugins/repowise-sentry/README.md)) |
 
 ## Community plugins
 

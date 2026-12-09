@@ -6,10 +6,14 @@ from repowise.core.entry_candidacy import (
     GLUE_STEMS,
     boots_application,
     conventional_entry_stems,
+    declared_program_start,
     declares_java_main,
     entry_point_depth,
+    is_cargo_binary_path,
     is_glue_leaf,
     not_an_execution_start,
+    python_declares_only,
+    shell_launched_paths,
 )
 from repowise.core.generation.entry_points import (
     entry_point_rank_key,
@@ -234,3 +238,102 @@ def test_example_entries_rank_after_the_systems_own():
         "src/cli.py",
         "samples/app/App.java",
     ]
+
+
+def test_a_header_is_never_an_execution_start():
+    assert not_an_execution_start("tools/viewer/app.h", "cpp")
+    assert not_an_execution_start("include/main.hpp", "cpp")
+    assert not not_an_execution_start("tools/viewer/app.cc", "cpp")
+
+
+def test_cargo_binary_paths_follow_cargo_layout():
+    assert is_cargo_binary_path("src/main.rs")
+    assert is_cargo_binary_path("nexus/src/bin/nexus.rs")
+    assert is_cargo_binary_path("db/src/bin/tqdb/main.rs")
+    assert not is_cargo_binary_path("bindings/rust/src/lib.rs")
+    assert not is_cargo_binary_path("sim/src/server.rs")
+    assert not is_cargo_binary_path("src/bin/helpers/util.rs")
+
+
+def test_go_program_start_reads_the_package_clause():
+    main = "// Copyright\n//go:build linux\n\npackage main\n\nfunc main() {\n}\n"
+    assert declared_program_start("go", "cmd/d/d.go", main, whole=True, named=False)
+    lib = "package ipnserver\n\nfunc Serve() {}\n"
+    assert declared_program_start("go", "server.go", lib, whole=True, named=True) is False
+    helper = "package main\n\nvar x = 1\n"
+    assert declared_program_start("go", "cmd/d/flags.go", helper, whole=True, named=False) is False
+    assert declared_program_start("go", "cmd/d/flags.go", helper, whole=False, named=False) is None
+
+
+def test_python_program_start():
+    guard = "def main(): ...\n\nif __name__ == \"__main__\":\n    main()\n"
+    assert declared_program_start("python", "x.py", guard, whole=True, named=False)
+    schema = "from dataclasses import dataclass\n\n@dataclass\nclass Server:\n    url: str\n"
+    assert declared_program_start("python", "server.py", schema, whole=True, named=True) is False
+    # Only a named file pays the parse; a long file is left to its name.
+    assert declared_program_start("python", "server.py", schema, whole=True, named=False) is None
+    assert declared_program_start("python", "server.py", schema, whole=False, named=True) is None
+    assert declared_program_start("python", "app.py", "app = App()\n", whole=True, named=True) is None
+
+
+def test_python_declares_only():
+    assert python_declares_only("")
+    assert python_declares_only('"""Doc."""\nimport os\n__all__ = ["f"]\ndef f(): pass\n')
+    assert not python_declares_only("import os\nmain()\n")
+    assert not python_declares_only("app = Litestar([])\n")
+    assert not python_declares_only("def broken(:\n")
+    gated = (
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from x import Y\n"
+        "try:\n    import ujson as json\nexcept ImportError:\n    import json\n"
+        "class Server:\n    url: str\n"
+    )
+    assert python_declares_only(gated)
+    assert not python_declares_only("if True:\n    start()\n")
+
+
+def test_shell_launched_paths_follow_cd_and_skip_variables():
+    text = "cd tools\n./run.py\npython3 sub/x.py\n$DIR/y.py\n# ./z.py\n"
+    assert shell_launched_paths("launch.sh", text) == {"tools/run.py", "tools/sub/x.py"}
+    # A launcher may be run from its own directory or from the repo root.
+    assert shell_launched_paths("scripts/go.sh", "python main.py\n") == {
+        "scripts/main.py",
+        "main.py",
+    }
+
+
+def test_a_program_named_for_its_folder_is_a_conventional_name():
+    ranked = rank_entry_point_paths(
+        ["cmd/zz/helper.go", "cmd/daemon/daemon.go", "crates/api/src/bin/apid.rs"]
+    )
+    assert ranked[-1] == "cmd/zz/helper.go"
+
+
+def test_reach_orders_program_mains_by_how_much_they_run():
+    paths = ["cmd/addlicense/main.go", "cmd/daemon/daemon.go", "cmd/tool/main.go"]
+    reach = {"cmd/addlicense/main.go": 2, "cmd/daemon/daemon.go": 900, "cmd/tool/main.go": 3}
+    assert rank_entry_point_paths(paths, reach=reach)[0] == "cmd/daemon/daemon.go"
+    # Without a graph the order is the one the names and depth give.
+    assert rank_entry_point_paths(paths)[0] == "cmd/addlicense/main.go"
+    # A band, not the count: a near tie still falls to depth.
+    near = {"src/main.py": 40, "a/b/c/main.py": 50}
+    assert rank_entry_point_paths(list(near), reach=near)[0] == "src/main.py"
+
+
+def test_execution_reach_counts_repository_files_only():
+    import networkx as nx
+
+    from repowise.core.generation.entry_points import execution_reach
+
+    g = nx.DiGraph()
+    g.add_nodes_from(["main.go", "a.go", "b.go"], node_type="file")
+    g.add_node("fmt", node_type="external")
+    g.add_edges_from([("main.go", "a.go"), ("a.go", "b.go"), ("a.go", "fmt")])
+
+    class _Builder:
+        def file_subgraph(self):
+            return g
+
+    assert execution_reach(_Builder(), ["main.go", "b.go", "missing.go"]) == {
+        "main.go": 2,
+        "b.go": 0,
+    }

@@ -28,6 +28,7 @@ from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.update_lock import (
+    describe_stuck_lock,
     init_in_progress,
     release_update_lock,
     try_acquire_update_lock,
@@ -565,6 +566,9 @@ def _record_instruction_source(source: str | None) -> None:
 
 def _run_init(opts: InitOptions) -> None:
     """The whole init, one repo or a workspace; exits 2 when it finishes with gaps."""
+    from repowise.core.persistence.vector_store import reset_truncated_embed_count
+
+    reset_truncated_embed_count()
     start = time.monotonic()
     _record_instruction_source(opts.source)
     repo_path = resolve_repo_path(opts.path)
@@ -601,10 +605,16 @@ def _run_init(opts: InitOptions) -> None:
         # because `update` learns of it only in `_acquire_update_lock` — a run
         # that already holds the update lock keeps writing the same store. Taking
         # the update lock too is what makes the marker mean something.
-        if try_acquire_update_lock(repo_path, None) is not None:
-            raise click.ClickException(
-                "Another `repowise update` is already running on this repo. "
-                "Run `repowise init` again when it finishes."
+        owner = try_acquire_update_lock(repo_path, None)
+        if owner is not None:
+            # Retrying cannot help while the owner lives, so say who it is and,
+            # once it has held the lock too long, how to clear it.
+            stuck = describe_stuck_lock(owner)
+            raise reasoned_error(
+                f"Another `repowise update` (pid {owner.get('pid')}) is already running "
+                "on this repo. Run `repowise init` again when it finishes."
+                + (f" {stuck}" if stuck else ""),
+                reason="update_running",
             )
         try:
             if not opts.dry_run:
@@ -638,7 +648,12 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
         )
     # Each one is an analysis step the pipeline skipped on an error.
     if run.run_warnings:
+        from repowise.cli.platform import telemetry
+
+        from ._exit import warning_kinds
+
         run.gaps.append(f"{len(run.run_warnings):,} warning(s) while indexing (see above)")
+        telemetry.add_command_outcome(warning_kinds=warning_kinds(run.run_warnings))
     if get_head_commit(repo_path) is None:
         # Said, not a gap: the code index is complete, only history is missing.
         note = (

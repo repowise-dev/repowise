@@ -319,6 +319,8 @@ def test_driver_errors_map_to_the_seam_and_hide_the_url(db, error, expected, tex
     with pytest.raises(expected, match=text) as caught:
         _fetch(db, _request())
     assert SECRET not in str(caught.value) and REMOTE not in str(caught.value)
+    # Only a rejected password asks for new credentials.
+    assert getattr(caught.value, "reauth", False) is ("password authentication" in str(error))
 
 
 async def _never_store(batch):

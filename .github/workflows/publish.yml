@@ -121,6 +121,10 @@ jobs:
     name: Create GitHub Release
     needs: [build-web, build-python]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download web artifact
@@ -135,12 +139,26 @@ jobs:
           name: dist
           path: ./dist/
 
+      - name: Generate SHA256SUMS
+        run: |
+          # Use the filenames users get from the release, without staging directories.
+          (cd artifacts && sha256sum repowise-web.tar.gz) > SHA256SUMS
+          (cd dist && sha256sum *.whl *.tar.gz) >> SHA256SUMS
+
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-checksums: SHA256SUMS
+          create-storage-record: false
+
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/repowise-web.tar.gz
-            dist/*
+            dist/*.whl
+            dist/*.tar.gz
+            SHA256SUMS
           generate_release_notes: true
 
   # ---------------------------------------------------------------------------

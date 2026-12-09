@@ -25,6 +25,7 @@ and superseded as one.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -34,7 +35,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -46,8 +47,10 @@ from repowise.core.utc import as_utc
 from .format_v1 import EVIDENCE_FORMAT, EvidenceDocument, EvidenceFormatError, parse_evidence
 from .ingest import PRODUCTION_FLAG_REFUSAL, EvidenceCaps, RunProvenance
 from .kinds import FLAG_WORKLOAD_CLASSES, LOCATION_JOINS, ROUTE_JOINS, evidence_kinds
+from .profile_formats.error_run import ErrorRun
 
 if TYPE_CHECKING:
+    from .commit_chain import CommitChain
     from .sources import SourceBatch
 
 _log = logging.getLogger(__name__)
@@ -77,6 +80,10 @@ def _bad_option(option: str, message: str) -> EvidenceRefusedError:
 
 #: Why a profile (or Go output) is refused with no checkout.
 _NEEDS_CHECKOUT = "this file is read against the checkout's source; name an existing checkout."
+#: The runtime root of an error file read with no checkout and none given: no
+#: absolute frame path is under it, so only frames placed by name (JVM, .NET)
+#: or anchored on the index (a relative in-app path) can join.
+_NO_CHECKOUT_ROOT = "/repowise-no-checkout"
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,8 @@ class PreparedEvidence:
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    #: An error file's groups and raw frames, still to join (:mod:`.error_convert`).
+    errors: ErrorRun | None = None
     #: How many profile files the run was merged from.
     profiles: int = 1
     #: The repo-relative directory the file (or every file) was read from
@@ -120,7 +129,7 @@ class StoredEvidence:
 
 
 def check_options(
-    workload: str,
+    workload: str | None,
     workload_class: str | None,
     environment: str,
     commit: str | None,
@@ -135,7 +144,8 @@ def check_options(
     :func:`~.ingest.run_class`). ``production`` passes only when *verified*:
     a host that checked who sent the run (CI with OIDC), never a flag.
     *command* (``--command``), when given, is one line of text
-    (:func:`_check_command`).
+    (:func:`_check_command`). *workload* None is named by the file, once it
+    is read (an error file's one service).
     """
     _check_command(command)
     if workload_class == "production" and not verified:
@@ -147,7 +157,7 @@ def check_options(
         raise _bad_option(
             "--class", f"{workload_class!r} is not one of {', '.join(FLAG_WORKLOAD_CLASSES)}."
         )
-    if not workload.strip():
+    if workload is not None and not workload.strip():
         raise _bad_option("--workload", "name the workload that ran.")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", environment):
         raise _bad_option("--environment", "one word of up to 32 letters, digits, '.', '_' or '-'.")
@@ -473,6 +483,7 @@ def prepare_evidence(
     text: str | None = None
     doc: EvidenceDocument | None = None
     run: Any = None
+    errors: ErrorRun | None = None
     run_time: datetime | None = None
     try:
         if not data.strip():
@@ -487,10 +498,14 @@ def prepare_evidence(
         else:
             reader = profile_formats.get(fmt)
             # A profile's frames, and Go output's packages, are placed on the
-            # checkout; the other report formats name their files already.
+            # checkout; the other report formats name their files already. An
+            # error file without one is checked through a host's commit record
+            # (:func:`store_evidence`), else joins no frame.
             if checkout_root is None and (reader.read is not None or reader.needs_checkout):
                 raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
-            if reader.to_v1 is not None:
+            if reader.read_errors is not None:
+                errors = reader.read_errors(data)
+            elif reader.to_v1 is not None:
                 text = json.dumps(reader.convert_to_v1(data, name, checkout_root), sort_keys=True)
                 doc = parse_evidence(text)
                 run_time = reader.run_time(data) if reader.run_time is not None else None
@@ -510,17 +525,19 @@ def prepare_evidence(
             f"every one of the {len(doc.entries):,} tests in {name} errored, so the run timed no test",
             "read the test run's output for the error that stopped every test, fix it, then run it again",
         )
-    _check_value_kind(fmt, doc, run, value_kind)
+    _check_value_kind(fmt, doc, run if errors is None else errors, value_kind)
     return PreparedEvidence(
         format=fmt,
         checkout_root=checkout_root,
-        commit=_measured_commit(commit, fmt, doc),
+        # An error file's samples carry their own commits (:mod:`.error_convert`).
+        commit=commit if errors is not None else _measured_commit(commit, fmt, doc),
         value_kind=value_kind,
         dirty=dirty if dirty is not None or doc is None else doc.dirty,
         text=text,
         doc=doc,
         run=run,
-        measured_at=_file_time(doc, run, run_time),
+        errors=errors,
+        measured_at=errors.window[1] if errors is not None and errors.window else _file_time(doc, run, run_time),
     )
 
 
@@ -657,7 +674,7 @@ def _with_runtime_root(prepared: PreparedEvidence, runtime_root: str | None) -> 
     root = runtime_root_option(runtime_root)
     if root is None:
         return prepared
-    if prepared.run is None:
+    if prepared.run is None and prepared.errors is None:
         raise _bad_option(
             "--runtime-root",
             f"a {prepared.format} file names its files already; only a profile's frames "
@@ -717,6 +734,10 @@ def _check_value_kind(
                 f"the file's value_kind is {doc.value_kind}; --value-kind only names "
                 "the clock of a converted profile, so pass the same or none.",
             )
+        return
+    if isinstance(run, ErrorRun):
+        if value_kind is not None:
+            raise _bad_option("--value-kind", f"a {fmt} file counts errors; it has no clock, so leave it out.")
         return
     if value_kind is None and run.value_kind is None:
         raise _bad_option(
@@ -843,6 +864,8 @@ async def store_evidence(
     command: str | None = None,
     ran_at: datetime | None = None,
     window: tuple[datetime, datetime] | None = None,
+    history: CommitChain | None = None,
+    read_text: Callable[[str], str | None] | None = None,
 ) -> StoredEvidence:
     """Join *prepared* to the index of *repo* (a repository row) and store the run.
 
@@ -859,7 +882,19 @@ async def store_evidence(
     none covers; refused for a file that states one.
     *command* is the command line that ran the workload (``--command``,
     checked here too, since a host may call this directly); without it the
-    profile's own, when it names one (:attr:`ProfileRun.command`). Raises
+    profile's own, when it names one (:attr:`ProfileRun.command`).
+    *history* is the indexed commit's first-parent chain, for a host that
+    keeps the index but not the clone (:mod:`.commit_chain`): given, a run's
+    commit is compared with the indexed one through it and git is never
+    asked, and the index is taken as read from a clean clone. *read_text*
+    reads the indexed code for such a host: a repo-relative ``/``-separated
+    path (a key: never URL-decoded or passed as an argument) to the text at
+    the indexed commit, None when it holds no such file. Given, frames are
+    placed on what it reads in place of the checkout's files, for a run
+    whose code reads the same as the indexed code (:func:`_indexed_reader`):
+    the file as git holds it there, looked up by its exact name, never a
+    build output git does not hold. With no checkout, :func:`ingest_evidence`
+    takes error files only; a profile comes here. Raises
     :class:`EvidenceRefusedError`, before anything is written, for a profile
     that ran bundled or compiled code of the checkout or a class the kind
     does not take.
@@ -889,7 +924,11 @@ async def store_evidence(
     # Only a profile's frames are checked against the indexed commit; every
     # other kind keeps the uncommitted-edit check alone.
     code, dirty = _code_state(
-        root, prepared.commit, index_commit if _is_profile(prepared) else None, prepared.dirty
+        root,
+        prepared.commit,
+        index_commit if _is_profile(prepared) else None,
+        prepared.dirty,
+        history,
     )
     changed = code.changed
 
@@ -897,10 +936,23 @@ async def store_evidence(
     if prepared.run is not None:
         if root is None:  # prepare_evidence refuses this first; kept for the type
             raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
+        indexed = _profile_indexed_reader(read_text, prepared, index_commit, code, dirty)
         conversion, changed, code = await _convert(
-            session, repo.id, prepared, root, code
+            session, repo.id, prepared, root, code, indexed
         )
         text = json.dumps({**conversion.document, **_runtime_fields(prepared)}, sort_keys=True)
+        doc = parse_evidence(text)
+    elif prepared.errors is not None:
+        text, environment = await _convert_errors(
+            session,
+            repo.id,
+            prepared,
+            index_commit,
+            workload,
+            environment,
+            history,
+            None if read_text is None else _indexed_reader(read_text, not dirty),
+        )
         doc = parse_evidence(text)
 
     doc = _with_window(doc, window)
@@ -915,7 +967,7 @@ async def store_evidence(
     doc = await _placed_tests(session, repo.id, doc, prepared.report_dir)
     # Caps before the join: what is cut is counted as truncated, never read.
     join_doc, cut = cap_entries(doc)
-    samples = _sample_code(spec, root, join_doc, index_commit)
+    samples = _sample_code(spec, root, join_doc, index_commit, history)
     paths = entry_paths(join_doc)
     origins = await load_origins(session, repo.id, paths)
     joined = join_entries(
@@ -1413,7 +1465,11 @@ async def _workload_cap_refusal(
 
 
 def _sample_code(
-    spec: Any, root: Path | None, doc: EvidenceDocument, index_commit: str | None
+    spec: Any,
+    root: Path | None,
+    doc: EvidenceDocument,
+    index_commit: str | None,
+    history: CommitChain | None = None,
 ) -> dict[str | None, Any] | None:
     """The :class:`~.error_groups.SampleCode` of each distinct sample commit of
     an error document, compared with the indexed commit once per commit; None
@@ -1423,7 +1479,8 @@ def _sample_code(
     index with no commit, or a checkout whose edits git cannot list joins no
     frame. A production sample ran its commit's committed code, so the files
     that differ between that commit and the indexed one join nothing, nor do
-    the files the index read with uncommitted edits.
+    the files the index read with uncommitted edits. With *history* (a host
+    with no clone) the commits are compared through it instead of git.
     """
     from .error_groups import RELEASE_UNKNOWN, SampleCode
 
@@ -1431,16 +1488,20 @@ def _sample_code(
         return None
     out: dict[str | None, Any] = {None: SampleCode(refused=RELEASE_UNKNOWN)}
     commits = {e["sample_commit"] for e in doc.entries} - {None}
-    edits = _index_edits(root, index_commit) if commits else frozenset()
+    edits = _index_edits(root, index_commit, history) if commits else frozenset()
     for commit in commits:
-        out[commit] = _one_sample(root, commit, index_commit, edits)
+        out[commit] = _one_sample(root, commit, index_commit, edits, history)
     return out
 
 
-def _index_edits(root: Path | None, index_commit: str | None) -> frozenset[str] | None:
+def _index_edits(
+    root: Path | None, index_commit: str | None, history: CommitChain | None = None
+) -> frozenset[str] | None:
     """The files the index may have read with uncommitted edits: those that
     differ from HEAD when the checkout is at the indexed commit; None when git
-    cannot say."""
+    cannot say. A host with *history* and no checkout has none: it indexed a
+    clean clone."""
+    del history  # the checkout, when there is one, still says what it edited
     if root is None or index_commit is None:
         return frozenset()
     at_head, uncommitted = _head_state(root, index_commit)
@@ -1448,7 +1509,11 @@ def _index_edits(root: Path | None, index_commit: str | None) -> frozenset[str] 
 
 
 def _one_sample(
-    root: Path | None, commit: str, index_commit: str | None, edits: frozenset[str] | None
+    root: Path | None,
+    commit: str,
+    index_commit: str | None,
+    edits: frozenset[str] | None,
+    history: CommitChain | None = None,
 ) -> Any:
     """One sample commit's :class:`~.error_groups.SampleCode` (see :func:`_sample_code`)."""
     from .error_groups import INDEX_COMMIT_UNKNOWN, RELEASE_UNREADABLE, SampleCode
@@ -1457,7 +1522,20 @@ def _one_sample(
         return SampleCode(refused=INDEX_COMMIT_UNKNOWN)
     if edits is None:
         return SampleCode(refused=RELEASE_UNREADABLE)
+    if history is not None:
+        # The same answers as git's below, read from the host's record: a
+        # commit off it (or a record of another index) is one it cannot read.
+        changed = history.paths_between(index_commit, commit)
+        if changed is None:
+            return SampleCode(refused=RELEASE_UNREADABLE)
+        if commit == index_commit:
+            return SampleCode(changed=edits, changed_reason="dirty_file")
+        return SampleCode(changed=changed | edits)
     if commit == index_commit:
+        # Nothing is diffed at the indexed commit, so ask git that it holds it
+        # (a shallow clone or a copied index may not): its lines are read from it.
+        if not _is_commit(root, commit):
+            return SampleCode(refused=RELEASE_UNREADABLE)
         return SampleCode(changed=edits, changed_reason="dirty_file")
     changed = _paths_between(root, index_commit, commit) if _is_commit(root, commit) else None
     if changed is None:
@@ -1491,6 +1569,9 @@ def _stack_summary(
         return []
     summary["frames_truncated"] = sum(e["frames_cut"] for e in doc.entries)
     groups = sum(n for reason, n in joined.unlinked.items() if reason in RELEASE_REASONS)
+    # A window spans deploys, so each sample is checked at its own release, never the
+    # run's: every kept group whose release was not refused (RELEASE_REASONS) was.
+    summary["samples_checked"] = len(joined.rows) - groups
     if not groups:
         return []
     return [
@@ -1507,6 +1588,13 @@ def _stack_summary(
             ),
         }
     ]
+
+
+def read_kind(prepared: PreparedEvidence) -> str:
+    """The kind *prepared* holds: its document's, else an error file's or a profile's."""
+    if prepared.doc is not None:
+        return prepared.doc.kind
+    return "error_event" if prepared.errors is not None else "profile"
 
 
 def _is_profile(prepared: PreparedEvidence) -> bool:
@@ -1677,6 +1765,8 @@ async def ingest_evidence(
     require_checkout: bool = True,
     command: str | None = None,
     runtime_root: str | None = None,
+    history: CommitChain | None = None,
+    read_text: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
     """Read *data*, join it to the index of *repo* and store the run; what ``evidence add`` does.
 
@@ -1693,7 +1783,10 @@ async def ingest_evidence(
     --format json`` prints. Raises :class:`EvidenceRefusedError` for a file or
     option it will not take, and for a file that is not of *expect_kind* when given.
     *require_checkout* False takes a checkout that is not a directory as none
-    (stored as no ``checkout_root``): only for v1 entries, which read no source.
+    (stored as no ``checkout_root``): only for v1 entries, which read no source,
+    and error files, whose samples are then checked through *history*
+    (:func:`store_evidence`) or join no frame. *read_text* is
+    :func:`store_evidence`'s.
     """
     commit = commit.lower() if commit is not None else None
     check_options(workload, workload_class, environment, commit, verified=verified, command=command)
@@ -1721,10 +1814,10 @@ async def ingest_evidence(
         max_file_mb=max_file_mb,
         runtime_root=runtime_root,
     )
-    read_kind = prepared.doc.kind if prepared.doc is not None else "profile"
-    if expect_kind is not None and read_kind != expect_kind:
+    kind = read_kind(prepared)
+    if expect_kind is not None and kind != expect_kind:
         raise EvidenceRefusedError(
-            "invalid_evidence", f"{name} holds a {read_kind} run, not a {expect_kind} run"
+            "invalid_evidence", f"{name} holds a {kind} run, not a {expect_kind} run"
         )
     stored = await store_evidence(
         session,
@@ -1740,6 +1833,8 @@ async def ingest_evidence(
         verified=verified,
         measured_at=measured_at,
         command=command,
+        history=history,
+        read_text=read_text,
     )
     return stored.payload
 
@@ -1752,6 +1847,8 @@ async def ingest_batch(
     repo_path: Path,
     checkout_root: Path | None = None,
     caps: EvidenceCaps | None = None,
+    history: CommitChain | None = None,
+    read_text: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
     """Store one :class:`~.sources.SourceBatch` the way :func:`ingest_evidence` stores a file.
 
@@ -1768,7 +1865,10 @@ async def ingest_batch(
     packages are placed on the source). A batch of entries, or of bytes in a
     format that names its files (v1, benchmark and test reports), reads no
     source, so a host with no checkout (hosted) passes one that does not
-    exist and the run stores none.
+    exist and the run stores none. Error bytes read no source either; such
+    a host passes *history* (:mod:`.commit_chain`) so their samples are
+    checked against the indexed commit, and may pass *read_text*
+    (:func:`store_evidence`) so frames that need source are placed.
     """
     from .sources import SOURCE_COLUMN, batch_v1
 
@@ -1818,6 +1918,8 @@ async def ingest_batch(
                 # prepare_evidence refuses profile bytes with no checkout itself.
                 require_checkout=False,
                 runtime_root=batch.runtime_root,
+                history=history,
+                read_text=read_text,
             )
     except EvidenceRefusedError as exc:
         field = _BATCH_FIELDS.get(exc.option or "")
@@ -1854,15 +1956,16 @@ async def _convert(
     prepared: PreparedEvidence,
     root: Path,
     code: _CodeState,
+    indexed: Callable[[str], Sequence[str] | None] | None = None,
 ) -> tuple[Any, frozenset[str]]:
     """*prepared*'s profile run, its frames joined to the index at *root*, as a
     v1 document (or a refusal), and *code*'s changed files less those the
     resolver checked function by function (:func:`_working_tree_files`).
 
     A frame's path is read under the runtime root (*prepared*'s, else *root*);
-    its source always from the checkout at *root*."""
+    its source from the checkout at *root*, or from *indexed* (a host's
+    reader, :func:`_indexed_reader`) when given."""
     from repowise.core.frame_resolver import (
-        checkout_reader,
         frame_paths,
         load_clr_symbols,
         load_cpp_symbols,
@@ -1880,12 +1983,7 @@ async def _convert(
     seen = prepared.runtime_root or str(root)
     changed = code.changed
     from_disk: set[str] = set()
-    reader = (
-        checkout_reader(root) if code.ran_at is None else _commit_reader(root, code.ran_at, from_disk)
-    )
-    # Read at the commit that ran, a bundle and its map place frames as they
-    # ran; the functions they land on are checked like any other.
-    map_dirty = changed if code.reason is None else ()
+    reader, map_dirty = _profile_source(root, code, indexed, from_disk)
     run = await _anchor_relative(session, repo_id, run, seen)
     run = _anchor_modules(run, root, seen, prepared.format)
     if any(f.language in ("java", "kotlin") for f in run.frames):
@@ -1941,6 +2039,26 @@ async def _convert(
         return conversion, (changed - working_tree.keys() if changed is not None else None), code
     except EvidenceFormatError as exc:
         raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+
+
+def _profile_source(
+    root: Path,
+    code: _CodeState,
+    indexed: Callable[[str], Sequence[str] | None] | None,
+    from_disk: set[str],
+) -> tuple[Callable[[str], Sequence[str] | None], frozenset[str] | None]:
+    """The ``read_lines`` a profile's frames are placed with, and the files a
+    bundle or map may not be read from (:func:`_convert`)."""
+    from repowise.core.frame_resolver import checkout_reader
+
+    # Read at the commit that ran, a bundle and its map place frames as they
+    # ran; the functions they land on are checked like any other.
+    map_dirty = code.changed if code.reason is None else frozenset()
+    if indexed is not None:
+        return indexed, map_dirty
+    if code.ran_at is None:
+        return checkout_reader(root), map_dirty
+    return _commit_reader(root, code.ran_at, from_disk), map_dirty
 
 
 async def _anchor_relative(session: Any, repo_id: str, run: Any, root: str) -> Any:
@@ -2011,6 +2129,91 @@ def _folds_case(root: str | Path) -> bool:
     Windows runtime root (a drive or a share) wherever the run is added."""
     path = str(root).replace("\\", "/")
     return sys.platform == "win32" or bool(re.match(r"[A-Za-z]:(?:/|$)", path)) or path.startswith("//")
+
+
+async def _convert_errors(
+    session: Any,
+    repo_id: str,
+    prepared: PreparedEvidence,
+    index_commit: str | None,
+    workload: str,
+    environment: str,
+    history: CommitChain | None = None,
+    indexed: Callable[[str], Sequence[str] | None] | None = None,
+) -> tuple[str, str]:
+    """*prepared*'s error run joined to the index as v1 ``error_event`` text
+    under its runtime root, each sample checked at its own commit
+    (:func:`_error_commit_code`), and the run's environment (the file's one, else
+    *environment*). With no checkout (a host), each sample is checked through
+    *history*, or refused when there is none, and source is read only
+    through *indexed*, a host's reader (:func:`_indexed_reader`)."""
+    from .error_convert import convert_errors
+
+    root = prepared.checkout_root
+    if prepared.errors is None:  # store_evidence calls this only for an error run
+        raise _bad_option("--checkout-root", _NEEDS_CHECKOUT)
+    edits = _index_edits(root, index_commit, history)
+    try:
+        conversion = await convert_errors(
+            session,
+            repo_id,
+            prepared.errors,
+            runtime_root=prepared.runtime_root or str(root or _NO_CHECKOUT_ROOT),
+            checkout_root=root,
+            code_for=functools.cache(
+                functools.partial(
+                    _error_commit_code,
+                    root,
+                    index_commit,
+                    edits,
+                    history=history,
+                    indexed=indexed,
+                )
+            ),
+            workload=workload,
+            environment=environment,
+        )
+    except EvidenceFormatError as exc:
+        raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+    document = conversion.document
+    if prepared.runtime_root is not None:
+        # Recorded with the run, as a profile's is.
+        document = {**document, "runtime_root": prepared.runtime_root}
+    return json.dumps(document, sort_keys=True), conversion.environment or environment
+
+
+def _error_commit_code(
+    root: Path | None,
+    index_commit: str | None,
+    edits: frozenset[str] | None,
+    commit: str,
+    history: CommitChain | None = None,
+    indexed: Callable[[str], Sequence[str] | None] | None = None,
+) -> Any:
+    """How the code an error sample ran at *commit* compares with the indexed
+    code (:func:`_one_sample`, the rule ingest re-applies), with a reader of
+    that commit's lines (a file git does not hold there, a build's map, from
+    disk), or *indexed*, a host's reader of the indexed code
+    (:func:`_indexed_reader`), in place of the checkout when no file differs;
+    no reader with neither."""
+    from repowise.core.analysis.health.coverage import live_head_commit
+
+    from .error_convert import CommitCode
+
+    sample = _one_sample(root, commit, index_commit, edits, history)
+    if sample.refused is not None:
+        return CommitCode(sample)
+    if indexed is not None:
+        return CommitCode(sample, indexed if not sample.changed else _read_nothing)
+    if root is None:
+        return CommitCode(sample)
+    from_disk: set[str] = set()
+    return CommitCode(
+        sample,
+        _commit_reader(root, commit, from_disk),
+        from_disk,
+        at_head=live_head_commit(root, None) == commit,
+    )
 
 
 def _working_tree_files(
@@ -2165,7 +2368,11 @@ class _CodeState:
 
 
 def _code_state(
-    root: Path | None, commit: str | None, index_commit: str | None, dirty: bool | None
+    root: Path | None,
+    commit: str | None,
+    index_commit: str | None,
+    dirty: bool | None,
+    history: CommitChain | None = None,
 ) -> tuple[_CodeState, bool | None]:
     """What the run's code is checked against, and *dirty* filled in.
 
@@ -2178,12 +2385,14 @@ def _code_state(
     source reads the same at both. A commit git cannot read here, or a run
     with no commit against an index that has one, leaves the frames
     unchecked as before (``checked`` False); an index with no commit has
-    nothing to check against.
+    nothing to check against. *history* answers in place of git which files
+    differ (:func:`_other_commit`).
     """
-    if root is None:
+    if root is None and history is None:
         unchecked = index_commit is not None and commit != index_commit
         return _CodeState(None, checked=False if unchecked else None), dirty
-    at_head, uncommitted = _head_state(root, commit)
+    # A host's index (*history*) has no checkout: its commit is never HEAD here.
+    at_head, uncommitted = _head_state(root, commit) if root is not None else (False, None)
     if dirty is None and uncommitted is not None:
         dirty = bool(uncommitted)
     if index_commit is None or commit == index_commit:
@@ -2191,7 +2400,7 @@ def _code_state(
         # indexed commit behind HEAD, its lines are read from git, not disk.
         behind = index_commit is not None and not at_head
         return _CodeState(uncommitted, ran_at=commit if behind else None), dirty
-    return _other_commit(root, commit, index_commit, at_head, uncommitted, dirty), dirty
+    return _other_commit(root, commit, index_commit, at_head, uncommitted, dirty, history), dirty
 
 
 def _head_state(root: Path, commit: str | None) -> tuple[bool, frozenset[str] | None]:
@@ -2205,19 +2414,25 @@ def _head_state(root: Path, commit: str | None) -> tuple[bool, frozenset[str] | 
 
 
 def _other_commit(
-    root: Path,
+    root: Path | None,
     commit: str | None,
     index_commit: str,
     at_head: bool,
     uncommitted: frozenset[str] | None,
     dirty: bool | None,
+    history: CommitChain | None = None,
 ) -> _CodeState:
     """The check of a run at *commit* (HEAD when *at_head*) against an index
-    at another commit; unchecked when the run has no commit or git cannot
-    compare the two here."""
+    at another commit; unchecked when the run has no commit or git (or the
+    host's *history*, which has no files on disk) cannot compare the two."""
     # A clean profile at HEAD ran HEAD's committed code, whatever the disk holds now.
-    ran_at = None if at_head and dirty is not False else commit
-    changed = _paths_between(root, index_commit, ran_at) if commit is not None else None
+    ran_at = None if at_head and dirty is not False and history is None else commit
+    if commit is None:
+        changed = None
+    elif history is not None:
+        changed = history.paths_between(index_commit, commit)
+    else:
+        changed = _paths_between(root, index_commit, ran_at) if root is not None else None
     if changed is None:
         return _CodeState(uncommitted, checked=False)
     return _CodeState(
@@ -2342,6 +2557,87 @@ def _commit_reader(root: Path, rev: str, from_disk: set[str]) -> Any:
         return cache[rel]
 
     return read_lines
+
+
+def _repo_relative(rel: str) -> str | None:
+    """*rel* as a ``/``-separated path under the repository root, or None for
+    one that is empty, absolute, names a drive, holds a NUL or climbs out."""
+    if not rel or "\0" in rel:
+        return None
+    raw = rel.replace("\\", "/")
+    path = posixpath.normpath(raw)
+    # Both spellings are checked: ``a/../C:/x`` normalises to a drive.
+    if any(p.startswith("/") or re.match(r"[A-Za-z]:", p) for p in (raw, path)):
+        return None
+    return None if path in (".", "..") or path.startswith("../") else path
+
+
+def _indexed_reader(
+    read_text: Callable[[str], str | None], same: bool
+) -> Callable[[str], Sequence[str] | None]:
+    """A ``read_lines`` over a host's reader of the indexed code's text.
+
+    Each path is put under the repository root before *read_text* sees it
+    (:func:`_repo_relative`); one that is not reads as no file and is never
+    asked for. Text is split as the checkout's is (``source_lines``).
+
+    Nothing is read unless the code that ran reads the same as the indexed
+    code (*same*): a file changed or deleted since, read as indexed or as
+    missing, would still decide where frames in unchanged files land (a
+    name's definitions, the namespaces a run vouches for, which of two
+    copies a source map names). Ceiling: a run at another commit with any
+    file changed places no frame that needs source; a reader of each commit's
+    text would lift it. Answers are cached, a profile asks for one file once
+    per frame.
+    """
+    from repowise.core.analysis.security.masking import source_lines
+
+    cache: dict[str, Sequence[str] | None] = {}
+
+    def read(rel: str) -> Sequence[str] | None:
+        path = _repo_relative(rel)
+        if path is None or not same:
+            return None
+        if path not in cache:
+            text = read_text(path)
+            cache[path] = source_lines(text) if text is not None else None
+        return cache[path]
+
+    return read
+
+
+def _read_nothing(rel: str) -> None:
+    """A ``read_lines`` with no file: frames that need source do not join."""
+    return None
+
+
+def _profile_indexed_reader(
+    read_text: Callable[[str], str | None] | None,
+    prepared: PreparedEvidence,
+    index_commit: str | None,
+    code: _CodeState,
+    dirty: bool | None,
+) -> Callable[[str], Sequence[str] | None] | None:
+    """A profile's reader over the host's *read_text* (None without one).
+
+    It reads only when the run's code reads the same as the indexed code
+    (:func:`_indexed_reader`): the run is at the indexed commit, or at a
+    commit compared with it that no file differs from. Never for a run with
+    uncommitted edits, an index with no commit, or a run whose commit is
+    unknown or was not compared. A run that does not say it was dirty is
+    read as clean, as the index is, unless a checkout is there and git could
+    not say what it changed."""
+    if read_text is None:
+        return None
+    root = prepared.checkout_root
+    same = (
+        not dirty
+        and index_commit is not None
+        and not code.changed
+        and (code.changed is not None or root is None or not root.is_dir())
+        and (prepared.commit == index_commit or code.checked is True)
+    )
+    return _indexed_reader(read_text, same)
 
 
 def _maps_from_disk(code: _CodeState, from_disk: set[str], remapped: bool) -> _CodeState:

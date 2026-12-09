@@ -321,6 +321,9 @@ def resolve_frames(
     with no start line joins the innermost function holding its line whose
     receiver and name agree with the frame's (``(*T).M``, ``T.M``, ``F``
     after the package path), a closure folding into it (:func:`_go_executing`).
+    A .NET frame with a file and line joins the innermost function holding
+    its line when its type and method name it, a lambda, local function or
+    state machine folding into the method it is written in (:func:`_csharp_executing`).
     Every other language reads its line as it does for a profile. The caller
     passes only frames of code that reads here as it ran (a checked commit).
     """
@@ -706,7 +709,7 @@ def _by_language(
     elif frame.language in _JVM:
         outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
-        outcome = _csharp(frame, symbols)
+        outcome = (_csharp_executing if executing else _csharp)(frame, symbols)
     elif frame.language == "rust":
         outcome = _rust(frame, symbols, lines)
     elif frame.language == "pascal":
@@ -1419,7 +1422,7 @@ def _jvm_params(text: str) -> tuple[str, ...]:
 
 
 def place_jvm_frames(
-    frames: Sequence[ProfileFrame], *, root: str, files: Collection[str]
+    frames: Sequence[ProfileFrame], *, root: str, files: Collection[str], by_file_name: bool = False
 ) -> tuple[ProfileFrame, ...]:
     """*frames* with each JVM frame put on the indexed source file of its class.
 
@@ -1430,8 +1433,14 @@ def place_jvm_frames(
     ``.kt``, and a Kotlin file class ``UtilKt`` -> ``.../Util.kt``. A line
     written into the name (``:42``) becomes the frame's line. With no such
     file, or more than one (two modules declaring one class), the frame keeps
-    its path and stays outside the checkout. Ceiling: a Kotlin class in a file
-    named otherwise, or outside its package directories, is not found.
+    its path and stays outside the checkout.
+
+    *by_file_name* (error frames, which carry the class file's ``SourceFile``):
+    a frame naming its file is placed only on a file of that name, the one in
+    its package directories, so a Kotlin class in ``Rules.kt`` is found and a
+    class file of the class's own name elsewhere is never taken against it.
+    Profiles leave it off. Ceiling: a class outside its package directories is
+    not found.
     """
     by_name: dict[str, list[str]] = {}
     for rel in files:
@@ -1445,9 +1454,10 @@ def place_jvm_frames(
             out.append(frame)
             continue
         outer = name.cls.split("$", 1)[0]
-        key = (*name.package, outer)
+        named = frame.path if by_file_name and frame.path.endswith(JVM_SOURCE_SUFFIXES) else ""
+        key = (*name.package, outer, named)
         if key not in placed:
-            placed[key] = _class_file(name.package, outer, by_name)
+            placed[key] = _class_file(name.package, outer, by_name, file_name=named)
         rel = placed[key]
         if rel is None:
             out.append(frame)
@@ -1457,10 +1467,15 @@ def place_jvm_frames(
     return tuple(out)
 
 
-def _class_file(package: tuple[str, ...], outer: str, by_name: Mapping[str, Sequence[str]]) -> str | None:
-    """The one maintained indexed file of class *outer* in *package*, or None."""
+def _class_file(
+    package: tuple[str, ...], outer: str, by_name: Mapping[str, Sequence[str]], *, file_name: str = ""
+) -> str | None:
+    """The one maintained indexed file of class *outer* in *package*, or None;
+    with *file_name*, the one file of that name in *package*."""
     stems = [outer, outer[:-2]] if outer.endswith("Kt") and len(outer) > 2 else [outer]
     tails = ["/".join((*package, stem + ext)) for stem in stems for ext in JVM_SOURCE_SUFFIXES]
+    if file_name:
+        tails = ["/".join((*package, file_name))]
     found = {
         rel
         for tail in tails
@@ -2189,6 +2204,117 @@ def _csharp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | Ski
     return (hit[0], True) if isinstance(hit, tuple) else hit
 
 
+#: A lambda or local function the compiler names after the method it is written
+#: in: ``<Summarize>b__1_1``, ``<Quote>g__RateFor|0_0``.
+_CLR_WRITTEN_IN_RE = re.compile(r"<(?P<enclosing>[A-Za-z_]\w*)>[bg]__")
+#: An async or iterator state machine type: ``<CheckStockAsync>d__3`` (its method is ``MoveNext``).
+_CLR_MACHINE_TYPE_RE = re.compile(r"<(?P<enclosing>[A-Za-z_]\w*)>d__\d+")
+_CLR_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _csharp_executing(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A .NET frame as an error tracker reports it: a file (from the PDB) and the
+    line that ran. It joins the innermost indexed callable holding the line
+    when the frame's type and method name it (:func:`_clr_written`): a lambda,
+    local function or async state machine folds into the method it is written
+    in. Two methods of that name holding the line (overloads on one line) are
+    ``ambiguous``: the frame's parameters are not read. A ``dotnet-trace``
+    name (``Module!Type.Method(...)``) reads as a profile's."""
+    if parse_clr_frame(frame.function) is not None:
+        return _csharp(frame, symbols)
+    written = _clr_written(frame.function)
+    if written is None:
+        return "no_second_signal"
+    callables = [s for s in symbols if s.kind in _CALLABLE_KINDS]
+    symbol = symbol_at(callables, frame.line)
+    if symbol is None:
+        return "no_span"
+    owner, method, folded = written
+    if symbol.name != method or not symbol.qualified_name.endswith(f".{owner}.{method}"):
+        return "second_signal_mismatch"
+    if any(s is not symbol and s.name == method and s.start_line <= frame.line <= s.end_line for s in callables):
+        return "ambiguous"
+    return (symbol, folded)
+
+
+def _clr_written(text: str) -> tuple[str, str, bool] | None:
+    """``(type, method, folded)`` a .NET error frame names, or None when it names
+    no source method (top-level statements' ``<Main>$``, a static initializer).
+
+    Two spellings: Sentry's (``async Task<int> InventoryService.CheckStockAsync(string sku)``,
+    a lambda or local function after ``+``: ``... Summarize(string region)+(SaleLine x) => { }``)
+    and the runtime's (``D1.Services.ReportService.<>c.<Summarize>b__1_1``,
+    ``Coerce[T]``, ``<CheckStockAsync>d__3.MoveNext``, a nested type after a dot).
+    """
+    text = text.strip()
+    if ".cctor" in text:
+        return None
+    folded = False
+    if "(" in text:
+        cut = text.find(")+")
+        if cut >= 0:
+            text, folded = text[: cut + 1], True
+        head = _clr_method_head(text)
+        if head is None:
+            return None
+        text = head
+    return _clr_owner_method(_clr_no_type_args(text), folded)
+
+
+def _clr_no_type_args(text: str) -> str:
+    """*text* without generic arguments: ``Coerce[T]``, ``Coerce<T>``, nested ones."""
+    text = re.sub(r"\[[^\[\]]*\]", "", text)
+    while re.search(r"(?<=\w)<[^<>]*>", text):
+        text = re.sub(r"(?<=\w)<[^<>]*>", "", text)
+    return text
+
+
+def _clr_owner_method(dotted: str, folded: bool) -> tuple[str, str, bool] | None:
+    """``(type, method, folded)`` from a dotted runtime name, compiler-made parts read."""
+    parts = dotted.replace("..ctor", ".#ctor").split(".")
+    method, owners = parts[-1], parts[:-1]
+    machine = _CLR_MACHINE_TYPE_RE.fullmatch(owners[-1]) if owners and method == "MoveNext" else None
+    lambda_ = _CLR_WRITTEN_IN_RE.match(method)
+    if machine is not None:
+        method, owners = machine["enclosing"], owners[:-1]
+    elif lambda_ is not None:
+        method, folded = lambda_["enclosing"], True
+    owners = [o for o in owners if not o.startswith("<")]  # closure classes: ``<>c``, ``<>c__DisplayClass0_0``
+    if not owners:
+        return None
+    owner = owners[-1].rsplit("+", 1)[-1]
+    method = owner if method == "#ctor" else method
+    if not (_CLR_IDENTIFIER_RE.fullmatch(owner) and _CLR_IDENTIFIER_RE.fullmatch(method)):
+        return None
+    return owner, method, folded
+
+
+def _clr_method_head(text: str) -> str | None:
+    """``Type.Method`` from Sentry's ``[modifiers] ReturnType Type.Method(params)``:
+    the last word before the parameter list that closes the text."""
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(text[i], 0)
+        if depth == 0:
+            return _clr_last_word(text[:i])
+    return None
+
+
+def _clr_last_word(head: str) -> str | None:
+    """The last space-separated word of *head*, a space inside ``<...>`` kept."""
+    angle, start = 0, 0
+    for j, ch in enumerate(head):
+        if ch == "<":
+            angle += 1
+        elif ch == ">" and angle:
+            angle -= 1
+        elif ch == " " and angle == 0:
+            start = j + 1
+    return head[start:] or None
+
+
 # -- Pascal --------------------------------------------------------------------
 
 # The program's main block and a unit's initialization and finalization, as
@@ -2731,9 +2857,154 @@ def _javascript_executing(
         # A function bound to a name (``const h = async () => ...``), only when no function holds it.
         named = [s for s in _js_bindings_at(symbols, frame.line, lines) if s.name == name]
     outcome = _js_named_executing(frame.line, named, holding)
-    if isinstance(outcome, tuple) and _js_opens_before(frame, outcome[0], lines):
+    if not isinstance(outcome, tuple):
+        return outcome
+    if _js_opens_before(frame, outcome[0], lines):
         return "ambiguous"  # a function the index lacks opens on the line before the column
-    return outcome
+    return _js_own_position(frame, outcome, lines)
+
+
+#: Tree-sitter nodes that are a JavaScript or TypeScript function of their own.
+_JS_FUNCTION_NODES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "function",
+        "generator_function",
+        "arrow_function",
+        "method_definition",
+    }
+)
+
+
+def _js_own_position(
+    frame: ProfileFrame, hit: _Hit, lines: Callable[[], list[str] | None]
+) -> _Hit | SkipReason:
+    """*hit* when the function the parse finds running the frame's position is
+    *hit*'s symbol's own: an inner ``function run()`` the index lacks, a
+    callback, or a method written later on one of the symbol's lines ran it
+    otherwise. Without a column, every function on the line must be the
+    symbol's own or one around it. A syntax error in the symbol's lines, where
+    the parse may have hidden a function, or no own function found, skips."""
+    symbol = hit[0]
+    text = lines()
+    if symbol is None or text is None:
+        return "ambiguous"
+    root = _js_tree(_js_grammar(symbol.file_path), "\n".join(text))
+    if root is None or _js_has_error(root, symbol.start_line - 1, symbol.end_line - 1):
+        return "ambiguous"
+    own = _js_own_node(root, symbol, text)
+    holders = _js_holders(root, text, frame.line, frame.column)
+    if own is None or holders is None:
+        return "ambiguous"
+    mine = any(_js_same(node, own) for node in holders)
+    if mine and all(_js_same(node, own) or _js_around(node, own) for node in holders):
+        return hit
+    return "second_signal_mismatch"
+
+
+def _js_function_node(node: Any) -> bool:
+    """A function of its own: not the ``function`` keyword's token."""
+    return bool(node.is_named) and node.type in _JS_FUNCTION_NODES
+
+
+def _js_same(a: Any, b: Any) -> bool:
+    return bool(a.start_byte == b.start_byte and a.end_byte == b.end_byte)
+
+
+def _js_around(outer: Any, inner: Any) -> bool:
+    return bool(outer.start_byte <= inner.start_byte and inner.end_byte <= outer.end_byte)
+
+
+def _js_rows(root: Any, first: int, last: int) -> Iterator[Any]:
+    """Every node any part of 0-based rows *first*..*last* lies in."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.start_point[0] <= last and first <= node.end_point[0]:
+            yield node
+            pending.extend(node.children)
+
+
+def _js_own_node(root: Any, symbol: IndexedSymbol, text: list[str]) -> Any:
+    """*symbol*'s own function node: the one outermost function starting on its
+    first line, or after its decorators only, that ends inside it; None when
+    none, or when two do."""
+    first = symbol.start_line - 1
+    last = first
+    while last < len(text) - 1 and text[last].lstrip().startswith("@"):
+        last += 1
+    candidates = [
+        node
+        for node in _js_rows(root, first, last)
+        if _js_function_node(node)
+        and first <= node.start_point[0] <= last
+        and node.end_point[0] <= symbol.end_line - 1
+    ]
+    # Only the outermost ones: a callback inside the symbol's own function is no rival.
+    outermost = [
+        node
+        for node in candidates
+        if not any(_js_around(other, node) and not _js_same(other, node) for other in candidates)
+    ]
+    # Two functions start there (a method and another object's method on one
+    # line): the line does not say which one is the symbol's.
+    return outermost[0] if len(outermost) == 1 else None
+
+
+def _js_holders(root: Any, text: list[str], line: int, column: int | None) -> list[Any] | None:
+    """The function nodes holding *line* and *column* (UTF-16 units), or
+    without a column every function node any part of the line lies in."""
+    if not 1 <= line <= len(text):
+        return None
+    if column is None or column < 1:
+        return [node for node in _js_rows(root, line - 1, line - 1) if _js_function_node(node)]
+    head = text[line - 1].encode("utf-16-le")[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    point = (line - 1, len(head.encode("utf-8")))
+    node = root.descendant_for_point_range(point, point)
+    out: list[Any] = []
+    while node is not None:
+        if _js_function_node(node):
+            out.append(node)
+        node = node.parent
+    return out
+
+
+def _js_has_error(root: Any, first: int, last: int) -> bool:
+    """Whether the parse recovered from a syntax error on 0-based rows *first*..*last*."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.has_error or node.end_point[0] < first or last < node.start_point[0]:
+            continue
+        if node.is_error or node.is_missing:
+            return True
+        pending.extend(node.children)
+    return False
+
+
+def _js_grammar(path: str) -> str:
+    """The tree-sitter grammar *path* is read with: TypeScript, TSX or JavaScript."""
+    lower = path.lower()
+    if lower.endswith(".tsx"):
+        return "tsx"
+    return "typescript" if lower.endswith((".ts", ".mts", ".cts")) else "javascript"
+
+
+@functools.lru_cache(maxsize=8)
+def _js_tree(grammar: str, source: str) -> Any:
+    """*source*'s tree root under *grammar*, or None when it cannot be parsed."""
+    try:
+        from tree_sitter import Parser
+
+        from repowise.core.ingestion.parser.grammars import _get_language
+    except ImportError:
+        return None
+    language = _get_language(grammar)
+    if language is None:
+        return None
+    return Parser(language).parse(source.encode("utf-8")).root_node
 
 
 def _js_opens_before(

@@ -237,13 +237,20 @@ NO_CALLS_NOTE = (
 
 
 def window_claim(
-    start: datetime | None, end: datetime | None, commit: str | None, base_commit: str | None
+    start: datetime | None,
+    end: datetime | None,
+    commit: str | None,
+    base_commit: str | None,
+    *,
+    per_sample: bool = False,
 ) -> str:
     """What a production run's rows claim, in words: ``in production over
     2026-10-30 to 2026-11-26, deployed 1a2b3c4d5e6f``. A window inside one
     day names its hours (UTC); a commit the source did not name is
     ``deployed commit unknown``, and a window that spans deploys names the
-    oldest commit it covered and the newest."""
+    oldest commit it covered and the newest. An error run (*per_sample*) the
+    source named no commit for names none: it reads each sample at the release
+    the sample names, if any."""
     if start is not None and end is not None:
         if start.date() == end.date():
             span = f"{start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC"
@@ -252,6 +259,8 @@ def window_claim(
         words = f"in production over {span}"
     else:
         words = "in production, window unknown"
+    if commit is None and per_sample:
+        return f"{words}, each sample read at the release it names"
     if commit is None:
         if base_commit:
             return f"{words}, deployed from {base_commit[:12]}, newest commit unknown"
@@ -273,7 +282,9 @@ def production_window(run: Any) -> dict[str, Any] | None:
         "start": start.isoformat() if start else None,
         "end": end.isoformat() if end else None,
         "base_commit": run.base_commit_sha,
-        "claim": window_claim(start, end, run.commit_sha, run.base_commit_sha),
+        "claim": window_claim(
+            start, end, run.commit_sha, run.base_commit_sha, per_sample=run.kind == "error_event"
+        ),
     }
 
 

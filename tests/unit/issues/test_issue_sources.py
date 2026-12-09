@@ -25,6 +25,7 @@ from repowise.core.ingestion.git_indexer.prior_defects import (
 from repowise.core.issues import (
     IssueCommit,
     IssueLink,
+    IssueNote,
     IssueRequest,
     SourceRefused,
     SourceUnavailable,
@@ -137,6 +138,35 @@ def test_a_bad_link_fails_the_fetch_and_keeps_the_good_ones() -> None:
     assert outcome.status == "failed"
     assert "type 'epic'" in outcome.error
     assert [[link.key for link in links] for links, _ in handed] == [["ENG-42"]]
+
+
+def test_a_note_is_shown_and_never_stored() -> None:
+    request = IssueRequest("r", commits=_COMMITS, credentials={"tok": "tok-secret"})
+    link = IssueLink(key="ENG-42", type="bug", sha=A)
+    notes = [
+        IssueNote("from ENG-42, read with tok-secret"),
+        IssueNote("  "),
+        # Masked before it is cut: no part of the secret survives the cut.
+        IssueNote("x" * 295 + "tok-secret"),
+        IssueNote("past the cap of three notes"),
+        IssueNote("dropped"),
+    ]
+    outcome, handed = _fetch(_Source([link, *notes]), request)
+    assert outcome.status == "ok"
+    assert outcome.notes == [
+        "from ENG-42, read with ***",
+        "x" * 295 + "***",
+        "past the cap of three notes",
+    ]
+    assert [[link.key for link in links] for links, _ in handed] == [["ENG-42"]]
+
+
+def test_a_source_that_keeps_its_links_only_adds() -> None:
+    source = _Source([IssueLink(key="ENG-42", type="bug", sha=A)])
+    source.keeps_links = True
+    outcome, handed = _fetch(source)
+    assert outcome.status == "ok"
+    assert [(len(links), complete) for links, complete in handed] == [(1, False)]
 
 
 def test_credentials_stay_out_of_a_printed_request() -> None:

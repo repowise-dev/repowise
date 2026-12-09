@@ -234,6 +234,7 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
     else:
         for r in results:
             console.print(_line(r))
+    _refresh_agent_files(repo_path, results, notice_console(fmt))
     if only is not None and any(r["state"] not in _FINE for r in results):
         raise click.exceptions.Exit(1)
 
@@ -293,6 +294,23 @@ def sync_after_update(repo_path: Path, *, before: bool = False) -> None:
         _say_not_synced(exc)
         return
     _say_synced(results)
+    _refresh_agent_files(repo_path, results, console)
+
+
+def _refresh_agent_files(repo_path: Path, results: list[dict[str, Any]], notices: Any) -> None:
+    """Re-render the agent files when an evidence source stored a run, as
+    ``evidence add`` does, so their production errors and speed-work lines
+    appear with the first synced run instead of at the update after it. Never
+    raises: the runs are stored, and a stale agent file costs only that line."""
+    try:
+        from repowise.cli.commands.evidence_cmd import _refresh_agent_files as refresh
+
+        # ``runs`` is the evidence seam's tally (an issue sync counts links), read
+        # from the result so the source seam stays the runner's import alone.
+        if any(r["state"] == "stored" and (r.get("counts") or {}).get("runs") for r in results):
+            refresh(repo_path, notices)
+    except Exception:
+        _log.debug("sources sync: agent file refresh skipped", exc_info=True)
 
 
 def sync_before_index(repo_path: Path) -> None:

@@ -1428,3 +1428,126 @@ def test_a_go_init_function_joins_by_its_runtime_name() -> None:
     frame = ProfileFrame(f"{ROOT}/command.go", 152, "go", function="main.init.0")
     res = resolve_frames([frame], root=ROOT, symbols_by_file={"command.go": [init]}, executing=True)
     assert _placed(res) == (init, False)
+
+
+def test_a_named_frame_inside_an_unindexed_inner_function_of_that_name_is_not_the_outer() -> None:
+    # Only the outer run() is indexed; the inner run(), declared on an earlier
+    # line, encloses the throw, so the frame is the inner one's.
+    lines = [
+        "function run() {",  # 1
+        "  setup();",  # 2
+        "  function run() {",  # 3
+        "    work();",  # 4
+        "    throw new Error('x');",  # 5
+        "  }",  # 6
+        "  return run();",  # 7
+        "}",  # 8
+    ]
+    outer = _sym("lib/x.js", "x.run", 1, 8)
+    assert _ran_in(lines, [outer], 5, 5, "run").skipped == {"second_signal_mismatch": 1}
+    assert _ran_in(lines, [outer], 5, None, "run").skipped == {"second_signal_mismatch": 1}
+    # The outer function's own lines still join it.
+    assert _placed(_ran_in(lines, [outer], 2, 3, "run")) == (outer, False)
+    assert _placed(_ran_in(lines, [outer], 7, 3, "run")) == (outer, False)
+
+
+def test_a_named_callback_spanning_lines_blocks_its_same_named_enclosing_function() -> None:
+    lines = [
+        "export function load(items: string[]): void {",  # 1
+        "  items.forEach(function load(item) {",  # 2
+        "    use(item);",  # 3
+        "  });",  # 4
+        "}",  # 5
+    ]
+    outer = _sym("lib/x.ts", "x.load", 1, 5)
+    frame = ProfileFrame(f"{ROOT}/lib/x.ts", 3, "javascript", function="load", column=5)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [outer]},
+                         read_lines={"lib/x.ts": lines}.get, executing=True)
+    assert res.skipped == {"second_signal_mismatch": 1}
+
+
+def test_a_named_frame_in_a_function_the_parse_could_not_read_is_not_guessed() -> None:
+    # A syntax error inside run(): the parse may have hidden an inner function.
+    lines = ["function run() {", "  let x = @@;", "  work();", "}"]
+    outer = _sym("lib/x.js", "x.run", 1, 4)
+    assert _ran_in(lines, [outer], 3, 3, "run").skipped == {"ambiguous": 1}
+
+
+def test_bound_arrows_class_fields_and_tsx_still_join_by_name() -> None:
+    lines = [
+        "const handler = async (req: Request) => {",  # 1
+        "  return <Page id={req.id} />;",  # 2
+        "};",  # 3
+        "class Cart {",  # 4
+        "  total = (items: number[]) => {",  # 5
+        "    return items.length;",  # 6
+        "  };",  # 7
+        "}",  # 8
+    ]
+    handler = _sym("lib/x.tsx", "x.handler", 1, 3, "variable")
+    total = _sym("lib/x.tsx", "x.Cart.total", 5, 7, "method")
+    for line, name, symbol in ((2, "handler", handler), (6, "total", total)):
+        frame = ProfileFrame(f"{ROOT}/lib/x.tsx", line, "javascript", function=name, column=5)
+        res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.tsx": [handler, total]},
+                             read_lines={"lib/x.tsx": lines}.get, executing=True)
+        assert _placed(res) == (symbol, False), name
+
+
+def test_a_function_starting_later_on_the_symbols_last_line_is_not_the_symbol() -> None:
+    lines = ["function run() {", "  setup();", '} ({ "run"() { throw new Error("x"); } }).run();']
+    outer = _sym("lib/x.js", "x.run", 1, 3)
+    assert _ran_in(lines, [outer], 3, 22, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_on_a_line_holding_an_unindexed_method_is_not_guessed() -> None:
+    lines = ["function run() {", '  const o = { run() { throw new Error("x"); } };', "  o.run();", "}"]
+    outer = _sym("lib/x.js", "x.run", 1, 4)
+    assert _ran_in(lines, [outer], 2, None, "Object.run").resolved == ()
+    assert _placed(_ran_in(lines, [outer], 3, None, "run")) == (outer, False)
+
+
+def test_a_decorated_method_still_joins_its_own_lines() -> None:
+    lines = ["class A {", "  @trace()", "  run(): void {", "    work();", "  }", "}"]
+    run = _sym("lib/x.ts", "x.A.run", 2, 5, "method")
+    frame = ProfileFrame(f"{ROOT}/lib/x.ts", 4, "javascript", function="A.run", column=5)
+    res = resolve_frames([frame], root=ROOT, symbols_by_file={"lib/x.ts": [run]},
+                         read_lines={"lib/x.ts": lines}.get, executing=True)
+    assert _placed(res) == (run, False)
+
+
+
+def test_a_sibling_method_on_the_symbols_own_line_is_not_the_symbol() -> None:
+    lines = ['function run() {} ({ run() { throw new Error("x"); } }).run();']
+    decl = _sym("lib/x.js", "x.run", 1, 1)
+    assert _ran_in(lines, [decl], 1, 30, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_beside_a_sibling_spanning_lines_is_not_guessed() -> None:
+    lines = ["class C { run() {} } ({ run() {", '  throw new Error("x");', "} }).run();"]
+    method = _sym("lib/x.js", "x.C.run", 1, 1, "method")
+    assert _ran_in(lines, [method], 1, None, "Object.run").resolved == ()
+
+
+def test_a_columnless_frame_on_a_one_line_function_joins_it() -> None:
+    lines = ['function run() { throw new Error("x"); }']
+    decl = _sym("lib/x.js", "x.run", 1, 1)
+    assert _placed(_ran_in(lines, [decl], 1, None, "run")) == (decl, False)
+    assert _placed(_ran_in(lines, [decl], 1, 1, "run")) == (decl, False)
+
+
+def test_a_syntax_error_outside_the_symbol_does_not_block_it() -> None:
+    lines = ["function run() {", "  work();", "}", "let x = @@;"]
+    run = _sym("lib/x.js", "x.run", 1, 3)
+    assert _placed(_ran_in(lines, [run], 2, 3, "run")) == (run, False)
+
+
+
+def test_two_functions_starting_on_the_symbols_line_leave_its_own_unknown() -> None:
+    # The quoted method is not indexed; B.run is. Neither may claim the frame.
+    lines = ['const a = { "run"() { throw Error("x"); } }; class B { run() {} }']
+    b_run = _sym("lib/x.js", "x.B.run", 1, 1, "method")
+    assert _ran_in(lines, [b_run], 1, 23, "Object.run").resolved == ()
+    # A callback inside the symbol's own function is no rival.
+    lines = ["function run() { return [1].map((x) => x.y.z); }"]
+    run = _sym("lib/x.js", "x.run", 1, 1)
+    assert _placed(_ran_in(lines, [run], 1, 18, "run")) == (run, False)

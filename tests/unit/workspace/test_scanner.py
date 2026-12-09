@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -397,3 +399,71 @@ class TestScanWorktreesAndDuplicates:
         _make_repo(tmp_path, "test-repos/two")
 
         assert [r.name for r in scan_for_repos(tmp_path).repos] == ["app", "one", "two"]
+
+
+# ---------------------------------------------------------------------------
+# scan_for_repos — unreadable subdirectories (#6964)
+# ---------------------------------------------------------------------------
+
+
+class TestScanUnreadableDirs:
+    def test_skips_unreadable_subdirectory_inside_single_repo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unreadable subdirectories raising PermissionError must not crash scan_for_repos."""
+        (tmp_path / ".git").mkdir()
+        locked_sub = tmp_path / "locked" / "sub"
+        locked_sub.mkdir(parents=True)
+
+        real_exists = Path.exists
+        real_is_file = Path.is_file
+        real_is_dir = Path.is_dir
+
+        def _guard(fn):
+            def _wrapped(self: Path, *args, **kwargs):
+                if locked_sub in (self, *self.parents):
+                    raise PermissionError(13, "Permission denied", str(self))
+                return fn(self, *args, **kwargs)
+
+            return _wrapped
+
+        monkeypatch.setattr(Path, "exists", _guard(real_exists))
+        monkeypatch.setattr(Path, "is_file", _guard(real_is_file))
+        monkeypatch.setattr(Path, "is_dir", _guard(real_is_dir))
+
+        result = scan_for_repos(tmp_path)
+        assert [r.path for r in result.repos] == [tmp_path.resolve()]
+
+    def test_skips_unreadable_sibling_in_workspace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _make_repo(tmp_path, "app")
+        locked = tmp_path / "locked"
+        locked.mkdir()
+
+        real_exists = Path.exists
+
+        def _exists(self: Path, *args, **kwargs):
+            if locked in (self, *self.parents):
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_exists(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "exists", _exists)
+
+        result = scan_for_repos(tmp_path)
+        assert [r.name for r in result.repos] == ["app"]
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+        reason="POSIX chmod permission enforcement required",
+    )
+    def test_chmod_unreadable_directory_skipped(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").mkdir()
+        locked = tmp_path / "locked"
+        (locked / "sub").mkdir(parents=True)
+        locked.chmod(0o000)
+        try:
+            result = scan_for_repos(tmp_path)
+            assert [r.path for r in result.repos] == [tmp_path.resolve()]
+        finally:
+            locked.chmod(0o700)

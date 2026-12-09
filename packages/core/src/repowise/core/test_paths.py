@@ -394,7 +394,7 @@ def _is_package_root(
     return package_root is not None and package_root("/".join(dir_parts))
 
 
-def _is_test_name(filename: str, language: str | None = None) -> bool:
+def is_test_name(filename: str, language: str | None = None) -> bool:
     """Whether the filename alone marks a test (test_x.py, x_test.go, x.spec.ts)."""
     if not filename:
         return False
@@ -448,7 +448,7 @@ def _is_support_compound(filename: str) -> bool:
             or (words[-1] in _QUALIFIED_SUPPORT_NAME_WORDS and "." in lowered.stem)
         )
         and lowered.suffix in _conventions().source_exts
-        and not _is_test_name(filename)
+        and not is_test_name(filename)
     )
 
 
@@ -539,7 +539,7 @@ def _has_test_segment(
     # (``spec/support/helper.rb`` is RSpec whatever the filename says, and
     # path-only callers have no language to go on).
     corroborated = (
-        _is_test_name(filename, language)
+        is_test_name(filename, language)
         or _is_support_name(filename)
         or any(seg in _SUPPORT_DIR_TOKENS for seg in segments)
     )
@@ -710,7 +710,7 @@ def _classify_with_context(
     if _is_support_name(filename):
         return "support"
 
-    named_test = _is_test_name(filename, language)
+    named_test = is_test_name(filename, language)
 
     # A scaffolding directory that needs no test tree around it settles the
     # question before the tree rules run, ``.github/`` included. A test-shaped
@@ -924,7 +924,7 @@ def is_skippable_test_path(path: str) -> bool:
         return False
     if _is_support_name(filename) or any(_is_support_anywhere_dir(seg) for seg in segments):
         return True
-    return _is_test_name(filename) and (ext != ".py" or "src" not in segments)
+    return is_test_name(filename) and (ext != ".py" or "src" not in segments)
 
 
 def is_test_to_production_pair(

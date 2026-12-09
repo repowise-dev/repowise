@@ -768,15 +768,16 @@ def test_a_collapsed_profile_is_converted_and_stored(indexed, tmp_path_factory) 
     )
 
 
-def test_a_converted_profile_needs_its_clock(indexed, tmp_path_factory) -> None:
+def test_a_converted_profile_needs_its_clock(indexed, tmp_path_factory, instrumented) -> None:
     root, head = indexed
     other = tmp_path_factory.mktemp("other-checkout")
-    result = _add(
-        str(_collapsed(root, other)), "--workload", "w", "--class", "entry_point",
+    result, event = instrumented(evidence_cmd.evidence_group, [
+        "add", str(_collapsed(root, other)), "--workload", "w", "--class", "entry_point",
         "--commit", head,
-    )
+    ])
     assert result.exit_code == 2
     assert "--value-kind" in result.stderr
+    assert event["extra"] == {"failure_reason": "missing_value_kind"}
     assert _stored(root) == ([], [])
 
 
@@ -1618,3 +1619,189 @@ def test_runtime_root_reads_a_containers_profile_against_the_checkout(indexed) -
     relative = _add(*args, "--runtime-root", "app")
     assert relative.exit_code == 2
     assert "--runtime-root" in relative.stderr and "absolute" in relative.stderr
+
+
+def _otlp_resource(service: str, version: str | None = None) -> dict:
+    trace = 'Traceback (most recent call last):\n  File "/app/src/app.py", line 1, in build\nKeyError: 1\n'
+    event = {"name": "exception", "timeUnixNano": "1765000000000000000", "attributes": [
+        {"key": "exception.type", "value": {"stringValue": "KeyError"}},
+        {"key": "exception.stacktrace", "value": {"stringValue": trace}},
+    ]}
+    attributes = [{"key": "service.name", "value": {"stringValue": service}}]
+    if version is not None:
+        attributes.append({"key": "service.version", "value": {"stringValue": version}})
+    span = {"traceId": "t", "spanId": "s", "startTimeUnixNano": "1765000000000000000",
+            "endTimeUnixNano": "1765000001000000000", "events": [event]}
+    return {"resource": {"attributes": attributes}, "scopeSpans": [{"spans": [span]}]}
+
+
+def _otlp(root: Path, *resources: dict) -> Path:
+    path = root / "traces.json"
+    path.write_text(json.dumps({"resourceSpans": list(resources)}))
+    return path
+
+
+def test_add_error_file_takes_no_class_and_stores_as_production(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api"))
+    result = _add(str(path), "--workload", "otel:api", "--format", "json")
+    payload = _json(result)
+    assert payload["stored"] is True and payload["class"] == "production"
+    assert payload["input_format"] == "otlp-json" and payload["environment"] == "production"
+    assert payload["samples_checked"] == 0
+    assert payload["unlinked"] == {"release_unknown": 1}
+
+
+def test_an_error_file_naming_one_service_needs_no_workload(indexed) -> None:
+    root, head = indexed
+    path = _otlp(root, _otlp_resource("api", version=head))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    (run,), _ = _stored(root)
+    assert run.workload_name == "otel:api"
+    out = " ".join((result.stdout + result.stderr).split())
+    # A window spans deploys: each sample is checked at its own release, never "unknown".
+    # This index records no commit, so the sample is refused (index_commit_unknown), not checked.
+    assert "0 samples checked at their own release." in out
+    assert "unknown deployed commit" not in out
+
+
+def test_an_error_runs_stored_line_counts_samples_checked_and_with_no_release() -> None:
+    summary = {"samples_checked": 3, "unlinked": {"release_unknown": 2, "no_app_frame": 1}}
+    assert evidence_cmd._stored_at(summary) == (
+        "stored; 3 samples checked at their own release, 2 with none (release_unknown)"
+    )
+    one = {"samples_checked": 1, "unlinked": {}}
+    assert evidence_cmd._stored_at(one) == "stored; 1 sample checked at their own release"
+    # Every other kind keeps its words.
+    assert evidence_cmd._stored_at({"commit_sha": None}) == "stored at an unknown deployed commit"
+    assert evidence_cmd._stored_at({"commit_sha": "a" * 40}) == f"stored at {'a' * 12}"
+
+
+def test_an_error_sample_with_no_release_is_counted_as_release_unknown(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api", version="v1.2"))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "0 samples checked at their own release, 1 with none (release_unknown)." in out
+
+
+def test_an_error_sample_at_a_release_git_cannot_read_is_never_counted_as_checked(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api", version="f" * 40))
+
+    result = _add(str(path), "--runtime-root", "/app")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "0 samples checked at their own release." in out
+    assert "git cannot read that commit here" in out
+
+
+def test_an_error_file_naming_several_services_still_needs_a_workload(indexed) -> None:
+    root, _ = indexed
+    path = _otlp(root, _otlp_resource("api"), _otlp_resource("web"))
+
+    result = _add(str(path))
+
+    assert result.exit_code != 0
+    out = " ".join((result.stdout + result.stderr).split())
+    assert "otel:api, otel:web" in out and "--workload" in out
+    assert _stored(root) == ([], [])
+
+
+def test_a_profile_still_needs_a_workload(indexed) -> None:
+    root, head = indexed
+
+    result = _add(str(_write(root)), "--class", "entry_point", "--commit", head)
+
+    assert result.exit_code == 2
+    assert "Missing option '--workload'." in result.stderr
+    assert _stored(root) == ([], [])
+
+
+
+def test_an_error_workload_past_the_cap_says_how_to_raise_it(indexed) -> None:
+    root, _ = indexed
+    (root / ".repowise" / "config.yaml").write_text("evidence:\n  errors:\n    max_workloads: 1\n")
+    window = {"start": "2026-12-05T00:00:00+00:00", "end": "2026-12-06T00:00:00+00:00"}
+    path = root / "errors.json"
+    path.write_text(
+        json.dumps(
+            {"format": "repowise-evidence-v1", "kind": "error_event", "window": window, "errors": []}
+        )
+    )
+    assert _add(str(path), "--workload", "a").exit_code == 0
+
+    refused = _add(str(path), "--workload", "b")
+    assert refused.exit_code == 1, refused.output
+    assert "max_workloads" in refused.output
+    assert "No entry matched" not in refused.output
+    json_result = _add(str(path), "--workload", "b", "--format", "json")
+    assert json_result.exit_code == 1
+    as_json = _json(json_result)
+    assert (as_json["stored"], as_json["reason"]) == (False, "max_workloads")
+    assert set(as_json) == {"kind", "workload", "environment", "stored", "reason", "remedy"}
+
+
+@pytest.mark.parametrize(
+    ("args", "reason", "message"),
+    [
+        (["--workload", "w", "--commit", "b" * 40], "missing_class", "add --class with one of"),
+        (["--workload", "w", "--class", "entry_point"], "missing_commit",
+         "--commit $(git rev-parse HEAD)"),
+        (["--workload", "w", "--class", "entry_point", "--commit", "abc"], "invalid_commit",
+         "40- or 64-character"),
+        (["--workload", "w", "--class", "smoke"], "invalid_class", "is not one of"),
+        (["--workload", "w", "--class", "entry_point", "--measured-at", "noon"],
+         "invalid_measured_at", "2026-12-05T09:00:00Z"),
+    ],
+)
+def test_a_refused_option_records_why(indexed, instrumented, args, reason, message) -> None:
+    root, _head = indexed
+    result, event = instrumented(evidence_cmd.evidence_group, ["add", str(_write(root)), *args])
+    assert result.exit_code == 2
+    assert message in result.stderr
+    assert event["status"] == "usage_error" and event["error_type"] == "BadParameter"
+    assert event["extra"] == {"failure_reason": reason}
+
+
+def test_a_missing_file_records_why(indexed, instrumented) -> None:
+    root, _head = indexed
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(root / "nope.json"), "--workload", "w", "--class", "entry_point"],
+    )
+    assert result.exit_code == 2
+    assert event["extra"] == {"failure_reason": "unreadable_file"}
+
+
+def test_a_run_nothing_matched_records_why(indexed, instrumented) -> None:
+    root, head = indexed
+    path = _write(root, symbols=[{"path": "src/app.py", "function": "gone", "total": 3}])
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(path), "--workload", "w", "--class", "entry_point", "--commit", head],
+    )
+    assert result.exit_code == 1
+    assert event["status"] == "error" and event["error_type"] == "Exit"
+    assert event["extra"]["failure_reason"] in ("nothing_matched", "mostly_unmapped")
+
+
+def test_a_refused_file_records_its_refusal_code(indexed, instrumented) -> None:
+    root, head = indexed
+    path = root / "bad.json"
+    path.write_text(json.dumps({"format": "repowise-evidence-v1", "kind": "profile"}))
+    result, event = instrumented(
+        evidence_cmd.evidence_group,
+        ["add", str(path), "--workload", "w", "--class", "entry_point", "--commit", head,
+         "--format", "json"],
+    )
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["error"] == "invalid_evidence"
+    assert event["extra"] == {"failure_reason": "invalid_evidence"}

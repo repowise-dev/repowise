@@ -216,6 +216,7 @@ async def persist_result(
         upsert_repository,
     )
     from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
         take_deleted_decision_vector_ids,
         upsert_generation_job,
     )
@@ -280,6 +281,9 @@ async def persist_result(
                 existing = {}
             existing["tech_stack"] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
+        traversal_stats = getattr(result, "traversal_stats", None)
+        if traversal_stats is not None:
+            record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
         # Commit boundary 1 of 5: the repository row and its settings.
         with timed(timings, "persist.commit.repository"):
             await session.commit()

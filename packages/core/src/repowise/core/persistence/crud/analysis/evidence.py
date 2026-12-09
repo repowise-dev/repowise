@@ -11,13 +11,14 @@ repository (one delete, bulk inserts) by ``repowise.core.evidence.hotness``;
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import Table, delete, func, insert, or_, select
+from sqlalchemy import Table, delete, false, func, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....evidence.kinds import STORE_TABLES, evidence_kinds
@@ -1970,15 +1971,178 @@ async def error_group_tally(
     if not run_ids:
         return out
     result = await session.execute(
-        select(
-            EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason, func.count()
-        )
+        select(EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason, func.count())
         .where(EvidenceErrorGroup.run_id.in_(list(run_ids)))
         .group_by(EvidenceErrorGroup.run_id, EvidenceErrorGroup.raised_reason)
     )
     for run_id, reason, n in result:
         out.setdefault(run_id, {})[reason] = n
     return out
+
+
+async def error_groups(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    symbols: Collection[str] | None = None,
+    files: Collection[str] | None = None,
+    limit: int | None = None,
+) -> dict[str, Any] | None:
+    """Each error workload's newest run and its groups: the one reader every
+    errors surface (REST, ``get_answer``, ``get_context``, ``get_health``)
+    goes through. None when no ``error_event`` run is stored, so a caller
+    adds nothing.
+
+    ``runs`` are the newest run per workload and environment
+    (``hotness.newest_runs``), newest first, each with its group counts
+    (``evidence.error_payload.error_run``). ``groups`` are their rows
+    (``error_payload.error_group``), at most *limit* per run (default: every
+    stored one, ``error_groups.MAX_GROUPS_PER_RUN``), most users then most
+    events first. With *symbols* or *files* (either given, even empty), only
+    groups raised in one of them or whose route's handler is one (a file
+    holds the functions whose ids start with it); ``groups`` may then be
+    empty while ``runs`` are not.
+    Reads: the runs, their tally, then one keyed statement per run.
+    """
+    from ....evidence.error_groups import MAX_GROUPS_PER_RUN
+    from ....evidence.error_payload import error_group, error_run
+    from ....evidence.hotness import newest_runs, run_age_key
+
+    runs = await _production_runs(session, repository_id, "error_event")
+    newest = newest_runs(runs)
+    kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
+    if not kept:
+        return None
+    tally = await error_group_tally(session, [r.id for r in kept])
+    where = _error_group_filter(symbols, files)
+    groups: list[dict[str, Any]] = []
+    # One keyed statement per run, so each run's cut is its own most-users
+    # first; ``evidence.errors.max_workloads`` (20) bounds the runs.
+    for run in kept:
+        query = select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id == run.id)
+        if where is not None:
+            query = query.where(where)
+        result = await session.execute(
+            query.order_by(
+                EvidenceErrorGroup.users.is_(None),
+                EvidenceErrorGroup.users.desc(),
+                EvidenceErrorGroup.count.desc(),
+                EvidenceErrorGroup.group_key,
+            ).limit(MAX_GROUPS_PER_RUN if limit is None else max(limit, 0))
+        )
+        groups.extend(error_group(row) for row in result.scalars())
+    return {"runs": [error_run(r, tally.get(r.id, {})) for r in kept], "groups": groups}
+
+
+async def new_error_groups(
+    session: AsyncSession, repository_id: str, **rule: Any
+) -> dict[str, Any] | None:
+    """The error groups new since their workload's earlier runs
+    (``error_groups.new_groups``, *rule* its keyword arguments), as
+    :func:`error_groups` shapes them: each workload and environment's newest
+    run, then its new groups, most users first. None when no ``error_event``
+    run is stored.
+
+    A series' earlier runs are every stored run of it but the newest, so a
+    group is remembered only as far back as retention keeps runs
+    (``evidence.history_runs``): a group that recurs less often than that
+    reads as new unless its provider says it was first seen before the oldest
+    one still stored. Reads: the runs, the earlier runs' keys, the newest
+    runs' groups where an earlier run exists, then their tally.
+    """
+    from ....evidence.error_groups import new_groups
+    from ....evidence.error_payload import error_group, error_run, most_users
+    from ....evidence.hotness import newest_runs, run_age_key
+
+    runs = await _production_runs(session, repository_id, "error_event")
+    if not runs:
+        return None
+    newest = newest_runs(runs)
+    kept = sorted((r for r in runs if r.id in newest), key=run_age_key, reverse=True)
+    earlier, bounds = await _earlier_error_keys(session, [r for r in runs if r.id not in newest])
+    # A first run is the baseline: nothing in it is new, so it is not read.
+    series_of = {r.id: (r.workload_name, r.environment) for r in kept}
+    compared = [run_id for run_id, series in series_of.items() if series in earlier]
+    by_run: dict[str, list[dict[str, Any]]] = {run_id: [] for run_id in compared}
+    if compared:
+        rows = await session.execute(
+            select(EvidenceErrorGroup).where(EvidenceErrorGroup.run_id.in_(compared))
+        )
+        for row in rows.scalars():
+            by_run[row.run_id].append(error_group(row))
+    groups: list[dict[str, Any]] = []
+    for run_id, found in by_run.items():
+        series = series_of[run_id]
+        fresh = new_groups(found, earlier[series], **bounds[series], **rule)
+        groups.extend(cast("list[dict[str, Any]]", fresh))
+    tally = await error_group_tally(session, [r.id for r in kept])
+    return {
+        "runs": [error_run(r, tally.get(r.id, {})) for r in kept],
+        "groups": sorted(groups, key=most_users),
+    }
+
+
+async def _earlier_error_keys(
+    session: AsyncSession, runs: list[EvidenceRun]
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], dict[str, datetime | None]]]:
+    """The group keys of *runs* per (workload, environment), and per series
+    the bounds ``error_groups.new_groups`` reads: where its oldest run starts
+    (``remembered_since``) and, when one of its runs dropped groups at a cap,
+    where the newest such run starts (``cut_since``). A series with an empty
+    run still has an entry, so its groups are compared."""
+    from ....evidence.hotness import run_age_key
+
+    series_of = {r.id: (r.workload_name, r.environment) for r in runs}
+    keys: dict[tuple[str, str], set[str]] = {s: set() for s in series_of.values()}
+    bounds: dict[tuple[str, str], dict[str, datetime | None]] = {}
+    # Oldest first: the first run of a series sets where memory starts; the
+    # latest start of a cut run is where its keys may be incomplete (windows
+    # may overlap, so the latest start, not the last run's).
+    for run in sorted(runs, key=run_age_key):
+        start = as_utc(run.window_start or run.measured_at or run.ingested_at)
+        found = bounds.setdefault(series_of[run.id], {"remembered_since": start, "cut_since": None})
+        cut = found["cut_since"]
+        if _cut_groups(run) and start is not None and (cut is None or start > cut):
+            found["cut_since"] = start
+    ids = list(series_of)
+    for i in range(0, len(ids), _BATCH_SIZE):
+        result = await session.execute(
+            select(EvidenceErrorGroup.run_id, EvidenceErrorGroup.group_key).where(
+                EvidenceErrorGroup.run_id.in_(ids[i : i + _BATCH_SIZE])
+            )
+        )
+        for run_id, key in result:
+            keys[series_of[run_id]].add(key)
+    return keys, bounds
+
+
+def _cut_groups(run: EvidenceRun) -> bool:
+    """*run* stored fewer groups than its source held: cut at ingest
+    (``units_truncated``) or by the converter (``groups_truncated``)."""
+    if run.units_truncated:
+        return True
+    try:
+        skipped = json.loads(run.skipped_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(skipped, dict) and bool(skipped.get("groups_truncated"))
+
+
+def _error_group_filter(symbols: Collection[str] | None, files: Collection[str] | None) -> Any:
+    """Groups raised in or handled by one of *symbols*, or by a function of
+    one of *files*; None (every group) when neither is given, and no group
+    when both are empty."""
+    if symbols is None and files is None:
+        return None
+    columns = (EvidenceErrorGroup.raised_symbol_id, EvidenceErrorGroup.handler_symbol_id)
+    clauses: list[Any] = []
+    if symbols:
+        clauses.extend(c.in_(sorted(set(symbols))) for c in columns)
+    for path in sorted(set(files or ())):
+        # ``_`` and ``%`` are common in paths: escaped so a file matches only itself.
+        escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.extend(c.like(f"{escaped}::%", escape="\\") for c in columns)
+    return or_(*clauses) if clauses else false()
 
 
 def _refuse_repeated_keys(table: Table, rows: list[dict[str, Any]]) -> None:
@@ -2017,11 +2181,13 @@ __all__ = [
     "benchmark_runs",
     "delete_evidence_runs",
     "error_group_tally",
+    "error_groups",
     "evidence_row_table",
     "hotness_for_symbols",
     "hotness_inputs",
     "list_evidence_runs",
     "measured_status",
+    "new_error_groups",
     "newer_unranked",
     "newest_unranked_note",
     "production_window_claims",

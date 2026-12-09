@@ -2,9 +2,12 @@
 
 import { useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
+  ERRORS_COPY,
   PerformanceView,
   writePerformanceFilters,
+  type ErrorsCopy,
   type PerformanceFilterState,
   type PerformanceViewAdapter,
 } from "@repowise-dev/ui/health";
@@ -18,6 +21,7 @@ import {
 import { getRefactoringPlan, getRefactoringPlanPrompt } from "@/lib/api/refactoring";
 import { getFileContent } from "@/lib/api/files";
 import {
+  getErrorGroups,
   getEvidenceTests,
   getMeasured,
   getMeasuredFunctions,
@@ -38,10 +42,47 @@ function currentParams(): URLSearchParams {
   return new URLSearchParams(window.location.search);
 }
 
+/** The Production errors section's words from the catalog; a reason the catalog lacks reads in English. */
+function useErrorsCopy(): ErrorsCopy {
+  const t = useTranslations("codeHealth.performanceErrors");
+  return useMemo(
+    () => ({
+      title: t("title"),
+      lede: t("lede"),
+      noErrors: t("noErrors"),
+      releaseNote: t("releaseNote"),
+      unhandled: t("unhandled"),
+      raisedIn: t("raisedIn"),
+      noFunction: t("noFunction"),
+      releaseNotSet: t("releaseNotSet"),
+      sampleAt: (sha) => t("sampleAt", { sha }),
+      handler: t("handler"),
+      onStack: (count) => t("onStack", { count }),
+      events: (count) => t("events", { count }),
+      users: (count) => t("users", { count }),
+      groups: (groups, placed) => t("groups", { groups, placed }),
+      window: (start, end) => t("window", { start, end }),
+      tests: (count, capped) => (capped ? t("testsCapped", { count }) : t("tests", { count })),
+      testsNone: t("testsNone"),
+      testsUnknown: t("testsUnknown"),
+      showing: (shown, total) => t("showing", { shown, total }),
+      showAll: (count) => t("showAll", { count }),
+      moreRuns: (count) => t("moreRuns", { count }),
+      reasons: Object.fromEntries(
+        Object.keys(ERRORS_COPY.reasons).map((token) => [token, t(`reasons.${token}`)]),
+      ),
+      connect: (tracker) => t("connect", { tracker }),
+      connectButton: t("connectButton"),
+    }),
+    [t],
+  );
+}
+
 export function PerformanceTab({ repoId }: { repoId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const runtimeEvidence = useRuntimeEvidence(repoId);
+  const errorsCopy = useErrorsCopy();
   // Held stable across renders: the queue memoizes its rows against it, and a
   // fresh object every render would defeat that for twenty rows at a time.
   const adapter: PerformanceViewAdapter = useMemo(() => {
@@ -58,6 +99,7 @@ export function PerformanceTab({ repoId }: { repoId: string }) {
       listEvidenceRuns: () => listEvidenceRuns(repoId),
       getMeasuredFunctions: (target) => getMeasuredFunctions(repoId, target),
       getEvidenceTests: (options) => getEvidenceTests(repoId, options),
+      getErrorGroups: (options) => getErrorGroups(repoId, options),
       getRefactoringPlan: (planId) => getRefactoringPlan(repoId, planId),
       getRefactoringPlanPrompt: async (planId, flavor) =>
         (await getRefactoringPlanPrompt(repoId, planId, { flavor })).text,
@@ -112,6 +154,7 @@ export function PerformanceTab({ repoId }: { repoId: string }) {
       openOpportunityId={searchParams.get(OPPORTUNITY_PARAM)}
       onOpenOpportunityChange={onOpenOpportunityChange}
       runtimeEvidence={runtimeEvidence}
+      errorsCopy={errorsCopy}
     />
   );
 }
