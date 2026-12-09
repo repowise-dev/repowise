@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { Save, X } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -318,7 +318,9 @@ function Suggestions({ patterns, onAdd }: { patterns: string[]; onAdd: (pattern:
 }
 
 /** The styles as a radio list in hairline rows; a card per option inside a
- *  settings row was a box inside a box. */
+ *  settings row was a box inside a box. Each option is a button with the
+ *  radio role, not a native radio: a native group changes (and so autosaves)
+ *  on every arrow key, writing each style passed on the way. */
 function StylePicker({
   value,
   readOnly,
@@ -328,29 +330,35 @@ function StylePicker({
   readOnly: boolean;
   onChange: (next: WikiStyle) => void;
 }) {
-  const name = useId();
   return (
     <div role="radiogroup" aria-label="Documentation style" className="flex flex-col">
-      {WIKI_STYLES.map((style) => (
-        <label
-          key={style.id}
-          className="flex cursor-pointer items-start gap-3 border-b border-[var(--color-border-default)] py-2.5 first:pt-0 last:border-b-0 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60"
-        >
-          <input
-            type="radio"
-            name={name}
-            value={style.id}
-            checked={value === style.id}
+      {WIKI_STYLES.map((style) => {
+        const selected = value === style.id;
+        return (
+          <button
+            key={style.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
             disabled={readOnly}
-            onChange={() => onChange(style.id)}
-            className="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent-primary)]"
-          />
-          <span className="min-w-0">
-            <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>
-            <span className="block text-xs text-[var(--color-text-secondary)]">{style.description}</span>
-          </span>
-        </label>
-      ))}
+            onClick={() => onChange(style.id)}
+            className="flex items-start gap-3 border-b border-[var(--color-border-default)] py-2.5 text-left first:pt-0 last:border-b-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span
+              aria-hidden
+              className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                selected ? "border-[var(--color-accent-primary)]" : "border-[var(--color-border-hover)]"
+              }`}
+            >
+              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>
+              <span className="block text-xs text-[var(--color-text-secondary)]">{style.description}</span>
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }

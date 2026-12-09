@@ -201,7 +201,8 @@ describe("ProviderSettings form", () => {
 
   it("shows one state per row: In use for the active one, key words for the rest", () => {
     renderSettings({ providers: [OPENAI, ANTHROPIC, { ...ANTHROPIC, id: "gemini", name: "Gemini", configured: false }] });
-    expect(screen.getByText("In use")).toBeInTheDocument();
+    // OpenAI is in use with no key on file, which the row still says.
+    expect(screen.getByText("In use")).toHaveTextContent("In use· No key");
     expect(screen.getByText("Key set")).toBeInTheDocument();
     expect(screen.getByText("No key")).toBeInTheDocument();
     // A provider with no key and no local server offers Add key, not a dead Use.

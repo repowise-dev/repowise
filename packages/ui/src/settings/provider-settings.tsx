@@ -337,10 +337,14 @@ function ProviderState({
   labels: ProviderSettingsLabels;
 }) {
   if (isActive) {
+    // The selection can outlive its key (removed after it was picked): say so,
+    // since a provider in use with no key cannot write anything.
+    const keyMissing = provider.requires_key !== false && !provider.configured;
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-primary)]">
         <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent-primary)]" />
         {labels.active}
+        {keyMissing && <span className="text-[var(--color-text-secondary)]">· {labels.noKey}</span>}
       </span>
     );
   }
@@ -969,7 +973,7 @@ function SaveBar({
           </span>
         )}
         {!isActive && (
-          <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={onCancel}>
+          <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" disabled={form.saving} onClick={onCancel}>
             {labels.cancel}
           </Button>
         )}

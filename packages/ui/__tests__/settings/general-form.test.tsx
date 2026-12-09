@@ -66,7 +66,7 @@ describe("GeneralForm", () => {
     render(<GeneralForm value={baseValue} onSubmit={onSubmit} />);
     // The comprehensive option is selected by default.
     const comprehensive = screen.getByRole("radio", { name: /Comprehensive/i });
-    expect(comprehensive).toBeChecked();
+    expect(comprehensive).toHaveAttribute("aria-checked", "true");
 
     fireEvent.change(screen.getByLabelText("Repository name"), {
       target: { value: "renamed" },
@@ -96,7 +96,7 @@ describe("GeneralForm", () => {
         onSubmit={vi.fn()}
       />,
     );
-    expect(screen.getByRole("radio", { name: /Reference/i })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Reference/i })).toHaveAttribute("aria-checked", "true");
   });
 
   describe("autosave", () => {
@@ -132,7 +132,7 @@ describe("GeneralForm", () => {
       await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
       expect(onSubmit.mock.calls[0]![0]).toMatchObject({ wiki_style: "caveman" });
       await waitFor(() =>
-        expect(screen.getByRole("radio", { name: /Comprehensive/i })).toBeChecked(),
+        expect(screen.getByRole("radio", { name: /Comprehensive/i })).toHaveAttribute("aria-checked", "true"),
       );
       expect(screen.getByText("Could not save")).toBeInTheDocument();
     });
@@ -150,7 +150,7 @@ describe("GeneralForm", () => {
       releaseFirst();
       await waitFor(() => expect(screen.getByText("Could not save")).toBeInTheDocument());
       // The style write landed; only the path write rolls back.
-      expect(screen.getByRole("radio", { name: /Caveman/i })).toBeChecked();
+      expect(screen.getByRole("radio", { name: /Caveman/i })).toHaveAttribute("aria-checked", "true");
       expect(screen.queryByRole("button", { name: "Remove vendor/" })).not.toBeInTheDocument();
     });
 

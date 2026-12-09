@@ -88,7 +88,7 @@ const SIGN_IN_FIRST = (
   <div>
     <p className="text-sm font-medium text-[var(--color-text-primary)]">Sign in to publish</p>
     <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-      Run this in a terminal on this machine. It opens your browser to sign in.
+      Run this in a terminal where the repowise server runs. It opens a browser to sign in.
     </p>
     <CommandLine command="repowise login" />
   </div>

@@ -145,7 +145,9 @@ function RowHint({
   readOnly,
   link,
   labels,
+  keyId,
 }: {
+  keyId: string;
   setting: RegistrySetting;
   suggestion: RegistrySuggestion | undefined;
   readOnly: string | null;
@@ -156,7 +158,7 @@ function RowHint({
   return (
     <>
       {/* The exact name to type, under the words, for config set or an env file. */}
-      <span className="mb-1 block break-all font-mono text-[11px] text-[var(--color-text-secondary)]">
+      <span id={keyId} className="mb-1 block break-all font-mono text-[11px] text-[var(--color-text-secondary)]">
         {setting.key}
         {envName && ` · ${envName}`}
       </span>
@@ -225,6 +227,7 @@ export function SettingsRegistryRow({
       saveError={error}
       hint={
         <RowHint
+          keyId={`${id}-key`}
           setting={setting}
           suggestion={suggestion}
           readOnly={readOnly}
@@ -236,6 +239,7 @@ export function SettingsRegistryRow({
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         <SettingControl
           id={id}
+          describedBy={`${id}-key`}
           setting={setting}
           disabled={!!readOnly}
           labels={labels}
@@ -320,12 +324,15 @@ function fieldProps(setting: RegistrySetting, labels: SettingsRegistryLabels) {
 /** The control a setting's type calls for. Text fields write on blur or Enter. */
 function SettingControl({
   id,
+  describedBy,
   setting,
   disabled,
   labels,
   onCommit,
 }: {
   id: string;
+  /** The key under the label: two rows can share words ("Enabled"), never a key. */
+  describedBy: string;
   setting: RegistrySetting;
   disabled: boolean;
   labels: SettingsRegistryLabels;
@@ -337,6 +344,7 @@ function SettingControl({
     return (
       <Switch
         id={id}
+        aria-describedby={describedBy}
         checked={value === true}
         disabled={disabled}
         onCheckedChange={(checked) => void onCommit(checked)}
@@ -348,6 +356,7 @@ function SettingControl({
     return (
       <select
         id={id}
+        aria-describedby={describedBy}
         value={current}
         disabled={disabled}
         onChange={(e) => void onCommit(e.target.value)}
@@ -373,19 +382,21 @@ function SettingControl({
     );
   }
   return (
-    <DraftInput id={id} setting={setting} disabled={disabled} labels={labels} onCommit={onCommit} />
+    <DraftInput id={id} describedBy={describedBy} setting={setting} disabled={disabled} labels={labels} onCommit={onCommit} />
   );
 }
 
 /** A number, text or list field: edits stay local until blur or Enter, and roll back on failure. */
 function DraftInput({
   id,
+  describedBy,
   setting,
   disabled,
   labels,
   onCommit,
 }: {
   id: string;
+  describedBy: string;
   setting: RegistrySetting;
   disabled: boolean;
   labels: SettingsRegistryLabels;
@@ -406,6 +417,7 @@ function DraftInput({
   return (
     <Input
       id={id}
+      aria-describedby={describedBy}
       {...fieldProps(setting, labels)}
       value={draft}
       disabled={disabled}

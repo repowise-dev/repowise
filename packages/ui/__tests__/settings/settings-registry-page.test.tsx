@@ -173,6 +173,7 @@ describe("SettingsRegistryPage", () => {
     renderPage();
     expect(screen.getByLabelText("Commit limit")).toHaveValue(200);
     expect(within(row("commit_limit")).getByText("commit_limit")).toBeInTheDocument();
+    expect(screen.getByLabelText("Commit limit")).toHaveAccessibleDescription("commit_limit");
     expect(screen.getByLabelText("Offline")).toBeDisabled();
   });
 
