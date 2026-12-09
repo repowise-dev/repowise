@@ -392,7 +392,7 @@ setting's value, a repository or organization name**:
 | `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin was installed |
 | `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended |
 | `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
-| `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
+| `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `failed` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
 | `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |
 | `provider_configured` | `properties.provider_kind` | `api_key` / `local` / `subscription_cli` | How that provider runs |
 | `provider_configured` | `properties.surface` | `config` / `init` | Where it was stored: `repowise config set provider`, or `init`'s provider choice |

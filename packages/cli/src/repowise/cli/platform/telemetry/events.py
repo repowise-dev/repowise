@@ -121,7 +121,7 @@ class SourceSyncedEvent(TelemetryEvent):
 
     name: ClassVar[str] = "source_synced"
     STATUSES: ClassVar[frozenset[str]] = frozenset(
-        {"stored", "not_due", "busy", "refused", "unavailable", "not_configured"}
+        {"stored", "not_due", "busy", "refused", "unavailable", "failed", "not_configured"}
     )
 
     source: str

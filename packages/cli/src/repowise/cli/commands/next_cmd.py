@@ -85,30 +85,34 @@ async def _dismiss_setup(root: Path) -> bool:
     return True
 
 
-def next_pointer(root: Path) -> dict[str, str] | None:
-    """``{"title", "command"}``: where a finished setup command points next; ``None`` unread.
+def next_pointer(root: Path) -> dict[str, str | None] | None:
+    """``{"title", "impact", "command"}``: where a finished setup command points next.
 
-    The onboarding step, which ``repowise next`` leads with, and once past it
-    ``repowise next`` itself, whose list names the first open row. Deliberate
-    ceiling: the first open row needs the full read (seconds on a large repo:
-    every setup fact, the agent CLI probe), too slow for one closing line.
+    The onboarding step, which ``repowise next`` leads with (a configured agent
+    that has not called is "restart it and ask", no command), and once past it
+    ``repowise next`` itself, whose list names the first open row. ``None``
+    when it cannot be read. Deliberate ceiling: the first open row needs the
+    full read (seconds on a large repo: every setup fact, the agent CLI
+    probe), too slow for one closing line.
     """
     from repowise.core.analysis.actions.setup import onboarding_step_at
 
     try:
-        step = onboarding_step_at(root)
-    except Exception:
+        step = onboarding_step_at(root, configured=lambda: _connected_agents(root))
+    except Exception:  # one closing line never fails a command that already stored its data
         return None
-    return {"title": step.title, "command": step.command or "repowise next"}
+    return {"title": step.title, "impact": step.impact, "command": step.command or None}
 
 
-def pointer_line(pointer: dict[str, str] | None) -> str | None:
-    """The one ``Next: <title>: <command>`` line for :func:`next_pointer`."""
+def pointer_line(pointer: dict[str, str | None] | None) -> str | None:
+    """The one ``Next:`` line for :func:`next_pointer`: the title and command, or what to do."""
     if pointer is None:
         return None
     from rich.markup import escape
 
-    return f"Next: {escape(pointer['title'])}: [cyan]{escape(pointer['command'])}[/cyan]"
+    if pointer["command"] is None:
+        return f"Next: {escape(pointer['impact'] or pointer['title'] or '')}"
+    return f"Next: {escape(pointer['title'] or '')}: [cyan]{escape(pointer['command'])}[/cyan]"
 
 
 def load_view(root: Path) -> dict[str, Any] | None:

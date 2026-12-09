@@ -229,7 +229,7 @@ Cursor and the rest) are listed under `Also installed` with their `repowise agen
   `warnings`, `files_written`, `next` (commands in order, a long-running one last), `long_running` (commands in `next` that do not return: run them in the background), `first_prompt` (the first question to ask the agent once its tools load), `mcp_tools` (per wired agent: `id`,
   `name`, `profile`, `adjustments`, `tool_count`, `tools`, `change_command`, `always_load` with `enabled`, `tools`,
   `cost`, `command`, or null for a client that loads every schema up front), `connect` (installed agents init did not wire:
-  `id`, `name`, `command`), `onboarding` (the step the finish panel leads with: `stage`, `rung`, `title`, `impact`, `command`, the same object as `repowise next --format json`; null when the run ended before the panel), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
+  `id`, `name`, `command`), `onboarding` (the step the finish panel leads with: `stage`, `rung`, `title`, `impact`, `command`, the fields `repowise next --format json` serves as `onboarding`; past the onboarding steps it is stage `explore`, rung null, command `repowise next`; null when the run ended before the panel), `steps` (the hand-off in order: `{"do": "restart", "hosts"}` when a restart is needed,
   `{"do": "run", "command", "background"}` per `next` command that returns, `{"do": "ask", "prompt"}`, then the
   long-running commands).
 
@@ -1315,7 +1315,8 @@ repowise coverage add .coverage                  # per-test map
   `hooks.coverage_reingest`.
 - `add` ends with one `Next: <title>: <command>` line: the step `repowise next` leads with (connect your agent,
   the docs), else `repowise next` for the list. `evidence add` and `sources sync` end the same way, and their
-  JSON carries it as `next` (`title`, `command`).
+  JSON carries it as `next` (`title`, `impact`, `command`; `command` is null when the step is to restart a
+  configured agent and ask it, which the line then says; `evidence add` carries it only on a stored run).
 - Over half unmapped: stores nothing, exits `1`, suggests a `coverage.strip_prefix` or `coverage.path_prefix`. `init` /
   `update` keep nothing from it, so their re-read clears an `--allow-partial` fragment.
 - Formats: LCOV, Cobertura, Clover, JaCoCo XML, Go coverprofile (`go test -coverprofile`), DelphiCodeCoverage XML, Salesforce Apex JSON. With no path, discovers
@@ -1653,7 +1654,7 @@ repowise sources sync --source postgres-statements --format json
 
 - JSON: one row per source with `source`, `seam`, `state` (`stored`, `not_due`, `busy`, `unavailable`, `refused`,
   `failed`, `not_configured`), `batches`, `message`, `next_command` and `missing` (each unset setting with the command
-  that sets it). Top level `next` (`title`, `command`) is where setup goes next, as the closing `Next:` line says.
+  that sets it). Top level `next` (`title`, `impact`, `command`) is where setup goes next, as the closing `Next:` line says.
 - `not_due`: the source has nothing to read yet (`repowise-postgres` stores windows at least
   `min_window_hours` long). It keeps its cursor and prints one quiet line, such as
   `next window due in 7 h, after 2026-12-05 18:00 UTC`, with no next command.

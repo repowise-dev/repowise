@@ -193,10 +193,8 @@ def test_text_output_ends_with_the_next_command(installed, root, monkeypatch) ->
         "Next: Connect your coding agent: repowise agents add"
     )
     _code, payload = _sync(root)
-    assert payload["next"] == {
-        "title": "Connect your coding agent",
-        "command": "repowise agents add",
-    }
+    assert payload["next"]["title"] == "Connect your coding agent"
+    assert payload["next"]["command"] == "repowise agents add"
 
 
 def test_each_synced_source_records_one_event_with_closed_labels(

@@ -195,9 +195,10 @@ def show_completion(
 
     if verbose:
         _show_generation_checks(result)
-    from repowise.core.analysis.actions.setup import step_fields
+    from repowise.core.analysis.actions.setup import onboarding_step, step_fields
 
-    onboarding = step_fields(facts.next_step) if facts.next_step is not None else None
+    # The step the panel led with, its own fallback included.
+    onboarding = step_fields(facts.next_step or onboarding_step(scope, 0))
     return Completion(steps, stood_out, facts.first_prompt, onboarding)
 
 

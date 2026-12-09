@@ -24,7 +24,7 @@ every full read rewrites.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -324,16 +324,24 @@ _EXPLORE = OnboardingStep(
 )
 
 
-def onboarding_step_at(root: str | Path) -> OnboardingStep:
-    """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger."""
+def onboarding_step_at(
+    root: str | Path, *, configured: Callable[[], Sequence[str]] | None = None
+) -> OnboardingStep:
+    """:func:`onboarding_step` for the checkout at *root*, from its stamped scope and call ledger.
+
+    *configured* names the agents whose config loads the server; it is asked
+    only while none has called, so a configured agent reads as "restart it".
+    """
     from repowise.core.git_hooks import sync_hook_installed
     from repowise.core.index_scope import load_index_scope
     from repowise.core.setup_state import docs_priced
 
+    calls = agent_usage(root)["agent_calls"]
     return onboarding_step(
         load_index_scope(root),
-        agent_usage(root)["agent_calls"],
+        calls,
         docs_priced=docs_priced(root),
+        connected=tuple(configured()) if configured is not None and not calls else (),
         sync_missing=sync_hook_installed(Path(root)) is False,
     )
 
