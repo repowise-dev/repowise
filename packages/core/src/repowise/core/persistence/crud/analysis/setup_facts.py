@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,8 @@ from repowise.core.analysis.actions.setup import (
     SYNCED_COMMITS_UNLOCK,
     FoundFile,
     SetupFacts,
+    agent_usage,
+    stored_rungs_done,
 )
 
 from ...models import CoverageFile, EvidenceRun, GitCommit, Repository
@@ -49,11 +51,15 @@ async def load_setup_facts(
     rewrite_hook: bool | None = None,
     checkout: Callable[[dict[str, Any]], Awaitable[tuple[dict[str, Any], dict[str, str]]]]
     | None = None,
+    configured_agents: Callable[[], Sequence[str]] | None = None,
 ) -> SetupFacts:
     """The live setup facts for *repo_id*, whose checkout is *root*.
 
     *checkout* answers the checkout's facts from the index facts already read;
     without it :func:`checkout_facts` runs in a worker thread.
+    *configured_agents* names the agents whose config loads the repowise
+    server; it is asked only while no agent has called, and without it the
+    last stored answer stands.
     """
     root = Path(root)
     values: dict[str, Any] = {}
@@ -79,15 +85,31 @@ async def load_setup_facts(
     unavailable.update(missing)
     from repowise.core.setup_state import read_setup_state, steps_ran
 
+    state = read_setup_state(root)
     return SetupFacts(
         root=str(root),
         rewrite_hook=rewrite_hook,
-        completed=bool(read_setup_state(root).get("completed")),
+        rungs_done=stored_rungs_done(state),
+        configured_agents=_configured(state, local.get("agent_calls"), configured_agents),
         ran=steps_ran(root),
         unavailable=unavailable,
         **values,
         **local,
     )
+
+
+def _configured(
+    state: dict[str, Any], calls: int | None, probe: Callable[[], Sequence[str]] | None
+) -> tuple[str, ...]:
+    """The agents a config names: probed while none has called, else the last answer."""
+    if probe is not None and not calls:
+        try:
+            return tuple(probe())
+        except Exception as exc:  # one fact must not cost the list
+            logger.warning("setup: agent configs unavailable: %s", exc)
+    agent = state.get("agent")
+    last = agent.get("configured") if isinstance(agent, dict) else None
+    return tuple(n for n in last if isinstance(n, str)) if isinstance(last, list) else ()
 
 
 async def dismiss_setup(session: AsyncSession, repo_id: str) -> None:
@@ -176,7 +198,7 @@ def checkout_facts(
             "runtime",
             lambda: _evidence(root, find_evidence) if known.get("runtime_stored") is False else {},
         ),
-        ("ledger", lambda: _usage(root)),
+        ("ledger", lambda: agent_usage(root)),
         # A failed history read leaves suggestions unread; settings_suggested
         # then reports the history as unavailable.
         ("settings", lambda: _settings(root, known.get("synced_commits") or 0)),
@@ -207,9 +229,10 @@ def _sync(root: Path) -> dict[str, Any]:
 
 
 def _sources(root: Path) -> dict[str, Any]:
-    from repowise.core.source_sync import unsynced_sources
+    from repowise.core.source_sync import sources_by_sync
 
-    return {"unsynced_sources": unsynced_sources(root)}
+    unsynced, synced = sources_by_sync(root)
+    return {"unsynced_sources": unsynced, "source_synced": bool(synced)}
 
 
 def _found(
@@ -245,23 +268,6 @@ def _evidence(root: Path, find: FindEvidence | None = None) -> dict[str, Any]:
 
     found = (find or discover_evidence)(root)
     return {"evidence_files": _found(root, [p for p, _ in found], [k for _, k in found])}
-
-
-def _usage(root: Path) -> dict[str, Any]:
-    from repowise.core.agents.identity import CLAUDE_CODE
-    from repowise.core.savings.service import load_agent_usage
-
-    usage = load_agent_usage(root)
-    if usage is None:
-        # No ledger yet is no calls yet; an unreadable one is a read error
-        # the service already folds into None as well, so both read as zero.
-        return {"agent_calls": 0, "claude_code_calls": 0, "first_call_at": None}
-    claude = usage.get(CLAUDE_CODE.slug)
-    return {
-        "agent_calls": sum(u.calls for u in usage.values()),
-        "claude_code_calls": claude.calls if claude else 0,
-        "first_call_at": min((u.first for u in usage.values()), default=None),
-    }
 
 
 def _settings(root: Path, synced: int) -> dict[str, Any]:

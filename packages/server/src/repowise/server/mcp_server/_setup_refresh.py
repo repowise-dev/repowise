@@ -14,9 +14,10 @@ While the last answer offers the pass it runs again in each later session, so
 the step count the handshake and the SessionStart hooks read follows steps
 done with single commands, and the offer drops once setup is done. A served
 checkout is settled for the server process once the last answer cannot change
-(completed or dismissed), or once a refresh succeeds with no offer to keep
-fresh. Failed refreshes in a row are capped at :data:`MAX_ATTEMPTS` per
-process, so a broken store cannot start a task on every session.
+(dismissed, or completed with every rung that has steps done), or once a
+refresh succeeds with no offer to keep fresh. Failed refreshes in a row are
+capped at :data:`MAX_ATTEMPTS` per process, so a broken store cannot start a
+task on every session.
 
 The answer is stored only if the person's dismissal still reads as the view
 saw it: a dismissal, or its undo, made while the refresh ran is left for the
@@ -60,15 +61,24 @@ def _key(root: str) -> str:
 
 
 def _needed(root: str) -> bool:
-    """Whether the last answer can still change: not completed, not dismissed.
+    """Whether the last answer can still change.
 
-    An answer that offers the pass is refreshed too, so its step count and the
-    offer itself follow what was done since.
+    Dismissed never offers again. Completed offers again only while a rung
+    with steps is not done yet (an answer written before setup completed per
+    rung counts the running system as not done), so a refresh either offers
+    the pass or marks the rung done. An answer that offers the pass is
+    refreshed too, so its step count and the offer itself follow what was
+    done since.
     """
+    from repowise.core.analysis.actions.setup import RUNGS_WITH_ROWS, stored_rungs_done
     from repowise.core.setup_state import read_setup_state
 
     state = read_setup_state(root)
-    return not (state.get("completed") or state.get("dismissed"))
+    if state.get("dismissed"):
+        return False
+    if state.get("completed"):
+        return not stored_rungs_done(state) >= RUNGS_WITH_ROWS
+    return True
 
 
 def _offering(root: str) -> bool:

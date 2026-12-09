@@ -60,7 +60,13 @@ async def _read_view(root: Path) -> dict[str, Any] | None:
             return None
         session, repo_id = opened
         cut = cross_repo_cut_inputs(root, find_workspace_root(root))
-        setup = await load_setup_facts(session, repo_id, root, rewrite_hook=_rewrite_hook())
+        setup = await load_setup_facts(
+            session,
+            repo_id,
+            root,
+            rewrite_hook=_rewrite_hook(),
+            configured_agents=lambda: _connected_agents(root),
+        )
         return await load_actions_view(session, repo_id, setup=setup, **cut)
 
 
@@ -143,6 +149,8 @@ def _connected_agents(root: Path) -> tuple[str, ...]:
 
     Best effort, empty on any failure. A hook or an instructions block alone
     is not a connection: only a server entry lets the agent call the index.
+    The setup facts ask it only while no agent has called, and store the
+    answer in ``.repowise/setup.json`` as the ``agent`` fact.
     """
     try:
         from repowise.cli.agent_targets.registry import all_targets, loaded_servers
@@ -152,49 +160,13 @@ def _connected_agents(root: Path) -> tuple[str, ...]:
         return ()
 
 
-def onboarding(view: dict[str, Any], root: Path) -> dict[str, Any] | None:
-    """The onboarding layer not reached yet, as ``init`` ends on it; ``None`` once past them.
-
-    Connect an agent (or, when one is connected and has not called, ask it),
-    then documentation a model writes. ``--format json`` carries it as
-    ``onboarding``, so an agent reads the same first step a person does.
-    """
-    from repowise.core.analysis.actions.setup import onboarding_step
-    from repowise.core.index_scope import load_index_scope
-    from repowise.core.setup_state import docs_priced
-
-    calls = (view.get("setup") or {}).get("agent_calls")
-    # Only read while no agent has called: the probe reads every agent's config.
-    connected = () if calls else _connected_agents(root)
-    # Sync comes before docs on the ladder: while its row is listed, the list leads.
-    sync_missing = any(
-        a["rule"] == "sync_hook_missing"
-        for h in (view.get("horizons") or {}).values()
-        for a in h.get("actions") or ()
-    )
-    step = onboarding_step(
-        load_index_scope(root),
-        calls,
-        docs_priced=docs_priced(root),
-        connected=connected,
-        sync_missing=sync_missing,
-    )
-    if step.stage == "explore":
-        return None
-    return {
-        "stage": step.stage,
-        "title": step.title,
-        "impact": step.impact,
-        "command": step.command or None,
-    }
-
-
 def lead_step(
     view: dict[str, Any], root: Path, horizon: str, step: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     """The unfinished setup step this list opens with, by name; ``None`` when none is left.
 
-    The onboarding layer not reached yet (*step*, see :func:`onboarding`)
+    The onboarding layer not reached yet (*step*, see
+    :func:`repowise.core.analysis.actions.setup.view_onboarding`)
     comes first, the same step ``init`` ends on. Past those, the first setup
     row of the ranked list.
     """
@@ -363,7 +335,9 @@ def next_command(
                 "Run 'repowise init' (or 'repowise update').[/yellow]"
             )
         return
-    step = onboarding(view, root)
+    from repowise.core.analysis.actions.setup import view_onboarding
+
+    step = view_onboarding(view, root)
     if fmt == "json":
         emit_json({**view, "onboarding": step})
         return
