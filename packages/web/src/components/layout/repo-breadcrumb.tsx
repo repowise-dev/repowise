@@ -7,7 +7,7 @@ import { MessageSquare } from "lucide-react";
 import { Breadcrumb } from "@repowise-dev/ui/shared/breadcrumb";
 import type { BreadcrumbSegment } from "@repowise-dev/ui/shared/breadcrumb";
 import { DocsModeBadge, type DocsMode } from "@repowise-dev/ui/docs/docs-mode-badge";
-import { getRepoBreadcrumbSegmentLabel, SEGMENT_MESSAGE_KEYS } from "./repo-breadcrumb-label";
+import { getRepoBreadcrumbSegmentLabel, getRepoBreadcrumbSegmentMessageKey } from "./repo-breadcrumb-label";
 import { showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 import { commitsViewHref } from "@/lib/changes";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
@@ -42,12 +42,12 @@ export function RepoBreadcrumb({
   ];
 
   let currentPath = `/repos/${repoId}`;
-  for (const seg of rest) {
+  for (const [index, seg] of rest.entries()) {
     currentPath += `/${seg}`;
-    const messageKey = SEGMENT_MESSAGE_KEYS[seg];
+    const messageKey = getRepoBreadcrumbSegmentMessageKey(rest, index);
     segments.push({
-      // A configured segment is translated; anything else (a dynamic id, a
-      // path we do not know) keeps the decoded value it always had.
+      // A configured segment, or a decision id, is translated; anything else
+      // (another dynamic id, a path we do not know) keeps its decoded value.
       label: messageKey ? tb(messageKey) : getRepoBreadcrumbSegmentLabel(seg),
       // `/changes` has no page of its own: the change list is a Commits view.
       href: currentPath === `/repos/${repoId}/changes` ? commitsViewHref(repoId, "changes") : currentPath,

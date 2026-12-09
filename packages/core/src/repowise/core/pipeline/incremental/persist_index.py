@@ -38,6 +38,8 @@ class IncrementalPersist(PersistRun):
     graph_builder: Any
     git_meta_map: dict
     dead_code_report: Any = None
+    # The pass was asked for and raised (``dead_code_report`` is then None).
+    dead_code_failed: bool = False
     partial_health_report: Any = None
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
@@ -278,6 +280,12 @@ async def persist_dead_code(ctx: IncrementalPersist) -> None:
             ctx.dead_code_report.findings,
             scope=ctx.dead_code_report.authoritative_paths,
         )
+
+
+async def record_dead_code_failed(ctx: IncrementalPersist) -> None:
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
+
+    await stamp_analysis_failed(ctx.session, ctx.repo_id, "dead_code")
 
 
 async def persist_doc_drift(ctx: IncrementalPersist) -> None:
@@ -530,6 +538,16 @@ BUILD_UNITS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
 )
 
+#: Shared with the docs-mode writer. The rows a raised pass left are the last
+#: run's; the stamp keeps them from being served as this run's answer.
+DEAD_CODE_FAILED_STEP = Step(
+    "Dead-code failure record",
+    record_dead_code_failed,
+    when=lambda ctx: ctx.dead_code_failed,
+    # A lost record would let the range move on with the last success shown.
+    range_scoped=True,
+)
+
 #: Shared with the docs-mode writer. Skipped when no graph build ran here.
 EXTERNAL_CALLS_STEP = Step(
     "External call sites persist",
@@ -567,6 +585,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     # Not range_scoped: the pass re-derives every document each run, so a
     # skipped write heals itself on the next update.
     Step(
@@ -738,6 +757,7 @@ async def persist_incremental_index(
     partial_health_report: Any,
     changed_paths: list[str],
     *,
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -794,6 +814,7 @@ async def persist_incremental_index(
         graph_builder=graph_builder,
         git_meta_map=git_meta_map,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,
@@ -857,7 +878,10 @@ async def _write(ctx: IncrementalPersist) -> None:
         refresh_planner_stats,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import take_deleted_decision_vector_ids
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
+    )
     from repowise.core.persistence.database import resolve_db_url
 
     timings = ctx.timings
@@ -878,6 +902,9 @@ async def _write(ctx: IncrementalPersist) -> None:
                     local_path=str(ctx.repo_path),
                     stamp_head=True,
                 )
+                traversal_stats = getattr(ctx.graph_builder, "traversal_stats", None)
+                if traversal_stats is not None:
+                    record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, INCREMENTAL_STEPS)
             deleted_decisions = await take_deleted_decision_vector_ids(session)

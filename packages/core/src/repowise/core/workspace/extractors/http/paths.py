@@ -15,6 +15,13 @@ from ..strings import match_paren
 # `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
 _OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
 
+# `{id:int}`, `{year:\d{4}}`, ASP.NET `{id:regex(^\d{{3}}$)}`: a constraint
+# may hold braces of its own, two levels deep, so the closing brace is matched.
+_PARAM_CONSTRAINT_RE = re.compile(r"(\{[A-Za-z_]\w*):(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})+(\})")
+
+# Express 4 `:id(\d+)`, `:slug([a-z-]+)`: a parameter's inline regex.
+_EXPRESS_PARAM_REGEX_RE = re.compile(r"(:\w+)\((?:[^()]|\([^()]*\))*\)")
+
 
 def normalize_http_path(path: str) -> str:
     """Normalize an HTTP path for matching.
@@ -30,16 +37,22 @@ def normalize_http_path(path: str) -> str:
     ``{id:int?}``) loses its ``?`` first, so the query-string cut does not
     end the path inside the brace.
     """
-    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip()).split("?")[0].lower()
+    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip())
+    # A parameter's pattern may hold `?` (`:id(\d?)`), so it is removed before
+    # the query-string cut. ASP.NET route constraints: `{id:int}` /
+    # `{slug:regex(\d+)}` — strip the ``:type`` portion so the next
+    # normalisation step doesn't double-wrap it.
+    s = _PARAM_CONSTRAINT_RE.sub(r"\1\2", s)
+    # Express inline regex: `:id(\d+)` is the parameter `:id`.
+    s = _EXPRESS_PARAM_REGEX_RE.sub(r"\1", s)
+    s = s.split("?")[0].lower()
     if s != "/":
         s = s.rstrip("/")
     # ASP.NET routes commonly omit the leading slash; add one so all
-    # frameworks compare on equal footing.
-    if s and not s.startswith("/") and not s.startswith("http"):
+    # frameworks compare on equal footing. An absolute URL keeps its form; a
+    # route segment that merely starts with "http" (``httpchecks``) does not.
+    if s and not s.startswith(("/", "http://", "https://")):
         s = "/" + s
-    # ASP.NET route constraints: `{id:int}` / `{slug:regex(\d+)}` — strip the
-    # ``:type`` portion so the next normalisation step doesn't double-wrap it.
-    s = re.sub(r"(\{[a-z_][\w]*):[^}]+(\})", r"\1\2", s)
     # Unify Express :param (must run before {…} so it doesn't eat braces).
     s = re.sub(r":(\w+)", "{param}", s)
     # Unify Spring/FastAPI {name} → {param}

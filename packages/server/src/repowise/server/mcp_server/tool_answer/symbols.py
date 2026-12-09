@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from repowise.core.code_origin import path_origin
 from repowise.core.persistence.database import get_session
@@ -121,6 +121,66 @@ def _named_file_stems(question: str) -> set[str]:
     """Stems of the file names *question* writes (``call_resolver.py`` -> ``call_resolver``)."""
     stems = [os.path.splitext(t)[0] for t in _WORD_CHAIN_RE.findall(question) if _has_code_extension(t)]
     return {part for stem in stems for part in (stem, *stem.split("."))}
+
+
+# A plain word the noun beside it types as code: "the main function", "the run
+# method", "function main". The word alone is not identifier-shaped, so
+# :func:`_extract_question_identifiers` never sees it.
+_ROLE_NOUNS = r"(?:function|func|fn|method|procedure|routine|class|struct|interface|trait|enum)"
+# Only a word between a determiner (or the question's start) and the noun: in
+# "which class handles retries" or "the function validates input" the word
+# after the noun is a verb, so that order is never read as a name.
+_ROLE_NAMED_RE = re.compile(
+    rf"(?:^|\b(?:the|a|an|its|this|that)\s+)([A-Za-z_][A-Za-z0-9_]*)\s+{_ROLE_NOUNS}\b",
+    re.IGNORECASE,
+)
+
+
+async def role_named_symbols(session, repo_id: str, question: str, known: set[str]) -> set[str]:
+    """Plain words the question types as code that resolve to exactly one file.
+
+    "Where is the main function of the agentd daemon" names ``main``, which
+    is defined in ninety files; the question's other words (``agentd``)
+    name one of them. A word only joins when its definitions are in one file,
+    or its path words narrow them to one, so a role noun never turns an
+    adjective ("the same function") or a common name into a union of bodies.
+    """
+    words = {
+        w.lower()
+        for m in _ROLE_NAMED_RE.finditer(question)
+        for w in m.groups()
+        if w
+        and len(w) >= 3
+        and w.lower() not in _STOPWORDS
+        and not re.fullmatch(_ROLE_NOUNS, w, re.IGNORECASE)
+    }
+    if not words:
+        return set()
+    # Case-folded: "Main function ..." opens a sentence and still names ``main``.
+    res = await session.execute(
+        select(WikiSymbol.name, WikiSymbol.file_path).where(
+            WikiSymbol.repository_id == repo_id,
+            func.lower(WikiSymbol.name).in_(sorted(words)),
+            WikiSymbol.kind.in_(list(_ANCHOR_KINDS)),
+        )
+    )
+    # One group per folded word, so ``main`` and a class ``Main`` elsewhere are
+    # one name with two files, which the question's words must narrow to one.
+    files: dict[str, dict[str, set[str]]] = {}
+    for name, path in res.all():
+        if path:
+            files.setdefault(name.lower(), {}).setdefault(path, set()).add(name)
+    named: set[str] = set()
+    for word, by_path in files.items():
+        ordered = sorted(by_path)
+        pinned = (
+            ordered
+            if len(ordered) == 1
+            else paths_the_question_names(word, ordered, question, best_only=True)
+        )
+        if len(pinned) == 1:
+            named |= by_path[pinned[0]] - known
+    return named
 
 
 def union_defers_to_synthesis(

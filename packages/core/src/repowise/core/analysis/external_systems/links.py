@@ -127,6 +127,8 @@ def build_declaration_index(
             index.setdefault(package_key(ecosystem, name), identity)
         if ecosystem == "pypi":
             import_names.extend((module, identity) for module in pypi_import_names(name))
+        elif ecosystem == "cargo" and "-" in name:
+            import_names.append((name.replace("-", "_"), identity))
         previous = ecosystem_of.get(name)
         if previous is None:
             ecosystem_of[name] = ecosystem
@@ -135,10 +137,13 @@ def build_declaration_index(
             index[name] = None
     # A PyPI distribution also answers to the module it is imported under
     # (``Pillow`` as ``PIL``, ``Django`` as ``django``; see :mod:`.pypi_imports`),
-    # but only where no declaration claims that name itself: an npm ``yaml``
-    # keeps its link when a ``PyYAML`` sits beside it. Only PyPI adds these, so
-    # two of them never come from different ecosystems; the first one wins.
-    for module, identity in import_names:
+    # and a Cargo crate to its name with hyphens turned into underscores
+    # (``async-trait`` as ``async_trait``), but only where no declaration claims
+    # that name itself: an npm ``yaml`` keeps its link when a ``PyYAML`` sits
+    # beside it. Within one ecosystem the first one wins. PyPI names go first, so
+    # a crate never takes a name a PyPI distribution already answers to (a pyo3
+    # project's ``foo-bar`` on both sides).
+    for module, identity in sorted(import_names, key=lambda item: item[1][0] != "pypi"):
         index.setdefault(module, identity)
     return index
 

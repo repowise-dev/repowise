@@ -33,10 +33,22 @@ MAP_HELD_ORIGINS: tuple[str, ...] = ("test", "docs_example", "build", "data", *H
 HOTSPOT_HELD_ORIGINS: frozenset[str] = frozenset(MAP_HELD_ORIGINS)
 
 
-def stored_origin(code_origin: Any, is_test: Any) -> str:
-    """A row's origin, reading a row stamped before ``code_origin`` off ``is_test``."""
+def stored_origin(code_origin: Any, is_test: Any, *, unscored_path: str | None = None) -> str:
+    """A row's origin, reading a row stamped before ``code_origin`` off ``is_test``.
+
+    *unscored_path* names a file with no health row: its origin comes from the
+    path (:func:`repowise.core.code_origin.path_origin`), so a test fixture that
+    was never parsed reads ``test``, not ``production``.
+    """
+
     if isinstance(code_origin, str) and code_origin:
         return code_origin
+
+    if unscored_path:
+        from repowise.core.code_origin import path_origin
+
+        return path_origin(unscored_path)
+
     return "test" if is_test is True else "production"
 
 
@@ -45,11 +57,16 @@ def counts_as_hotspot(
     code_origin: Any,
     is_test: Any,
     held: frozenset[str] = HOTSPOT_HELD_ORIGINS,
+    *,
+    unscored_path: str | None = None,
 ) -> bool:
     """Whether a file is one of the hotspots the list shows in *held*'s scope.
 
     The in-memory form of ``services.hotspots.count_hotspots``: a flagged file
     counts unless its stored origin is held. A file with no health row reads
-    ``production``, as the list's outer join does.
+    its origin from *unscored_path* when the caller passes it, as the list does.
     """
-    return bool(is_hotspot) and stored_origin(code_origin, is_test) not in held
+    return (
+        bool(is_hotspot)
+        and stored_origin(code_origin, is_test, unscored_path=unscored_path) not in held
+    )

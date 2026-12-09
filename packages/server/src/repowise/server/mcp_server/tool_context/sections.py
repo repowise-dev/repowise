@@ -306,7 +306,7 @@ _PATH_BATCH = 500
 
 async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
     """How many of the *flagged* hotspot paths the hotspot list shows: those
-    whose stored origin is not held (a file with no health row counts)."""
+    whose stored origin is not held (a file with no health row reads its path)."""
     h = HealthFileMetric
     origins: dict[str, tuple[Any, Any]] = {}
     for start in range(0, len(flagged), _PATH_BATCH):
@@ -317,7 +317,15 @@ async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
             )
         )
         origins.update((path, (origin, is_test)) for path, origin, is_test in res.all())
-    return sum(1 for p in flagged if counts_as_hotspot(True, *origins.get(p, (None, None))))
+    return sum(
+        1
+        for p in flagged
+        if counts_as_hotspot(
+            True,
+            *origins.get(p, (None, None)),
+            unscored_path=None if p in origins else p,
+        )
+    )
 
 
 def _decisions_off(card: CardState) -> bool:
@@ -885,6 +893,7 @@ async def _references_section(card: CardState) -> None:
             card.query.collector,
             prose=prose,
             exclude_spec=card.query.exclude_spec,
+            rename_to=card.query.rename_to,
         )
     elif ref_node is not None and serves_no_source():
         card.data["references"] = no_source_field()

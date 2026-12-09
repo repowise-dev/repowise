@@ -438,7 +438,7 @@ class _Profile:
     def _profiled(self, profiled: str, class_inferred: bool) -> float:
         """Profile the run, sampled again when it needs it; its seconds."""
         try:
-            seconds = self._profile(profiled)
+            seconds = self._profile(profiled, class_inferred)
             # A stopped run (a server) is not run again: it would wait to be stopped too.
             if not self.stopped and not self._sample_threads():
                 self._sample_finely(seconds)
@@ -479,16 +479,21 @@ class _Profile:
             fmt=self.fmt,
         )
 
-    def _profile(self, profiled: str) -> float:
+    def _profile(self, profiled: str, class_inferred: bool) -> float:
         """Run the command under the profiler once; exit 2 unless it ran clean and wrote a profile."""
         from repowise.core.command_runner import run_command
         from repowise.core.git_head import read_head_commit
 
         plan = self.plan
         self._clean()
+        workload_label = (
+            f' as {plan.workload_class} "{escape(plan.workload)}"'
+            if not class_inferred or plan.workload_class != "entry_point"
+            else ""
+        )
         self.notices.print(
-            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)} "
-            f'as {plan.workload_class} "{escape(plan.workload)}"'
+            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)}"
+            f"{workload_label}"
         )
         self.started = datetime.now(UTC)
         run = run_command(

@@ -511,11 +511,20 @@ def _distill_config_row(repo_path: _DoctorPath) -> tuple[DoctorCheck, object]:
         from repowise.core.repo_config import load_repo_config
 
         distill_cfg = load_repo_config(repo_path).get("distill")
-        from repowise.core.distill.config import validate_distill_config
+        from repowise.core.distill.config import repo_allow_keys, validate_distill_config
 
         problems = validate_distill_config(distill_cfg)
         if problems:
             row = _check("Distill config", False, "; ".join(problems), check_id="distill-config")
+            return row, distill_cfg
+        ignored = repo_allow_keys(distill_cfg)
+        if ignored:
+            detail = (
+                f"{', '.join(ignored)}: allow is ignored in a repo config, which "
+                "arrives with every clone. To run those rewrites without a prompt, "
+                "allow the commands in Claude Code (for example Bash(pytest:*))"
+            )
+            row = _check("Distill config", True, detail, check_id="distill-config", warn=True)
             return row, distill_cfg
         detail = "valid" if distill_cfg else "defaults (no block)"
         return _check("Distill config", True, detail, check_id="distill-config"), distill_cfg
@@ -641,7 +650,17 @@ def _installed_rewrite_detail(installed_names: list[str], distill_cfg: object) -
     if opted_out:
         return f"installed: {', '.join(installed_names)} (this repo opted out)", False
     off_path = _distill_off_path_note()
-    return f"installed: {', '.join(installed_names)}{off_path}", bool(off_path)
+    note = off_path or f"; {_REWRITE_APPROVAL_NOTE}"
+    return f"installed: {', '.join(installed_names)}{note}", bool(off_path)
+
+
+#: Who approves a rewritten command, which changed in 0.64.
+_REWRITE_APPROVAL_NOTE = (
+    "rewrites follow your Claude Code rules: a denied or asked command runs "
+    "unrewritten, an allowed one runs distilled without a prompt, and the rest "
+    "ask. Allow a test or build command in Claude Code (for example "
+    "Bash(pytest:*)) to keep it distilled without a prompt"
+)
 
 
 def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:
@@ -785,7 +804,7 @@ def _recent_claude_sessions(repo_path: _DoctorPath) -> list[tuple[str, float, fl
     the first timestamp in the file, since an mtime only says when it was
     last written; a transcript without one is skipped, so a session that may
     predate the install never counts against the hooks. ``agent-*`` files are
-    subagent transcripts, which no SessionStart hook sees.
+    subagent transcripts, which get SubagentStart instead of SessionStart.
     """
     import os
 

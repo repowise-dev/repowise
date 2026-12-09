@@ -163,7 +163,7 @@ def baseline_samples(
             changes.append((path, a, d))
         if not changes:
             continue
-        feats = features_from_file_changes(changes, exp=None)
+        feats = features_from_file_changes(changes, exp=None, by_origin=True)
         samples.append(BaselineSample(sha, score_change(feats).score, feats.file_churn))
     return samples
 

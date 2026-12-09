@@ -511,6 +511,13 @@ decided with the performance queue's in `analysis/health/queue/`:
   say how many they left out and why. So is a file that opens with the comment terser
   leaves when it moves the licenses out (`/*! For license information please see
   x.js.LICENSE.txt */`), even when it was reformatted onto short lines afterwards.
+- Vendored includes a library copied in under its release below a `lib/` or `libs/`
+  folder (`libs/reveal.js/6.0.1/`, `lib/jquery-3.6.0/`), a project with its own license
+  or package manifest right below a root `vendors/` folder, and a file whose
+  `SPDX-License-Identifier` names the license a file beside it is named for
+  (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
+  not a package of its own. The last two read the checkout. A file named for the repository
+  stays production inside a copied release folder when the repository's name is known.
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
@@ -785,11 +792,13 @@ counts split-less rows in `unscored_files`, and writes nothing.
 
 `packages/web/src/app/repos/[id]/code-health/page.tsx`: a map whose lens shows health,
 maintainability, performance or churn (paired with `ChurnComplexityQuadrant` from
-`churn-complexity`), `scope` and `counts` controls, and four tabs by `?tab=` (`tabs.ts`): Map
+`churn-complexity`), `scope` and `counts` controls, and three tabs by `?tab=` (`tabs.ts`): Map
 (default, leads with Fix first; `triage`, `heatmap`, `hotspots`, `modules`, `trend` alias
-to it), Findings, Performance, Dead code. Tests and Security are pages, Doc drift a Docs
+to it), Findings, Dead code. Tests, Security and Production (`/repos/[id]/production`,
+performance causes, runtime evidence and production errors) are pages, Doc drift a Docs
 view and blast radius the Commits page's "Review a change"; old tab ids (`coverage`,
-`security`, `doc-drift`, `impact`) and `/repos/[id]/health/*` redirect. Sub-pages:
+`security`, `doc-drift`, `impact`, `performance`, and `?pillar=performance`) and
+`/repos/[id]/health/*` redirect. Sub-pages:
 `coverage`, `refactoring-targets`, `trend`. The file Health tab has the "Functions by
 churn" table. Primitives in `packages/ui/src/health/` let the hosted `frontend/` repo
 reuse them.

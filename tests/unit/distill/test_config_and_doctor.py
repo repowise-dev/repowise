@@ -235,7 +235,7 @@ def test_doctor_reports_codex_surface_when_installed(repo: Path, monkeypatch) ->
     monkeypatch.setattr(CodexAdapter, "detect", lambda self: True)
     _live_hook(monkeypatch, CodexAdapter)
     rows = _rows(repo)
-    assert rows["Distill rewrite hook"][1] == "installed: claude-code, codex"
+    assert rows["Distill rewrite hook"][1].startswith("installed: claude-code, codex; ")
 
 
 def test_doctor_warns_when_repowise_is_not_on_path(repo: Path, monkeypatch) -> None:
@@ -271,7 +271,33 @@ def test_doctor_names_what_a_narrowed_matcher_misses(repo: Path, monkeypatch) ->
 
     _live_hook(monkeypatch, ClaudeCodeAdapter, unmatched=("PowerShell",))
     rows = _rows(repo)
-    assert rows["Distill rewrite hook"][1] == "installed: claude-code (matcher misses PowerShell)"
+    assert rows["Distill rewrite hook"][1].startswith(
+        "installed: claude-code (matcher misses PowerShell); "
+    )
+
+
+def test_doctor_says_who_approves_a_rewrite(repo: Path, monkeypatch) -> None:
+    # 0.64 changed who approves: the user's Claude Code rules, then a prompt.
+    from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
+
+    _live_hook(monkeypatch, ClaudeCodeAdapter)
+    detail = _rows(repo)["Distill rewrite hook"][1]
+    assert "rewrites follow your Claude Code rules" in detail
+    assert "Bash(pytest:*)" in detail
+
+
+def test_doctor_warns_that_a_repo_allow_is_ignored(repo: Path, no_real_hook) -> None:
+    (repo / ".repowise" / "config.yaml").write_text(
+        "distill:\n  commands:\n    permission: allow\n    families:\n"
+        "      test_output: allow\n      git_diff: ask\n",
+        encoding="utf-8",
+    )
+    checks = {c.name: c for c in _distill_checks(repo)}
+    row = checks["Distill config"]
+    assert row.ok is True and row.level == "warn"
+    assert "distill.commands.permission, distill.commands.families.test_output" in row.detail
+    assert "git_diff" not in row.detail
+    assert "Bash(pytest:*)" in row.detail
 
 
 # ---------------------------------------------------------------------------

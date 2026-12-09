@@ -351,3 +351,58 @@ async def test_a_triaged_finding_still_resolves_by_id(setup_mcp, session, status
         assert found["resolved"] is True, asked
         assert found["finding"]["status"] == status
         assert found["finding"]["note"] == "kept for the migration"
+
+
+@pytest.mark.asyncio
+async def test_a_complete_list_says_what_was_not_judged(setup_mcp):
+    """A list holding every match can read as exhaustive, so it names the code
+    no pass judged; a list cut by the limit does not need to."""
+    from repowise.server.mcp_server import get_dead_code
+
+    result = await get_dead_code()
+    assert list(result)[:2] == ["headline", "coverage"]
+    assert result["coverage"].startswith("Judged for python:")
+    assert "Not judged: methods, fields and constants" in result["coverage"]
+    # The registry withholds unused_internal even when asked for, so no
+    # switch is offered for private symbols.
+    assert result["coverage"].endswith("; other private symbols are withheld.")
+    assert (await get_dead_code(include_internals=True))["coverage"] == result["coverage"]
+    assert "coverage" not in await get_dead_code(limit=1)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_not_served_as_a_clean_result(setup_mcp, session):
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud.repository import (
+        stamp_analysis_failed,
+        stamp_analysis_ran,
+    )
+    from repowise.core.persistence.models import Repository
+    from repowise.server.mcp_server import get_dead_code
+
+    clean = await get_dead_code()
+    rid = (await session.execute(select(Repository.id))).scalars().first()
+    await stamp_analysis_failed(session, rid, "dead_code")
+    await session.commit()
+
+    # The earlier run's rows still answer, under a headline that says they are not this run's.
+    failed = await get_dead_code()
+    assert failed["headline"].startswith(clean["headline"] + " Dead-code analysis did not finish")
+    assert "`repowise init`" in failed["headline"]
+    assert {k: v for k, v in failed.items() if k != "headline"} == {
+        k: v for k, v in clean.items() if k != "headline"
+    }
+
+    # The next finished pass clears it.
+    await stamp_analysis_ran(session, rid, "dead_code")
+    await session.commit()
+    assert (await get_dead_code())["headline"] == clean["headline"]
+
+
+def test_unfinished_headline_names_the_workspace_repos():
+    from repowise.server.mcp_server.tool_dead_code import _headline
+
+    tiers = {"high": {"findings": [], "count": 0}}
+    assert _headline({}, tiers) == "0 shown."
+    assert "last index run for api, web, so" in _headline({}, tiers, unfinished=["api", "web"])

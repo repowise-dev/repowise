@@ -21,17 +21,6 @@ _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
 
 
-def _string_prefix(text: str, quote_idx: int) -> str:
-    """The ``rb``/``f``/``u`` prefix letters immediately before a quote, if any."""
-    k = quote_idx
-    while k > 0 and text[k - 1] in "rRbBuUfF":
-        k -= 1
-    # Preceded by more identifier means those letters end a name, not a prefix.
-    if k > 0 and (text[k - 1].isalnum() or text[k - 1] == "_"):
-        return ""
-    return text[k:quote_idx]
-
-
 def _closes(quote: str, ch: str) -> bool:
     """Whether *ch* ends a JS string opened by *quote*.
 
@@ -104,11 +93,13 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         return text
 
     if suffix.lower() == ".py":
-        # Python: ``#`` to end of line, plus string bodies when asked. Both the
-        # triple-quoted delimiter and the ``r`` prefix are read, because getting
-        # either wrong desynchronises the scan for the rest of the file — a
-        # docstring containing a ``"`` would close early and leave real code
-        # masked, and ``r"\"`` would swallow its own closing quote.
+        # Python: ``#`` to end of line, plus string bodies when asked. The
+        # triple-quoted delimiter is read, because getting it wrong
+        # desynchronises the scan for the rest of the file: a docstring
+        # containing a ``"`` would close early and leave real code masked. A
+        # backslash keeps the next character from closing the string in raw
+        # strings too: ``r"a\"b"`` is one string (the backslash stays in its
+        # value), and a raw string cannot end in a lone backslash.
         out = list(text)
         i, n = 0, len(text)
         while i < n:
@@ -122,10 +113,9 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
                 i += 1
                 continue
             delim = text[i : i + 3] if text[i : i + 3] in ("'''", '"""') else ch
-            raw = "r" in _string_prefix(text, i).lower()
             i += len(delim)
             while i < n:
-                if text[i] == "\\" and not raw:
+                if text[i] == "\\":
                     if strings:
                         out[i] = " "
                         if i + 1 < n and text[i + 1] != "\n":
@@ -204,8 +194,10 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         if ch in "'\"`":
             quote = ch
         elif tmpl_depth and ch == "}":
-            tmpl_depth.pop()
-            quote = "`"
+            tmpl_depth[-1] -= 1
+            if not tmpl_depth[-1]:
+                tmpl_depth.pop()
+                quote = "`"
         elif tmpl_depth and ch == "{":
             tmpl_depth[-1] += 1
         elif in_tag:

@@ -255,3 +255,34 @@ def test_cross_repo_inputs_resolve_the_alias_of_a_member(tmp_path, monkeypatch):
     assert cross_repo_cut_inputs(member, tmp_path) == {"lookup": tmp_path, "alias": "api"}
     assert cross_repo_cut_inputs(member, None) == {"lookup": None, "alias": None}
     assert cross_repo_cut_inputs(tmp_path / "other", tmp_path) == {"lookup": None, "alias": None}
+
+
+async def _fail_pass(repo_path: Path) -> None:
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
+
+    engine = create_engine(
+        f"sqlite+aiosqlite:///{(repo_path / '.repowise' / 'wiki.db').as_posix()}"
+    )
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            await stamp_analysis_failed(session, repo.id, "dead_code")
+    finally:
+        await engine.dispose()
+
+
+def test_a_pass_the_last_index_did_not_finish_runs_live_and_says_so(indexed_repo):
+    run_async(_fail_pass(indexed_repo))
+
+    result = CliRunner().invoke(
+        dead_code_command, [str(indexed_repo), "--format", "md", "--no-workspace"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "did not finish on the last index run" in result.output
+    assert "'repowise init'" in result.output
+    # Live: the row only the store holds is gone, the tree's own finding is there.
+    assert "stored_symbol" not in result.output
+    assert "`unused`" in result.output

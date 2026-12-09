@@ -155,6 +155,8 @@ async def _compute_analysis(run: PipelineRun) -> None:
     # Health reads the in-memory BlameIndex while it runs; drop it only after the
     # gather, before it can leak into the result or persistence.
     _orch.drop_transient_git_signals(run.git_metadata_list)
+    # The pass runs on every computed analysis, so no report means it raised.
+    run.dead_code_failed = run.dead_code_report is None
     run.gen_dead_code_report = run.dead_code_report
     run.gen_decision_report = run.decision_report
 
@@ -281,6 +283,7 @@ async def _checkpoint_analysis(run: PipelineRun) -> None:
         await run.resume_controller.checkpoint_analysis(
             parsed_files=run.parsed_files,
             dead_code_report=run.dead_code_report,
+            dead_code_failed=run.dead_code_failed,
             health_report=run.health_report,
             decision_report=run.decision_report,
             doc_drift_report=run.doc_drift_report,

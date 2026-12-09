@@ -6,6 +6,45 @@ from pathlib import Path
 from typing import Any
 
 
+async def recover_pending_decision_vectors(repo_path: Path, store: Any = None) -> None:
+    """Settle interrupted decision writes while the caller holds the update lock."""
+    from repowise.core.persistence.decision_id_migration import (
+        DecisionVectorRecoveryError,
+        recover_decision_vector_undo,
+    )
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        has_pending_decision_rekey,
+        vectors_dir,
+    )
+
+    if store is None:
+        store_dir = vectors_dir(repo_path)
+        if not has_pending_decision_rekey(store_dir):
+            return
+        from repowise.core.providers.embedding.base import MockEmbedder
+
+        store = NumpyVectorStore(store_dir, MockEmbedder())
+        try:
+            await recover_pending_decision_vectors(repo_path, store)
+        finally:
+            await store.close()
+        return
+
+    if not isinstance(store, NumpyVectorStore) or not store.decision_rekey_pending():
+        return
+
+    from repowise.cli.helpers import repo_index_session
+
+    async with repo_index_session(repo_path) as opened:
+        if opened is None:
+            raise DecisionVectorRecoveryError(
+                "Cannot find the repository for the pending decision rekey"
+            )
+        session, repository_id = opened
+        await recover_decision_vector_undo(session, repository_id, store)
+
+
 def _legacy_recorded_dim(store_dir: Path) -> int | None:
     """The width a LanceDB store beside *store_dir* recorded, without lancedb.
 

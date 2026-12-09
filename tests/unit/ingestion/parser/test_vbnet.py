@@ -235,3 +235,24 @@ End Class
     assert "Form" not in parents
     assert "INotifyPropertyChanged" not in parents
     assert "IMyOwnContract" in parents
+
+
+def test_new_expression_is_flagged_as_a_construction() -> None:
+    """VB.NET `New X()` must carry is_construction, as C# `new X()` does:
+    without the flag a construction can bind to a same-named method of a
+    partial class fragment instead of the type. Regression: #6616."""
+
+    parser = ASTParser()
+    source = b'''\
+Public Class W
+    Public Sub M()
+        Dim a = New X()
+        Dim c = New Outer.Inner()
+    End Sub
+End Class
+'''
+    result = parser.parse_file(_vb("W.vb"), source)
+    assert not result.parse_errors
+    by_target = {c.target_name: c for c in result.calls}
+    assert by_target["X"].is_construction is True
+    assert by_target["Outer.Inner"].is_construction is True

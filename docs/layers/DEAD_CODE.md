@@ -76,6 +76,23 @@ no file. That second case is every language without full import support plus
 PHP, Ruby and Swift; the list is in
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#known-gaps).
 
+Nothing includes a C or C++ source file (`.c`, `.cc`, `.cpp`, `.cxx`): the
+build compiles it. A source file a build file lists is never reported. The
+build files read are CMake targets, MSBuild `.vcxproj`, SCons
+`SConscript`/`SConstruct`, setuptools extensions (`setup.py` or
+`[[tool.setuptools.ext-modules]]` in `pyproject.toml`) and Unreal Engine modules
+(every source under the directory holding a `*.Build.cs`). A source file none of
+them lists is reported at `0.30` at most, in the low tier, with the reason "No
+build file lists this source file".
+
+An unreachable file that a file Repowise could not index imports by path (a
+generated registry index, for example) is capped at `0.30` too, with an evidence
+line naming the import. Its unused exports keep their own confidence.
+
+Arguments of a linter, formatter or type checker in a `package.json` script
+(`eslint src/`, `prettier "src/**/*.ts"`, `tsc`) do not make files reachable:
+those tools read files without loading them.
+
 ### Tiers
 
 | Tier | Confidence | Meaning |
@@ -295,6 +312,11 @@ There is no allowlist file for dead-code findings; use the dashboard status.
 - Languages without dynamic-import markers get no dynamic-import cap.
 - Rust private items are never reported: rustc's `dead_code` lint covers them
   with type and macro information this analysis lacks.
+- Public methods and fields are judged by no pass: unused-export skips
+  members (they are reached through their type) and unused-internal judges
+  private symbols only. Outside TypeScript and JavaScript the same holds for
+  public constants. A `get_dead_code` reply that lists every match says so in
+  `coverage`, and `repowise dead-code` prints the same line.
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
 
@@ -328,6 +350,9 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 
 The CLI reads stored findings when the index is at `HEAD` and the request fits
 what was stored; otherwise it analyzes the working tree live, and says which.
+When the last index run did not finish the dead-code pass, the stored rows are
+not a clean result: the CLI analyzes live, and `get_dead_code` says so in its
+headline. Both name `repowise init` to rerun the pass.
 JSON rows carry `kind`, `file_path`, `symbol_name`, `confidence`, `reason`,
 `safe_to_delete`, `risk_factors`, `lines` and `primary_owner`. Full command
 reference: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-dead-code-path).

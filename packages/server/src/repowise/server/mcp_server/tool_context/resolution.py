@@ -35,8 +35,10 @@ from repowise.server.mcp_server._helpers import (
     is_excluded,
 )
 from repowise.server.mcp_server._references import symbol_identity
+from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
 from repowise.server.mcp_server._symbol_lookup import (
     nearest_symbol_ids,
+    order_candidates,
     resolve_symbol_rows,
     symbol_id_variants,
 )
@@ -56,6 +58,7 @@ class TargetQuery:
     repo_root: Any = None
     collector: OmissionCollector | None = None
     as_of_ts: datetime | None = None
+    rename_to: str | None = None
 
     @property
     def repo_id(self) -> str:
@@ -267,7 +270,7 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             WikiSymbol.name == q.target,
         )
     )
-    sym_matches = list(res.scalars().all())
+    sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
     if not sym_matches:
         # "Client.send": a qualified name with no file.
         sym_matches = await resolve_symbol_rows(q.session, q.repo_id, q.target)
@@ -281,7 +284,7 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             .order_by(WikiSymbol.file_path, WikiSymbol.name)
             .limit(10)
         )
-        sym_matches = list(res.scalars().all())
+        sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
     return sym_matches
 
 
@@ -436,8 +439,12 @@ async def _symbol_in_known_file(q: TargetQuery) -> Resolution | None:
 
 async def _not_found(q: TargetQuery) -> dict[str, Any]:
     """Fuzzy path suggestions: files under a directory-like target, else by
-    filename or partial path; plus the nearest symbol names."""
+    filename or partial path; plus the nearest symbol names. A target in a
+    submodule the index skipped says so instead."""
     target = q.target
+    submodule = submodule_at(q.repository, target)
+    if submodule is not None:
+        return submodule_miss(target, submodule)
     dir_prefix = q.clean_target.rstrip("/") + "/"
     res = await q.session.execute(
         select(GitMetadata.file_path)

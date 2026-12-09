@@ -96,7 +96,7 @@ export function NextActionsPanel({ repoId, data }: { repoId: string; data: Actio
       })}
       loadPrompt={loadPrompt}
       LinkComponent={Link}
-      hrefFor={(action) => actionHref(action, base)}
+      hrefFor={(action) => actionHref(action, base, { performancePath: "production" })}
       fileHref={(path) => fileEntityPath(base, path)}
       onSetState={async (action, state) => {
         await setActionState(repoId, action.id, {

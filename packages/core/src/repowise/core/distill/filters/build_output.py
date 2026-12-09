@@ -15,10 +15,12 @@ from repowise.core.distill.filters.base import OutputFilter, is_error_line
 from repowise.core.distill.registry import filter_registry
 
 _COMMAND_RE = re.compile(
-    r"^(npm(?:\.cmd)? run b|npm(?:\.cmd)? run-script b|pnpm (?:run )?b|yarn (?:run )?b|"
+    r"^(?:npm(?:\.cmd)? (?:run|run-script) "
+    r"(?:build(?::[\w.-]+)?|type-check|typecheck|compile)(?=\s|$)|"
+    r"(?:pnpm|yarn) (?:run )?build(?::[\w.-]+)?(?=\s|$)|"
     r"tsc\b|cargo(?:\.exe)? (?:build|check)\b|go(?:\.exe)? (?:build|vet)\b|"
     r"make\b|vite build|webpack\b|next(?:\.cmd)? build|dotnet(?:\.exe)? build\b|"
-    r"npm(?:\.cmd)? run (?:type-check|typecheck|compile)\b|gradle|mvn\b)"
+    r"gradle\b|mvn\b)"
 )
 
 # Progress verbs collapsed to "<verb> ... (xN)".

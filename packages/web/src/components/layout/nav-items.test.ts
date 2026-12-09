@@ -10,7 +10,7 @@ describe("repoNavGroups", () => {
     expect(groups.map((g) => [g.id, g.items.map((i) => i.label)])).toEqual([
       ["start", ["Overview", "Chat", "Review"]],
       ["understand", ["Docs", "Architecture", "Knowledge Graph", "Files"]],
-      ["quality", ["Code Health", "Refactoring", "Tests", "Security"]],
+      ["quality", ["Code Health", "Refactoring", "Production", "Tests", "Security"]],
       ["people", ["Ownership", "Commits", "Decisions"]],
       ["settings", ["Stats", "Usage & savings", "Settings"]],
     ]);
@@ -46,6 +46,7 @@ describe("viewIdFor", () => {
     expect(viewIdFor("/workspace/contracts/detail")).toBe("workspace.contracts");
     expect(viewIdFor("/repos/secret-repo/code-health/trend")).toBe("repo.codeHealth");
     expect(viewIdFor("/repos/secret-repo/files/src/secret.py")).toBe("repo.files");
+    expect(viewIdFor("/repos/secret-repo/production")).toBe("repo.production");
     expect(viewIdFor("/repos/secret-repo/settings")).toBe("repo.settings");
   });
 

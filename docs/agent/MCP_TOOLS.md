@@ -199,6 +199,7 @@ A triage card per file, module or symbol: summary, symbols with signatures, hots
 | `include` | list[string] | none | `full_doc`, `ownership`, `last_change`, `callers`, `callees`, `references`, `decisions`, `skeleton`, `health`, `doc_drift`, `symbols`, `changes`, `suspects` (with `symptom`), `files`, `errors` ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#context-opt-in-blocks)). Accepted, not advertised: `references+`, `skeleton+`, `metrics`, `community`, `facts`, `provenance` |
 | `compact` | bool | `true` | `false` adds the structure block, imports and docstrings. Accepted, not advertised |
 | `symptom` | string | none | Issue text, error or stack trace for `suspects` to rank against instead of path words; sent alone, it adds `suspects` |
+| `rename_to` | string | none | New name for a symbol target: adds `references`, each served file with `edits` (old and new text per line). A preview; nothing is written. Not an identifier, a Python keyword on a Python or bare-name target, the target's own name, or more than one target goes to `ignored_arguments` |
 | `repo` | string | default repo | `"all"` returns an error |
 
 Target kinds:
@@ -309,6 +310,8 @@ Reviews a commit, a range, or uncommitted work by comparing the two revisions di
 `include_paths` and `exclude_patterns` scope the score, health delta and per-file blocks; `impacted_tests` still selects over the whole change, less repowise's own output.
 
 **Returns** `directive.status` (the verdict), `health_delta`, `impacted_tests`, `patch_coverage`, `fix_history`, `diff_shape` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_change_risk)).
+
+`new_duplication` appears only when the change pastes code that already exists elsewhere in the repo: each pair names the new range and the existing file and range it matches, up to 5. It is matched against the whole clone index, not only the changed files, and never changes the verdict.
 
 ```
 get_change_risk()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 
 from repowise.core.code_origin import path_origin
@@ -50,7 +51,23 @@ def _is_low_severity_path(file_path: str, origin: str = "") -> bool:
         return True
     posix_path = file_path.replace("\\", "/")
     parts = [p.lower() for p in PurePosixPath(posix_path).parts]
-    return any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts) or is_test_related_path(posix_path)
+    return (
+        any(p in _LOW_SEVERITY_PATH_TOKENS for p in parts)
+        or is_test_related_path(posix_path)
+        or _is_named_demo_key_file(parts[-1] if parts else "")
+    )
+
+
+# A key file named as a test or demo one (``test-auth-1.key.pem``,
+# ``example.com-key.pem``) holds a fixture key wherever its folder sits. The
+# name must say it is a key (``.key``, ``-key.pem``): ``test-api.pem`` may be a
+# staging server's certificate and key.
+_KEY_FILE_SUFFIXES = (".key", ".key.pem", "-key.pem", "_key.pem")
+_DEMO_KEY_FILE_NAME = re.compile(r"(?:test|example|sample|dummy|fake|mock)(?:[-_.]|\d)")
+
+
+def _is_named_demo_key_file(name: str) -> bool:
+    return name.endswith(_KEY_FILE_SUFFIXES) and bool(_DEMO_KEY_FILE_NAME.match(name))
 
 
 # Code that runs at build or release time, only in docs, or that a data folder
@@ -125,3 +142,47 @@ _PROSE_EXTENSIONS = tuple(DOC_EXTENSIONS)
 
 #: Public name for out-of-tree callers; in-tree code uses the private one.
 is_low_severity_path = _is_low_severity_path
+
+
+# A Google API key (``AIza...``) in an app's client config or client code ships
+# to every user of the app: Firebase's web and mobile config, a Maps or YouTube
+# browser key. Google treats these as public identifiers, guarded by app or
+# referrer restrictions and security rules, so the advice is to restrict the
+# key, not to rotate it. A server key (Gemini, Cloud) in backend code is not.
+_PUBLIC_CLIENT_CONFIG_FILES = frozenset(
+    {"firebase_options.dart", "google-services.json", "googleservice-info.plist"}
+)
+# Mobile app languages and static HTML: every value in them is in the shipped
+# app or page. Ceiling: a Kotlin or Swift server reads as client code here; web
+# framework files (JSX, Vue, Svelte) also render on servers, so they count only
+# through the config shapes below.
+_CLIENT_SUFFIXES = frozenset({".dart", ".kt", ".swift", ".m", ".mm", ".html", ".htm"})
+_CLIENT_SHELL_PARTS = frozenset({"android", "ios"})
+# Around the key: a Firebase web config (two of its fields, as one field name
+# alone can sit near a server key) or a Maps JavaScript loader URL, both read by
+# the browser.
+_FIREBASE_WEB_FIELDS = re.compile(
+    r"\b(authDomain|projectId|storageBucket|messagingSenderId|measurementId)\b"
+)
+_MAPS_JS_URL = re.compile(r"maps\.googleapis\.com/maps/api/js")
+#: Lines either side of the key that :func:`is_public_client_key` reads as context.
+PUBLIC_CLIENT_CONTEXT_LINES = 6
+
+
+def is_public_client_key(file_path: str, context: str = "") -> bool:
+    """Whether a Google API key at *file_path* is a public client key.
+
+    *context* is the text around the key (up to
+    :data:`PUBLIC_CLIENT_CONTEXT_LINES` lines either side). The caller has
+    already matched the ``AIza`` key.
+    """
+    posix = PurePosixPath(file_path.replace("\\", "/"))
+    suffix = posix.suffix.lower()
+    if posix.name.lower() in _PUBLIC_CLIENT_CONFIG_FILES or suffix in _CLIENT_SUFFIXES:
+        return True
+    folders = {p.lower() for p in posix.parts[:-1]}
+    if folders & _CLIENT_SHELL_PARTS or ("res" in folders and suffix == ".xml"):
+        return True
+    return bool(
+        _MAPS_JS_URL.search(context) or len(set(_FIREBASE_WEB_FIELDS.findall(context))) >= 2
+    )

@@ -909,9 +909,9 @@ class DecisionExtractor:
     def _rel_path(self, path: Path) -> str:
         """*path* relative to the repo root, or as given when it lies outside it."""
         try:
-            return str(path.relative_to(self._repo_path))
+            return path.relative_to(self._repo_path).as_posix()
         except ValueError:
-            return str(path)
+            return path.as_posix()
 
     def _read_source_text(self, rel_path: str) -> str | None:
         """Decode one file's text, preferring ingestion's in-memory bytes.

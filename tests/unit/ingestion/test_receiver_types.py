@@ -13,6 +13,7 @@ from repowise.core.ingestion.languages.receiver_types import (
     RECEIVER_TYPE_LANGUAGES,
     CallAssignment,
     external_type_name,
+    holds_function,
     scan_call_assignments,
     scan_declarations,
     types_by_class,
@@ -32,6 +33,39 @@ def fields(source: str, language: str, methods: list[tuple[int, int]]) -> dict[s
     return types_by_class(
         scan_declarations(source, language), {"f.cs::C": (1, lines)}, methods, language
     ).get("f.cs::C", {})
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Cb As Action", "Cb"),
+        ("vbnet", "Public Convert aS fUnC(oF Integer, String)", "convert"),
+        ("vbnet", "Public Convert As Func(Of Integer,\n    String)", "Convert"),
+        ("vbnet", "Public Cb As EventHandler", "Cb"),
+        ("vbnet", "Public Event Changed(sender As Object)", "Changed"),
+        ("pascal", "property OnClick: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "property OnClick { don't inline }: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "PrOpErTy Callback: tthreadmethod ReAd FCallback;", "CALLBACK"),
+        ("pascal", "Callback: procedure of object;", "Callback"),
+    ],
+)
+def test_holds_function_recognizes_callable_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert holds_function(declaration, name, language)
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Count As Integer", "Count"),
+        ("pascal", "property Items: TStringList read FItems;", "Items"),
+        ("pascal", "property Signal: TSimpleEvent read FSignal;", "Signal"),
+        ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
+    ],
+)
+def test_holds_function_refuses_ordinary_members(language: str, declaration: str, name: str) -> None:
+    assert not holds_function(declaration, name, language)
 
 
 class TestJavaShapes:
@@ -746,10 +780,11 @@ class TestGoFields:
         source = "type C struct {\n\t*Base\n\tLogger\n}"
         assert go_fields(source) == {"Base": "Base", "Logger": "Logger"}
 
-    def test_a_package_qualified_type_is_refused(self) -> None:
-        """``sftp.File`` is not the ``File`` this file declares, so it types nothing."""
+    def test_a_package_qualified_type_keeps_its_qualifier(self) -> None:
+        """``sftp.File`` is not the ``File`` this file declares: kept whole, a
+        chain hop follows ``sftp`` to its package instead of reading ``File``."""
         source = "type C struct {\n\tfd *sftp.File\n\tsync.Mutex\n}"
-        assert go_fields(source) == {}
+        assert go_fields(source) == {"fd": "sftp.File"}
 
     def test_a_trailing_comment_is_ignored(self) -> None:
         assert go_fields("type C struct {\n\tcfg Config // the config\n}") == {"cfg": "Config"}
@@ -798,8 +833,8 @@ class TestGoFields:
         assert go_fields("type C struct{ *Base }") == {"Base": "Base"}
         assert go_fields("type C struct{ Logger }") == {"Logger": "Logger"}
 
-    def test_a_single_line_package_qualified_type_is_still_refused(self) -> None:
-        assert go_fields("type C struct{ fd *sftp.File }") == {}
+    def test_a_single_line_package_qualified_type_keeps_its_qualifier(self) -> None:
+        assert go_fields("type C struct{ fd *sftp.File }") == {"fd": "sftp.File"}
 
     def test_a_field_inside_a_nested_single_line_struct_is_not_the_outer_type(self) -> None:
         """``Cfg struct{ A *Api }`` nests its field: ``A`` stays the outer type's."""
@@ -1305,8 +1340,22 @@ class TestRustRefusals:
         body = "fn run(c: &mut std::process::Child) {\n    let p = io::Path::new(x);\n}"
         assert declared_types(body, "rust") == {}
 
-    def test_a_trait_object_or_impl_type_is_refused(self) -> None:
-        body = "fn run(w: &mut dyn Write, b: Box<dyn Sink>, i: impl Matcher) {}"
+    def test_a_trait_object_or_impl_type_is_read_as_its_trait(self) -> None:
+        """A method call on ``dyn T`` / ``impl T`` names ``T``'s method."""
+        body = (
+            "use crate::sink::{Matcher, Sink};\ntrait Task {}\n"
+            "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
+            " a: Arc<dyn Task>) {}"
+        )
+        assert declared_types(body, "rust") == {"w": "Sink", "b": "Sink", "i": "Matcher", "a": "Task"}
+
+    def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
+        """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
+        body = (
+            "use std::io::*;\nuse std::io::Write;\n"
+            "fn run(w: &mut dyn Write, i: impl Iterator<Item = u32>, s: &dyn std::io::Write,"
+            " t: &dyn crate::other::Task, g: &dyn Globbed) {}"
+        )
         assert declared_types(body, "rust") == {}
 
     def test_builtins_and_type_parameters_are_refused(self) -> None:

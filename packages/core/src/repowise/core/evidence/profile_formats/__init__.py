@@ -50,6 +50,7 @@ from . import (
     go_test_json,
     google_benchmark,
     hyperfine,
+    jest_json,
     jfr,
     junit,
     micrometer,
@@ -142,6 +143,10 @@ profile_formats.register(
 )
 profile_formats.register(
     "junit", ProfileFormat(junit.sniff, to_v1=junit.to_v1, run_time=junit.run_time)
+)
+profile_formats.register(
+    "jest-json",
+    ProfileFormat(jest_json.sniff, to_v1=jest_json.to_v1, needs_checkout=True),
 )
 profile_formats.register(
     "pg-stat-statements",

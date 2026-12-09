@@ -142,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -179,6 +180,7 @@
     "deadCode": "Dead Code",
     "blastRadius": "Blast Radius",
     "decisions": "Decisions",
+    "decision": "Decision",
     "commits": "Commits",
     "changes": "Changes",
     "owners": "Ownership",
@@ -187,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -329,7 +332,7 @@
       },
       "headline": {
         "unit": "{n, plural, one {commit made health better} other {commits made health better}}",
-        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving {resolved, plural, one {# finding} other {# findings}}.",
+        "good": "Nothing made health worse. {better, plural, one {# commit made it better} other {# commits made it better}}, resolving or improving {resolved, plural, one {# finding} other {# findings}}.",
         "mixed": "{worse, plural, one {# commit made it worse} other {# made it worse}}, {both} of them while also making something better. {neutral} had no health impact.",
         "quiet": "None of the {analysed, plural, one {# analysed commit} other {# analysed commits}} changed a health finding.",
         "empty": "No commits in this window.",
@@ -569,7 +572,6 @@
       "coChangeNoticeLess": "Hide",
       "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -658,6 +660,10 @@
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
       "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production."
     },
     "refactoring": {
       "title": "Refactoring",
@@ -1748,16 +1754,16 @@
       "showFreshnessDots": "Show freshness dots on every row",
       "pageCount": "{count, plural, one {# page} other {# pages}}",
       "summary": {
-        "stale": "{count} stale",
-        "outdated": "{count} outdated",
-        "unwritten": "{count} not written"
+        "stale": "{count, number} stale",
+        "outdated": "{count, number} outdated",
+        "unwritten": "{count, number} not written"
       },
       "noMatches": "No matching pages",
-      "showMore": "Show {next} more ({remaining} left)",
+      "showMore": "Show {next, number} more ({remaining, number} left)",
       "stubTitle": "Built from the index. A model has not written this page yet.",
       "onboarding": "Onboarding",
-      "walkthroughs": "Walkthroughs ({count})",
-      "supportingPackages": "Supporting packages ({count})",
+      "walkthroughs": "Walkthroughs ({count, number})",
+      "supportingPackages": "Supporting packages ({count, number})",
       "codeReference": "Reference",
       "codeReferenceMeta": "{files, plural, one {# file} other {# files}} · {symbols, plural, one {# symbol} other {# symbols}}{other, plural, =0 {} other { · # other}}",
       "referenceApi": "API",
@@ -2758,7 +2764,7 @@
       "hotspots": "hotspots {score} ({delta})",
       "hotspotsSteady": "hotspots {score} (no change)",
       "firstWeek": "First week: changes show from next week.",
-      "findings": "{better, plural, one {# finding} other {# findings}} resolved, {worse, number} added",
+      "findings": "{better, plural, one {# finding} other {# findings}} resolved or improved, {worse, number} added or worsened",
       "nothing": "Nothing changed this week."
     }
   },

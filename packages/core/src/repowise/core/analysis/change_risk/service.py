@@ -525,6 +525,8 @@ def change_risk_payload(result: ChangeRiskResult, *, scales: bool = False) -> di
             "ns": features.ns,
             "entropy": round(features.entropy, 4),
             "exp": features.exp,
+            # Lines la/ld leave out, by kind (docs, test, generated, ...).
+            "lines_set_aside": dict(features.lines_set_aside),
         },
         "drivers": [
             {

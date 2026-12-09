@@ -90,7 +90,11 @@ and names the issue.
 ### The diff-shape score
 
 The score is a plain logistic over Kamei-style change metrics: lines added and deleted
-(`la`, `ld`), files touched (`nf`), directories and top-level subsystems touched (`nd`,
+(`la`, `ld`), counted by where each file comes from: production, build and tooling lines
+in full, test lines at a quarter, and prose docs, lockfiles, generated, vendored, docs
+example and data lines not at all (`features.lines_set_aside` names what was left out).
+The same rule scores the change and every commit it is ranked against, so a README
+rewrite or a lockfile bump ranks as the small change it is. Then files touched (`nf`), directories and top-level subsystems touched (`nd`,
 `ns`), the entropy of churn across files, and the author's prior commit count (`exp`,
 `null` and contributing nothing when the author cannot be resolved). Each driver's push
 is exact. Drivers are stated relative to the model's baseline commit, not to this repo,
@@ -131,8 +135,8 @@ from it. The response opens with a `directive` block:
 | `tests_to_run`, `tests_to_run_basis` | Which tests to run, from the same selection `repowise impacted-tests` makes; `measured` when coverage decided a changed file, else `inferred`. `tests_run_all` says when every test must run (also when the selection holds over half of a suite of 10 or more test files), `tests_to_run_why` why each listed test is in. `include=["tests"]` adds the typed `test_recommendations` rows |
 | `missing_tests` | Changed files with a test gap; present only when coverage can back it |
 | `coverage` | `{status, reason}` when there is no per-test coverage map |
-| `tests_to_update` | Up to three test files the change will probably need edited, with why: `name_pair`, `imports` or `co_change`; empty when none qualify |
-| `reach` | `localized`, `moderate` or `broad`: the band of the structural heuristic below; `null` when no score was computed |
+| `tests_to_update` | Up to three test files the change will probably need edited, with why: `imports`, `name_pair` (only for a changed file no test imports) or `co_change`; empty when none qualify |
+| `reach` | `localized`, `moderate` or `broad`: the band of the structural heuristic below, at least `moderate` past 25 `may_break` files and `broad` past 200; `null` when no score was computed |
 | `next_calls` | What to call next |
 | `summary` | One sentence over all of the above |
 

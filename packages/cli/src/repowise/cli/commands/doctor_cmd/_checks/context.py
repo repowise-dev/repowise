@@ -22,6 +22,7 @@ class StoreDrift:
     # Vectors whose page id another repository's row holds in a shared store.
     # Reported, never repaired: they are that collision, not orphans.
     shared_vector: set[str] = field(default_factory=set)
+    decision_rekey_pending: bool = False
 
     def has_mismatches(self) -> bool:
         return bool(
@@ -29,6 +30,7 @@ class StoreDrift:
             or self.orphaned_fts
             or self.missing_from_vector
             or self.orphaned_vector
+            or self.decision_rekey_pending
         )
 
 

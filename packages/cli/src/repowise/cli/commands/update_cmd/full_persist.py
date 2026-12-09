@@ -18,6 +18,7 @@ import structlog
 
 from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
+    DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
@@ -393,6 +394,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
     Step("Graph edges persist", persist_edges, range_scoped=True),

@@ -73,8 +73,8 @@ class CommandEdit:
 class Stack:
     """How one unit runs its tests with coverage.
 
-    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``,
-    ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
+    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``, ``c``,
+    ``cpp``, ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
     repowise cannot tell the command; ``notes`` then say why. ``reports`` are
     space-separated globs relative to ``root``.
     """
@@ -1360,6 +1360,35 @@ def _dotnet(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
 _DELPHI_PROJECTS = (".dproj", ".dpr")
 
 
+#: Build files that mark a C or C++ unit: autotools, CMake, Meson. Every
+#: CMake subdirectory carries one, so each is its own unit (like Delphi's
+#: ``.groupproj``), not a package root: the language registry keeps these as
+#: build config, never package manifests.
+_C_BUILD_FILES = ("configure.ac", "CMakeLists.txt", "meson.build")
+#: Extensions only C++ uses (``.h`` is shared with C): a unit with one is a C++ unit.
+_CPP_ONLY_EXTS = tuple(sorted(REGISTRY.extensions_for(("cpp",)) - {".h"}))
+
+
+def _c(names: set[str], paths: list[str], files: dict[str, str]) -> Stack:
+    """A C or C++ unit: no test command is guessed, the build is the project's own.
+
+    The language follows the sources (``.cpp`` and friends are C++; ``.c``
+    and ``.h`` alone are C); a root with only a build file reads as C. The
+    notes say to build first, then profile a binary: a C or C++ test run
+    has no single command repowise knows.
+    """
+    language = "cpp" if any(p.endswith(_CPP_ONLY_EXTS) for p in paths) else "c"
+    return Stack(
+        language,
+        notes=(
+            "Build it first (autotools: `./configure && make`; CMake: `cmake -S . -B build "
+            "&& cmake --build build`; Meson: `meson setup build && meson compile -C build`), "
+            "then profile a binary with `repowise perf profile -- <binary>`.",
+            "Repowise does not know how this project runs its tests.",
+        ),
+    )
+
+
 def _delphi(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
     """DelphiCodeCoverage reads a built test program, so the build is the project's own.
 
@@ -1487,12 +1516,13 @@ _LANGUAGE_STACKS = {
     "typescript": "node",
 }
 #: Most specific first; node last, as a root ``package.json`` is often tooling.
-_ORDER = ("python", "go", "rust", "jvm", "dotnet", "delphi", "ruby", "php", "node")
+_ORDER = ("python", "go", "rust", "c", "jvm", "dotnet", "delphi", "ruby", "php", "node")
 #: A builder returns None for a unit with nothing to test (a package with no test script).
 _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | None]] = {
     "python": _python,
     "go": lambda names, paths, files: _go(paths, files),
     "rust": lambda names, paths, files: _rust(names, files),
+    "c": _c,
     "jvm": lambda names, paths, files: (
         _maven(names, files) if "pom.xml" in names else _gradle(names, files)
     ),
@@ -1656,6 +1686,7 @@ def _units(
     for stack, groups, projects in (
         ("dotnet", _SOLUTIONS, ".csproj"),
         ("delphi", ".groupproj", _DELPHI_PROJECTS),
+        ("c", _C_BUILD_FILES, ()),
     ):
         for root in _grouped_roots(paths, groups, projects, repo_root):
             roots.setdefault(root, set()).add(stack)

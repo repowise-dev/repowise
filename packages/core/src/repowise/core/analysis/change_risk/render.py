@@ -149,6 +149,9 @@ def scope_line(result: ChangeRiskResult, *, markdown: bool = True) -> str:
         f"+{features.la} / -{features.ld} lines in {plural(features.nf, 'file')} "
         f"across {plural(features.nd, 'directory', 'directories')}"
     )
+    if features.lines_set_aside:
+        kinds = ", ".join(f"{lines} {kind}" for kind, lines in features.lines_set_aside)
+        parts.append(f"not counted in the size: {kinds} lines")
     parts.append(fix_history_text(result))
     return " · ".join(parts)
 

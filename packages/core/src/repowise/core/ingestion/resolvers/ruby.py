@@ -59,6 +59,13 @@ def is_ruby_stdlib(module_path: str) -> bool:
     return head in _RUBY_STDLIB
 
 
+def gemspec_name(text: str, filename: str) -> str:
+    """The gem a gemspec declares: its literal ``name``, else its file stem, as
+    RubyGems expects (``spec.name = Mygem::NAME`` is named by its file)."""
+    declared = _GEMSPEC_NAME_RE.search(text) or _GEMSPEC_NEW_NAME_RE.search(text)
+    return declared.group(1) if declared else filename[: -len(".gemspec")]
+
+
 def _scan_gem_metadata(
     ctx: ResolverContext,
 ) -> tuple[frozenset[str], tuple[str, ...], tuple[tuple[str, str], ...]]:
@@ -120,8 +127,7 @@ def _scan_gem_metadata(
                     continue
                 lib_root = "lib" if rel_dir == "." else f"{rel_dir}/lib"
                 lib_roots.add(lib_root)
-                declared = _GEMSPEC_NAME_RE.search(text) or _GEMSPEC_NEW_NAME_RE.search(text)
-                gems.add((declared.group(1) if declared else f.name[: -len(".gemspec")], lib_root))
+                gems.add((gemspec_name(text, f.name), lib_root))
     result = (frozenset(names), tuple(sorted(lib_roots)), tuple(sorted(gems)))
     ctx._ruby_gem_meta = result  # type: ignore[attr-defined]
     return result

@@ -227,6 +227,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     drop_ruled_out_files,
     lead_with_files,
     place_named_files,
+    role_named_symbols,
 )
 from repowise.server.mcp_server.tool_answer.synthesis import (
     _hash_answer_identity,
@@ -366,6 +367,11 @@ async def _run_retrieval_pipeline(
 
     # A speed question's `GET /path` names a route: the measured row answers it.
     question_ids = _extract_question_identifiers(question) - route_verbs(question)
+    # "the main function of agentd": a plain word typed as code by its noun,
+    # kept only when the question's words pin it to one file.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            question_ids |= await role_named_symbols(session, repo_id, question, question_ids)
 
     # Coverage re-rank before any graph-aware bias so conjunctive matches survive.
     hits = _rerank_by_coverage(hits, question)
@@ -744,12 +750,13 @@ async def _named_fix_history(ask: _Ask, hits: list[dict]) -> list[dict]:
 
 
 def _fallback_targets(hits: list[dict]) -> list[str]:
-    """Readable paths of the top hits, for the agent to verify."""
-    return [
-        h["target_path"]
-        for h in hits
-        if h.get("target_path") and _is_readable_path(h["target_path"])
-    ]
+    """Readable paths of the top hits, for the agent to verify.
+
+    A symbol row's target (``path::Name``) is reduced to its file: Read cannot
+    open the ``::`` form, and two rows of one file name it once.
+    """
+    paths = (str(h.get("target_path") or "").split("::", 1)[0] for h in hits)
+    return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
 
 async def _attach_excerpts(hits: list[dict], ctx) -> None:

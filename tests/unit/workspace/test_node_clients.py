@@ -141,6 +141,22 @@ class TestInstances:
         text = "import axios from 'axios';\nconst apiClient = axios.create({ baseURL: '/api' });\napiClient('/users');\n"
         assert _calls(_write(tmp_path, {"a.ts": text})) == {("axios", "GET", "/api/users", "")}
 
+    def test_exported_function_returning_axios_instance(self, tmp_path: Path) -> None:
+        api_mod = (
+            "import axios from 'axios';\n"
+            "export default function api() { return axios.create({ baseURL: '/' }); }\n"
+        )
+        caller = (
+            "import api from './api';\n"
+            "api().get('/api/v1/accounts');\n"
+            "api().post('/api/v1/posts', body);\n"
+        )
+        repo = _write(tmp_path, {"src/api.ts": api_mod, "src/caller.ts": caller})
+        assert _calls(repo) == {
+            ("axios", "GET", "/api/v1/accounts", ""),
+            ("axios", "POST", "/api/v1/posts", ""),
+        }
+
     def test_two_instances_exported_under_one_name_are_neither(self, tmp_path: Path) -> None:
         make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
         repo = _write(
@@ -183,7 +199,10 @@ def test_an_instance_call_links_to_a_nest_controller(tmp_path: Path) -> None:
         },
     )
     contracts = HttpExtractor().extract(api, "api") + HttpExtractor().extract(web, "web")
-    links = {(link.provider_repo, link.consumer_repo, link.contract_id) for link in match_contracts(contracts)}
+    links = {
+        (link.provider_repo, link.consumer_repo, link.contract_id)
+        for link in match_contracts(contracts)
+    }
     assert links == {("api", "web", "http::GET::/api/users/{param}")}
 
 
@@ -274,7 +293,11 @@ def test_an_instance_verb_with_a_method_option_is_not_a_wrapper_row(tmp_path: Pa
         "import axios from 'axios';\nconst api = axios.create({ baseURL: '/api' });\n"
         "api.post('/pay', { method: 'card' });\n"
     )
-    rows = [c for c in HttpExtractor().extract(_write(tmp_path, {"a.ts": text}), "web") if c.role == "consumer"]
+    rows = [
+        c
+        for c in HttpExtractor().extract(_write(tmp_path, {"a.ts": text}), "web")
+        if c.role == "consumer"
+    ]
     assert [(c.meta["client"], c.contract_id) for c in rows] == [("axios", "http::POST::/api/pay")]
 
 
@@ -344,8 +367,12 @@ class TestRequestSuperagentNeedleAndHttp:
         }
 
     def test_request_needs_its_require(self, tmp_path: Path) -> None:
-        text = "app.get('/x', (request, res) => { request('/api/nope'); request.get('/api/no'); });\n"
-        assert {row for row in _calls(_write(tmp_path, {"a.js": text})) if row[0] == "request"} == set()
+        text = (
+            "app.get('/x', (request, res) => { request('/api/nope'); request.get('/api/no'); });\n"
+        )
+        assert {
+            row for row in _calls(_write(tmp_path, {"a.js": text})) if row[0] == "request"
+        } == set()
 
     def test_angularjs_http_by_config_and_verbs(self, tmp_path: Path) -> None:
         text = (
@@ -367,7 +394,9 @@ class TestRequestSuperagentNeedleAndHttp:
 def test_a_node_request_call_links_to_the_service_it_names(tmp_path: Path) -> None:
     catalogue = _write(
         tmp_path / "catalogue",
-        {"server.js": "const app = require('express')();\napp.get('/product/:sku', (req, res) => {});\n"},
+        {
+            "server.js": "const app = require('express')();\napp.get('/product/:sku', (req, res) => {});\n"
+        },
     )
     cart = _write(
         tmp_path / "cart",
@@ -379,8 +408,13 @@ def test_a_node_request_call_links_to_the_service_it_names(tmp_path: Path) -> No
             )
         },
     )
-    contracts = HttpExtractor().extract(catalogue, "catalogue") + HttpExtractor().extract(cart, "cart")
-    links = {(link.provider_repo, link.consumer_repo, link.contract_id) for link in match_contracts(contracts)}
+    contracts = HttpExtractor().extract(catalogue, "catalogue") + HttpExtractor().extract(
+        cart, "cart"
+    )
+    links = {
+        (link.provider_repo, link.consumer_repo, link.contract_id)
+        for link in match_contracts(contracts)
+    }
     assert links == {("catalogue", "cart", "http::GET::/product/{param}")}
 
 
@@ -418,3 +452,36 @@ def test_a_hole_after_a_path_parameter_is_a_glued_name() -> None:
     # A parameter segment, and two holes glued onto a literal segment, give None.
     assert trailing_glued_name("/users/${id}") is None
     assert trailing_glued_name("/a${x}${y}") is None
+
+
+def test_factory_return_func_rejects_parameterized_intervening_declaration(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export function ping() { return 1; }\n"
+        "export function getApi(baseUrl: string) {\n"
+        "  return axios.create({ baseURL: baseUrl });\n"
+        "}\n"
+        "export const test = () => ping().get('/test');\n"
+    )
+    (tmp_path / "index.ts").write_text(text, encoding="utf-8")
+    paths = {
+        (c.meta.get("client"), c.meta.get("path"))
+        for c in HttpExtractor().extract(tmp_path, "web")
+        if c.role == "consumer"
+    }
+    assert not any(p == "/test" for _client, p in paths)
+
+
+def test_factory_return_func_rejects_defaulted_parameter(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export const getApi = (prefix = '/v1') => axios.create({ baseURL: prefix });\n"
+        "export const test = () => getApi().get('/users');\n"
+    )
+    (tmp_path / "index.ts").write_text(text, encoding="utf-8")
+    paths = {
+        (c.meta.get("client"), c.meta.get("path"))
+        for c in HttpExtractor().extract(tmp_path, "web")
+        if c.role == "consumer"
+    }
+    assert not any(p == "/users" for _client, p in paths)

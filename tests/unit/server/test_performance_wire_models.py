@@ -23,8 +23,10 @@ from sqlalchemy import select, update
 from repowise.core.analysis import finding_registry
 from repowise.core.analysis.finding_registry import LanguageGate
 from repowise.core.analysis.health.models import HealthFindingData, Severity
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.health.perf.opportunities import (
     PERFORMANCE_MODEL_VERSION,
+    _measured_hotspot,
     link_performance_findings,
 )
 from repowise.core.persistence import crud
@@ -313,3 +315,26 @@ async def test_the_models_name_every_key_and_the_store_reaches_every_field(
     assert {cls.__name__ for cls in seen} >= {
         name for name in wire.__all__ if name != "PerformanceOpportunityDetailResponse"
     }
+
+
+def test_the_engines_measured_hotspot_evidence_fits_the_wire_model() -> None:
+    """No static finding backs a measured hotspot, so the engine's row has no id."""
+    (row,) = _measured_hotspot("src/svc.py::load", "w-r1", 1).evidence
+    assert row["finding_id"] is None
+    assert wire.PerformanceOpportunityEvidence.model_validate(row).finding_id is None
+
+
+async def test_a_measured_hotspot_with_no_finding_id_serializes_through_the_routes(
+    app, client: AsyncClient
+) -> None:
+    repos = await _seed(app)
+    full = _PREFIX.format(repo_id=repos["full"])
+    listed = (await client.get(full, params=_EVERYTHING)).json()
+    measured = [i for i in listed["items"] if i["biomarker_type"] == MEASURED_HOTSPOT]
+    assert measured
+    one = f"{full}/{measured[0]['opportunity_id']}"
+    detail = await client.get(one)
+    findings = await client.get(f"{one}/findings")
+    assert detail.status_code == findings.status_code == 200, (detail.text, findings.text)
+    assert [row["finding_id"] for row in detail.json()["evidence"]] == [None]
+    assert [row["finding_id"] for row in findings.json()["items"]] == [None]

@@ -53,7 +53,8 @@ def reparse_repo(
         include_nested_repos=include_nested_repos,
     )
     file_infos = list(traverser.traverse())
-    repo_structure = traverser.get_repo_structure()
+    # The same FileInfo objects: the structure stamps launchers onto them.
+    repo_structure = traverser.get_repo_structure(file_infos)
 
     fi_and_bytes = _read_sources(file_infos, None)
     # Read init/update's extractor-aware caches; leave writing them to those runs.

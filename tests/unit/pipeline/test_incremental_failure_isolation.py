@@ -127,6 +127,8 @@ def test_the_range_scoped_set_is_exactly_these_steps():
     its walk by the newest ``committed_at`` already persisted, so the next run
     re-walks whatever it skipped. ``External systems refresh`` is the reverse,
     since it only runs when a dependency manifest is in *this* diff.
+    ``Dead-code failure record`` too: a lost record leaves the last success
+    shown, and only re-covering the range makes the next run redo the pass.
     """
     import repowise.core.pipeline.incremental.persist_index as mod
 
@@ -137,6 +139,7 @@ def test_the_range_scoped_set_is_exactly_these_steps():
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
+        "Dead-code failure record",
         "Health persist",
         "Symbol persist",
         "Security persist",

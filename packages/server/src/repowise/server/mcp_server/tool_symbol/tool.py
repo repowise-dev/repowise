@@ -21,6 +21,7 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._references import (
     omission_reference,
 )
+from repowise.server.mcp_server._symbol_lookup import match_note
 from repowise.server.mcp_server._workspace_routing import (
     default_repo_in_scope,
     hint_misses,
@@ -122,9 +123,12 @@ async def _indexed_symbol_read(
         return await _not_found_response(ctx, repository, symbol_id, exclude_spec, t0)
     if len(rows) > 1:
         return await _render_ambiguous(rows, symbol_id, ctx, repository, t0, context_lines)
-    return await _serve_symbol(
+    served = await _serve_symbol(
         ctx, repository, rows[0], symbol_id, context_lines, depth, exclude_spec, t0
     )
+    if note := match_note(symbol_id, rows[0], 1):
+        served["match_note"] = note
+    return served
 
 
 @mcp.tool(

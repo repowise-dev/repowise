@@ -46,7 +46,6 @@ import { formatNumber } from "../lib/format";
 import { RiskCoverageScatter } from "./risk-coverage-scatter";
 import { scoreBadgeClass } from "./tokens";
 import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
-import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 
 /** Below this, a file no test reaches is worth leading with. */
@@ -269,8 +268,10 @@ export function InferredTestsView({
  * continuum is the most honest one-line version of that.
  */
 function AddResolutionSection({
-  coverageCommand = COVERAGE_ADD_COMMAND,
+  coverageCommand,
 }: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
   coverageCommand?: string | undefined;
 }) {
   return (
@@ -285,12 +286,16 @@ function AddResolutionSection({
           list narrows from &ldquo;no test reaches this&rdquo; to the lines no test
           executed. Reaching becomes measuring.
         </p>
-        <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-          {coverageCommand}
-        </pre>
-        <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-          {COVERAGE_REPORT_FORMATS_LABEL}
-        </p>
+        {coverageCommand ? (
+          <>
+            <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+              {coverageCommand}
+            </pre>
+            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+              {COVERAGE_REPORT_FORMATS_LABEL}
+            </p>
+          </>
+        ) : null}
         <CiHint command="repowise coverage check" checks="the lines each change touched" />
       </div>
     </OverviewSection>

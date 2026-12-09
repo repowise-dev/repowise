@@ -594,6 +594,15 @@ def _call_arguments(
     """
     if language == "kotlin" and site_node.type == "infix_expression":
         return arg_nodes, 1
+    if (
+        language == "csharp"
+        and not arg_nodes
+        and site_node.type == "object_creation_expression"
+        and site_node.child_by_field_name("arguments") is None
+    ):
+        # ``new X { A = 1 }``: an initializer with no argument list runs the
+        # parameterless constructor.
+        return [], 0
     count = _count_arguments(arg_nodes[0]) if arg_nodes else None
     if language == "cpp" and _cpp_explicit_template_call(site_node):
         return [], count

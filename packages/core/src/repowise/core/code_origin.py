@@ -230,10 +230,12 @@ def _declares_generated(name: str, header: str) -> bool:
     """
     if is_generated_header(header):
         return True
-    return name.lower().endswith(_code_suffixes()) and _leading_generated_sentence(header)
+    return name.lower().endswith(_code_suffixes()) and _leading_generated_sentence(
+        header, bms_copybook=name.lower().endswith(".cpy")
+    )
 
 
-def _leading_generated_sentence(header: str) -> bool:
+def _leading_generated_sentence(header: str, *, bms_copybook: bool = False) -> bool:
     """The generated sentence in a comment before the first line of real code."""
     lines = [line.strip() for line in header.splitlines()[:_GENERATED_SENTENCE_LINES]]
     for i, line in enumerate(lines):
@@ -241,7 +243,12 @@ def _leading_generated_sentence(header: str) -> bool:
         if text is None:
             if not line.startswith(_PREAMBLE_PREFIXES):
                 return False
-        elif _says_generated(text.upper()) and not _above_import(lines, i):
+        elif (
+            _says_generated(text.upper())
+            # The painter's exact banner classifies symbolic maps, but must not
+            # join ingestion's generic first-two-lines skip markers.
+            or (bms_copybook and text.upper() == "ROCKET BMS SCREEN PAINTER")
+        ) and not _above_import(lines, i):
             return True
     return False
 
@@ -350,10 +357,19 @@ _NATIVE_CODEGEN_SUFFIXES = (".gen.cpp", ".moc")
 _NATIVE_CODEGEN_PREFIXES = ("moc_", "qrc_")
 
 
+@cache
+def _lock_filenames() -> frozenset[str]:
+    from .ingestion.languages.registry import REGISTRY
+
+    return REGISTRY.lock_filenames()
+
+
 def _is_generated_name(name: str) -> bool:
     lowered = name.lower()
     return (
         ".generated." in lowered
+        # A package manager writes its lockfile; nobody edits one by hand.
+        or lowered in _lock_filenames()
         or lowered.endswith(_generated_suffixes())
         or lowered.endswith(_BUNDLE_SUFFIXES)
         or lowered.endswith(_CODEGEN_SUFFIXES)
@@ -406,7 +422,8 @@ def _licenses_extracted(name: str, header: str) -> bool:
 # --------------------------------------------------------------------------
 
 # No plural ``vendors``: that is as often first-party code about vendors
-# (``llms/src/providers/vendors/openai.ts``) as a copied library.
+# (``llms/src/providers/vendors/openai.ts``) as a copied library. It counts
+# only with a project of its own below it (:func:`_in_vendored_project`).
 _VENDORED_DIR_TOKENS = frozenset(
     {
         "vendor",
@@ -468,6 +485,29 @@ def _is_vendored_path(lowered_name: str, dirs: list[str]) -> bool:
     ):
         return True
     return lowered_name.endswith(_MINIFIED_SUFFIXES) or _in_static_release_dir(dirs)
+
+
+# A library copied in under its release below a ``lib/`` or ``libs/`` shelf:
+# ``libs/reveal.js/6.0.1/``, ``lib/jquery-3.6.0/``. A team does not file its own
+# code under a three-part release, and outside such a shelf a versioned folder
+# is as often an API or schema version, so only there does the release decide.
+# A file named for the repository is its own, added into the copy
+# (``libs/reveal.js/6.0.1/plugin/vscode-reveal-languages.js``); that needs
+# *project*, so a path-only caller reads it as part of the copy (a name under
+# four characters is too short to tell). The release sits right below the shelf
+# or right below the library's folder. Ceiling: a first-party folder there named
+# for a three-part release (``lib/api/1.2.0/``) reads as vendored too.
+_LIBRARY_SHELVES = frozenset({"lib", "libs"})
+_SEMVER_DIR_RE = re.compile(r"^(?:[a-z][\w.-]*?[-_])?v?\d+\.\d+\.\d+$")
+
+
+def _in_versioned_library(name: str, dirs: list[str], project: str | None = None) -> bool:
+    if project and len(_squash(project)) >= _MIN_SELF_NAME and _squash(project) in _squash(name):
+        return False
+    return any(
+        d in _LIBRARY_SHELVES and any(_SEMVER_DIR_RE.match(s) for s in dirs[i + 1 : i + 3])
+        for i, d in enumerate(dirs)
+    )
 
 
 # C and C++ trees shelve hand-copied libraries in a capitalised ``External/``,
@@ -532,6 +572,147 @@ def _in_licensed_library(
     return bool(shelves) and any(
         _has_license_file(os.path.join(root, *parts[: j + 1]))
         for j in range(shelves[-1] + 1, len(dirs))
+    )
+
+
+# A plural ``vendors/`` is as often first-party code about vendors
+# (``providers/vendors/openai.ts``, a monorepo's ``packages/vendors/stripe/``
+# adapter package) as a shelf of copies, so it counts only at the root, and
+# only where the folder right below it is a project of its own, carrying a
+# license file or a package manifest (``vendors/System.Device.Location/*.csproj``).
+# A first-party ``vendors/api/`` module has neither. Needs the checkout, like
+# the license rule above.
+_VENDORS_DIR = "vendors"
+_PROJECT_MANIFEST_RE = re.compile(
+    r"^(?:package\.json|deno\.json|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|setup\.cfg"
+    r"|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|cmakelists\.txt|meson\.build"
+    r"|package\.swift|pubspec\.yaml|mix\.exs|build\.zig"
+    r"|.+\.(?:csproj|fsproj|vbproj|vcxproj|gemspec|podspec|nuspec|cabal))$"
+)
+
+
+def _in_vendored_project(
+    normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if repo_root is None or dirs[:1] != [_VENDORS_DIR] or len(dirs) < 2:
+        return False
+    # The folder names as spelled on disk.
+    shelf, library = PurePosixPath(normalized).parts[:2]
+    return _is_project_dir(os.path.join(os.fspath(repo_root), shelf, library))
+
+
+@lru_cache(maxsize=4096)
+def _is_project_dir(folder: str) -> bool:
+    return _has_license_file(folder) or any(
+        _PROJECT_MANIFEST_RE.match(n) for n in _entry_names(folder)[0]
+    )
+
+
+# A copy fetched into the tree with its license beside it, named for that
+# license (``derp/xdp/headers/LICENSE.BSD-2-Clause`` beside libbpf headers
+# tagged ``SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)``). The file's
+# own SPDX tag must name the license the file beside it is named for: a
+# repository's own code in the same folder carries the repository's tag (the
+# ``update.go`` that fetched them is ``BSD-3-Clause``), and a bare ``LICENSE``
+# names no license. Not at the root, where the license is the repository's,
+# nor where the root carries the same named license or the folder is a package
+# of its own: a Rust or JS monorepo keeps ``LICENSE-MIT`` beside each crate's
+# ``Cargo.toml``, and its files' ``MIT OR Apache-2.0`` tags are its own.
+_SPDX_RE = re.compile(r"SPDX-License-Identifier:\s*([^\n]*)")
+_SPDX_OPERATORS = frozenset({"or", "and", "with"})
+# ``LICENSE.txt`` and ``LICENSE.md`` are named for no license.
+_LICENSE_FILE_EXTENSIONS = frozenset({"txt", "md"})
+_NAMED_LICENSE_RE = re.compile(r"^(?:licen[cs]e|copying)[-_.](.+?)(?:\.(?:txt|md))?$")
+
+
+def _named_license_beside(
+    normalized: str, header: str, repo_root: str | os.PathLike[str] | None
+) -> bool:
+    if repo_root is None or "/" not in normalized:
+        return False
+    tag = _SPDX_RE.search("\n".join(_comment_lines(header)))
+    if tag is None:
+        return False
+    ids = {
+        _squash(t)
+        for t in re.findall(r"[A-Za-z0-9.+-]+", tag.group(1))
+        if t.lower() not in _SPDX_OPERATORS
+    }
+    root = os.fspath(repo_root)
+    folder = os.path.join(root, *PurePosixPath(normalized).parts[:-1])
+    if any(_PROJECT_MANIFEST_RE.match(n) for n in _entry_names(folder)[0]):
+        return False
+    title = _root_license_title(root)
+    return any(
+        _bare_license_id(i) not in title
+        for i in (ids & _named_licenses(folder)) - _named_licenses(root)
+    )
+
+
+# The root license's title line names the repository's own license when its
+# file is a bare ``LICENSE`` ("MIT License", "BSD 3-Clause License", "Apache
+# License Version 2.0", "GNU General Public License Version 3"), so a named copy
+# of that license deeper down (``src/native/LICENSE-MIT``) is the repository's
+# too. Ceiling: a root license opening with its copyright line names nothing,
+# and a deeper named copy of it under a tagged file reads as vendored.
+_LICENSE_TITLE_WORDS = re.compile(r"\b(?:licen[cs]e|version|the)\b")
+_GNU_TITLES = (
+    ("gnu lesser general public", "lgpl"),
+    ("gnu library general public", "lgpl"),
+    ("gnu affero general public", "agpl"),
+    ("gnu general public", "gpl"),
+    ("mozilla public", "mpl"),
+    ("eclipse public", "epl"),
+)
+
+
+@lru_cache(maxsize=64)
+def _root_license_title(root: str) -> str:
+    # Names as spelled on disk: ``_entry_names`` lower-cases them, and a
+    # case-sensitive filesystem has ``LICENSE``, not ``license``.
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return ""
+    for name in names:
+        if not _LICENSE_FILE_RE.match(name.lower()) or _license_named_for(name.lower()):
+            continue
+        try:
+            with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as fh:
+                lines = fh.read(2048).splitlines()
+        except OSError:
+            continue
+        title = next((line.strip().lower() for line in lines if line.strip()), "")
+        for phrase, short in _GNU_TITLES:
+            title = title.replace(phrase, short)
+        return _squash(_LICENSE_TITLE_WORDS.sub(" ", title))
+    return ""
+
+
+def _bare_license_id(squashed: str) -> str:
+    """An SPDX id less its ``.0`` minor and ``-only`` / ``-or-later`` suffix,
+    squashed (``gpl30only`` reads ``gpl3``)."""
+    for suffix in ("only", "orlater"):
+        squashed = squashed.removesuffix(suffix)
+    while squashed.endswith("0") and len(squashed) > 1 and squashed[-2].isdigit():
+        squashed = squashed[:-1]
+    return squashed
+
+
+def _license_named_for(name: str) -> str | None:
+    """The license a license file *name* is named for, None for a bare one."""
+    m = _NAMED_LICENSE_RE.match(name)
+    return m.group(1) if m and m.group(1) not in _LICENSE_FILE_EXTENSIONS else None
+
+
+@lru_cache(maxsize=4096)
+def _named_licenses(folder: str) -> frozenset[str]:
+    """The licenses *folder*'s license files are named for, squashed."""
+    code = _code_suffixes()
+    return frozenset(
+        _squash(named)
+        for n in _entry_names(folder)[0]
+        if not n.endswith(code) and (named := _license_named_for(n))
     )
 
 
@@ -851,6 +1032,9 @@ _BUILD_SUFFIXES = (
     ".podspec",
     # Cake (C# make): ``build.cake`` and its loaded ``*.cake`` scripts
     ".cake",
+    # Unreal Engine module and target rules, which UnrealBuildTool compiles and runs
+    ".build.cs",
+    ".target.cs",
     ".rockspec",
 )
 # Bundler configs, gulp files, any extension a JS tool's config takes, and
@@ -1204,8 +1388,10 @@ def is_vendored_or_generated_path(path: str, *, repo_root: os.PathLike[str] | No
         vendored is None
         and (
             _is_vendored_path(name.lower(), dirs)
+            or _in_versioned_library(name, dirs)
             or _on_native_library_shelf(normalized, name.lower())
             or _in_licensed_library(normalized, name, dirs, repo_root)
+            or _in_vendored_project(normalized, dirs, repo_root)
         )
     )
 
@@ -1397,14 +1583,29 @@ def code_origin(
         _is_generated_path(name, dirs) or (header and _is_generated_content(name, dirs, header))
     ):
         return "generated"
-    if vendored is None and (
+    if vendored is None and _is_vendored(normalized, name, dirs, header, project, repo_root):
+        return "vendored"
+    return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
+
+
+def _is_vendored(
+    normalized: str,
+    name: str,
+    dirs: list[str],
+    header: str,
+    project: str | None,
+    repo_root: str | os.PathLike[str] | None,
+) -> bool:
+    """Whether the path, the head or the checkout shows a copied library."""
+    return (
         _is_vendored_path(name.lower(), dirs)
+        or _in_versioned_library(name, dirs, project)
         or _on_native_library_shelf(normalized, name.lower())
         or _copied_library(name, dirs, header, project)
         or _in_licensed_library(normalized, name, dirs, repo_root)
-    ):
-        return "vendored"
-    return _maintained_origin(normalized, name, dirs, is_test, repo_root, header)
+        or _in_vendored_project(normalized, dirs, repo_root)
+        or bool(header and _named_license_beside(normalized, header, repo_root))
+    )
 
 
 def _copied_library(name: str, dirs: list[str], header: str, project: str | None) -> bool:
@@ -1461,6 +1662,89 @@ def declares_test(path: str, text: str | bytes | None) -> bool:
     return keyword is not None and _APEX_IS_TEST_RE.search(code, 0, keyword.start()) is not None
 
 
+_GO_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_GO_SINGLE_BLANK_IMPORT_RE = re.compile(r'^import\s+_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_BLOCK_BLANK_IMPORT_RE = re.compile(r'^_\s+(?:"[^"]*"|`[^`]*`)\s*;?(?:\s*//.*)?$')
+_GO_IMPORT_BLOCK_START_RE = re.compile(r"^import\s*\((?:\s*//.*)?$")
+_GO_IMPORT_BLOCK_END_RE = re.compile(r"^\);?(?:\s*//.*)?$")
+# The constraint spellings go/build reads before the ``package`` clause.
+_GO_BUILD_TAG_PREFIXES = ("//go:build", "// +build", "//+build")
+
+
+def _go_constraint_expr(line: str, prefixes: tuple[str, ...]) -> str | None:
+    """Return the build constraint expression if *line* starts with a Go build tag prefix."""
+    for prefix in prefixes:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return None
+
+
+def _split_go_header_and_body(
+    header: str, prefixes: tuple[str, ...]
+) -> tuple[list[str], list[str]] | None:
+    """Return ``(constraint_exprs, body_lines)`` around the ``package`` clause, or None."""
+    cleaned = _GO_BLOCK_COMMENT_RE.sub("", header)
+    constraints: list[str] = []
+    lines = cleaned.splitlines()
+    for idx, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
+            continue
+        expr = _go_constraint_expr(line, prefixes)
+        if expr is not None:
+            constraints.append(expr)
+            continue
+        if line.startswith("//"):
+            continue
+        if line.startswith("package "):
+            return constraints, lines[idx + 1 :]
+        return None
+    return None
+
+
+def _go_body_is_only_blank_imports(body_lines: list[str]) -> bool:
+    """Return True when *body_lines* contain at least one blank import and no other code."""
+    in_block = False
+    blank_imports = 0
+    for raw in body_lines:
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        if in_block:
+            if _GO_IMPORT_BLOCK_END_RE.match(line):
+                in_block = False
+            elif _GO_BLOCK_BLANK_IMPORT_RE.match(line):
+                blank_imports += 1
+            else:
+                return False
+        elif _GO_IMPORT_BLOCK_START_RE.match(line):
+            in_block = True
+        elif _GO_SINGLE_BLANK_IMPORT_RE.match(line):
+            blank_imports += 1
+        else:
+            return False
+    return not in_block and blank_imports > 0
+
+
+def _is_go_tooling_content(name: str, header: str) -> bool:
+    """Whether a Go file's build constraint marks it non-shipped tooling.
+
+    A ``.go`` file is tooling when its build constraint before the ``package``
+    clause is ``ignore`` (e.g. ``go run gen.go``), or when it has a build
+    constraint and its body contains only blank imports (``import _ "..."``).
+    """
+    if not header or not name.lower().endswith(".go"):
+        return False
+
+    parsed = _split_go_header_and_body(header, _GO_BUILD_TAG_PREFIXES)
+    if parsed is None:
+        return False
+    constraints, body_lines = parsed
+    if not constraints:
+        return False
+    return "ignore" in constraints or _go_body_is_only_blank_imports(body_lines)
+
+
 def _maintained_origin(
     normalized: str,
     name: str,
@@ -1481,7 +1765,7 @@ def _maintained_origin(
         return "test"
     if _is_docs_example(normalized, dirs, repo_root):
         return "docs_example"
-    if _is_tooling(normalized, name, dirs):
+    if _is_tooling(normalized, name, dirs) or _is_go_tooling_content(name, header):
         return "tooling"
     if _is_content_bank_member(normalized, dirs, repo_root):
         return "data"

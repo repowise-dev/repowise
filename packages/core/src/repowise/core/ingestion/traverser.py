@@ -36,9 +36,13 @@ from ..code_origin import CONTENT_TEST_SUFFIXES, declares_test, is_generated_hea
 from ..dotnet_test_projects import DotnetTestProjects, read_dotnet_test_projects
 from ..entry_candidacy import (
     APPLICATION_MAIN_LANGUAGES,
+    PROGRAM_START_SOURCE_LANGUAGES,
+    SHALLOW_ENTRY_DEPTH,
     boots_application,
     conventional_entry_stems,
-    declares_java_main,
+    declared_program_start,
+    entry_point_depth,
+    is_header,
     not_an_execution_start,
 )
 from ..fs_walk import INDEX_BLOCKED_DIRS
@@ -184,6 +188,12 @@ class TraversalStats:
     """
     unknown_language_files_truncated: bool = False
     """True once the cap above dropped a name, so a reader can say "at least"."""
+    unindexed_submodules: list[dict[str, str]] = field(default_factory=list)
+    """``{"path", "url"}`` of each ``.gitmodules`` entry this walk skipped.
+
+    Empty when submodules are included. Persisted on the repository row so
+    the MCP tools can say a submodule path is unindexed, not absent.
+    """
     generated_files: list[str] = field(default_factory=list)
     """Paths behind ``skipped_generated``, so the index scope can name them.
 
@@ -500,7 +510,8 @@ class FileTraverser:
         self._ignored_tracked_dirs: set[str] = set()
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
-        self._submodule_paths: frozenset[str] = _parse_gitmodules(self.repo_root)
+        submodules = _parse_gitmodules(self.repo_root)
+        self._submodule_paths: frozenset[str] = frozenset(submodules)
         self._include_submodules = include_submodules
         self._include_nested_repos = include_nested_repos
         # Lazy: collecting them walks the tree, and boundary-only callers
@@ -508,6 +519,10 @@ class FileTraverser:
         self._console_scripts: ConsoleScriptTables | None = None
         self._console_scripts_prune_nested = not (include_submodules or include_nested_repos)
         self.stats = TraversalStats()
+        if not include_submodules:
+            self.stats.unindexed_submodules = [
+                {"path": path, "url": url} for path, url in sorted(submodules.items())
+            ]
         self._count_lock = threading.Lock()
         self._console_scripts_lock = threading.Lock()
         self._dir_ignore_lock = threading.Lock()
@@ -620,15 +635,17 @@ class FileTraverser:
         entry_points: list[str] = []
         application_mains: list[str] = []
 
+        launchers = self._android_launchers(files) | self._shell_launched(files)
         for f in files:
+            if f.path in launchers and not f.is_test:
+                # Stamped on the file too, so the graph and the curated list,
+                # which read the file, agree with this structure.
+                f.is_application_main = f.is_entry_point = f.is_reachability_root = True
             lang_counts[f.language] = lang_counts.get(f.language, 0) + 1
             if f.is_entry_point:
                 entry_points.append(f.path)
                 if f.is_application_main:
                     application_mains.append(f.path)
-        launchers = self._android_launchers(files)
-        application_mains = list(set(application_mains) | launchers)
-        entry_points = list(set(entry_points) | launchers)
 
         # Display-only estimate (~40 bytes/line), so no file is opened to count.
         total_loc = sum(f.size_bytes // 40 for f in files)
@@ -656,6 +673,30 @@ class FileTraverser:
         from .framework_edges.android_manifest import launcher_application_mains
 
         return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
+
+    def _shell_launched(self, files: list[FileInfo]) -> set[str]:
+        """Scripts a shallow shell launcher runs (``./manager.py``, ``python3 x.py``).
+
+        A program started by a launcher script often has no conventional name;
+        the launcher is the evidence. Only scripts at the root or one level
+        down are read, the ones a reader runs.
+        """
+        if not any(f.language == "shell" for f in files):
+            return set()
+        from ..entry_candidacy import shell_launched_paths
+
+        indexed = {f.path for f in files if not f.is_test}
+        found: set[str] = set()
+        for f in files:
+            if f.language != "shell" or f.is_test:
+                continue
+            if entry_point_depth(f.path) > SHALLOW_ENTRY_DEPTH:
+                continue
+            head = _head(Path(f.abs_path), None, _APPLICATION_MAIN_SNIFF_BYTES)
+            if head is not None:
+                text = head.decode("utf-8", errors="ignore")
+                found |= shell_launched_paths(f.path, text) & indexed
+        return found
 
     # ------------------------------------------------------------------
     # Internal: walking
@@ -1000,12 +1041,31 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
-        boots, java_main = _jvm_starts(abs_path, language)
+        name_match = _name_is_entry(abs_path, language)
+        named = name_match and not not_an_execution_start(rel_str, language)
+        source, whole = _start_source(
+            abs_path, language, size_bytes, whole_python=named or manifest_entry
+        )
+        boots = source is not None and boots_application(language, source)
         # A test-scoped ``@SpringBootApplication`` boots a test context, not the system.
         app_main = not is_test and boots
-        entry = (
-            _is_entry_point(rel_str, abs_path, language) or manifest_entry or app_main or java_main
+        start = _program_start(
+            abs_path, rel_str, language, source, whole=whole, named=named or manifest_entry
         )
+        # The source has the last word over a name: a ``server.go`` in a library
+        # package or a ``lib.rs`` is no execution start, a ``cmd/x/x.go`` with
+        # ``func main()`` is. A manifest entry stands unless the module is empty.
+        # Either way a named file stays a reachability root, as a library's
+        # ``lib.rs`` is reached by its users, not through the import graph.
+        entry = (
+            (named and start is not False)
+            or start is True
+            or (manifest_entry and not (start is False and _empty_module(source)))
+            or app_main
+        )
+        # A header named like an entry (``app.h``) is no start, but it was a
+        # root before headers were ruled out, and dead code keeps reading it so.
+        root = entry or named or manifest_entry or (name_match and is_header(rel_str))
         return FileInfo(
             path=rel_str,
             abs_path=str(abs_path),
@@ -1019,7 +1079,7 @@ class FileTraverser:
             # A runner loads a test file, but no reader enters the system there.
             is_entry_point=entry and not is_test,
             is_manifest_entry=manifest_entry,
-            is_reachability_root=entry,
+            is_reachability_root=root,
             is_application_main=app_main,
             extractor_name=extractor_name,
             extractor_version=extractor_version,
@@ -1347,6 +1407,34 @@ def _typescript_language(abs_path: Path, source: bytes | None = None) -> Languag
     return "typescript"
 
 
+# DTrace scripts and USDT provider definitions share ``.d`` with the D language.
+# Any one of these in the head marks DTrace: a ``dtrace`` shebang, a
+# ``#pragma D`` option, a ``provider name {`` block, or a probe description
+# (``provider:module:function:name``) opening a clause. None is valid D.
+_DTRACE_HEAD_RE = re.compile(
+    rb"\A#!.*\bdtrace\b"
+    rb"|^[ \t]*#pragma[ \t]+D\b"
+    rb"|^[ \t]*provider[ \t]+\w+[ \t]*\{"
+    rb"|^[ \t]*[\w*?\-$.]*:[\w*?\-$.]*:[\w*?\-$.]*:[\w*?\-$.]+[ \t]*(?:[/{,]|\r?$)",
+    re.MULTILINE,
+)
+
+_DTRACE_SNIFF_BYTES = 4096
+
+
+def _dtrace_language(abs_path: Path, source: bytes | None = None) -> LanguageTag | None:
+    """``dlang``, or ``None`` for a ``.d`` file that is a DTrace script or provider.
+
+    Only the first few KB of a ``.d`` file are read.
+    """
+    if abs_path.suffix.lower() != ".d":
+        return "dlang"
+    head = _head(abs_path, source, _DTRACE_SNIFF_BYTES)
+    if head is not None and _DTRACE_HEAD_RE.search(head):
+        return None
+    return "dlang"
+
+
 # DCLGEN writes the table declaration, then the ``01`` record, at the top of a
 # member; a 750-column table (the DB2 maximum) declares in about 62 KB.
 _DCLGEN_SNIFF_BYTES = 131072
@@ -1393,6 +1481,8 @@ def _content_language(
         return _objc_header_language(abs_path, source) or language
     if language == "typescript":
         return _typescript_language(abs_path, source)
+    if language == "dlang":
+        return _dtrace_language(abs_path, source)
     return language or _dclgen_language(abs_path, source) or _tcltest_language(abs_path, source)
 
 
@@ -1564,39 +1654,92 @@ def _stem_is_entry_point(abs_path: Path, language: str) -> bool:
     return abs_path.stem.lower() in _entry_point_stems(language)
 
 
-def _is_entry_point(rel_str: str, abs_path: Path, language: str) -> bool:
-    """Whether this file's *name* earns ``FileInfo.is_entry_point``.
+def _name_is_entry(abs_path: Path, language: str) -> bool:
+    """Whether the file's *name* reads as an entry point.
 
-    A conventional filename or stem is a guess, so it passes through
-    ``not_an_execution_start``, the same correction the wiki's orientation list
-    uses. A manifest-named file (a ``[project.scripts]`` target) is evidence,
-    so the caller ORs it in outside that gate. Dead-code exemption reads
-    ``is_reachability_root``, which every entry point also carries.
+    A guess: ``_build_file_info`` passes it through ``not_an_execution_start``,
+    the correction the wiki's orientation list uses, and lets the source
+    (``declared_program_start``) overrule it. A manifest-named file (a
+    ``[project.scripts]`` target) is evidence, ORed in outside that gate.
     """
     filename = abs_path.name
-    named_entry = (
+    return (
         filename in _ENTRY_POINT_NAMES
         or filename.endswith(_ENTRY_POINT_NAME_SUFFIXES)
         or _stem_is_entry_point(abs_path, language)
     )
-    return named_entry and not not_an_execution_start(rel_str, language)
 
 
-# Ceiling: a bootstrap call past the first 16 KB is missed. An application
+# Ceiling: a bootstrap call or Java ``main`` past the first 16 KB is missed (and
+# then a longer file is left to its name, never contradicted). An application
 # main is a short file; reading every JVM file whole would double the walk's I/O.
 _APPLICATION_MAIN_SNIFF_BYTES = 16384
+# A Python module a name or manifest proposed is read whole, up to this, to
+# check it is not declaration-only; a longer one is left to its name.
+_PYTHON_START_READ_BYTES = 1024 * 1024
 
 
-def _jvm_starts(abs_path: Path, language: str) -> tuple[bool, bool]:
-    """Whether the file starts a framework application (:func:`boots_application`),
-    and whether it declares a Java ``main`` (:func:`declares_java_main`)."""
-    if language not in APPLICATION_MAIN_LANGUAGES:
-        return False, False
-    head = _head(abs_path, None, _APPLICATION_MAIN_SNIFF_BYTES)
+def _start_source(
+    abs_path: Path, language: str, size_bytes: int, *, whole_python: bool
+) -> tuple[str | None, bool]:
+    """The source :func:`_program_start` and the Spring Boot check read, and
+    whether it is the whole file. ``(None, False)`` for other languages.
+
+    Any other Python module is read only for its ``__main__`` guard, which
+    closes the module: its last 16 KB, so the walk does not read every Python
+    file whole. Ceiling: a guard followed by more than that is missed.
+    """
+    if language not in APPLICATION_MAIN_LANGUAGES | PROGRAM_START_SOURCE_LANGUAGES:
+        return None, False
+    if language == "python" and not whole_python and size_bytes > _APPLICATION_MAIN_SNIFF_BYTES:
+        tail = _tail(abs_path, _APPLICATION_MAIN_SNIFF_BYTES)
+        return (None if tail is None else tail.decode("utf-8", errors="ignore")), False
+    limit = _PYTHON_START_READ_BYTES if language == "python" else _APPLICATION_MAIN_SNIFF_BYTES
+    head = _head(abs_path, None, limit)
     if head is None:
-        return False, False
-    text = head.decode("utf-8", errors="ignore")
-    return boots_application(language, text), declares_java_main(language, text)
+        return None, False
+    return head.decode("utf-8", errors="ignore"), size_bytes <= limit and len(head) == size_bytes
+
+
+def _tail(abs_path: Path, size: int) -> bytes | None:
+    """The last *size* bytes of the file; ``None`` if unreadable."""
+    try:
+        with open(abs_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - size))
+            return f.read(size)
+    except OSError:
+        return None
+
+
+def _program_start(
+    abs_path: Path, rel_str: str, language: str, source: str | None, *, whole: bool, named: bool
+) -> bool | None:
+    """:func:`declared_program_start` for the file, reading a Go ``package main``
+    whole when its head has no ``func main()``: only a program's own files pay."""
+    start = declared_program_start(language, rel_str, source, whole=whole, named=named)
+    if start is None and language == "go" and source is not None and not whole:
+        try:
+            text = abs_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        start = declared_program_start(language, rel_str, text, whole=True, named=named)
+    return start
+
+
+def _empty_module(source: str | None) -> bool:
+    """Whether *source* holds no statement at all, a docstring and comments aside."""
+    if source is None:
+        return False
+    import ast
+
+    from ..pyparse import parse_python
+
+    try:
+        body = parse_python(source).body
+    except (SyntaxError, ValueError):
+        return False
+    return all(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) for n in body)
 
 
 class ConsoleScriptTables(NamedTuple):
@@ -1846,23 +1989,40 @@ def _is_nested_git_repo(path: Path) -> bool:
         return False
 
 
-def _parse_gitmodules(repo_root: Path) -> frozenset[str]:
-    """Parse ``.gitmodules`` and return the set of submodule paths (POSIX-style, relative)."""
+#: The userinfo of a scheme URL (``https://user:token@host/...``): a
+#: credential a ``.gitmodules`` URL can carry, never stored or served.
+#: Longest submodule URL kept; past it the URL is cut, never a reply's bulk.
+_SUBMODULE_URL_MAX = 200
+
+
+def _parse_gitmodules(repo_root: Path) -> dict[str, str]:
+    """``.gitmodules`` as submodule path (POSIX-style, relative) -> URL.
+
+    The URL is ``""`` when the entry has none, and loses every credential
+    (:func:`~repowise.core.forges.remote.strip_credentials`). No interpolation,
+    so a ``%20`` in one URL cannot cost the others; an entry that still fails
+    keeps its path, which is what bounds the walk.
+    """
     gitmodules = repo_root / ".gitmodules"
     if not gitmodules.exists():
-        return frozenset()
+        return {}
+    from ..forges.remote import strip_credentials
+
     try:
-        parser = configparser.ConfigParser()
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
         parser.read(str(gitmodules), encoding="utf-8")
-        paths: set[str] = set()
-        for section in parser.sections():
-            path = parser.get(section, "path", fallback=None)
-            if path:
-                paths.add(path.strip().replace("\\", "/"))
-        return frozenset(paths)
     except Exception:
         log.warning("Failed to parse .gitmodules", path=str(gitmodules))
-        return frozenset()
+        return {}
+    submodules: dict[str, str] = {}
+    for section in parser.sections():
+        path = parser.get(section, "path", fallback=None)
+        if not path:
+            continue
+        url = parser.get(section, "url", fallback="").strip().strip('"')
+        url = strip_credentials(url)[:_SUBMODULE_URL_MAX]
+        submodules[path.strip().strip('"').replace("\\", "/")] = url
+    return submodules
 
 
 def _is_handwritten_source_name(name: str) -> bool:

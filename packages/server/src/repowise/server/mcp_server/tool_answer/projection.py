@@ -13,6 +13,7 @@ from typing import Any
 from repowise.server.mcp_server._code_rationale import can_lead_answer
 from repowise.server.mcp_server._helpers import resolve_enum_argument
 from repowise.server.mcp_server._meta import answer_hint
+from repowise.server.mcp_server._submodules import attach_submodules_note
 from repowise.server.mcp_server.tool_answer.config import (
     _BODY_NOTE,
     _BODY_NOTE_TAIL,
@@ -28,7 +29,12 @@ from repowise.server.mcp_server.tool_answer.measured import attach_measured
 from repowise.server.mcp_server.tool_answer.origin import wants_origin
 from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
 from repowise.server.mcp_server.tool_answer.symbols import attach_truncation_contract
-from repowise.server.mcp_server.tool_answer.verify import answer_anchor, verify_line
+from repowise.server.mcp_server.tool_answer.verify import (
+    NOT_FOUND_STEP,
+    answer_anchor,
+    is_not_found,
+    verify_line,
+)
 from repowise.server.mcp_server.tool_answer.withheld import _parse_continuation
 
 _COLLECTIONS = (
@@ -712,7 +718,13 @@ def _set_next_step(payload: dict[str, Any], question: str, *, expanded: bool) ->
         return
     anchor = answer_anchor(payload, question)
     if anchor is None:
-        if not expanded:
+        if is_not_found(payload):
+            payload.setdefault("next_action_hint", NOT_FOUND_STEP)
+            # One next step: the generic "read the top row" hint contradicts it.
+            meta = payload.get("_meta")
+            if isinstance(meta, dict) and meta.get("hint") in _GENERIC_META_HINTS:
+                meta.pop("hint")
+        elif not expanded:
             step = _DEFAULT_NEXT_STEP.get(_shape_confidence(payload), _DEFAULT_NEXT_STEP["low"])
             payload.setdefault("next_action_hint", step)
         return
@@ -1147,6 +1159,7 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         await attach_measured(payload, repo, question, scope)
         # Read per call too: the newest error window leads a production-failure question.
         await attach_errors(payload, repo, question, scope)
+        await attach_submodules_note(payload, repo, question)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)

@@ -805,6 +805,7 @@ dependency surface their syntax supports.
 | Full | **JavaScript** | `.js` `.jsx` `.mjs` `.cjs` | `import` and `require()`, including CommonJS re-export shapes |
 | Full | **Svelte** | `.svelte` | The TS/JS resolver plus SvelteKit's `$lib` and `#` subpath imports |
 | Full | **Vue** | `.vue` | The TS/JS resolver plus config aliases, directory-index components, router `import()` specifiers |
+| Full | **ArkTS** | `.ets` | Relative `.ets`/`.ts` probing plus local `file:` dependencies from `oh-package.json5` (N-API `.so` type packages, HAR/HSP modules and subpaths), falling back to TS/JS resolution |
 | Full | **Java** | `.java` | Maven and Gradle reactor discovery, JPMS, `import static`, package fan-out |
 | Full | **Kotlin** | `.kt` `.kts` | Shares the JVM index with Java, so resolution is cross-language |
 | Full | **Go** | `.go` | Multi-module `go.mod` discovery; a package import fans out to every file in the package |

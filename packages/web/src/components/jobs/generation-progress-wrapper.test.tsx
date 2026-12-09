@@ -79,4 +79,51 @@ describe("GenerationProgressWrapper", () => {
     expect(onDone).toHaveBeenCalledWith("completed");
     expect(mocks.toast.success).toHaveBeenCalled();
   });
+
+  it("shows the stored reason a cancelled job never ran, not the generic text", () => {
+    mocks.state = {
+      job: job({
+        status: "cancelled",
+        error_message:
+          "Another repowise update or sync (pid 47368) is running on this repository, so this job did not run.",
+        config: {},
+      }),
+      isActive: false,
+    };
+    const onDone = vi.fn();
+
+    render(<GenerationProgressWrapper jobId="j1" onDone={onDone} />);
+
+    expect(onDone).toHaveBeenCalledWith("cancelled");
+    expect(mocks.toast.info).toHaveBeenCalledWith(
+      "Job cancelled",
+      expect.objectContaining({
+        description: "Another repowise update or sync (pid 47368) is running on this repository, so this job did not run.",
+      }),
+    );
+    expect(mocks.toast.info).not.toHaveBeenCalledWith(
+      "Job cancelled",
+      expect.objectContaining({ description: "The pipeline was stopped before completion." }),
+    );
+  });
+
+  it("shows the translated generic text for a user-initiated cancel marker", () => {
+    mocks.state = {
+      job: job({ status: "cancelled", error_message: "Cancelled by user", config: {} }),
+      isActive: false,
+    };
+    const onDone = vi.fn();
+
+    render(<GenerationProgressWrapper jobId="j1" onDone={onDone} />);
+
+    expect(onDone).toHaveBeenCalledWith("cancelled");
+    expect(mocks.toast.info).toHaveBeenCalledWith(
+      "Job cancelled",
+      expect.objectContaining({ description: "The pipeline was stopped before completion." }),
+    );
+    expect(mocks.toast.info).not.toHaveBeenCalledWith(
+      "Job cancelled",
+      expect.objectContaining({ description: "Cancelled by user" }),
+    );
+  });
 });

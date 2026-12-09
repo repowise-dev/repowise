@@ -1422,6 +1422,23 @@ class TestSubmoduleHandling:
         assert not any("sibling_repo" in p for p in paths)
         assert traverser.stats.skipped_nested_repo >= 1
 
+    def test_skipped_submodules_are_named_with_their_url(self, tmp_path: Path) -> None:
+        (tmp_path / ".gitmodules").write_text(
+            '[submodule "libfoo"]\n'
+            "    path = vendor/libfoo\n"
+            "    url = https://user:secret@example.com/org/libfoo.git\n"
+            '[submodule "bar"]\n'
+            "    path = third_party/bar\n"
+            "    url = git@example.com:org/bar.git\n"
+        )
+        skipped = FileTraverser(tmp_path).stats.unindexed_submodules
+        assert skipped == [
+            {"path": "third_party/bar", "url": "git@example.com:org/bar.git"},
+            {"path": "vendor/libfoo", "url": "https://example.com/org/libfoo.git"},
+        ]
+        included = FileTraverser(tmp_path, include_submodules=True)
+        assert included.stats.unindexed_submodules == []
+
     def test_no_gitmodules_file(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text("pass")
         traverser = FileTraverser(tmp_path)
@@ -1618,12 +1635,86 @@ class TestEntryPointFlag:
             p.write_text(content)
         assert self._flagged(tmp_path) == {"src/main.py", "cli/index.ts"}
 
+    def _structure_files(self, tmp_path: Path, files: dict[str, str]) -> list:
+        for rel, content in files.items():
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        traverser = FileTraverser(tmp_path)
+        infos = list(traverser.traverse())
+        traverser.get_repo_structure(infos)
+        return infos
+
+    def test_the_source_decides_where_a_program_starts(self, tmp_path: Path) -> None:
+        # A real main with no conventional name is an entry; a conventional name
+        # the source contradicts is not, but stays a reachability root.
+        filler = "// filler\n" * 3000  # func main() past the first 16 KB
+        infos = self._structure_files(
+            tmp_path,
+            {
+                "cmd/daemon/daemon.go": "package main\n\nfunc main() {}\n",
+                "cmd/tool/tool.go": "package main\n" + filler + "func main() {\n}\n",
+                "cmd/daemon/flags.go": "package main\n\nvar debug bool\n",
+                "ipn/server.go": "package ipn\n\nfunc Serve() {}\n",
+                "crates/api/src/lib.rs": "pub fn f() {}\n",
+                "crates/api/src/server.rs": "pub fn serve() {}\n",
+                "crates/api/src/bin/apid.rs": "fn main() {}\n",
+                "crates/cli/src/main.rs": "fn main() {}\n",
+                "crates/cli/src/bin/tool/main.rs": "fn main() {}\n",
+                "core/Server.java": "@Data\npublic class Server { String id; }\n",
+                "core/Tool.java": "class Tool { public static void main(String[] a) {} }\n",
+                "pkg/__init__.py": "",
+                "pkg/spec/server.py": '"""Schema."""\nfrom dataclasses import dataclass\n'
+                '__all__ = ("Server",)\n\n@dataclass\nclass Server:\n    url: str\n',
+                "pkg/app.py": "from x import App\napp = App()\n",
+                "pkg/system/daemon.py": "def main():\n    pass\n\nif __name__ == '__main__':\n    main()\n",
+                "native/app.h": "int run(void);\n",
+            },
+        )
+        entries = {f.path for f in infos if f.is_entry_point}
+        roots = {f.path for f in infos if f.is_reachability_root}
+        assert entries == {
+            "cmd/daemon/daemon.go",
+            "cmd/tool/tool.go",
+            "crates/api/src/bin/apid.rs",
+            "crates/cli/src/main.rs",
+            "crates/cli/src/bin/tool/main.rs",
+            "core/Tool.java",
+            "pkg/app.py",
+            "pkg/system/daemon.py",
+        }, entries
+        # Named but contradicted: kept as roots, so dead code still skips them.
+        assert {"ipn/server.go", "crates/api/src/lib.rs", "core/Server.java"} <= roots
+        assert "native/app.h" in roots  # named like an entry: still a root, never a start
+
+    def test_an_empty_distribution_init_is_no_entry(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+        infos = self._structure_files(
+            tmp_path,
+            {"demo/__init__.py": "", "demo/core.py": "x = 1\n"},
+        )
+        init = next(f for f in infos if f.path == "demo/__init__.py")
+        assert not init.is_entry_point
+        assert init.is_reachability_root
+
+    def test_a_shell_launcher_names_the_program_it_runs(self, tmp_path: Path) -> None:
+        infos = self._structure_files(
+            tmp_path,
+            {
+                "launch.sh": "#!/bin/sh\ncd system/manager\n./manager.py  # ./old.py\n",
+                "system/manager/manager.py": "import os\nos.getcwd()\n",
+                "system/manager/old.py": "import os\nos.getcwd()\n",
+            },
+        )
+        mains = {f.path for f in infos if f.is_application_main}
+        assert mains == {"system/manager/manager.py"}
+
     def test_stem_union_widens_the_flag_without_dropping_a_stem(self, tmp_path: Path) -> None:
         # The flag stems and the stems the wiki ranks by were kept by hand and
         # disagreed both ways. Union: neither side loses one it had.
         files = {
             "src/bootstrap.rb": "puts 1",  # ranking-only stem, now flagged
-            "src/cli.go": "package main",
+            "src/cli.go": "package main\n\nfunc main() {}\n",
             "src/entry.ts": "export const x = 1;",
             "run.py": "print('x')",  # flag-only stems must survive
             "start.js": "console.log(1);",
@@ -2143,3 +2234,66 @@ class TestApiContractFlag:
         f.write_text(content)
         by_path = {fi.path: fi for fi in FileTraverser(tmp_path).traverse()}
         assert by_path[path].is_api_contract is expected
+
+
+_DTRACE_SCRIPT = """#!/usr/sbin/dtrace -qs
+
+#pragma D option quiet
+
+db*:::query-start
+{
+    self->ts = timestamp;
+}
+"""
+
+_DTRACE_PROVIDER = """provider db {
+    probe query__start(char *);
+    probe query__done(char *, int);
+};
+"""
+
+
+class TestDTraceScripts:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _DTRACE_SCRIPT,
+            _DTRACE_PROVIDER,
+            "#pragma D option quiet\n",
+            "/* trace opens */\nsyscall::open:entry\n{\n    trace(copyinstr(arg0));\n}\n",
+            "syscall::open:entry /execname == \"app\"/ { @n[probefunc] = count(); }\n",
+            "pid$target:a.out:main:entry\n{\n    trace(arg0);\n}\n",
+            "pid123:libc.so.1:malloc:entry { @n = count(); }\n",
+        ],
+    )
+    def test_a_dtrace_file_is_not_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "probe.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "unknown"
+
+    def test_a_crlf_probe_line_is_dtrace(self, tmp_path: Path) -> None:
+        f = tmp_path / "probe.d"
+        f.write_bytes(b"/* trace opens */\r\nsyscall::open:entry\r\n{\r\n    trace(copyinstr(arg0));\r\n}\r\n")
+        assert _detect_language(f) == "unknown"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "module app;\nimport std.stdio;\nvoid main() { writeln(1); }\n",
+            "import std.stdio;\nvoid main() {}\n",
+            "// provider db { is only a comment\nint x;\n",
+            'auto s = "syscall::open:entry";\n',
+            "",
+        ],
+    )
+    def test_d_stays_d(self, tmp_path: Path, content: str) -> None:
+        f = tmp_path / "app.d"
+        f.write_text(content, encoding="utf-8")
+        assert _detect_language(f) == "dlang"
+
+    def test_source_bytes_take_precedence_over_the_working_tree(self, tmp_path: Path) -> None:
+        f = tmp_path / "app.d"
+        f.write_text("module app;\n")
+        assert _content_language(f, "dlang", _DTRACE_PROVIDER.encode()) is None
+        f.write_text(_DTRACE_PROVIDER)
+        assert _content_language(f, "dlang", b"module app;\n") == "dlang"

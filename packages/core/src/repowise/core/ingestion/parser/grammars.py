@@ -586,3 +586,151 @@ def _recover_kotlin_annotated_declarations(
         )
 
     return new_root, blanked, recovered
+
+
+# Valid HTML character references in JSX text and quoted attributes. Literal `&`
+# characters outside these entity forms trigger false tree-sitter ERROR nodes in
+# tree-sitter-typescript (tsx) and tree-sitter-javascript.
+_HTML_ENTITY_RE = re.compile(rb"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);")
+_JSX_TEXT_ANCHORS = frozenset(
+    {
+        "jsx_opening_element",
+        "jsx_text",
+        "jsx_element",
+        "jsx_self_closing_element",
+        "jsx_expression",
+        "html_character_reference",
+    }
+)
+
+
+def _is_literal_ampersand(source: bytes, pos: int) -> bool:
+    """True if byte *pos* in *source* is a ``&`` not starting an HTML entity."""
+    return 0 <= pos < len(source) and source[pos] == 0x26 and not _HTML_ENTITY_RE.match(source, pos)
+
+
+def _attr_string_ampersands(source: bytes, start: int, end: int) -> list[int]:
+    """Return literal ``&`` offsets inside an attribute string slice."""
+    return [i for i in range(start, end) if _is_literal_ampersand(source, i)]
+
+
+def _unclosed_jsx_attr_ampersands(source: bytes, start: int, end: int) -> list[int]:
+    """Return literal ``&`` offsets inside unclosed attribute quotes of an ERROR tag."""
+    if source[start : start + 1] != b"<":
+        return []
+    out: list[int] = []
+    quote: int | None = None
+    brace_depth = 0
+    i = start + 1
+    while i < end:
+        byte = source[i]
+        if quote is None:
+            quote, brace_depth, closed = _advance_jsx_tag_state(byte, brace_depth)
+            if closed:
+                break
+        elif byte == 0x5C:
+            i += 2
+            continue
+        elif byte == quote:
+            quote = None
+        elif _is_literal_ampersand(source, i):
+            out.append(i)
+        i += 1
+    return out
+
+
+def _advance_jsx_tag_state(byte: int, brace_depth: int) -> tuple[int | None, int, bool]:
+    """Update quote/brace/tag-end state for a non-quoted byte inside a JSX tag."""
+    if byte == 0x7B:
+        return None, brace_depth + 1, False
+    if byte == 0x7D and brace_depth > 0:
+        return None, brace_depth - 1, False
+    if brace_depth == 0:
+        if byte in (0x22, 0x27):
+            return byte, brace_depth, False
+        if byte == 0x3E:
+            return None, brace_depth, True
+    return None, brace_depth, False
+
+
+def _child_anchor_ampersands(node: Node, source: bytes) -> list[int]:
+    """Return literal ``&`` offsets right after JSX child anchors inside an ERROR node."""
+    offsets: list[int] = []
+    for child in node.children:
+        if child.type not in _JSX_TEXT_ANCHORS:
+            continue
+        pos = child.end_byte
+        while pos < len(source) and source[pos] in (0x20, 0x09, 0x0A, 0x0D):
+            pos += 1
+        if _is_literal_ampersand(source, pos):
+            offsets.append(pos)
+    return offsets
+
+
+def _error_jsx_ampersands(node: Node, source: bytes) -> list[int]:
+    """Return literal JSX ``&`` byte offsets flagged by one ``ERROR`` node."""
+    parent = node.parent
+    if parent is None:
+        return []
+    grandparent = parent.parent
+    if parent.type == "string" and grandparent is not None and grandparent.type == "jsx_attribute":
+        return _attr_string_ampersands(source, node.start_byte, node.end_byte)
+    if parent.type == "jsx_element" and _is_literal_ampersand(source, node.start_byte):
+        return [node.start_byte]
+    return _unclosed_jsx_attr_ampersands(
+        source, node.start_byte, node.end_byte
+    ) + _child_anchor_ampersands(node, source)
+
+
+def _collect_jsx_ampersand_offsets(root: Node, source: bytes) -> list[int]:
+    """Collect byte offsets of literal JSX ``&`` characters causing ERROR nodes."""
+    offsets: set[int] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node.has_error:
+            continue
+        if node.type == "ERROR":
+            offsets.update(_error_jsx_ampersands(node, source))
+        pending.extend(child for child in node.children if child.has_error)
+    return sorted(offsets)
+
+
+def _recover_jsx_ampersands(language: Language, root: Node, source: bytes) -> tuple[Node, bytes]:
+    """Re-parse JSX/TSX after replacing unescaped literal ``&`` bytes with spaces."""
+    if not root.has_error or b"&" not in source:
+        return root, source
+
+    current_root = root
+    rewritten = bytearray(source)
+    parser = Parser(language)
+    while current_root.has_error:
+        offsets = _collect_jsx_ampersand_offsets(current_root, bytes(rewritten))
+        if not offsets:
+            break
+        for idx in offsets:
+            rewritten[idx] = 0x20
+        current_root = parser.parse(bytes(rewritten)).root_node
+
+    candidate = bytes(rewritten)
+    if candidate == source or len(_collect_error_nodes(current_root)) >= len(
+        _collect_error_nodes(root)
+    ):
+        return root, source
+    return current_root, candidate
+
+
+def _maybe_recover_jsx_ampersands(
+    grammar_tag: str,
+    language: Language,
+    root: Node,
+    parse_errors: list[str],
+    source: bytes,
+) -> tuple[Node, list[str], bytes]:
+    """Apply literal JSX ampersand recovery for JSX-capable grammars when needed."""
+    if grammar_tag not in ("tsx", "javascript") or not root.has_error or b"&" not in source:
+        return root, parse_errors, source
+    recovered_root, recovered_source = _recover_jsx_ampersands(language, root, source)
+    if recovered_root is root:
+        return root, parse_errors, source
+    return recovered_root, _collect_error_nodes(recovered_root), recovered_source

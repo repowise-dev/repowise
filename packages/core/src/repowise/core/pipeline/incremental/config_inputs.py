@@ -63,6 +63,8 @@ _READ_NAMES = frozenset(
         # other ecosystems' workspace and build files no spec declares
         "go.work", "build.sc", "settings.gradle", "settings.gradle.kts",
         "PublicAPI.Shipped.txt", "compile_commands.json",
+        # build scripts naming the C/C++ sources they compile
+        "SConscript", "SConstruct", "setup.py",
         "AndroidManifest.xml", "web.xml", "spring.factories",
         "cumulusci.yml", "dbt_project.yml",
         ".luaurc", "plugin.cfg",
@@ -80,7 +82,7 @@ _READ_GLOBS = (
     "playwright.config.*", "*.mdx",
     "*.vbproj", "*.fsproj", "*.sln", "*.props", "*.targets",
     "*.gemspec", "phpstan*.neon", "phpstan*.neon.dist", "*.tf",
-    "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl",
+    "*.uid", "*.pro", "*.vcxproj", "*.rc", "*.cmake", "*.bzl", "*.build.cs",
     "*.dproj", "*.lpi", "*.dpr", "*.dpk", "*.lpr", "*.lpk",
     # response files a compile_commands.json entry names with ``@``
     "*.rsp",
@@ -216,7 +218,7 @@ _PYPROJECT_UNREAD_PROJECT = frozenset(
 _PYPROJECT_UNREAD_TOOLS = frozenset(
     {
         "ruff", "mypy", "coverage", "black", "isort", "pyright", "codespell", "pylint",
-        "bumpversion", "towncrier", "hatch", "setuptools", "setuptools_scm", "flit",
+        "bumpversion", "towncrier", "hatch", "setuptools_scm", "flit",
         "commitizen", "check-manifest", "interrogate", "pydocstyle", "bandit", "cibuildwheel",
     }
 )
@@ -254,6 +256,9 @@ def _pyproject(text: str, _path: Path, _root: Path) -> object:
         out["project"] = _without(out["project"], _PYPROJECT_UNREAD_PROJECT)
     if "tool" in out:
         out["tool"] = _without(out["tool"], _PYPROJECT_UNREAD_TOOLS)
+        # Of setuptools' table, the C/C++ warmup reads only the extensions.
+        if isinstance(out["tool"], dict) and isinstance(out["tool"].get("setuptools"), dict):
+            out["tool"]["setuptools"] = out["tool"]["setuptools"].get("ext-modules")
     return out
 
 

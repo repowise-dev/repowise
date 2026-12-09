@@ -125,7 +125,7 @@ describe("fixPlanHref", () => {
     expect(fixPlanHref("r1", item({}))).toBe("/repos/r1/refactoring?opportunity=refop3_x");
     expect(
       fixPlanHref("r1", item({ kind: "perf_fix", source: { opportunity_id: "perf2_y", plan_ids: [], finding_ids: [] } })),
-    ).toBe("/repos/r1/code-health?tab=performance&opportunity=perf2_y");
+    ).toBe("/repos/r1/production?opportunity=perf2_y");
     expect(
       fixPlanHref("r1", item({ kind: "finding", source: { opportunity_id: null, plan_ids: [], finding_ids: ["f"] } })),
     ).toBeNull();

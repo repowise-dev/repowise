@@ -65,7 +65,6 @@ function quietScoreText(score: number): string {
     : "text-[var(--color-text-secondary)]";
 }
 import { COVERAGE_REPORT_FORMATS_LABEL } from "./coverage-formats";
-import { COVERAGE_ADD_COMMAND } from "../overview/overview-model";
 import { CiHint } from "../shared/ci-hint";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 
@@ -709,8 +708,10 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
  * what would fill it.
  */
 function NoCoverageState({
-  coverageCommand = COVERAGE_ADD_COMMAND,
+  coverageCommand,
 }: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
   coverageCommand?: string | undefined;
 }) {
   return (
@@ -725,12 +726,16 @@ function NoCoverageState({
         which files with no setup at all. Run your suite with coverage on and hand
         us the report.
       </p>
-      <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-        {coverageCommand}
-      </pre>
-      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {COVERAGE_REPORT_FORMATS_LABEL}
-      </p>
+      {coverageCommand ? (
+        <>
+          <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+            {coverageCommand}
+          </pre>
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {COVERAGE_REPORT_FORMATS_LABEL}
+          </p>
+        </>
+      ) : null}
       <CiHint command="repowise coverage check" checks="the lines each change touched" />
     </div>
   );

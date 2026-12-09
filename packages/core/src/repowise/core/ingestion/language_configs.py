@@ -411,6 +411,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         export_node_types=[],
         visibility_fn=vbnet_visibility,
         modifier_node_types=frozenset({"modifiers"}),
+        construction_call_node_types=frozenset({"new_expression"}),
         parent_extraction="nesting",
         parent_class_types=frozenset(
             {
@@ -801,6 +802,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
 LANGUAGE_CONFIGS["svelte"] = LANGUAGE_CONFIGS["typescript"]
 LANGUAGE_CONFIGS["vue"] = LANGUAGE_CONFIGS["typescript"]
 LANGUAGE_CONFIGS["astro"] = LANGUAGE_CONFIGS["typescript"]
+LANGUAGE_CONFIGS["arkts"] = LANGUAGE_CONFIGS["typescript"]
 # Razor projects its C# regions (``@code`` / ``@{ }`` blocks) into a C#
 # buffer through the same sfc_source seam, so the C# config applies verbatim.
 LANGUAGE_CONFIGS["razor"] = LANGUAGE_CONFIGS["csharp"]

@@ -353,3 +353,32 @@ def test_traverser_rust_tests_harness_crate_is_test_origin(tmp_path: Path) -> No
     files = {f.path: f.is_test for f in traverser.traverse()}
     assert files["tests-build/src/main.rs"] is True
     assert files["tests-shipped/src/main.rs"] is False
+
+
+def test_a_flutter_apps_platform_hosts_are_not_packages(tmp_path):
+    """``flutter create`` writes Gradle and Xcode projects beside pubspec.yaml;
+    they build the one app, so a single Flutter app is not a monorepo."""
+    _write(tmp_path, "pubspec.yaml", "name: quiz\ndependencies:\n  flutter:\n    sdk: flutter\n")
+    _write(tmp_path, "lib/main.dart", "void main() {}\n")
+    _write(tmp_path, "android/settings.gradle.kts", 'include(":app")\n')
+    _write(tmp_path, "android/build.gradle.kts", "\n")
+    _write(tmp_path, "android/app/build.gradle.kts", "\n")
+    _write(tmp_path, "packages/shared/pubspec.yaml", "name: shared\nflutter:\n")
+    _write(tmp_path, "packages/shared/android/build.gradle", "\n")
+    assert scan_package_roots(tmp_path) == {"packages/shared"}
+    paths = ["android/app/src/A.kt", "packages/shared/android/B.kt", "packages/shared/lib/c.dart"]
+    assert package_roots_above(tmp_path, paths) == {"packages/shared"}
+    traverser = FileTraverser(tmp_path)
+    assert not traverser.get_repo_structure(list(traverser.traverse())).is_monorepo
+
+
+def test_an_android_dir_without_a_pubspec_beside_it_is_still_a_package(tmp_path):
+    _write(tmp_path, "android/build.gradle.kts", "\n")
+    _write(tmp_path, "server/go.mod", "module x\n")
+    assert scan_package_roots(tmp_path) == {"android", "server"}
+
+
+def test_a_plain_dart_packages_web_dir_can_be_a_package(tmp_path):
+    _write(tmp_path, "pubspec.yaml", "name: tool\n")
+    _write(tmp_path, "web/package.json", "{}\n")
+    assert scan_package_roots(tmp_path) == {"web"}

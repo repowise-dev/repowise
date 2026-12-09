@@ -33,6 +33,45 @@ def _qualified_name(node: object) -> str | None:
     return f"{db}.{name}" if db else name
 
 
+def ddl_targets(sql: str, *, psql_meta_commands: bool = True) -> list[tuple[str, str]]:
+    """``(raw_name, schema)`` for each relation *sql* declares.
+
+    ``schema`` is ``create`` for a ``CREATE`` of a relation kind and ``alter``
+    for ``ALTER TABLE``. Anything that does not parse, or parses to another
+    statement kind (``CREATE INDEX``, DML), contributes nothing.
+    *psql_meta_commands* is for ``.sql`` files; SQL embedded in code passes
+    ``False`` so a stray backslash fails the parse instead of being eaten.
+    """
+    try:
+        from sqlglot import exp
+    except ImportError:
+        return []
+    from repowise.core.ingestion.sql_parse import parse_sql
+
+    try:
+        statements = parse_sql(sql, psql_meta_commands=psql_meta_commands)
+    except Exception:
+        return []
+
+    out: list[tuple[str, str]] = []
+    for stmt in statements:
+        if stmt is None:
+            continue
+        raw: str | None = None
+        schema = "create"
+        if isinstance(stmt, exp.Create) and (stmt.kind or "").upper() in _CREATE_KINDS:
+            target = stmt.this
+            if isinstance(target, exp.Schema):
+                target = target.this
+            raw = _qualified_name(target)
+        elif isinstance(stmt, exp.Alter) and (stmt.args.get("kind") or "").upper() == "TABLE":
+            raw = _qualified_name(stmt.this)
+            schema = "alter"
+        if raw is not None:
+            out.append((raw, schema))
+    return out
+
+
 class DdlDialect:
     """Providers from ``CREATE``/``ALTER`` statements in ``.sql`` files."""
 
@@ -41,33 +80,10 @@ class DdlDialect:
     requires = ("CREATE", "create", "Create", "ALTER", "alter", "Alter")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        try:
-            from sqlglot import exp
-        except ImportError:
-            return []
-        from repowise.core.ingestion.sql_parse import parse_sql
-
-        try:
-            statements = parse_sql(ctx.content)
-        except Exception:
-            return []
-
         out: list[Contract] = []
         seen: set[str] = set()
-        for stmt in statements:
-            if stmt is None:
-                continue
-            raw: str | None = None
-            schema = "create"
-            if isinstance(stmt, exp.Create) and (stmt.kind or "").upper() in _CREATE_KINDS:
-                target = stmt.this
-                if isinstance(target, exp.Schema):
-                    target = target.this
-                raw = _qualified_name(target)
-            elif isinstance(stmt, exp.Alter) and (stmt.args.get("kind") or "").upper() == "TABLE":
-                raw = _qualified_name(stmt.this)
-                schema = "alter"
-            if raw is None or raw in seen:
+        for raw, schema in ddl_targets(ctx.content):
+            if raw in seen:
                 continue
             seen.add(raw)
             contract = build_table_provider(

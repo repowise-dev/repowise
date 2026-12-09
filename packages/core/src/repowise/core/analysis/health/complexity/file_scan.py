@@ -22,7 +22,7 @@ from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
-from .nloc import CodeLineIndex, _source_lines, is_docstring_stmt
+from .nloc import CodeLineIndex, _source_lines, is_comment_kind, is_docstring_stmt
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -150,13 +150,13 @@ def scan_file(
             rust_ranges.append((node.start_point[0] + 1, node.end_point[0] + 1))
             ctx |= _IN_RUST_TEST
         if not ctx & _IN_DOCSTRING:
-            if "comment" in t:
+            if is_comment_kind(t):
                 ctx |= _IN_COMMENT | _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
             elif t == "expression_statement" and is_docstring_stmt(node):
                 ctx |= _IN_DOCSTRING
                 excluded.append((node.start_byte, node.end_byte))
-        elif not ctx & _IN_COMMENT and "comment" in t:
+        elif not ctx & _IN_COMMENT and is_comment_kind(t):
             ctx |= _IN_COMMENT
         if (
             t in LITERAL_KINDS

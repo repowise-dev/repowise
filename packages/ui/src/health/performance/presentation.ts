@@ -263,9 +263,21 @@ export function opportunitySubject(opportunity: PerformanceOpportunity): string 
   return opportunity.file_path.split("/").pop() ?? opportunity.file_path;
 }
 
-/** A symbol id's short name, without its path: `render_block`. */
+/** Names every class gives its constructor: Python's and JavaScript's. */
+const CONSTRUCTOR_NAMES = new Set(["__init__", "constructor"]);
+
+/**
+ * A symbol id's short name, without its path: `render_block`. A constructor
+ * keeps its owner, `Grammar.__init__`, since every class's constructor shares
+ * one name and two rows titled `__init__` cannot be told apart.
+ */
 export function symbolSubject(symbolId: string): string {
-  return moduleScopeLabel(symbolId, true) ?? symbolId.split("::").pop() ?? symbolId;
+  const scope = moduleScopeLabel(symbolId, true);
+  if (scope) return scope;
+  const parts = symbolId.split("::");
+  const name = parts[parts.length - 1]!;
+  // parts[0] is the file, so an owner exists only from three parts on.
+  return CONSTRUCTOR_NAMES.has(name) && parts.length >= 3 ? `${parts[parts.length - 2]}.${name}` : name;
 }
 
 /**

@@ -933,10 +933,15 @@ def _runs_filter(params: dict[str, Any]) -> str:
 _AUTHORED_EDGE_TYPES = sorted(FILE_DEPENDENCY_EDGE_TYPES - {"framework"})
 
 
-async def direct_importers(session: AsyncSession, repo_id: str, files: list[str]) -> set[str]:
-    """Files whose own code imports or references one of *files*, one hop."""
+async def direct_importers(
+    session: AsyncSession, repo_id: str, files: list[str]
+) -> dict[str, set[str]]:
+    """Per file of *files*, the files whose own code imports or references it, one hop."""
     rows = await _edges_into(session, repo_id, files, _AUTHORED_EDGE_TYPES, frozenset())
-    return {source for source, _ in rows}
+    out: dict[str, set[str]] = {}
+    for source, target in rows:
+        out.setdefault(target, set()).add(source)
+    return out
 
 
 async def _known_files(session: AsyncSession, repo_id: str, paths: list[str]) -> set[str]:

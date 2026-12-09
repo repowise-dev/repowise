@@ -991,6 +991,17 @@ def _file_sites(
     # Read on the graph's call lines too: a call the graph bound by name alone
     # (``mg.Deps(...)`` for ``UI.Deps``) is still another package's.
     go_foreign = go_judge(rel, lines, imports, judge.go, member=judge.member)
+
+    def judged(n: int, text: str, hits: list[re.Match[str]]) -> list[re.Match[str]]:
+        """The hits on line *n* that the import, Go and foreign judges keep."""
+        if n in imports:
+            return _outside_module(text, hits)
+        if go_foreign is not None:
+            hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
+        if foreign is not None and n not in graph_calls:
+            hits = [h for h in hits if not foreign(n, text, h)]
+        return hits
+
     sites: list[dict[str, Any]] = []
     stale = 0
     for n, text in enumerate(lines, 1):
@@ -998,13 +1009,7 @@ def _file_sites(
         if n in graph_calls and not hits:
             stale += 1
             continue
-        if n in imports:
-            hits = _outside_module(text, hits)
-        else:
-            if go_foreign is not None:
-                hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
-            if foreign is not None and n not in graph_calls:
-                hits = [h for h in hits if not foreign(n, text, h)]
+        hits = judged(n, text, hits)
         if not hits:
             continue
         is_def = not def_seen and def_start <= n <= def_end
@@ -1024,6 +1029,9 @@ def _file_sites(
             kind = "string"
         site = _site(rel, n, kind, lines)
         _flag(site, word, text, prose(n, hits) if kind == "reference" else False)
+        # Where a rename edits: the name's own spellings that survived the judges.
+        site["cols"] = [h.start() for h in hits if h.re is word]
+        site["source"] = text
         sites.append(site)
     return sites, stale, isinstance(foreign, _Foreign) and foreign.on_object
 
@@ -1830,6 +1838,8 @@ def _served_sites(sites: list[dict[str, Any]], reasons: list[str]) -> dict[str, 
         # Facts the edit-set block reads; a flat row keeps its structural kind.
         site.pop("alias", None)
         site.pop("prose", None)
+        site.pop("cols", None)
+        site.pop("source", None)
     sites.sort(key=_site_order)
     if len(sites) > MAX_SITES:
         reasons.append(f"over {MAX_SITES} sites")
@@ -2010,6 +2020,7 @@ async def edit_set_block(
     *,
     prose: bool = False,
     exclude_spec: Any = None,
+    rename_to: str | None = None,
 ) -> dict[str, Any]:
     """get_context's ``references`` block: the edit set, one entry per file.
 
@@ -2021,7 +2032,8 @@ async def edit_set_block(
     in ``prose_lines`` otherwise). ``sites_total`` counts every listed line.
     Past the block's share of the response budget the leading files are
     served and the rest go to *collector*, with ``files_total`` and
-    ``complete: false``: nothing is left out without its count.
+    ``complete: false``: nothing is left out without its count. With
+    *rename_to* each served file also carries ``edits`` (see :func:`_rename_edits`).
     """
     from repowise.server.mcp_server._line_hits import line_read_memo
 
@@ -2045,28 +2057,159 @@ async def edit_set_block(
     except SQLAlchemyError:
         _log.warning("references: enclosing symbols failed for %s", node.node_id, exc_info=True)
     shown = _fit(shown, budget)
-    if len(shown) < len(by_file):
-        rest = {p: k for p, k in by_file.items() if p not in shown}
+    left: dict[str, Any] = {}
+    if rename_to:
+        editable = [s for s in sites if s["path"] in shown and _editable(s, prose)]
+        edits = await asyncio.to_thread(
+            _rename_edits, Path(repo_root).resolve(), editable, node, rename_to
+        )
+        left = _attach_edits(shown, edits, budget)
+        _report_left(collector, node.node_id, "references.edits", left)
+    cut = len(shown) < len(by_file)
+    if cut:
         where = "the rest are under _meta.omitted" if collector is not None else "the rest are not shown"
         reasons.append(f"{len(shown)} of {len(by_file)} files shown to fit the response; {where}")
-        if collector is not None:
-            collector.add(f"{node.node_id} :: references.files not shown", rest)
+        rest = {p: k for p, k in by_file.items() if p not in shown}
+        _report_left(collector, node.node_id, "references.files", rest)
     out: dict[str, Any] = {
         "complete": not reasons,
         "sites_total": sum(len(n) for kinds in by_file.values() for n in kinds.values()),
     }
-    if len(shown) < len(by_file):
+    if cut:
         out["files_total"] = len(by_file)
+    if left:
+        out["edits_omitted"] = list(left)
     if left_out:
         out["prose_lines"] = left_out
     if reasons:
         out["reasons"] = reasons
         # The budget cut names its own way back; any other reason means lines
         # the set may have missed, which a text search lists.
-        if len(reasons) > (len(shown) < len(by_file)):
+        if len(reasons) > cut:
             out["hint"] = incomplete_hint(_bare_name(node))
     out["files"] = shown
     return out
+
+
+# Lines that do not spell the name itself: another symbol's, an import alias's, a re-export's.
+_NO_EDIT_KINDS = frozenset({"alias", "same_name", "reexport"})
+
+
+def _editable(site: dict[str, Any], prose: bool) -> bool:
+    """Whether a rename edits *site*'s lines; prose only when *prose* is served."""
+    kind = _block_kind(site)
+    return kind not in _NO_EDIT_KINDS and (prose or kind != "prose")
+
+
+def _module_path_re(def_path: str, name: str) -> re.Pattern[str]:
+    """The spellings of *def_path*'s own module path (``pkg.name.x``, ``pkg/name``,
+    ``./name``, ``name.py``, ``name.name``): a rename does not move a file."""
+    mod = PurePosixPath(def_path)
+    python = mod.suffix in (".py", ".pyi")
+    if mod.stem == ("__init__" if python else "index"):
+        mod = mod.parent  # a package's module is its folder
+    stem, parent = re.escape(mod.stem), re.escape(mod.parent.name)
+    paths_of = [rf"(?:{parent}|\.)/{stem}" if parent else rf"\./{stem}"]
+    if mod.suffix:
+        paths_of.append(rf"{stem}{re.escape(mod.suffix)}(?![\w$])")
+    if python:
+        # Dotted paths name Python modules; elsewhere (a Java class is its file) the symbol.
+        paths_of += [
+            rf"(?<![\w.]){stem}(?=\.{re.escape(name)}(?![\w$]))",
+            r"^\s*import\s+\w+(?:\.\w+)+",
+        ]
+        if parent:
+            # Only with a dot after: ``pkg.name(...)`` may call a package re-export.
+            paths_of.append(rf"{parent}\.{stem}(?=\.)")
+    return re.compile("|".join(paths_of))
+
+
+def _site_lines(
+    root: Path, site: dict[str, Any], read: dict[str, list[str]]
+) -> list[tuple[int, str]]:
+    """``(n, raw line)`` for each line *site* lists: its scanned text, else
+    the file's, read once into *read*."""
+    numbers = site.get("lines") or [site["line"]]
+    source = site.get("source")
+    if source is not None:
+        return [(n, source) for n in numbers]
+    path = site["path"]
+    if path not in read:
+        read[path] = _read_lines(root, path) or []
+    lines = read[path]
+    return [(n, lines[n - 1]) for n in numbers if n <= len(lines)]
+
+
+def _kept_cols(
+    old: str, cols: list[int] | None, word: re.Pattern[str], module: re.Pattern[str]
+) -> list[int]:
+    """The columns of *cols* (every whole word when ``None``) outside a module
+    path or an import's module on *old*."""
+    if cols is None:
+        cols = [m.start() for m in word.finditer(old)]
+    spans = [m.span() for m in module.finditer(old)]
+    spans += [m.span(m.lastindex or 0) for m in _IMPORT_SOURCE.finditer(old)]
+    return [c for c in cols if not any(a <= c < b for a, b in spans)]
+
+
+def _replace_at(text: str, cols: list[int], width: int, new: str) -> str:
+    """*text* with *width* characters at each of *cols* replaced by *new*."""
+    for col in reversed(cols):
+        text = text[:col] + new + text[col + width :]
+    return text
+
+
+def _rename_edits(
+    root: Path, sites: list[dict[str, Any]], node: GraphNode, new: str
+) -> dict[str, list[dict[str, Any]]]:
+    """``{path: [{"line", "old", "new"}]}`` for each line of *sites* (already
+    passed by :func:`_editable`): the raw line, and it with each spelling of
+    *node*'s name replaced by *new*.
+
+    A scanned site carries its line and the columns its judges kept; a document
+    row is read again, every whole-word name on its lines replaced. Either way
+    a spelling inside *node*'s own module path (:func:`_module_path_re`) or
+    inside any import's module stays.
+    """
+    name = _bare_name(node)
+    word, module = _word(name), _module_path_re(node.file_path, name)
+    read: dict[str, list[str]] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for site in sites:
+        for n, old in _site_lines(root, site, read):
+            cols = _kept_cols(old, site.get("cols"), word, module)
+            if cols:
+                edit = {"line": n, "old": old, "new": _replace_at(old, cols, len(name), new)}
+                out.setdefault(site["path"], []).append(edit)
+    return {path: sorted(edits, key=lambda e: e["line"]) for path, edits in out.items()}
+
+
+def _attach_edits(
+    shown: dict[str, dict[str, Any]], edits: dict[str, list[dict[str, Any]]], budget: int
+) -> dict[str, list[dict[str, Any]]]:
+    """Give each served file its *edits* while the JSON fits *budget*; the
+    edits left out, by file. Edits fill the room the served files leave; they
+    never cost a file its lines."""
+    left: dict[str, list[dict[str, Any]]] = {}
+    used = len(json.dumps(shown, separators=(",", ":")))
+    for path in shown:
+        if path not in edits:
+            continue
+        cost = len(json.dumps({"edits": edits[path]}, separators=(",", ":")))
+        if used + cost > budget:
+            left[path] = edits[path]
+            continue
+        shown[path]["edits"] = edits[path]
+        used += cost
+    return left
+
+
+def _report_left(
+    collector: OmissionCollector | None, node_id: str, label: str, rest: dict[str, Any]
+) -> None:
+    """Record *rest* under ``_meta.omitted`` when there is any and a collector."""
+    if rest and collector is not None:
+        collector.add(f"{node_id} :: {label} not shown", rest)
 
 
 def _fit(by_file: dict[str, dict[str, Any]], budget: int) -> dict[str, dict[str, Any]]:

@@ -29,6 +29,9 @@ _FRAMEWORK_NAMES: frozenset[str] = frozenset({
     "rocket", "actix-web", "axum", "warp",
     "gin", "echo", "fiber", "chi",
     "aspnetcore",
+    # Composer: keyed by the full ``vendor/name``, which no other ecosystem spells.
+    "laravel/framework", "laravel/lumen-framework", "symfony/framework-bundle",
+    "slim/slim", "cakephp/cakephp", "yiisoft/yii2",
 })
 
 _SERVICE_NAMES: frozenset[str] = frozenset({
@@ -39,6 +42,12 @@ _SERVICE_NAMES: frozenset[str] = frozenset({
     "sqlalchemy", "prisma", "@prisma/client", "drizzle-orm", "typeorm",
     "sentry-sdk", "@sentry/node", "@sentry/nextjs", "posthog-js", "posthog-node",
     "modal",
+    # Ruby gems only Ruby publishes under these names.
+    "sentry-ruby", "sentry-rails", "sentry-sidekiq", "twilio-ruby",
+    # Composer
+    "stripe/stripe-php", "sentry/sentry", "sentry/sentry-laravel", "sentry/sentry-symfony",
+    "aws/aws-sdk-php", "twilio/sdk", "predis/predis", "mongodb/mongodb",
+    "doctrine/orm", "doctrine/dbal",
 })
 
 _SERVICE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -56,6 +65,9 @@ _TOOL_NAMES: frozenset[str] = frozenset({
     "ruff", "black", "mypy", "pyright", "pytest", "pytest-asyncio",
     "tox", "nox", "coverage", "pylint", "flake8", "isort",
     "alembic",
+    "rspec", "rspec-rails", "rubocop", "rubocop-rails", "simplecov",
+    "phpunit/phpunit", "phpstan/phpstan", "squizlabs/php_codesniffer",
+    "friendsofphp/php-cs-fixer", "laravel/pint", "pestphp/pest", "mockery/mockery",
 })
 
 
@@ -127,6 +139,8 @@ _ERROR_REPORTERS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "cargo": (("sentry", re.compile(r"sentry(-(?!types$).+)?")),),
     # ``find_package(sentry)``: sentry-native, the C and C++ SDK.
     "cmake": (("sentry", re.compile(r"sentry")),),
+    "vcpkg": (("sentry", re.compile(r"sentry-native")),),
+    "conan": (("sentry", re.compile(r"sentry-native")),),
 }
 
 

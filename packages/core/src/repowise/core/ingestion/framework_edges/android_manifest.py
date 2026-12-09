@@ -216,13 +216,30 @@ def _module_launcher_sources(
     package = _manifest_package(manifest, text) if names else ""
     for name in names:
         class_path = _qualify(name, package).split("$", 1)[0].replace(".", "/")
-        if (found := sources.get(class_path)) is not None:
+        found = sources.get(class_path)
+        if found is None:
+            stem = class_path.rpartition("/")[2]
+            same_name = [p for rel, p in sources.items() if rel.rpartition("/")[2] == stem]
+            found = same_name[0] if len(same_name) == 1 else None
+        if found is not None and not _is_flutter_host(repo_root / found, class_path):
             yield found
-            continue
-        stem = class_path.rpartition("/")[2]
-        same_name = [p for rel, p in sources.items() if rel.rpartition("/")[2] == stem]
-        if len(same_name) == 1:
-            yield same_name[0]
+
+
+# The activity a Flutter app's template generates: it only hosts the Dart
+# engine, and the app starts in ``lib/main.dart``.
+_FLUTTER_HOST_BASE = r"\s*(?:\([^)]*\))?\s*(?::|\bextends)\s*Flutter(?:Fragment)?Activity\b"
+
+
+def _is_flutter_host(source: Path, class_path: str) -> bool:
+    """Whether the launcher class at *source* is a Flutter engine host: the
+    launched class itself extends ``FlutterActivity``, not some other class in
+    the file."""
+    try:
+        text = source.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    name = re.escape(class_path.rpartition("/")[2])
+    return re.search(rf"\bclass\s+{name}\b" + _FLUTTER_HOST_BASE, text) is not None
 
 
 class _AndroidManifestHandler:

@@ -452,6 +452,7 @@ class GraphBuilder(
                 signature=sym.signature,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
+                explicit_interface=sym.explicit_interface,
                 is_exported_symbol=sym.is_exported_symbol,
                 is_declaration=sym.is_declaration,
                 docstring=sym.docstring,

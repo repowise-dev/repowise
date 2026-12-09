@@ -12,6 +12,7 @@ source-scan rules live in sibling modules under this package.
 from __future__ import annotations
 
 import fnmatch
+import re
 from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
@@ -152,6 +153,16 @@ _IDENTIFIER_RE = IDENTIFIER_RE
 _UNINDEXED_SCAN_PER_FILE_BYTES = 4 * 1024 * 1024
 _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 
+#: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
+#: ``'../lib/util'``): at least two segments, so a bare package name never matches.
+_UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
+
+#: The ceiling for a file an unread file imports by path, such as
+#: a generated registry index. Stronger evidence of use than a shared name
+#: (``RISK_CAP_CONFIDENCE``), so it drops below the default floor: listed with
+#: ``min_confidence`` 0, counted as hidden otherwise.
+IMPORTED_BY_UNREAD_FILE_CONFIDENCE = 0.3
+
 
 logger = structlog.get_logger(__name__)
 
@@ -196,6 +207,7 @@ class DeadCodeAnalyzer:
         self._source_map = source_map
         self._unindexed_tokens: frozenset[str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
+        self._unindexed_specifiers: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
         # the raw text of *every* indexed file rather than of a suffix-filtered
         # subset. Empty when a caller has no source access, which is what makes
@@ -558,6 +570,10 @@ class DeadCodeAnalyzer:
             # every match at once, roughly 500k bytes objects for a 4 MB blob.
             file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
             tokens.update(file_tokens)
+            self._unindexed_specifiers.update(
+                _module_key(m.group(1).decode("utf-8", "ignore"))
+                for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
             # Swift's same-module type references can explain a whole-file
             # finding, but generated/vendor sources cannot vouch for liveness.
             self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
@@ -597,6 +613,20 @@ class DeadCodeAnalyzer:
             # every unrelated private `add` in the repo would clamp with it.
             if finding.kind is DeadCodeKind.UNUSED_INTERNAL:
                 continue
+            # Importing a file reaches the file, not each of its exports.
+            importer_path = (
+                self._unindexed_path_import(finding.file_path)
+                if finding.kind is DeadCodeKind.UNREACHABLE_FILE
+                else None
+            )
+            if importer_path:
+                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
+                finding.safe_to_delete = False
+                finding.evidence.append(
+                    f"A file that was not indexed ({skipped_names}) imports "
+                    f"'{importer_path}', so its uses could not be checked"
+                )
+                continue
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
             if not name or name not in tokens:
                 continue
@@ -607,6 +637,27 @@ class DeadCodeAnalyzer:
                 f"({skipped_names}), so its references could not be checked"
             )
         return findings
+
+    def _unindexed_path_import(self, path: str) -> str | None:
+        """The module path an unread file writes to import *path*, if any.
+
+        Compared on the path's trailing segments, extension dropped, so an
+        alias or relative prefix in the import does not matter; ``x/index`` is
+        also reached as ``x``.
+        """
+        if not self._unindexed_specifiers:
+            return None
+        key = _module_key(path)
+        parts = key.split("/")
+        if parts[-1] == "index" and len(parts) > 2:
+            parts = parts[:-1]
+        # The whole path, or a tail of three segments or more: a short tail
+        # (``lib/utils``) recurs in every package of a monorepo.
+        tails = ["/".join(parts)] + ["/".join(parts[i:]) for i in range(1, len(parts) - 2)]
+        for tail in tails:
+            if tail in self._unindexed_specifiers:
+                return tail
+        return None
 
     def _defined_symbols(self, node: Any) -> list[tuple[str, dict]]:
         """``(symbol_id, data)`` for each symbol *node* defines."""
@@ -843,3 +894,19 @@ class DeadCodeAnalyzer:
 
     def _name_matches_dynamic(self, name: str, patterns: tuple[str, ...]) -> bool:
         return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+
+
+def _module_key(path: str) -> str:
+    """*path* as an import would spell it: POSIX, no leading ``./``, no source extension."""
+    key = _LEADING_RELATIVE_RE.sub("", path.replace("\\", "/"))
+    stem, dot, ext = key.rpartition(".")
+    if dot and "/" not in ext and ext.lower() in _MODULE_EXTENSIONS:
+        key = stem
+    return key
+
+
+_LEADING_RELATIVE_RE = re.compile(r"^(?:\.{1,2}/)+")
+
+_MODULE_EXTENSIONS = frozenset(
+    {"ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "py"}
+)
