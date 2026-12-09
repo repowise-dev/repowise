@@ -517,6 +517,44 @@ def test_import_names_are_offered_only_for_pypi_declarations() -> None:
     assert _links([_Declaration("Pillow", ecosystem="npm")], [_Node("external:PIL")]) == []
 
 
+def _cargo(name: str) -> _Declaration:
+    return _Declaration(name, ecosystem="cargo", declared_in="Cargo.toml")
+
+
+def test_a_hyphenated_crate_links_from_its_underscored_import_name() -> None:
+    # Cargo imports ``async-trait`` as ``async_trait``.
+    assert _links(
+        [_cargo("async-trait"), _cargo("serde")],
+        [_Node("external:async_trait::async_trait"), _Node("external:serde::Serialize")],
+    ) == [
+        ("external:async_trait::async_trait", "cargo", "async-trait"),
+        ("external:serde::Serialize", "cargo", "serde"),
+    ]
+
+
+def test_a_declared_name_outranks_a_crates_import_name() -> None:
+    # A crate that really is named ``foo_bar`` keeps the name, in either order.
+    for declarations in (
+        [_cargo("foo-bar"), _cargo("foo_bar")],
+        [_cargo("foo_bar"), _cargo("foo-bar")],
+    ):
+        assert _links(declarations, [_Node("external:foo_bar::x")]) == [
+            ("external:foo_bar::x", "cargo", "foo_bar")
+        ]
+
+
+def test_a_distributions_import_name_outranks_a_crates() -> None:
+    # A pyo3 project can declare ``foo-bar`` in both Cargo.toml and requirements;
+    # the PyPI link it had before crates got import names stays, in either order.
+    for declarations in (
+        [_cargo("foo-bar"), _pypi("foo-bar")],
+        [_pypi("foo-bar"), _cargo("foo-bar")],
+    ):
+        assert _links(declarations, [_Node("external:foo_bar")]) == [
+            ("external:foo_bar", "pypi", "foo-bar")
+        ]
+
+
 def test_a_declared_name_outranks_another_distributions_import_name() -> None:
     # An npm ``yaml`` keeps its link beside a PyPI ``PyYAML``, in either order.
     for declarations in (
