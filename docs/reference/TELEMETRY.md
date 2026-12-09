@@ -389,8 +389,8 @@ setting's value, a repository or organization name**:
 
 | Event | Field | Example | Meaning |
 |---|---|---|---|
-| `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin was installed |
-| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended |
+| `plugin_added` | `properties.plugin` | `sentry` / `postgres` / `other` | Which first-party plugin `repowise plugins add` installed or tried to |
+| `plugin_added` | `properties.status` | `installed` / `failed` / `declined` | How the install ended, once per run (declined = you said no at the prompt; a printed plan or an already installed plugin sends nothing) |
 | `source_synced` | `properties.source` | `sentry` / `forge` / `other` | Which first-party source `repowise sources sync` ran, once per source |
 | `source_synced` | `properties.status` | `stored` / `refused` / `unavailable` / `failed` / `not_configured` / `not_due` / `busy` | How that source's sync ended |
 | `provider_configured` | `properties.provider` | `anthropic` / `ollama` / `other` | Which built-in provider was stored for the repo |

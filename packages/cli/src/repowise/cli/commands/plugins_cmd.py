@@ -453,7 +453,15 @@ def add_command(plugin_id: str, yes: bool, fmt: str) -> None:
     if not yes and not _confirmed(item, plan, fmt):
         return
     version = _install_plugin(item, plan, fmt)
+    _record_added(item, "installed")
     _report_added(item, "installed", fmt, version=version, plan=plan)
+
+
+def _record_added(item, status: str) -> None:
+    """Where an install ends, once per plugin: ``installed``, ``failed`` or ``declined``."""
+    from repowise.cli.platform.telemetry import record_plugin_added
+
+    record_plugin_added(item.id, status)
 
 
 def _refuse_unknown_plugin(plugin_id: str, fmt: str) -> None:
@@ -514,6 +522,7 @@ def _confirmed(item, plan, fmt: str) -> bool:
         return False
     if click.confirm(f"Install {item.package} with `{plan.command}`?", default=True):
         return True
+    _record_added(item, "declined")
     console.print(f"Not installed. Later: [cyan]{escape(again)}[/cyan]")
     return False
 
@@ -536,6 +545,7 @@ def _install_plugin(item, plan, fmt: str) -> str:
         with spinner:
             return extras.install_plugin(item.id, item.package, plan=plan)
     except extras.ExtraInstallError as exc:
+        _record_added(item, "failed")
         emit_refusal(
             "install_failed",
             str(exc),
