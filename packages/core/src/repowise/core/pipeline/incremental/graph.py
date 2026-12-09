@@ -371,7 +371,7 @@ def _plan_non_source(
     index_moved: bool = True,
 ) -> tuple[str | None, frozenset[str]]:
     """Check the update's config, data and unindexed files (:mod:`.config_inputs`)."""
-    from .config_inputs import plan_non_source_changes
+    from .config_inputs import html_config_refusal, plan_non_source_changes
 
     root = Path(repo_path)
     resolver = getattr(graph_builder, "_tsconfig_resolver", None)
@@ -381,6 +381,9 @@ def _plan_non_source(
             config_reads.add(Path(path).resolve().relative_to(root.resolve()).as_posix())
         except ValueError:
             continue
+    refusal = html_config_refusal(changed, config_reads, root)
+    if refusal is not None:
+        return refusal, frozenset()
     return plan_non_source_changes(
         unparsed=unparsed,
         changed=changed,
@@ -392,6 +395,7 @@ def _plan_non_source(
         current=current_inputs,
         record=record,
         index_moved=index_moved,
+        root=root,
     )
 
 
@@ -433,17 +437,19 @@ def _refined_plan(
 ) -> Any:
     """*patch_plan* checked for retyped fields and, when refreshing, widened to its reach.
 
+    Either way it is then widened to the files whose package calls a changed
+    set of top-level names reaches.
+
     A failure here is a planner bug: it costs a full build, not the update.
     """
+    from .affected import expand_scope, with_root_changes
     from .surface import PatchPlan
 
     try:
         patch_plan = _with_field_changes(graph_builder, patch_plan, resolutions)
-        if not patch_plan.refresh:
-            return patch_plan
-        from .affected import expand_scope
-
-        return expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        if patch_plan.refresh:
+            patch_plan = expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
+        return with_root_changes(graph_builder, patch_plan, resolutions)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")

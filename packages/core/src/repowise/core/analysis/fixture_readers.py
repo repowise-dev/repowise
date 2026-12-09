@@ -23,10 +23,13 @@ the file or the tree, or when no test code does (a glob or a computed path).
 from __future__ import annotations
 
 import functools
+import hashlib
 import io
 import posixpath
 import re
+import threading
 import tokenize
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import PurePosixPath
 
@@ -140,8 +143,7 @@ def helper_readers(
         for h in helpers
         if str(PurePosixPath(h).parent) != "." and not _configured(h, read)
     }
-    wanted = {n.lower() for words, dirs in names.values() for n in (*words, *dirs)}
-    texts = _naming_texts(test_files, wanted, read)
+    texts = _naming_texts(test_files, names, read)
     if texts is None:
         return {}
     out: dict[str, list[str]] = {h: [] for h in names}
@@ -220,17 +222,40 @@ class _ReaderIndex:
 
 
 def _naming_texts(
-    test_files: Collection[str], wanted: Collection[str], read: Callable[[str], str | None]
+    test_files: Collection[str],
+    names: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]],
+    read: Callable[[str], str | None],
 ) -> dict[str, str] | None:
-    """``{test file: its code text}`` for each holding one of *wanted* or a listing;
-    ``None`` when one cannot be read. Python's dotted names are joined again."""
+    """``{test file: its code text}`` for each :func:`_reads` may find naming a helper
+    of *names* (:func:`_helper_names` by helper); ``None`` when one cannot be read.
+    Python's dotted names are joined again.
+
+    Only those texts are stripped (:func:`code_text`): one holding a helper's file
+    name or stem, writing one of its directory names beside a quote or a slash
+    (:func:`_writes_dir`), or listing a directory from under a helper's own.
+    Stripping drops comments and spaces tokens apart, so it cannot make any of
+    those appear in a text without them. Python's dotted names are joined again
+    after it (``main . py`` reads ``main.py``), so a name's first dotted part,
+    which the raw text then holds, stands for the name.
+    """
+    named = {
+        w for h, (found, _) in names.items() for w in (*(n.lower() for n in found), *_named_by(h)[2])
+    }
+    words = {next((part for part in w.split(".") if part), w) for w in named}
+    dirs = {d.lower() for _, found in names.values() for d in found}
+    written = [w for d in dirs for e in _PATH_EDGES for w in (e + d, d + e)]
+    under = tuple(f"{_helper_dirs(h)[0]}/" for h in names)
     texts: dict[str, str] = {}
     for p in sorted(test_files):
         raw = read(p)
         if raw is None:
             return None
         text = raw.lower()
-        if any(map(text.__contains__, wanted)) or _LISTING.search(text):
+        if (
+            any(map(text.__contains__, words))
+            or any(map(text.__contains__, written))
+            or (p.startswith(under) and _LISTING.search(text))
+        ):
             code = code_text(p, text)
             texts[p] = _join_dots(code) if p.endswith(".py") else code
     return texts
@@ -621,11 +646,46 @@ def _names_either(text: str, *names: str) -> bool:
     )
 
 
+#: :func:`code_text` answers by (path, digest of the text). A selection strips the
+#: same unchanged test files on every call, and Python's tokenizer was most of a
+#: warm selection's time on a large suite. Keyed on the text, so an edited file
+#: is stripped again. Ceiling: one process, bounded by characters held.
+_CODE_TEXTS: OrderedDict[tuple[str, bytes], str] = OrderedDict()
+_CODE_TEXTS_BUDGET = 16_000_000
+_code_texts_held = 0
+_CODE_TEXTS_LOCK = threading.Lock()
+
+
 def code_text(path: str, text: str) -> str:
     """*text* without comments, and for Python without docstrings: what can name a path.
 
     Python that does not tokenize is kept whole.
     """
+    global _code_texts_held
+    digest = hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+    key = (path, digest)
+    with _CODE_TEXTS_LOCK:
+        if (held := _CODE_TEXTS.get(key)) is not None:
+            _CODE_TEXTS.move_to_end(key)
+            return held
+    code = _strip(path, text)
+    with _CODE_TEXTS_LOCK:
+        if key not in _CODE_TEXTS:
+            _CODE_TEXTS[key] = code
+            _code_texts_held += _held(key, code)
+        while _code_texts_held > _CODE_TEXTS_BUDGET and len(_CODE_TEXTS) > 1:
+            _code_texts_held -= _held(*_CODE_TEXTS.popitem(last=False))
+    return code
+
+
+def _held(key: tuple[str, bytes], code: str) -> int:
+    """What one kept answer counts against the budget: its text and its key, so
+    empty answers are bounded too."""
+    return len(code) + len(key[0]) + len(key[1])
+
+
+def _strip(path: str, text: str) -> str:
+    """:func:`code_text`, computed."""
     from ..ingestion.languages.python_strings import _is_statement
     from .security_scan import mask_comments_and_strings, mask_dialect
 

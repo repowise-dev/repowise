@@ -343,20 +343,26 @@ async def wait_for_vector_store(ctx: Any) -> None:
         ctx.decision_store = _state._decision_store
 
 
-def _unsupported_repo_all(tool_name: str) -> dict:
-    """Return an error dict for tools that don't support ``repo='all'``."""
+_SEARCH_ALL = "search every repo with search_codebase(query=..., repo='all')"
+
+
+def _unsupported_repo_all(tool_name: str, across: str = _SEARCH_ALL) -> dict:
+    """Return an error dict for tools that don't support ``repo='all'``.
+
+    *across* is the call that does cover several repos, named in the remedy.
+    """
     from repowise.server.mcp_server._savings.interaction import error_reply
 
     registry = _state._registry
     available = registry.get_all_aliases() if registry is not None else []
+    remedy = (
+        f"Pass one of {', '.join(available)} as repo, or {across}."
+        if available
+        else "Omit repo: this server serves one repository."
+    )
     return error_reply(
         "invalid_args",
-        {
-            "error": (
-                f"repo='all' is not supported for {tool_name}. "
-                f"Specify a repo alias instead. Available: {available}"
-            ),
-        },
+        {"error": f"{tool_name} reads one repo at a time, not repo='all'.", "remedy": remedy},
     )
 
 

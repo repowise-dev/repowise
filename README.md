@@ -412,6 +412,7 @@ advertised surface, against answer keys we did not write.
 | **Less work than other context tools** | **31.6% less output**, 3.8 tool calls instead of 7.2, 3.0 files opened instead of 7.2. The best of five context tools. *n=43, p<0.0001* |
 | **Finding the right files** | **88%** of the files a fix needed, against 61% for the next tool, on a sealed set. *n=42, p=0.00004* |
 | **Health that predicts bugs** | **2.3x** CodeScene's recall of later-buggy files at the same review budget. *2,770 files, p=0.003* |
+| **Performance evidence** | Measured time lands on the exact function with **0 wrong joins** on every gate. On our own code, `repowise health` runs **1.7x** faster and a production query **about 6x**. *1.7x from paired A/A runs, 6x from the same EXPLAIN before and after* |
 | **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
 | **Call graph the compiler agrees with** | **94.2% to 99.8%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
 | **Scale** | **15 million lines** (dotnet/runtime) on one laptop. Building the call graph takes **75 MB**, 10x less than the next tool |
@@ -742,7 +743,7 @@ repowise components       # declared and derived components, owners vs activity
 repowise packages where   # where a third-party package is imported
 repowise report           # assessment, change evidence and inventory packs
 repowise report repo      # what Repowise found, most urgent first
-repowise evidence setup   # how to collect coverage, test results and profiles here
+repowise evidence setup   # coverage, test results, profiles and production errors here
 repowise perf measure -- <cmd>  # did a change make a command faster or slower?
 repowise dead-code        # unreachable code by confidence tier
 repowise doc-drift        # documentation the code no longer supports
@@ -771,15 +772,22 @@ all docs: **[docs/README.md](docs/README.md)**
 
 A repowise plugin is a Python package that feeds the engine what lives outside git:
 your issue tracker (a commit linked to a bug counts as a fix in defects, change risk
-and health), runtime evidence such as database statement statistics, your team
+and health), runtime evidence such as database statement statistics or Sentry errors, your team
 directory, sign-in for `repowise serve`, or a report format. GitHub and GitLab issues
-are built in. For anything else, start from a package that already works:
+are built in, and Linear issues are one install away:
 
 ```bash
-repowise plugins new issue-source --name linear   # its AGENTS.md lets your coding agent finish it
+pip install repowise-linear      # then export REPOWISE_PLUGIN_LINEAR_TOKEN and run repowise sources sync
+```
+
+For anything else, start from a package that already works:
+
+```bash
+repowise plugins new issue-source --name mytracker   # its AGENTS.md lets your coding agent finish it
 ```
 
 The [plugin guide](docs/reference/PLUGINS.md) covers every extension point and lists
+[first-party](docs/reference/PLUGINS.md#plugins-from-this-repository) and
 [community plugins](docs/reference/PLUGINS.md#community-plugins). Find more under the
 `repowise-plugin` topic on GitHub or keyword on PyPI. These are different from the
 Claude Code plugin in the [Quickstart](docs/start/QUICKSTART.md#4-connect-your-agent),

@@ -70,6 +70,7 @@ export {
   buildLanguageDistribution,
   buildReads,
   buildRibbon,
+  COVERAGE_ADD_COMMAND,
   docPageCount,
   previousSnapshotAt,
   resolveOverviewRoutes,

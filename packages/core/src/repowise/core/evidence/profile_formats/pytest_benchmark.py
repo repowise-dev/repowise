@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 from repowise.core.git_sha import is_full_sha
@@ -27,6 +28,7 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol, local_symbol
 from repowise.core.test_paths import nodeid_without_params
 
 from ..format_v1 import EVIDENCE_FORMAT, EvidenceFormatError
+from .model import wall_time
 
 # pytest-benchmark writes ``machine_info`` as the first key of its object.
 _FIRST_KEY = re.compile(rb'\{\s*"machine_info"\s*:')
@@ -94,4 +96,14 @@ def _symbol_id(fullname: Any, name: Any) -> str | None:
     return nodeid_without_params(fullname)
 
 
-__all__ = ["sniff", "to_v1"]
+def run_time(data: bytes) -> datetime | None:
+    """When the session wrote the file, at its end: ``datetime``, always UTC
+    (``datetime.utcnow()`` without an offset before 5.0, with ``+00:00`` since)."""
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return wall_time(doc.get("datetime"), naive_is_utc=True) if isinstance(doc, dict) else None
+
+
+__all__ = ["run_time", "sniff", "to_v1"]

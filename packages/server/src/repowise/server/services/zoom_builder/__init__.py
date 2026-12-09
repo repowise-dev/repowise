@@ -24,7 +24,7 @@ from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGE
 from repowise.server.services.c4_builder.architecture import build_architecture_view
 from repowise.server.services.c4_builder.models import ArchitectureView
 
-from .calls import load_projected_calls
+from .calls import cached_projected_calls
 from .containers import build_containers
 from .externals import build_externals, resolve_imports
 from .metrics import rollup_health, rollup_metrics
@@ -335,7 +335,7 @@ async def build_zoom_map(
     modules = await _load_module_names(session, repo_id)
     # The view is file-only, so the whole symbol-level execution graph was
     # filtered out of it. Read it back and project it onto file pairs.
-    call_edges = await load_projected_calls(
+    call_edges = await cached_projected_calls(
         session,
         repo_id,
         # Same file-node test the assembly uses, so a projected edge can only

@@ -59,6 +59,8 @@ async def _ids(session, repository, target) -> list[str]:
     ("target", "expected"),
     [
         ("Client.send", "httpx/_client.py::Client::send"),
+        ("httpx._client.Client::send", "httpx/_client.py::Client::send"),
+        ("_client.Client::send", "httpx/_client.py::Client::send"),
         ("Response.raise_for_status", "httpx/_models.py::Response::raise_for_status"),
         ("Command::Find", "command.go::Command::Find"),
         ("Command.Find", "command.go::Command::Find"),

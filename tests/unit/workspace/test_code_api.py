@@ -22,6 +22,7 @@ from repowise.core.ingestion import ASTParser, FileTraverser
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
+    _consumed_exports,
     build_code_surface,
     find_published_packages,
 )
@@ -173,6 +174,16 @@ class TestTheReportedCase:
             "code::Contoso.Orders::OrderService",
             "code::Contoso.Orders::OrderService.PlaceOrder",
         ]
+
+
+def test_the_exports_an_import_consumes_come_in_the_order_of_their_names() -> None:
+    """The members of a type are a set; the contracts made from them keep one order."""
+    members = {f"Adapter.{name}" for name in "hgfedcba"} | {"Adapter", "Adapter2.x", "Other.a"}
+
+    assert _consumed_exports("Adapter", members) == [
+        "Adapter",
+        *(f"Adapter.{name}" for name in "abcdefgh"),
+    ]
 
 
 class TestPublishability:

@@ -149,6 +149,7 @@ _UNBOUNDED = textwrap.dedent(
 _LAZY_MODELS = textwrap.dedent(
     """
     class Incident(Base):
+        __tablename__ = "incidents"
         owner = relationship("User")
     """
 )

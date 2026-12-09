@@ -507,7 +507,10 @@ class LanguageStrategiesMixin:
                 self.parsed_files = pf
                 self.go_modules: tuple[tuple[str, str], ...] = ()
                 self.go_module_path: str | None = None
+                # The revision being indexed, not the working tree.
+                self.source_map = source_map
 
+        source_map = self._source_map
         self._go_index = build_go_package_index(_Ctx(self._repo_path, self._parsed_files))
         return self._go_index
 
@@ -1551,7 +1554,9 @@ class LanguageStrategiesMixin:
         Files in the same Go package share a namespace with no import
         statement, so a bare ``Helper()`` may be defined in any sibling
         file. Search the package directory (excluding the caller's own
-        file, already covered by the same-file tier).
+        file, already covered by the same-file tier), in files of the
+        caller's own package clause only: an external ``p_test`` package
+        shares the directory but not the namespace.
         """
         index = self._get_go_index()
         if index is None:
@@ -1559,8 +1564,11 @@ class LanguageStrategiesMixin:
         pkg = index.package_for_file(file_path)
         if pkg is None:
             return None
+        clause = pkg.file_heads.get(file_path, (None,))[0]
         for sibling in pkg.files:
             if sibling == file_path:
+                continue
+            if clause and pkg.file_heads.get(sibling, (clause,))[0] != clause:
                 continue
             syms = self._file_symbols.get(sibling, {})
             sym_id = syms.get(call.target_name)

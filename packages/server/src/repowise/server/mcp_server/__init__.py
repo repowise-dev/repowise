@@ -481,9 +481,10 @@ def tool_definitions(
     a server that honours it adds it per session (``mark_always_loaded``).
     ``workspace=False`` lists them as a single-repo server does, with no
     ``repo="all"`` offer. ``no_checkout=True`` words them for a server that
-    answers from a stored index with no checkout of the repository: phrases
-    promising live files, verified source or uncommitted work are replaced
-    (``_no_checkout.NO_CHECKOUT_WORDING``).
+    answers from a stored index with no checkout of the repository, in the
+    lean wording of ``_no_checkout``: nothing promises live files, verified
+    source or uncommitted work. A host that does not serve some arguments
+    drops them with ``_no_checkout.without_arguments``.
     """
     from mcp.types import Tool as MCPTool
 

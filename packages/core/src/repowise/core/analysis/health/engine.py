@@ -1137,24 +1137,7 @@ class HealthAnalyzer:
                 symbol = index.resolve_function(path, fc.start_line, func_end=fc.end_line)
                 if symbol is None:
                     continue
-                facts = fc.facts
-                rows.append(
-                    {
-                        "symbol_id": symbol,
-                        "awaits": facts.awaits if facts else None,
-                        "is_generator": facts.is_generator if facts else None,
-                        "uses_receiver": facts.uses_receiver if facts else None,
-                        "receiver_assigns": facts.receiver_assigns if facts else None,
-                        "receiver_assigns_known": (
-                            facts.receiver_assigns is not None if facts else None
-                        ),
-                        "early_exits": facts.early_exits if facts else None,
-                        **fc.stored_metrics(),
-                        "body_digest": fc.body_digest,
-                        "body_tokens": fc.body_tokens,
-                        "eager_defaults": fc.eager_defaults,
-                    }
-                )
+                rows.append(fc.fact_row(symbol))
         return rows
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:

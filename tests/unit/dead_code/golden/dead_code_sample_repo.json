@@ -1,11 +1,11 @@
 {
   "all": {
-    "total_findings": 25,
+    "total_findings": 29,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 20,
-      "low": 2
+      "medium": 23,
+      "low": 3
     },
     "hidden_below_threshold": 0,
     "findings": [
@@ -19,6 +19,30 @@
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
+        "evidence": [
+          "in_degree=0 (no files import this)",
+          "No git history recorded for this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": null,
+        "end_line": null,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unreachable_file",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": null,
+        "symbol_kind": null,
+        "confidence": 0.4,
+        "reason": "File has no importers (in_degree=0)",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 23,
         "evidence": [
           "in_degree=0 (no files import this)",
           "No git history recorded for this file",
@@ -219,6 +243,74 @@
         "start_line": 7,
         "end_line": 20,
         "export_only": true,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "Operation",
+        "symbol_kind": "enum",
+        "confidence": 0.3,
+        "reason": "'Operation' is used in its own file; only its export is unused",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 7,
+        "evidence": [
+          "No file imports symbol 'Operation' from Models.cs",
+          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 3,
+        "end_line": 9,
+        "export_only": true,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "CalculationRecord",
+        "symbol_kind": "class",
+        "confidence": 0.4,
+        "reason": "'CalculationRecord' is not imported, but is named elsewhere in the repo",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 7,
+        "evidence": [
+          "No file imports symbol 'CalculationRecord' from Models.cs",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 11,
+        "end_line": 17,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "IComputable",
+        "symbol_kind": "interface",
+        "confidence": 0.4,
+        "reason": "Public symbol 'IComputable' has no importers",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 4,
+        "evidence": [
+          "No file imports symbol 'IComputable' from Models.cs"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 22,
+        "export_only": false,
         "runs_at_load": false
       },
       {
@@ -590,14 +682,14 @@
     "zombie_packages"
   ],
   "default": {
-    "total_findings": 23,
+    "total_findings": 26,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 20,
+      "medium": 23,
       "low": 0
     },
-    "hidden_below_threshold": 2,
+    "hidden_below_threshold": 3,
     "findings": [
       {
         "kind": "unreachable_file",
@@ -609,6 +701,30 @@
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
+        "evidence": [
+          "in_degree=0 (no files import this)",
+          "No git history recorded for this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": null,
+        "end_line": null,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unreachable_file",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": null,
+        "symbol_kind": null,
+        "confidence": 0.4,
+        "reason": "File has no importers (in_degree=0)",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 23,
         "evidence": [
           "in_degree=0 (no files import this)",
           "No git history recorded for this file",
@@ -785,6 +901,51 @@
         "risk_factors": [],
         "start_line": null,
         "end_line": null,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "CalculationRecord",
+        "symbol_kind": "class",
+        "confidence": 0.4,
+        "reason": "'CalculationRecord' is not imported, but is named elsewhere in the repo",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 7,
+        "evidence": [
+          "No file imports symbol 'CalculationRecord' from Models.cs",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 11,
+        "end_line": 17,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "IComputable",
+        "symbol_kind": "interface",
+        "confidence": 0.4,
+        "reason": "Public symbol 'IComputable' has no importers",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 4,
+        "evidence": [
+          "No file imports symbol 'IComputable' from Models.cs"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 22,
         "export_only": false,
         "runs_at_load": false
       },
@@ -1127,12 +1288,12 @@
     ]
   },
   "narrowed": {
-    "total_findings": 20,
+    "total_findings": 24,
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 15,
-      "low": 2
+      "medium": 18,
+      "low": 3
     },
     "hidden_below_threshold": 0,
     "findings": [
@@ -1146,6 +1307,30 @@
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
+        "evidence": [
+          "in_degree=0 (no files import this)",
+          "No git history recorded for this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": null,
+        "end_line": null,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unreachable_file",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": null,
+        "symbol_kind": null,
+        "confidence": 0.4,
+        "reason": "File has no importers (in_degree=0)",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 23,
         "evidence": [
           "in_degree=0 (no files import this)",
           "No git history recorded for this file",
@@ -1323,6 +1508,74 @@
         "start_line": 7,
         "end_line": 20,
         "export_only": true,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "Operation",
+        "symbol_kind": "enum",
+        "confidence": 0.3,
+        "reason": "'Operation' is used in its own file; only its export is unused",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 7,
+        "evidence": [
+          "No file imports symbol 'Operation' from Models.cs",
+          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 3,
+        "end_line": 9,
+        "export_only": true,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "CalculationRecord",
+        "symbol_kind": "class",
+        "confidence": 0.4,
+        "reason": "'CalculationRecord' is not imported, but is named elsewhere in the repo",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 7,
+        "evidence": [
+          "No file imports symbol 'CalculationRecord' from Models.cs",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 11,
+        "end_line": 17,
+        "export_only": false,
+        "runs_at_load": false
+      },
+      {
+        "kind": "unused_export",
+        "file_path": "csharp_pkg/Models.cs",
+        "symbol_name": "IComputable",
+        "symbol_kind": "interface",
+        "confidence": 0.4,
+        "reason": "Public symbol 'IComputable' has no importers",
+        "last_commit_at": null,
+        "commit_count_90d": 0,
+        "lines": 4,
+        "evidence": [
+          "No file imports symbol 'IComputable' from Models.cs"
+        ],
+        "safe_to_delete": false,
+        "primary_owner": null,
+        "age_days": null,
+        "risk_factors": [],
+        "start_line": 19,
+        "end_line": 22,
+        "export_only": false,
         "runs_at_load": false
       },
       {

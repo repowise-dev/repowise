@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.test_paths import is_skippable_test_path
 
@@ -255,15 +255,34 @@ def iter_source_files(
     newline translation ``read_text`` would have applied is reproduced verbatim
     below, leaving every dialect's input unchanged.
     """
+    yield from read_source_files(walk_source_files(repo_root, extensions), extensions, exclude)
+
+
+def walk_source_files(repo_root: Path, extensions: frozenset[str]) -> Iterator[Any]:
+    """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
+
+    Every file :func:`iter_source_files` yields for a subset of *extensions*
+    is here, in the same order: the extensions only add unparsed files, of
+    their own suffix. So one walk serves several reads (:func:`read_source_files`).
+    """
     from repowise.core.ingestion.traverser import FileTraverser
 
     root = Path(repo_root).resolve()
     if not root.is_dir():
         return
-
     # A contract format no language parses (`schema.prisma`) is still read here.
-    traverser = FileTraverser(root, keep_unparsed=extensions)
-    for info in traverser.traverse():
+    for info in FileTraverser(root, keep_unparsed=extensions).traverse():
+        if os.path.splitext(info.path)[1].lower() in extensions:
+            yield info
+
+
+def read_source_files(
+    infos: Iterable[Any],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over walked *infos* (:func:`walk_source_files`)."""
+    for info in infos:
         suffix = os.path.splitext(info.path)[1].lower()
         if suffix not in extensions:
             continue

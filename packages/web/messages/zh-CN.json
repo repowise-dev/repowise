@@ -179,6 +179,7 @@
     "deadCode": "死代码",
     "blastRadius": "影响范围",
     "decisions": "决策",
+    "decision": "决策",
     "commits": "提交",
     "changes": "变更",
     "owners": "代码所有权",
@@ -329,7 +330,7 @@
       },
       "headline": {
         "unit": "个提交改善了代码健康",
-        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决了 {resolved} 个问题。",
+        "good": "没有任何提交让健康变差。{better} 个提交改善了健康，解决或改善了 {resolved} 个问题。",
         "mixed": "{worse} 个让健康变差，其中 {both} 个同时也改善了某些地方。{neutral} 个对健康没有影响。",
         "quiet": "已分析的 {analysed} 个提交都没有改变任何健康问题。",
         "empty": "此时间范围内没有提交。",
@@ -656,7 +657,7 @@
       "loading": "正在构建知识图谱…",
       "error": "无法加载这个代码仓库的知识图谱。",
       "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
-      "loadingHint": "正在排布每个分层、目录和文件。大型仓库需要几秒钟。",
+      "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
       "showTestLinks": "显示测试关联"
     },
     "refactoring": {
@@ -713,6 +714,7 @@
       "offboardingSuggestion": "卡车因子对应的成员（{names}）",
       "openInOffboarding": "在离职模拟中打开",
       "matrixLoadFailed": "无法加载每个文件的作者占比。请确认 API 可以访问，然后重试。",
+      "loading": "正在从完整的 git 历史中读取谁写了哪些代码…",
       "ui": {
         "agentPrompt": "复制提示词",
         "promptForGroup": "{count, plural, one {为这一项复制提示词} other {为这 # 项复制提示词}}",
@@ -987,7 +989,8 @@
       "batchPromptAction": "为这 {count} 项复制提示词",
       "unreachedTitle": "依赖图中没有测试触及这些文件",
       "unavailableTitle": "无法确定测试触及了哪些文件",
-      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。"
+      "unavailableBody": "服务器上的依赖图遍历失败，因此本页无法给出任何结论。错误详情见服务器日志。",
+      "loading": "正在读取测试覆盖到的代码…"
     },
     "docDrift": {
       "cleanTitle": "未发现文档漂移",
@@ -1117,7 +1120,8 @@
         "showingOf": "显示 {shown} / {total} 项",
         "generatedOn": "生成于 {date}"
       },
-      "markFailed": "无法保存标记"
+      "markFailed": "无法保存标记",
+      "loading": "正在读取仓库报告…"
     }
   },
   "settings": {
@@ -1396,6 +1400,7 @@
       "neverSynced": "从未同步",
       "stored": "已存储 {batches} 批",
       "syncStates": {
+        "not_due": "尚未到同步时间",
         "unavailable": "不可用",
         "refused": "被拒绝",
         "failed": "失败"
@@ -1557,16 +1562,16 @@
       "showFreshnessDots": "在每一行显示新鲜度圆点",
       "pageCount": "{count} 个页面",
       "summary": {
-        "stale": "{count} 个可能过时",
-        "outdated": "{count} 个已过时",
-        "unwritten": "{count} 个未撰写"
+        "stale": "{count, number} 个可能过时",
+        "outdated": "{count, number} 个已过时",
+        "unwritten": "{count, number} 个未撰写"
       },
       "noMatches": "没有匹配的页面",
-      "showMore": "再显示 {next} 个（还剩 {remaining} 个）",
+      "showMore": "再显示 {next, number} 个（还剩 {remaining, number} 个）",
       "stubTitle": "由索引构建，模型尚未撰写此页面。",
       "onboarding": "入门",
-      "walkthroughs": "流程讲解（{count}）",
-      "supportingPackages": "辅助包（{count}）",
+      "walkthroughs": "流程讲解（{count, number}）",
+      "supportingPackages": "辅助包（{count, number}）",
       "codeReference": "参考",
       "codeReferenceMeta": "{files} 个文件 · {symbols} 个符号{other, plural, =0 {} other { · 其他 # 个}}",
       "referenceApi": "API",
@@ -1763,6 +1768,8 @@
       "allCommunities": "全部社区",
       "insideCommunity": "本组文件之间的依赖关系。",
       "openFileHint": "双击文件即可打开。",
+      "loading": "正在绘制依赖地图…",
+      "loadingHint": "正在读取文件以及它们之间的链接。仓库越大，所需时间越长。",
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",
@@ -2105,6 +2112,51 @@
       "batchPromptAction": "为这 {count} 项复制提示词",
       "batchPromptTitle": "{count} 个热点的提示词",
       "batchPromptDescription": "一段提示词，让智能体按分数从高到低逐个处理这些热点。"
+    },
+    "performanceErrors": {
+      "title": "生产环境错误",
+      "lede": "每个错误追踪工作负载的最新时间窗口，按受影响用户数排序。事件数和用户数是该窗口内的总数；路由、发布版本和抛出错误的函数来自一个样本事件。这些行不会改变队列顺序。",
+      "noErrors": "该时间窗口内没有记录到错误。",
+      "releaseNote": "部分分组没有指明函数，因为其样本没有可读取的发布版本：请将错误 SDK 的 release 设置为部署时的提交 SHA。",
+      "unhandled": "未处理",
+      "raisedIn": "抛出于",
+      "noFunction": "未指明函数：",
+      "releaseNotSet": "未设置发布版本",
+      "sampleAt": "样本位于 {sha}",
+      "handler": "处理函数",
+      "onStack": "调用栈上另有 {count, number} 个",
+      "events": "{count, plural, other {# 个事件}}",
+      "users": "{count, plural, other {# 个用户}}",
+      "groups": "{groups, plural, other {# 个分组}}，其中 {placed, number} 个已定位到函数",
+      "window": "{start} 至 {end}",
+      "tests": "{count, plural, other {# 个测试}}",
+      "testsCapped": "{count, number}+ 个测试",
+      "testsNone": "未找到测试",
+      "testsUnknown": "测试情况未知",
+      "showing": "显示 {shown, number} / {total, plural, other {# 个分组}}。",
+      "showAll": "显示全部 {count, number} 个",
+      "moreRuns": "另外 {count, plural, other {# 个工作负载}}",
+      "connect": "代码会向 {tracker} 上报错误，但尚未存储任何生产错误。连接后，每个错误分组都会标明抛出它的函数。",
+      "connectButton": "复制给智能体的提示词",
+      "reasons": {
+        "release_unknown": "未设置发布版本",
+        "release_unreadable": "发布版本不在此克隆中",
+        "index_commit_unknown": "索引没有提交",
+        "no_app_frame": "调用栈上没有仓库帧",
+        "library": "库代码帧",
+        "outside_repo": "在仓库之外",
+        "outside_root": "在仓库之外",
+        "generated": "生成的代码",
+        "vendored": "第三方内置代码",
+        "changed_since_release": "自该发布版本以来已更改",
+        "dirty_file": "文件有未提交的更改",
+        "no_function": "帧未指明函数",
+        "line_mismatch": "行号与索引不符",
+        "not_indexed": "文件未被索引",
+        "no_span": "该行没有已索引的函数",
+        "ambiguous": "有多个函数匹配",
+        "unknown": "未知"
+      }
     }
   },
   "commits": {
@@ -2520,7 +2572,7 @@
       "hotspots": "热点 {score}（{delta}）",
       "hotspotsSteady": "热点 {score}（无变化）",
       "firstWeek": "第一周：从下周开始显示变化。",
-      "findings": "{better, number} 个发现已解决，新增 {worse, number} 个",
+      "findings": "{better, number} 个发现已解决或改善，新增或恶化 {worse, number} 个",
       "nothing": "本周没有变化。"
     }
   },
@@ -3321,10 +3373,10 @@
         "title": "性能证据",
         "statusFound": "已找到",
         "statusOn": "已开启",
-        "statusOff": "未找到",
+        "statusOff": "未接入",
         "detailFound": "磁盘上有性能剖析或基准测试结果。接入后，Repowise 会按实测时间排序慢路径，而不只看代码形态。",
         "detailOn": "已存储运行时证据，慢路径按实测时间排序。",
-        "detailNone": "未找到性能剖析或基准测试结果。有了它们，慢路径会按实测时间排序。"
+        "detailNone": "尚未存储真实运行的性能剖析。有了它，慢路径会按实测时间排序，速度相关的回答也会以它为先。"
       },
       "depth": {
         "statusSuggested": "建议"

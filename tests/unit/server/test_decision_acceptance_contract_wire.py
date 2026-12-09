@@ -17,6 +17,7 @@ from repowise.core.persistence import crud
 from repowise.core.persistence.crud.authority import candidate_review_signals
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionAcceptance
+from repowise.server import auth, deps
 from tests.unit.server.conftest import create_test_repo
 
 
@@ -176,3 +177,60 @@ async def test_blockers_and_review_signals_over_extracted_records(
         assert crud.record_blockers(agreement) == []
         assert candidate_review_signals(agreement) == (1.0, False)
         assert crud.names_a_scope(agreement) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential,signer", [
+    ("local", "web"),
+    ("token", "token:reviewer"),
+    ("shared", "shared-key"),
+])
+async def test_rest_acceptance_records_the_authenticated_signer(
+    client: AsyncClient, app, tmp_path, monkeypatch, credential: str, signer: str
+) -> None:
+    monkeypatch.setattr(deps, "_API_KEY", None)
+    tokens = tmp_path / "tokens.yaml"
+    monkeypatch.setenv(auth.TOKENS_FILE_ENV, str(tokens))
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        candidate = await crud.upsert_decision(
+            session, repository_id=repo["id"], title="Candidate",
+            decision="use a queue", rationale="avoid blocking",
+            affected_files=["src/queue.py"], source="cli",
+        )
+        candidate_id = candidate.id
+
+    if credential == "token":
+        tokens.write_text(json.dumps({"tokens": [{
+            "id": "reviewer", "sha256": auth.hash_token("test-token"),
+            "repos": [repo["id"]],
+        }]}), encoding="utf-8")
+        client.headers["Authorization"] = "Bearer test-token"
+    elif credential == "shared":
+        monkeypatch.setattr(deps, "_API_KEY", "test-shared-key")
+        client.headers["Authorization"] = "Bearer test-shared-key"
+
+    base = f"/api/repos/{repo['id']}/decisions"
+    created = await client.post(base, json={
+        "title": "Another decision", "decision": "use a cache",
+        "rationale": "avoid repeated work", "affected_files": ["src/cache.py"],
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["accepter"] == signer
+    url = f"{base}/{candidate_id}"
+    confirmed = await client.patch(url, json={"status": "active"})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["accepter"] == signer
+    for action in ("reaffirm", "pin", "unpin"):
+        response = await client.post(f"{url}/{action}")
+        assert response.status_code == 200, response.text
+
+    async with get_session(app.state.session_factory) as session:
+        rows = (await session.execute(
+            select(DecisionAcceptance)
+            .where(DecisionAcceptance.decision_id == candidate_id)
+            .order_by(DecisionAcceptance.seq)
+        )).scalars().all()
+    assert [(row.action, row.accepter, row.accepter_kind) for row in rows] == [
+        (action, signer, "person") for action in ("accepted", "reaffirmed", "pinned", "unpinned")
+    ]

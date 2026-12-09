@@ -23,7 +23,7 @@ import type {
   ImpactEffortResponse,
 } from "@repowise-dev/types/health";
 
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { Button } from "../ui/button";
 import { EmptyState } from "../shared/empty-state";
 import { ApiError } from "../shared/api-error";
@@ -579,18 +579,10 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
               onRetry={() => void mutateOverview()}
             />
           ) : (
-            <div className="grid gap-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-28 w-full" />
-              ))}
-            </div>
+            <FindingsSkeleton label="Reading this repository's health findings…" />
           )
         ) : queueLoading && !queue ? (
-          <div className="grid gap-3">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-28 w-full" />
-            ))}
-          </div>
+          <FindingsSkeleton label="Ranking files by what to fix next…" />
         ) : queueError && !queue ? (
           <ApiError
             size="compact"
@@ -770,5 +762,20 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
         }
       />
     </div>
+  );
+}
+
+/**
+ * The Fix next list, waiting. The first load reads the health overview and
+ * then ranks the queue, and on a large index either step can take a while, so
+ * the region prints which one it is on rather than leaving bars alone.
+ */
+function FindingsSkeleton({ label }: { label: string }) {
+  return (
+    <SkeletonRegion className="grid gap-3" label={label} showLabel>
+      {Array.from({ length: 4 }).map((_, i) => (
+        <Skeleton key={i} className="h-28 w-full" />
+      ))}
+    </SkeletonRegion>
   );
 }

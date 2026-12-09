@@ -552,7 +552,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const step = setupStep(s, "evidence_found");
   const base = {
     id: "evidence",
-    anchors: ["evidence_found"] as ActionRule[],
+    anchors: ["evidence_found", "runtime_missing"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
     buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
@@ -565,16 +565,20 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     },
   };
   if (step) {
+    // A step with no files is the error tracker the code reports to; core's impact says which.
+    const files = (step.details ?? []).map((d) => d.path);
     return {
       ...base,
       tone: "found",
       status: msg("evidence.statusFound"),
-      detail: msg("evidence.detailFound"),
+      detail: files.length ? msg("evidence.detailFound") : { text: step.impact },
       action: { kind: "prompt" },
-      files: (step.details ?? []).map((d) => d.path),
+      files,
     };
   }
-  if (o.evidenceConnected) {
+  // A stored run counts once the `runtime_missing` step is gone: while it is open, only
+  // test or benchmark runs are stored, and no profile of a real run leads a speed answer.
+  if (o.evidenceConnected && !setupStep(s, "runtime_missing")) {
     return { ...base, tone: "done", status: msg("evidence.statusOn"), detail: msg("evidence.detailOn"), action: null };
   }
   return { ...base, tone: "off", status: msg("evidence.statusOff"), detail: msg("evidence.detailNone"), action: null };

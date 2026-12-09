@@ -660,12 +660,16 @@ def test_a_span_that_awaits_is_extracted_into_an_awaited_async_helper() -> None:
 def _hotspot(opp: str, fn: str, share: float, step: bool) -> dict:
     from tests.unit.health.fix_first_rows import _perf
 
+    # Stored as finalize stores it: ``investigate`` with no step, else the
+    # step's rule at the top level (``crud.agent_hidden``).
     row = _perf(opp, "", biomarker_type="measured_hotspot", boundary_kind=None,
                 execution_role="unknown", fix_strategy="reduce_measured_self_time",
                 intervention_symbol=f"src/repo.py::{fn}", affected_call_sites_total=1,
-                affected_files_total=1)
+                affected_files_total=1,
+                actionability_state="plan_ready" if step else "investigate")
     row["details"] = {
         **row["details"],
+        **({"measured_step": "filesystem"} if step else {}),
         "facets": {"confirmed": "measured", "measured": "serve", "loop_magnitude": "unknown",
                    "actionability_confidence": "high"},
         "may_lead": step,
@@ -697,9 +701,26 @@ def test_the_largest_measured_hotspot_with_a_step_leads_over_static_work() -> No
     assert lead.why == "stat per entry."
     assert lead.verify.command == "repowise perf measure -- serve"
     assert ("driven by", "main 90%") in [(f.label, f.value) for f in lead.facts]
-    # The rest keep their places by value: none moves ahead of the finding by D2.
-    assert [i.target.symbol for i in queue.items].index("nostep") > 0
-    assert queue.items[1].kind == "finding"
+    # The other hotspot with a step follows it by share (F-L39-6); the
+    # stepless one does not lift, and keeps its place by value.
+    assert queue.items[1].target.symbol == "small"
+    assert [i.target.symbol for i in queue.items].index("nostep") > 1
+
+
+def test_every_measured_hotspot_with_a_step_lifts_over_static_work_by_share() -> None:
+    big = _finding("src/core.py", ccn=40, nloc=300)
+    for shares in ((0.03, 0.12, 0.06), (0.12, 0.06, 0.03)):
+        queue = build_fix_first(
+            metrics=[_metric(), _metric("src/repo.py")], findings=[big],
+            performance=[
+                _hotspot(f"perf5_{n}", n, s, True)
+                for n, s in zip(("a_fn", "b_fn", "c_fn"), shares, strict=True)
+            ],
+        )
+        lifted = [i.target.symbol for i in queue.items[:3]]
+        want = [n for _, n in sorted(zip(shares, ("a_fn", "b_fn", "c_fn"), strict=True), reverse=True)]
+        assert lifted == want
+        assert queue.items[3].kind == "finding"
 
 
 def test_a_measured_import_with_a_step_is_named_by_its_file() -> None:
@@ -755,6 +776,64 @@ def test_share_never_moves_a_stepless_item_across_tiers() -> None:
     unsure = _hotspot("perf4_unsure", "unsure", 0.10, False)
     unsure["details"]["facets"]["actionability_confidence"] = "low"
     queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[sure, unsure])
-    tiers = {i.target.symbol: i.tier for i in queue.items}
-    assert tiers["sure"] != tiers["unsure"]
+    reasons = {
+        i.target.symbol: next(f.value for f in i.why_ranked if f.factor == "tier")
+        for i in queue.items
+    }
+    assert reasons["sure"].endswith("ranked as now")
+    assert reasons["unsure"].endswith("ranked as next")
     assert [i.target.symbol for i in queue.items] == ["sure", "unsure"]
+    assert {i.tier for i in queue.items} == {"investigate"}
+
+
+def test_a_measured_hotspot_without_a_step_is_labelled_investigate_where_it_ranks() -> None:
+    # F-L46-2: no rule names what its time is, so it is no "now" work and not
+    # due; get_health leaves the same item out. Only the label moves.
+    big = _finding("src/core.py", ccn=40, nloc=300)
+    queue = build_fix_first(
+        metrics=[_metric(), _metric("src/repo.py")], findings=[big],
+        performance=[_hotspot("perf4_s", "stepped", 0.2, True),
+                     _hotspot("perf4_n", "nostep", 0.5, False)],
+    )
+    assert [(i.target.symbol, i.tier) for i in queue.items] == [
+        ("stepped", "now"),
+        ("run", "next"),
+        ("nostep", "investigate"),
+    ]
+    assert queue.counts(0).due == 2
+    # Not due, so the compact row carries no inline plan.
+    assert "first_step" not in queue.items[2].compact()
+
+
+def test_a_measured_hotspot_whose_row_did_not_load_still_reads_investigate() -> None:
+    # A failed read of the run leaves the hotspot without its row (and its
+    # share); get_health still leaves it out, so it is no now item here either.
+    rowless = _hotspot("perf4_r", "rowless", 0.5, False)
+    del rowless["details"]["measured_row"]
+    # Stored before hotspots carried a row: no ``may_lead`` key either.
+    older = _hotspot("perf4_o", "older", 0.4, False)
+    del older["details"]["measured_row"], older["details"]["may_lead"]
+    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[rowless, older])
+    assert [i.tier for i in queue.items] == ["investigate", "investigate"]
+    assert queue.counts(0).due == 0
+
+
+def test_an_investigate_item_offers_what_its_run_says_not_the_plan_fix() -> None:
+    # No rule names a fix, so the plan's generic "find the work and cut it"
+    # is no step to offer: the item says what the run measured inside it, as
+    # the measured table prints it, else to profile it.
+    said = _hotspot("perf4_v", "said", 0.5, False)
+    said["details"]["measured_row"]["verdict"] = {
+        "kind": "investigate",
+        "reason": "96% of its time is its own code, and no callee names the cost",
+    }
+    silent = _hotspot("perf4_q", "silent", 0.4, False)
+    stepped = _hotspot("perf4_s", "stepped", 0.2, True)
+    queue = build_fix_first(metrics=[_metric("src/repo.py")], performance=[said, silent, stepped])
+    by = {i.target.symbol: i for i in queue.items}
+    note = "96% of its time is its own code, and no callee names the cost"
+    assert by["said"].action.summary == note
+    assert [(s.order, s.text, s.mechanical) for s in by["said"].action.steps] == [(1, note, False)]
+    assert by["silent"].action.steps[0].text == "Profile it to find the repeated work"
+    # A hotspot that leads keeps its row's step.
+    assert by["stepped"].action.steps[0].text == "Use scandir"
