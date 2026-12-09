@@ -286,6 +286,21 @@ curl -s http://localhost:8080/actuator/prometheus > routes.prom
 repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 ```
 
+A service instrumented with OpenTelemetry reads the same way: its Prometheus
+exporter (or the Collector's `prometheus` exporter) writes the HTTP server
+duration histogram, `http_server_request_duration_seconds` by `http_route`
+(or `http_server_duration` from instrumentation before semantic conventions
+1.21). Scrape it as it is:
+
+```bash
+curl -s http://localhost:9464/metrics > routes.prom
+repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
+```
+
+Only the `http_route` label names a route, never the URL requested. A scrape
+that holds several services (a Collector serving many) is refused: scrape one
+service's endpoint.
+
 Scrape right after the load, or from a fresh process, since the counters run
 since the service started. Any other stack writes the same rows as a
 [`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document)
@@ -543,7 +558,7 @@ Where the groups show up (each reads every error workload's newest run):
 - `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
   with the tests of the function it was raised in (`tests`, `tests_basis`, as
   a measured row names them).
-- Dashboard: Code Health, Performance tab, a Production errors list under the
+- Dashboard: the Production page, a Production errors list under the
   production route windows: each group's type, its window's events and users,
   the sample's route and release, the function it was raised in (or why none
   is named) and its tests, with a prompt that hands the group to an agent.
@@ -728,7 +743,7 @@ took `repowise health` from 11.3 s to 6.6 s and a storage walk in
 |---|---|
 | CLI | `repowise evidence setup\|add\|status\|tests`, `repowise perf profile\|measure\|check`, `repowise coverage setup`, and the measured rows in `repowise health` |
 | MCP | `get_answer` leads speed questions with up to 3 measured rows, and production failure questions with up to 3 error groups. `get_health(include=["performance"])` lists measured rows under `performance_measured`, `get_health(include=["errors"])` the error groups. `get_context` adds a `measured` line to a function and an `errors` line where a group was raised. `get_change_risk` adds the `measured` block |
-| Dashboard | Code Health, Performance tab, with the measured rows beside the static findings, and production error groups once an error run is stored |
+| Dashboard | The Production page, with the measured rows beside the static findings, and production error groups once an error run is stored |
 | Agent files | The generated `CLAUDE.md` / `AGENTS.md` block points speed work at `get_answer` while a stored run ranks a function, and production errors at `get_context(targets=["<file>"], include=["errors"])` once an error run is stored |
 | REST | The measured view, `GET /api/repos/{repo_id}/evidence/tests` and `GET /api/repos/{repo_id}/evidence/errors` |
 | Dead code | A finding whose code a production, entry-point or load-test profile, or a production error's stack, saw run is never deletion-ready and drops to the low tier ([details](DEAD_CODE.md#code-a-run-saw)) |

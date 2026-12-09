@@ -142,6 +142,7 @@
     "knowledgeGraph": "Knowledge Graph",
     "codeHealth": "Code Health",
     "refactoring": "Refactoring",
+    "production": "Production",
     "files": "Files",
     "commits": "Commits",
     "contributors": "Ownership",
@@ -188,6 +189,7 @@
     "health": "Code Health",
     "costs": "Usage & Savings",
     "risk": "Risk",
+    "production": "Production",
     "security": "Security",
     "settings": "Settings",
     "knowledgeGraph": "Knowledge Graph",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "Hide",
       "coChangeNoticeBody": "Some scores and findings moved. A build folder inside source code is shipped code, so its files are scored. A large repository that overruns the duplication budget still gets clones found in its production code, so duplication findings can appear there and lower scores. Benchmark runs no longer confirm, admit or order performance causes; entry points, load tests and production runs do, and a measured function carries its row, next step and verify command onto Fix first. Fix first shows an Extract Method step only when it is a meaningful first edit. Repos with a build folder in source, a duplication budget overrun or stored benchmark runs can move either way; other repos keep their scores.",
       "tabs": {
-        "performance": "Performance",
         "findings": "Findings",
         "deadCode": "Dead code",
         "map": "Map"
@@ -659,6 +660,10 @@
       "errorHint": "The server did not return a map. Check that the repository is indexed and the API is running, then try again.",
       "loadingHint": "Laying out every layer, folder and file. The larger the repository, the longer this takes.",
       "showTestLinks": "Show test links"
+    },
+    "production": {
+      "title": "Production",
+      "description": "The map shows how the code fits together. Connected, it also shows what the code does in production."
     },
     "refactoring": {
       "title": "Refactoring",
@@ -1068,7 +1073,7 @@
       "description": "Indexing, model keys and health for {repo}. Server, webhook and editor configuration are shared across repositories.",
       "generalDescription": "Where this repository lives and which branch is indexed.",
       "syncDescription": "Pull recent commits into the existing index, or rebuild it from scratch.",
-      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI.",
+      "providerDescription": "A model key lets this repository's documentation be written with AI. Keys are stored with the repository and used by generation from the UI or the CLI. Keys and models save when you press Save.",
       "captureTitle": "Decision capture",
       "captureDescription": "What mines architectural decisions from this repository, and whether any of it may send prose to your configured model. Capture only adds background records; nothing it mines is put in force.",
       "refactoringTitle": "Refactoring code generation",
@@ -1351,6 +1356,7 @@
       "testConnection": "Test connection",
       "connected": "Connected. {count, plural, one {# model} other {# models}} listed.",
       "save": "Save",
+      "noChanges": "No changes to save",
       "useProvider": "Use {name}",
       "cancel": "Cancel",
       "regenerateNotice": "Documentation is regenerated with the new model on the next sync. To try a model first, pick it in the chat model menu; that changes one conversation only.",
@@ -1362,11 +1368,8 @@
       "sourceDefault": "The provider's default.",
       "sourceAutodetect": "Picked because its API key is set.",
       "sourceEnv": "From the {name} environment variable. Saving here takes precedence.",
-      "saved": "Model settings saved",
-      "savedDescription": "Written to .repowise/config.yaml. The CLI uses it too.",
-      "savedGlobal": "Default model saved",
-      "active": "Active",
-      "noKeyRequired": "No key required",
+      "active": "In use",
+      "noKeyRequired": "No key needed",
       "keySet": "Key set",
       "noKey": "No key",
       "use": "Use",
@@ -1530,7 +1533,7 @@
         "user_file": "User file"
       },
       "envOverride": "{name} is set in the environment and wins over the file.",
-      "envOnly": "Read from {name} in the server's environment.",
+      "envOnly": "Changed where the server runs, through the {name} environment variable.",
       "userSetting": "Saved for your user, not this repository. Change it with repowise config set {key} in a terminal.",
       "lockedReason": "Set above this repository, so it cannot be changed here.",
       "reset": "Reset",
@@ -1541,6 +1544,7 @@
       "saveFailed": "Could not save",
       "unset": "unset",
       "none": "(none)",
+      "empty": "Nothing set yet.",
       "listPlaceholder": "a, b",
       "loading": "Loading settings…",
       "loadFailed": "Could not load settings.",

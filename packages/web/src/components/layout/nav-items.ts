@@ -4,8 +4,8 @@
  *
  * Repo IA: Overview and Chat unlabelled at the top, then four collapsible
  * groups by the question a reader brings: Understand (Docs, Architecture,
- * Knowledge Graph, Files), Code quality (Code Health, Refactoring, Tests,
- * Security), People & History (Contributors, Commits, Decisions), and
+ * Knowledge Graph, Files), Code quality (Code Health, Refactoring, Production,
+ * Tests, Security), People & History (Contributors, Commits, Decisions), and
  * Settings pinned last. Chat sits second because it is the fastest route to
  * an answer about anything below it, not because it is the second most
  * visited page.
@@ -20,6 +20,7 @@ import {
   FileText,
   FlaskConical,
   FolderTree,
+  Gauge,
   GitCommitHorizontal,
   GitPullRequestArrow,
   GitMerge,
@@ -107,6 +108,7 @@ export function repoNavGroups(repoId: string): NavGroup[] {
       items: [
         { label: "Code Health", labelKey: "codeHealth", href: `${base}/code-health`, icon: HeartPulse },
         { label: "Refactoring", labelKey: "refactoring", href: `${base}/refactoring`, icon: Wrench },
+        { label: "Production", labelKey: "production", href: `${base}/production`, icon: Gauge },
         { label: "Tests", labelKey: "tests", href: `${base}/tests`, icon: FlaskConical },
         { label: "Security", labelKey: "security", href: `${base}/security`, icon: Shield },
       ],

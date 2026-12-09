@@ -142,6 +142,7 @@
     "knowledgeGraph": "知识图谱",
     "codeHealth": "代码健康",
     "refactoring": "重构",
+    "production": "生产环境",
     "files": "文件",
     "commits": "提交",
     "contributors": "代码所有权",
@@ -188,6 +189,7 @@
     "health": "代码健康",
     "costs": "用量与节省",
     "risk": "风险",
+    "production": "生产环境",
     "security": "安全",
     "settings": "设置",
     "knowledgeGraph": "知识图谱",
@@ -570,7 +572,6 @@
       "coChangeNoticeLess": "收起",
       "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
       "tabs": {
-        "performance": "性能",
         "findings": "发现",
         "deadCode": "死代码",
         "map": "地图"
@@ -659,6 +660,10 @@
       "errorHint": "服务器没有返回地图。请确认仓库已建立索引且 API 正在运行，然后重试。",
       "loadingHint": "正在排布每个分层、目录和文件。仓库越大，所需时间越长。",
       "showTestLinks": "显示测试关联"
+    },
+    "production": {
+      "title": "生产环境",
+      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。"
     },
     "refactoring": {
       "title": "重构",
@@ -882,7 +887,7 @@
       "description": "{repo} 的索引、模型密钥与健康度。服务器、webhook 与编辑器配置由所有代码仓库共享。",
       "generalDescription": "这个代码仓库所在的位置，以及索引的是哪个分支。",
       "syncDescription": "把最近的提交拉进现有索引，或者从零重建索引。",
-      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。",
+      "providerDescription": "有了模型密钥，这个代码仓库的文档就可以用 AI 撰写。密钥随仓库一起保存，供界面或 CLI 触发的生成使用。密钥和模型在你点击“保存”后保存。",
       "captureTitle": "决策采集",
       "captureDescription": "从哪些来源为这个代码仓库挖掘架构决策，以及其中是否有任何环节会把正文发送给你配置的模型。采集只会添加背景记录：它挖掘出的任何内容都不会生效。",
       "refactoringTitle": "重构代码生成",
@@ -1165,6 +1170,7 @@
       "testConnection": "测试连接",
       "connected": "连接成功，列出了 {count} 个模型。",
       "save": "保存",
+      "noChanges": "没有需要保存的更改",
       "useProvider": "使用 {name}",
       "cancel": "取消",
       "regenerateNotice": "下次同步时会用新模型重新生成文档。想先试用某个模型，请在对话的模型菜单中选择，那只影响当前对话。",
@@ -1176,10 +1182,7 @@
       "sourceDefault": "提供商的默认值。",
       "sourceAutodetect": "因为已设置其 API 密钥而自动选用。",
       "sourceEnv": "来自环境变量 {name}。在这里保存后将优先使用保存的值。",
-      "saved": "模型设置已保存",
-      "savedDescription": "已写入 .repowise/config.yaml，CLI 也会使用它。",
-      "savedGlobal": "默认模型已保存",
-      "active": "当前使用",
+      "active": "使用中",
       "noKeyRequired": "无需密钥",
       "keySet": "已设置密钥",
       "noKey": "未设置密钥",
@@ -1344,7 +1347,7 @@
         "user_file": "用户文件"
       },
       "envOverride": "环境中设置了 {name}，它优先于文件中的值。",
-      "envOnly": "从服务器环境中的 {name} 读取。",
+      "envOnly": "在服务器运行的环境中，通过环境变量 {name} 修改。",
       "userSetting": "按用户保存，而非按仓库保存。请在终端中使用 repowise config set {key} 修改。",
       "lockedReason": "由此仓库之上的层级设定，无法在此修改。",
       "reset": "重置",
@@ -1355,6 +1358,7 @@
       "saveFailed": "无法保存",
       "unset": "未设置",
       "none": "（无）",
+      "empty": "尚未设置。",
       "listPlaceholder": "a, b",
       "loading": "正在加载设置…",
       "loadFailed": "无法加载设置。",
