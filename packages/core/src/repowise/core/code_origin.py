@@ -125,6 +125,8 @@ _GENERATED_SENTENCE_RE = re.compile(
     r"|GENERATED (?:BY|FROM)\b"
     r"|GENERATED\b.*(?:\bINSTEAD\b|\bDO NOT (?:HAND[- ])?(?:EDIT|MODIFY)|\bNOT BE (?:EDITED|MODIFIED))"
     r")"
+    # "This is auto-generated file." / "This is an automatically generated file."
+    r"|\bTHIS IS (?:AN? )?(?:AUTO[- ]?|AUTOMATICALLY )GENERATED FILE\b"
 )
 # Dart build_runner's banner, written after the license, past the first two
 # lines. Only the whole line counts: "Do not modify by hand without ..." or
