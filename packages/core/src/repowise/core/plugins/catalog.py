@@ -183,13 +183,13 @@ async def load_signals(session: Any, repository_id: str, root: Path) -> dict[str
         postgres_driver,
     )
 
+    def label(name: str, ecosystem: str) -> str | None:
+        return error_reporter(name, ecosystem) or postgres_driver(name, ecosystem)
+
     found: dict[str, Signal] = {}
-    for label in (error_reporter, postgres_driver):
-        for named, package, manifest in await production_dependencies(
-            session, repository_id, label
-        ):
-            detector = _BY_ID[named].signal or named
-            found.setdefault(named, Signal(named, detector, f"{package} in {manifest}"))
+    for named, package, manifest in await production_dependencies(session, repository_id, label):
+        detector = _BY_ID[named].signal or named
+        found.setdefault(named, Signal(named, detector, f"{package} in {manifest}"))
     if "postgres" not in found and (calls := await _postgrest_calls(session, repository_id)):
         noun = "call" if calls == 1 else "calls"
         found["postgres"] = Signal(
@@ -241,7 +241,8 @@ class CatalogRow:
     """One catalog entry and the first step this repository has left for it."""
 
     entry: CatalogEntry
-    #: ``not_installed`` (its package is not loaded), ``needs_settings`` (a
+    #: ``not_installed`` (no plugin of its name is installed), ``not_loaded``
+    #: (installed, it failed to load or waits on its storage), ``needs_settings`` (a
     #: required setting has no value), ``not_applicable`` (it has nothing to read
     #: here: the forge with no GitHub or GitLab remote), ``not_synced`` (ready, no
     #: sync stored yet) or ``synced``.
@@ -299,11 +300,7 @@ def _row(
     from repowise.core.source_sync import ledger_entry, not_configured, sync_command
 
     if not planned:
-        if item.package is None:  # built in with no source: its verify command is the step
-            if stored:
-                return CatalogRow(item, "synced", signal)
-            return CatalogRow(item, "not_synced", signal, next_command=item.verify)
-        return CatalogRow(item, "not_installed", signal, next_command=_install_command(item))
+        return _unregistered(item, signal, stored=stored)
     blocked = next((p for p in planned if not p.configured), None)
     if blocked is not None:
         result = not_configured(blocked)
@@ -318,6 +315,21 @@ def _row(
     if any(ledger_entry(root, p).get("last_stored_at") for p in planned):
         return CatalogRow(item, "synced", signal)
     return CatalogRow(item, "not_synced", signal, next_command=sync_command(item.id))
+
+
+def _unregistered(item: CatalogEntry, signal: Signal | None, *, stored: bool) -> CatalogRow:
+    """*item*'s row when no source of its name is ready to run."""
+    from repowise.core.registry.plugins import load_plugins
+
+    if item.package is None:  # built in with no source: its verify command is the step
+        if stored:
+            return CatalogRow(item, "synced", signal)
+        return CatalogRow(item, "not_synced", signal, next_command=item.verify)
+    # Installed, yet it failed to load or waits on its storage: installing again
+    # changes nothing, and `repowise plugins` names the reason.
+    if any(r.name == item.id and r.status != "loaded" for r in load_plugins()):
+        return CatalogRow(item, "not_loaded", signal, next_command="repowise plugins")
+    return CatalogRow(item, "not_installed", signal, next_command=_install_command(item))
 
 
 def _install_command(item: CatalogEntry) -> str:

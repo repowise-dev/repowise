@@ -165,12 +165,13 @@ def error_reporter(name: str, ecosystem: str) -> str | None:
 #: which database until a URL names it, and no stored fact holds that URL.
 _POSTGRES_DRIVERS: dict[str, re.Pattern[str]] = {
     "pypi": re.compile(r"psycopg2?(-binary)?|asyncpg|pg8000"),
-    "npm": re.compile(r"pg|postgres|pg-promise"),
-    "go": re.compile(r"github\.com/jackc/pgx(/v\d+)?|github\.com/lib/pq"),
+    "npm": re.compile(r"pg|postgres|pg-promise|@neondatabase/serverless|@vercel/postgres"),
+    "go": re.compile(r"github\.com/jackc/pgx(/v\d+)?|github\.com/lib/pq|gorm\.io/driver/postgres"),
     "maven": re.compile(r"org\.postgresql:(r2dbc-)?postgresql"),
     "gem": re.compile(r"pg"),
-    "cargo": re.compile(r"(tokio-)?postgres"),
-    "nuget": re.compile(r"npgsql"),
+    "cargo": re.compile(r"(tokio-|deadpool-)?postgres"),
+    # Npgsql's Entity Framework provider is how most .NET apps declare it.
+    "nuget": re.compile(r"npgsql(\.entityframeworkcore\.postgresql)?"),
 }
 
 

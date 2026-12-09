@@ -26,7 +26,9 @@ def test_entries_are_listed_once_in_rung_order_with_payoff_copy() -> None:
     assert entry("postgres") is CATALOG[2] and entry("nope") is None
     for e in CATALOG:
         assert e.rung == 5 and e.kinds and e.docs.startswith("https://docs.repowise.dev/")
-        assert e.unlocks.endswith(".") and not any(c in e.unlocks for c in ("—", ";"))
+        assert e.unlocks.endswith(".")
+        # No em or en dash, no clause-break hyphen, no semicolon.
+        assert not any(c in e.unlocks for c in ("\u2014", "\u2013", " - ", ";"))
         if e.id != "opentelemetry":  # every source runs through `sources sync`
             assert e.verify == sync_command(e.id)
     # Linear has no signal in the index yet, so it is listed and never suggested.
@@ -89,6 +91,17 @@ def test_a_plugin_not_installed_says_the_install_line_for_this_environment(
         assert state == "not_installed" and command.endswith(f" repowise-{name}")
     # Built in with no source: the step is its own command.
     assert states["opentelemetry"] == ("not_synced", "repowise evidence add traces.json")
+
+
+def test_an_installed_plugin_that_did_not_load_is_not_offered_again(
+    tmp_path, registered, monkeypatch
+) -> None:
+    from repowise.core.registry import plugins
+
+    failed = plugins.PluginRecord("postgres", "entry point", "repowise_postgres:register", "failed")
+    monkeypatch.setattr(plugins, "load_plugins", lambda: [failed])
+    assert _states(tmp_path)["postgres"] == ("not_loaded", "repowise plugins")
+    assert _states(tmp_path)["sentry"][0] == "not_installed"
 
 
 def test_each_state_starts_at_the_first_missing_step(tmp_path, registered) -> None:

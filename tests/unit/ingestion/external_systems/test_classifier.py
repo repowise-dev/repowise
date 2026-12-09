@@ -114,6 +114,10 @@ def test_error_reporters_are_named_per_ecosystem(name, ecosystem, source):
         ("pg", "gem", True),
         ("tokio-postgres", "cargo", True),
         ("Npgsql", "nuget", True),
+        ("Npgsql.EntityFrameworkCore.PostgreSQL", "nuget", True),
+        ("gorm.io/driver/postgres", "go", True),
+        ("deadpool-postgres", "cargo", True),
+        ("@neondatabase/serverless", "npm", True),
         # An ORM names no database, and a name means another package elsewhere.
         ("sqlalchemy", "pypi", False),
         ("@prisma/client", "npm", False),
