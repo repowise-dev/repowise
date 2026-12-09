@@ -525,40 +525,48 @@ def _refuse_unsaveable(name: str, fmt: str) -> None:
 def _interactive() -> bool:
     import sys
 
-    return sys.stdin.isatty()
+    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def _secret_value(name: str, fmt: str) -> str:
     """The value from a hidden prompt or piped stdin. Surrounding whitespace is dropped,
-    as the ``.env`` reader drops it. Asks for a person when there is neither."""
+    as the ``.env`` reader drops it. Asks for a person when there is neither.
+
+    Piped stdin is read to its end: a caller that leaves stdin open and never
+    writes to it waits here, as with any command that reads stdin.
+    """
     import sys
+
+    from repowise.cli.errors import failed_exit
+    from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
 
     if _interactive():
         value = click.prompt(
             f"{name} (hidden)", hide_input=True, default="", show_default=False, err=True
         )
     else:
-        value = sys.stdin.read()
-    value = value.strip()
+        value = sys.stdin.read() if sys.stdin is not None else ""
+    # PowerShell 5.1 starts piped text with a byte order mark.
+    value = value.lstrip("﻿").strip()
     if value:
         return value
     command = set_secret_command(name)
     why = f"No value for {name} came in. A person runs this in a terminal and types it."
     if fmt == "json":
-        from repowise.cli.errors import failed_exit
-        from repowise.cli.exit_codes import EXIT_NEEDS_HUMAN
-
         emit_json({"status": "needs_human", "command": command, "why": why})
-        raise failed_exit("needs_human", EXIT_NEEDS_HUMAN)
-    emit_refusal("needs_human", why, fmt, remedy=f"Run {command} in a terminal.")
-    raise AssertionError("unreachable")
+    else:
+        notices = notice_console(fmt)
+        notices.print(f"[red]{escape(why)}[/red]")
+        notices.print(f"[dim]Run {escape(command)} in a terminal.[/dim]")
+    # The next step is a person's, so an agent hands it over instead of retrying.
+    raise failed_exit("needs_human", EXIT_NEEDS_HUMAN)
 
 
 def _save_secret(root: Path, name: str, value: str, fmt: str) -> None:
     import os
 
     from repowise.cli.ui.env_persistence import _save_key_to_dotenv
-    from repowise.core.repo_config import RepoConfigError, get_repowise_dir, load_repo_env
+    from repowise.core.repo_config import RepoConfigError, get_repowise_dir
 
     # The .env reader ends a value at a line break or at " #" (a comment).
     if any(cut in value for cut in ("\n", "\r", " #", "\t#")):
@@ -569,8 +577,7 @@ def _save_secret(root: Path, name: str, value: str, fmt: str) -> None:
             fmt,
         )
     try:
-        replaced = name in load_repo_env(root)
-        _save_key_to_dotenv(root, name, value)
+        replaced = _save_key_to_dotenv(root, name, value)
     except (RepoConfigError, OSError) as exc:
         # The path and the OS reason only: neither carries the value.
         emit_refusal("env_unwritable", f"Nothing was saved. {exc}", fmt)

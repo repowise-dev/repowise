@@ -13,8 +13,10 @@ its ``register()``::
 
 A plain setting is keyed ``plugins.<plugin>.<name>`` in ``.repowise/config.yaml``
 and can also come from ``REPOWISE_PLUGIN_<PLUGIN>_<NAME>`` (the file wins). A
-secret is read from that variable only and keyed by it, as every repowise
-credential is, so no file or listing ever holds its value. A destination
+secret is read from that variable (or the repository's git-ignored
+``.repowise/.env``, where ``repowise config set-secret`` saves it) and keyed by
+it, as every repowise credential is, so no config file or listing ever holds
+its value. A destination
 (``destination=True``: a URL or host a secret is sent to) is read from the
 process environment only, keyed by its variable too: neither the repository's
 config nor its ``.repowise/.env`` can choose where the secret goes, since a

@@ -2972,7 +2972,10 @@ gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or pi
   covers it before the value is on disk. An existing line for `VAR` is replaced in place.
 - When `VAR` is also set in the environment, the output says so, since that value wins over the file.
 - `--format json` prints `{"status": "saved", "variable", "file", "replaced", "environment_wins"}`. With no value
-  (nothing on stdin and no terminal) it prints `{"status": "needs_human", "command", "why"}` and exits 3.
+  (nothing on stdin and no terminal) it exits 3, and `--format json` prints
+  `{"status": "needs_human", "command", "why"}`. A value with a line break or a ` #` (which the file would cut
+  short) is refused as `unreadable_value`, and a file that cannot be written as `env_unwritable`. Each refusal
+  exits 1 and leaves the file as it was.
 
 An agent hands this command to the person to run in their own terminal. It never pipes in a secret it holds.
 `repowise plugins`, `repowise sources sync`, `repowise config explain` and `repowise config set` name this command

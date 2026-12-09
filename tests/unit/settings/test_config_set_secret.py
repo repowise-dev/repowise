@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -101,8 +102,8 @@ def test_no_value_asks_for_a_person(repo):
     assert out["command"] == f"repowise config set-secret {TOKEN}"
     assert out["why"]
     assert not (repo / ".repowise" / ".env").exists()
-    code, text = _run(repo, TOKEN, stdin="\n")
-    assert code == 1 and f"repowise config set-secret {TOKEN}" in text
+    code, text = _run(repo, TOKEN, stdin="﻿\n")
+    assert code == 3 and f"repowise config set-secret {TOKEN}" in text
 
 
 @pytest.mark.parametrize(
@@ -142,8 +143,19 @@ def test_explain_of_a_plugin_secret_names_set_secret(repo):
     assert json.loads(result.output)["set_with"].startswith(f"repowise config set-secret {TOKEN}")
 
 
-def test_the_writer_updates_a_spaced_key_in_place(tmp_path):
+def test_the_writer_updates_a_spaced_or_repeated_key_in_place(tmp_path):
     (tmp_path / ".repowise").mkdir()
-    (tmp_path / ".repowise" / ".env").write_text("# keys\nKEY = old\n", encoding="utf-8")
-    save_repo_env_key(tmp_path, "KEY", "new")
-    assert (tmp_path / ".repowise" / ".env").read_text(encoding="utf-8") == "# keys\nKEY=new\n"
+    env = tmp_path / ".repowise" / ".env"
+    env.write_text("# keys\nKEY = old\nOTHER=1\nexport KEY=older\n", encoding="utf-8")
+    assert save_repo_env_key(tmp_path, "KEY", "new") is True
+    assert env.read_text(encoding="utf-8") == "# keys\nKEY=new\nOTHER=1\n"
+    assert save_repo_env_key(tmp_path, "NEW", "v") is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows folds variable names to upper case")
+def test_the_writer_matches_a_differently_cased_key_on_windows(tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    env = tmp_path / ".repowise" / ".env"
+    env.write_text("key=old\n", encoding="utf-8")
+    assert save_repo_env_key(tmp_path, "KEY", "new") is True
+    assert env.read_text(encoding="utf-8") == "KEY=new\n"

@@ -1747,8 +1747,9 @@ as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `plugins.forge.bug_labels` (the file wins) |
 <!-- END GENERATED settings:env-plugins -->
 
-The token is read from the environment only. Set it where `repowise update`
-runs, as a masked variable in CI.
+The token is read from the environment or from the repository's git-ignored
+`.repowise/.env`, where `repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN`
+saves it. In CI, set it as a masked variable where `repowise update` runs.
 
 ### BLAS thread pool
 
