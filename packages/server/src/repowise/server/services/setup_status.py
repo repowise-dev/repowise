@@ -523,7 +523,11 @@ async def _file_nodes(session: AsyncSession, repo_id: str) -> tuple[int, list[st
     key = await _file_rows.key(session, repo_id)
     if key in _file_rows:
         return _file_rows.get(key)
-    is_file = (GraphNode.repository_id == repo_id) & (GraphNode.node_type == "file")
+    from repowise.core.persistence.crud import indexed_file
+
+    # The files the index read, as every other "files" count says it: import
+    # targets (third-party packages, paths an edge names) are file nodes too.
+    is_file = (GraphNode.repository_id == repo_id) & indexed_file()
     file_count = (await session.execute(select(func.count()).where(is_file))).scalar_one()
     error_rows = await session.execute(
         select(GraphNode.node_id).where(is_file, GraphNode.has_error.is_(True)).order_by(

@@ -263,6 +263,25 @@ describe("PluginsPanel catalog", () => {
     expect(within(card).getByRole("link", { name: "Setup guide" })).toHaveAttribute("href", sentry.docs);
   });
 
+  it("puts a setting with a placeholder behind Show command, with who fills it in", () => {
+    const needsOrg = { ...sentry, next_command: "repowise config set plugins.sentry.org '<value>'" };
+    render(<PluginsPanel data={{ ...catalog, available: [needsOrg] }} guideHref="/guide" />);
+    const card = within(screen.getByRole("listitem", { name: "Sentry" }));
+    expect(card.queryByText(needsOrg.next_command)).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "Show command" }));
+    expect(card.getByText(/Replace <value> with your own/)).toBeInTheDocument();
+    expect(card.getByText(needsOrg.next_command)).toBeInTheDocument();
+  });
+
+  it("keeps the same hooks across a full catalog, an empty one and back", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { rerender } = render(<PluginsPanel data={catalog} guideHref="/guide" />);
+    rerender(<PluginsPanel data={{ ...data, available: [], plugins: [], sources: [] }} guideHref="/guide" />);
+    rerender(<PluginsPanel data={catalog} guideHref="/guide" />);
+    expect(errors.mock.calls.flat().map(String).filter((m) => /hooks/i.test(m))).toEqual([]);
+    expect(screen.getByRole("listitem", { name: "Sentry" })).toBeInTheDocument();
+  });
+
   it("falls back to the install command and keeps connected cards free of actions", () => {
     const bare = { ...linear, next_command: null };
     render(<PluginsPanel data={{ ...catalog, available: [bare, forge] }} guideHref="/guide" />);

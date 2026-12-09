@@ -12,6 +12,7 @@ import {
   type AiPromptFlavor,
   type SetupPromptRow,
 } from "@repowise-dev/ui/health/ai-prompt-builder";
+import { hasPlaceholder } from "@repowise-dev/ui/shared/command-line";
 import type { ActionRule } from "@repowise-dev/types/actions";
 import type { NextAction, SetupAgent } from "@repowise-dev/types/generated/http";
 import type { SetupResponse } from "@/lib/api/setup";
@@ -57,11 +58,21 @@ export interface SetupRow {
   /** A plugin row's brand mark (the catalog's `mark`), drawn by `PluginMark`. */
   mark?: string;
   /**
-   * A secret the person sets in their own terminal (`repowise config
-   * set-secret`), so its value never passes through the browser or an agent.
+   * A plugin row's steps in the order they are taken (install, settings, the
+   * secret, the first sync), shown in place of `command`.
    */
-  secret?: { key: string; command: string };
+  steps?: PluginStep[];
 }
+
+/**
+ * One step a plugin row has left. `run` copies and runs as printed; `fill`
+ * holds a placeholder such as `<value>` the person fills in; `secret` is
+ * `repowise config set-secret`, which only the person runs, in their own
+ * terminal, so the value never passes through the browser or an agent.
+ */
+export type PluginStep =
+  | { kind: "run" | "fill"; command: string }
+  | { kind: "secret"; command: string; key: string };
 
 /** The ladder's rungs, by core's keys (`model.RUNGS`). */
 export const RUNG_KEYS = {
@@ -685,11 +696,54 @@ function runningSystemConnected(s: SetupResponse, o: DeriveOptions): boolean {
 /** `repowise config set-secret <VAR>`: the one step only the person can take. */
 const SET_SECRET = /^repowise config set-secret (\S+)$/;
 
+/** Core's steps for a plugin, in core's order, each marked by who takes it. */
+function pluginSteps(commands: readonly string[]): PluginStep[] {
+  return commands.map((command) => {
+    const secret = SET_SECRET.exec(command);
+    if (secret) return { kind: "secret", command, key: secret[1]! };
+    return { kind: hasPlaceholder(command) ? "fill" : "run", command };
+  });
+}
+
+/**
+ * A plugin step's prompt, from core's ordered steps: the agent runs every step
+ * but the secret, in order, asks once for a `<value>`, and waits for the
+ * person to set the secret in their own terminal. The Setup row and the page
+ * band (Production, Commits) both copy this, so the agent sees the whole list.
+ */
+export function pluginPrompt(
+  repoName: string,
+  step: { title: string; impact: string; command?: string | null },
+  clis: readonly string[],
+): { steps: PluginStep[]; command: string; prompt: SetupPromptRow } {
+  // A server that sends only the lead command still gets the same treatment.
+  const steps = pluginSteps(clis.length > 0 ? clis : step.command ? [step.command] : []);
+  const secret = steps.find((s): s is Extract<PluginStep, { kind: "secret" }> => s.kind === "secret");
+  // The secret is the person's to set: the agent runs the other steps and waits for it.
+  const agentSteps = steps.filter((s) => s.kind !== "secret").map((s) => s.command);
+  const command = agentSteps[0] ?? step.command ?? "repowise plugins";
+  const waitLine = secret
+    ? ` I set ${secret.key} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
+    : "";
+  return {
+    steps,
+    command,
+    prompt: {
+      repoName,
+      title: plainTitle(step.title),
+      state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
+      command,
+      verify: "status",
+      items: agentSteps,
+    },
+  };
+}
+
 /**
  * One row per plugin the repo gives a reason for (`plugin_suggested`), by
  * its structured `plugin` id: the catalog's title, payoff and mark from the
  * Setup payload, the reason it was suggested, and every step it has left in
- * its prompt. A secret among those steps gets its own line.
+ * its prompt. The row shows those steps in the order they are taken.
  */
 function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
   const catalog = s.setup?.plugins ?? {};
@@ -698,14 +752,8 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
     const item = catalog[step.plugin];
     const title = item?.title ?? plainTitle(step.title);
     const found = whyValue(step, "found");
-    const steps = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
-    const secret = steps.map((c) => SET_SECRET.exec(c)).find((m) => m !== null);
-    // The secret is the person's to set: the agent runs the other steps and waits for it.
-    const agentSteps = steps.filter((c) => !SET_SECRET.test(c));
-    const command = agentSteps[0] ?? step.command ?? "repowise plugins";
-    const waitLine = secret
-      ? ` I set ${secret[1]} myself, in my own terminal, so never run that step. Wait until I say it is set before the steps after it.`
-      : "";
+    const clis = (step.commands ?? []).map((c) => c.cli).filter((c): c is string => Boolean(c));
+    const { steps, command, prompt } = pluginPrompt(o.repoName, step, clis);
     return [
       {
         id: `plugin-${step.plugin}`,
@@ -718,15 +766,8 @@ function pluginRows(s: SetupResponse, o: DeriveOptions): SetupRow[] {
         action: { kind: "prompt" },
         command,
         ...(item ? { mark: item.mark } : {}),
-        ...(secret ? { secret: { key: secret[1]!, command: secret[0] } } : {}),
-        prompt: {
-          repoName: o.repoName,
-          title: plainTitle(step.title),
-          state: `${step.impact} Run the steps below in order, from the repository root. A step with <value> needs a value only I have, so ask me once and never make one up.${waitLine}`,
-          command,
-          verify: "status",
-          items: agentSteps,
-        },
+        ...(steps.length > 0 ? { steps } : {}),
+        prompt,
       } satisfies SetupRow,
     ];
   });

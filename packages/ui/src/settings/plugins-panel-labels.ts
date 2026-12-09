@@ -44,6 +44,11 @@ export interface PluginsPanelLabels {
   secretNote: string;
   /** Leads the verify command. */
   verifyWith: string;
+  /** The toggle over a command with a placeholder such as `<value>`. */
+  showCommand: string;
+  hideCommand: string;
+  /** Over a command with a placeholder: the person fills it in. */
+  fillNote: string;
   buildTitle: string;
   buildBody: string;
   guide: string;
@@ -99,6 +104,9 @@ export const DEFAULT_PLUGINS_PANEL_LABELS: PluginsPanelLabels = {
   secretNote:
     "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
   verifyWith: "Then check it worked",
+  showCommand: "Show command",
+  hideCommand: "Hide command",
+  fillNote: "Replace <value> with your own. Your agent asks you for it.",
   buildTitle: "Build your own plugin",
   buildBody:
     "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",

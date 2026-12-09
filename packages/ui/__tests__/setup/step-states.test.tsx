@@ -253,6 +253,26 @@ describe("StepEmpty", () => {
   });
 });
 
+describe("a command with a placeholder", () => {
+  const sentry: StepRow = { ...open, rule: "plugin_suggested", title: "Connect Sentry", command: "repowise config set plugins.sentry.org '<value>'" };
+  const labels = { ...LABELS, fillNote: "Replace <value> with your own.", previewHeading: "Known now", stepHeading: "Adds", verify: "Check with" };
+
+  it("waits behind Show command on a card, with the note, so the prompt leads", () => {
+    render(<StepEmpty step={sentry} prompt={() => ""} labels={labels} preview={null} verifyCommand="repowise sources sync --source sentry" />);
+    expect(screen.queryByText(sentry.command!)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
+    expect(screen.getByText("Replace <value> with your own.")).toBeInTheDocument();
+    expect(screen.getByText(sentry.command!)).toBeInTheDocument();
+    expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
+  });
+
+  it("carries the note in the band's revealed command", () => {
+    render(<StepBand step={sentry} prompt={() => ""} labels={labels} dismissed={false} onDismiss={() => {}} onRestore={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
+    expect(screen.getByText("Replace <value> with your own.")).toBeInTheDocument();
+  });
+});
+
 describe("useStepDismissal", () => {
   beforeEach(() => window.localStorage.clear());
   afterEach(() => window.localStorage.clear());

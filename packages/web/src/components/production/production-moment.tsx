@@ -111,6 +111,7 @@ export function ProductionMoment({
 }) {
   const t = useTranslations("views.production.moment");
   const s = useTranslations("setup.step");
+  const tp = useTranslations("settings.plugins");
   const { repo } = useRepo(repoId);
   const repoName = repo?.name ?? repoId;
   const items: StepItem[] = offers.map((offer) => {
@@ -136,6 +137,7 @@ export function ProductionMoment({
     dismiss: s("dismiss"),
     restore: () => s("hidden.production"),
     refresh: s("refresh"),
+    fillNote: s("fillNote", { placeholder: "<value>" }),
     previewHeading: t("knowsHeading"),
     stepHeading: t("addsHeading"),
     verify: t("verify"),
@@ -149,7 +151,8 @@ export function ProductionMoment({
       footer={
         <HostedNudgeSlot
           candidates={["plugins"]}
-          text={s("hosted.plugins")}
+          // The payoff line the Plugins page shows under its cards: one copy of the tip.
+          text={tp("hostedIntegrations")}
           action={null}
           tone="neutral"
         />

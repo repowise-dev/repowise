@@ -32,3 +32,51 @@ export function CommandLine({ command }: { command: string }) {
     </div>
   );
 }
+
+/** A placeholder such as `<value>` or `<args>`: the person fills it in. */
+const PLACEHOLDER = /<[a-z][a-z0-9_-]*>/i;
+
+/** Whether `command` carries a placeholder, so it cannot be copied and run as is. */
+export function hasPlaceholder(command: string): boolean {
+  return PLACEHOLDER.test(command);
+}
+
+export interface FillCommandLabels {
+  show: string;
+  hide: string;
+  /** Says the person fills the placeholder in; shown above the commands. */
+  note?: string | undefined;
+}
+
+/**
+ * Commands with a placeholder, behind "Show command": a step never leads with
+ * a command that runs wrong as printed, and the note says who fills it in.
+ */
+export function FillCommand({ commands, labels }: { commands: readonly string[]; labels: FillCommandLabels }) {
+  const [open, setOpen] = useState(false);
+  if (commands.length === 0) return null;
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="rounded text-xs text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      >
+        {open ? labels.hide : labels.show}
+      </button>
+      {open && (
+        <div>
+          {labels.note && (
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+              {labels.note}
+            </p>
+          )}
+          {commands.map((command) => (
+            <CommandLine key={command} command={command} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

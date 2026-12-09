@@ -427,7 +427,12 @@ describe("setup steps on the rows", () => {
       mark: "sentry",
       command: "repowise plugins add sentry",
       action: { kind: "prompt" },
-      secret: { key: "REPOWISE_PLUGIN_SENTRY_TOKEN", command: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+      // Every step in the order it is taken, each marked by who takes it.
+      steps: [
+        { kind: "run", command: "repowise plugins add sentry" },
+        { kind: "secret", key: "REPOWISE_PLUGIN_SENTRY_TOKEN", command: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+        { kind: "run", command: "repowise sources sync --source sentry" },
+      ],
     });
     // The secret is the person's: the agent's steps leave it out and wait for it.
     expect(r.prompt.items).toEqual(["repowise plugins add sentry", "repowise sources sync --source sentry"]);
@@ -446,7 +451,27 @@ describe("setup steps on the rows", () => {
     const r = row(deriveSetup(setupFixture({ setup: stepsFixture([step]) }), OPTS), "plugin-postgres");
     expect(r.command).toBe("repowise sources sync --source postgres");
     expect(r.prompt.command).toBe("repowise sources sync --source postgres");
-    expect(r.secret?.command).toBe("repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL");
+    // The row still shows the secret before the sync it needs.
+    expect(r.steps?.map((s) => s.kind)).toEqual(["secret", "run"]);
+  });
+
+  it("marks a setting with a placeholder as the person's to fill, keeping core's order", () => {
+    const step = stepFixture("plugin_suggested", {
+      plugin: "sentry",
+      command: "repowise config set plugins.sentry.org '<value>'",
+      commands: [
+        { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+        { purpose: "Projects", mcp: null, cli: "repowise config set plugins.sentry.projects '<value>'" },
+        { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+        { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
+      ],
+    });
+    const r = row(deriveSetup(setupFixture({ setup: stepsFixture([step]) }), OPTS), "plugin-sentry");
+    expect(r.steps?.map((s) => s.kind)).toEqual(["fill", "fill", "secret", "run"]);
+    // A payload with only the lead command still keeps its placeholder behind the toggle.
+    const bare = { ...step, commands: [] };
+    const lone = row(deriveSetup(setupFixture({ setup: stepsFixture([bare]) }), OPTS), "plugin-sentry");
+    expect(lone.steps).toEqual([{ kind: "fill", command: "repowise config set plugins.sentry.org '<value>'" }]);
   });
 
   it("falls back to core's words for a plugin the payload carries no catalog entry for", () => {
@@ -459,7 +484,6 @@ describe("setup steps on the rows", () => {
       text: "Database time per function.",
     });
     expect(r.mark).toBeUndefined();
-    expect(r.secret).toBeUndefined();
   });
 
   it("builds depth rows from the unlocked steps, in a fixed order, with core's words", () => {

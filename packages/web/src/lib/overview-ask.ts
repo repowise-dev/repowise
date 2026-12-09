@@ -12,14 +12,22 @@ function clip(text: string): string {
 }
 
 /**
+ * The openers any indexed repo can answer, named for `repo`: its tour, its
+ * riskiest files and its unused code, the fallbacks of the first prompts the
+ * CLI and MCP hand an agent (`FIRST_PROMPTS` tour, risky, unused).
+ */
+const REPO_OPENERS = ["ask.tour", "ask.risky", "ask.unused"] as const;
+
+/**
  * Questions for the ask box built from this repo's own summary: its busiest
  * hotspot, its lowest-scoring file, its newest decision and its health trend.
- * Topped up with the generic openers when the index has too little to ask
- * about.
+ * Topped up with openers about `repoName` itself when the index has too
+ * little to ask about, so no question names code the repo does not have.
  */
 export function overviewAskSuggestions(
   summary: OverviewSummaryResponse,
   t: AskTranslator,
+  repoName: string,
 ): string[] {
   const out: string[] = [];
   const hotspot = summary.top_hotspots[0]?.file_path;
@@ -29,9 +37,9 @@ export function overviewAskSuggestions(
   const decision = summary.recent_decisions[0]?.title;
   if (decision) out.push(t("ask.decision", { title: clip(decision) }));
   if (summary.health.history.length >= 2) out.push(t("ask.trend"));
-  for (const key of ["ask.suggestion1", "ask.suggestion2", "ask.suggestion3"]) {
+  for (const key of REPO_OPENERS) {
     if (out.length >= MIN_SUGGESTIONS) break;
-    out.push(t(key));
+    out.push(t(key, { repo: repoName }));
   }
   return out.slice(0, MAX_SUGGESTIONS);
 }
