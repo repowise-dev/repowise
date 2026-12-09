@@ -35,25 +35,26 @@ It is a recommendation, not a requirement. Nothing is wiped until you choose to 
 
 ### 0.64.0: rewritten commands follow your Claude Code permission rules
 
-**Rewrites are no longer approved silently by default.** The command-rewrite
-hook used to answer `allow` for every command it wrapped in `repowise distill`,
-read from the repo's `.repowise/config.yaml`. A rewrite now carries no
-permission decision, so Claude Code's own rules and prompt apply to it, and a
-command that one of your deny or ask rules matches is not rewritten at all.
-`allow` counts only in `~/.repowise/config.yaml`; in a repo's config it is
-ignored, and `repowise doctor` says so.
+**Rewrites are no longer approved silently.** The command-rewrite hook used to
+answer `allow` for every command it wrapped in `repowise distill`, read from the
+repo's `.repowise/config.yaml`. It now applies your Claude Code rules to the
+command as written: a command your deny or ask rules match is not rewritten, one
+your allow rules cover is rewritten and allowed, and the rest are rewritten and
+ask. An `allow` in a repo's config is ignored, and `repowise doctor` says so.
 
-If you relied on rewrites running without a prompt, put this in
-`~/.repowise/config.yaml`:
+**What you may notice:** tests and builds now prompt unless you allow them in
+Claude Code. To keep them distilled without a prompt, add rules such as these to
+`~/.claude/settings.json`:
 
-```yaml
-distill:
-  commands:
-    permission: allow
+```jsonc
+"permissions": {
+  "allow": ["Bash(pytest:*)", "Bash(npm run build:*)"]
+}
 ```
 
-Under Codex and Cursor, which cannot prompt on a rewritten command, only that
-user-level `allow` rewrites. See [DISTILL.md](../agent/DISTILL.md#permissions).
+Under Codex and Cursor, which cannot prompt on a rewritten command, a rewrite
+that would ask passes through unchanged. See
+[DISTILL.md](../agent/DISTILL.md#permissions).
 
 ### 0.63.0: one refresh on update, a new vector store, and litellm installs separately
 

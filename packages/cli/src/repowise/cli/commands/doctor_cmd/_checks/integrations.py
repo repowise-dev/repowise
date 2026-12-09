@@ -520,9 +520,9 @@ def _distill_config_row(repo_path: _DoctorPath) -> tuple[DoctorCheck, object]:
         ignored = repo_allow_keys(distill_cfg)
         if ignored:
             detail = (
-                f"{', '.join(ignored)}: allow is ignored in a repo config, so those "
-                "rewrites follow your agent's own permission rules. To keep them "
-                "unprompted, set it in ~/.repowise/config.yaml"
+                f"{', '.join(ignored)}: allow is ignored in a repo config, which "
+                "arrives with every clone. To run those rewrites without a prompt, "
+                "allow the commands in Claude Code (for example Bash(pytest:*))"
             )
             row = _check("Distill config", True, detail, check_id="distill-config", warn=True)
             return row, distill_cfg
@@ -650,20 +650,17 @@ def _installed_rewrite_detail(installed_names: list[str], distill_cfg: object) -
     if opted_out:
         return f"installed: {', '.join(installed_names)} (this repo opted out)", False
     off_path = _distill_off_path_note()
-    note = off_path or f"; {_rewrite_approval_note()}"
+    note = off_path or f"; {_REWRITE_APPROVAL_NOTE}"
     return f"installed: {', '.join(installed_names)}{note}", bool(off_path)
 
 
-def _rewrite_approval_note() -> str:
-    """Who approves a rewritten command, which changed in 0.64."""
-    from repowise.cli.rewrite_hook import _read_commands_config, _user_config_path
-
-    if _read_commands_config(_user_config_path())[1] == "allow":
-        return "rewrites run unprompted (~/.repowise/config.yaml), deny and ask rules still apply"
-    return (
-        "your agent's permission rules approve each rewrite "
-        "(distill.commands.permission: allow in ~/.repowise/config.yaml skips the prompt)"
-    )
+#: Who approves a rewritten command, which changed in 0.64.
+_REWRITE_APPROVAL_NOTE = (
+    "rewrites follow your Claude Code rules: a denied or asked command runs "
+    "unrewritten, an allowed one runs distilled without a prompt, and the rest "
+    "ask. Allow a test or build command in Claude Code (for example "
+    "Bash(pytest:*)) to keep it distilled without a prompt"
+)
 
 
 def _hook_scripts_row(repo_path: _DoctorPath | None = None) -> DoctorCheck:

@@ -279,23 +279,20 @@ distill:
 |-----|---------|--------|--------------|
 | `enabled` | `true` |  | Master switch for distill in this repo. |
 | `commands.enabled` | `true` |  | Let the agent hook rewrite noisy shell commands through repowise distill. |
-| `commands.permission` | unset | `ask`, `allow`, `off` | How a rewrite is approved: unset leaves it to the agent's permission rules, ask prompts each time, off stops rewrites. allow runs it unprompted, and counts only in ~/.repowise/config.yaml. |
+| `commands.permission` | unset | `ask`, `allow`, `off` | How a rewrite is approved: unset follows your Claude Code rules, ask prompts every rewrite, off stops rewrites. allow is ignored, since this file arrives with every clone. |
 | `commands.families` | `{}` |  | Per output family: allow, ask, off or deny. |
 | `commands.disabled_filters` | `[]` |  | Filters never applied, by name (for example logs). |
 | `omission_store.ttl_days` | `7` | > 0 | Days a dropped piece of output stays recoverable. |
 | `omission_store.max_mb` | `50` | > 0 | Size cap of the store of dropped output; oldest goes first. |
 <!-- END GENERATED settings:distill -->
 
-- Unset, a rewrite carries no permission decision, so the agent's own
-  permission rules and prompt apply to it, and a command one of your Claude
-  Code deny or ask rules matches is never rewritten. `ask` shows each rewrite
-  for approval; `off` disables rewrites.
-- `allow`, globally or per family, runs rewrites without a prompt for the main
-  agent and every subagent, and is read only from `~/.repowise/config.yaml`.
-  In a repo's `.repowise/config.yaml` it is ignored, because that file arrives
-  with every clone; `repowise doctor` warns when it finds one. Where both files
-  set a value, the stricter one wins, and either file can turn rewriting or a
-  family off.
+- Unset, a rewrite follows your Claude Code rules for the command as written:
+  a command your deny or ask rules match is not rewritten, one your allow rules
+  cover runs distilled without a prompt, and the rest ask. `ask`, globally or
+  per family, asks even for an allowed command; `off` disables rewrites.
+- `allow` is ignored here, because this file arrives with every clone;
+  `repowise doctor` warns when it finds one. To keep a command distilled
+  without a prompt, allow it in Claude Code (for example `Bash(pytest:*)`).
 - Filter names: `test_output`, `build_output`, `lint_output`, `install_output`,
   `infra_plan`, `git_status`, `git_log`, `git_diff`, `git_diff_stat`,
   `search_results`, `file_listing`, `file_read`, `logs`. `repowise doctor` checks them

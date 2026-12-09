@@ -123,8 +123,8 @@ def _validate_commands(commands: dict) -> list[str]:
 def repo_allow_keys(distill: Any) -> list[str]:
     """Keys of a repo's ``distill:`` block that set ``allow``.
 
-    The rewrite hook ignores them there: a repo config arrives with every
-    clone, so only ``~/.repowise/config.yaml`` can grant ``allow``.
+    The rewrite hook ignores them: a repo config arrives with every clone, so
+    only the user's own Claude Code allow rules approve a rewrite.
     """
     commands = distill.get("commands") if isinstance(distill, dict) else None
     if not isinstance(commands, dict):

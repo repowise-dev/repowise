@@ -8,14 +8,13 @@ rewrites a closed set of recognized command families
 so the rewrite is always ``repowise distill <recognized command>``, never an
 arbitrary command smuggled behind the wrapper.
 
-Permission: by default a rewrite carries no permission decision, so the
-agent's own permission flow applies to it. A command that one of the user's
-Claude Code deny or ask rules matches is never rewritten (see
-``claude_rules``), because Claude Code matches rules against the rewritten
-text. Only the user's ``~/.repowise/config.yaml`` can set ``permission:
-allow``; a repo's ``.repowise/config.yaml`` can only ask or turn rewriting
-off, since it arrives with every clone. A family set to ``off`` is never
-rewritten.
+Permission mirrors the user's own Claude Code rules on the original command
+(see ``claude_rules``), because Claude Code matches rules against the
+rewritten text: a command a deny or ask rule matches is never rewritten, one
+an allow rule covers is rewritten and allowed, and anything else is rewritten
+with ``ask``. A repo's ``.repowise/config.yaml`` arrives with every clone, so
+it can ask or turn rewriting off but never allow. A family set to ``off`` is
+never rewritten.
 
 Hot-path discipline (this fires on EVERY Bash tool call):
 
@@ -658,40 +657,27 @@ def _read_distill_block(config_path: str) -> dict | None:
     return distill if isinstance(distill, dict) else None
 
 
-def _user_config_path() -> str:
-    """``~/.repowise/config.yaml``: the one file that can grant ``allow``."""
-    return os.path.join(os.path.expanduser("~"), ".repowise", "config.yaml")
+def _repo_posture(repo_root: str, family: str, touched: tuple[str, ...]) -> tuple[str | None, bool]:
+    """``(bail reason, repo asks)`` from the repo's ``.repowise/config.yaml``.
 
-
-def _resolve_permission(
-    repo_root: str, family: str, touched: tuple[str, ...]
-) -> tuple[str | None, str | None]:
-    """``(bail reason, permission)`` for a rewrite of *family* in *repo_root*.
-
-    Two files speak, and they are not trusted alike. The user's
-    ``~/.repowise/config.yaml`` is the only one that can grant ``allow``. The
-    repo's ``.repowise/config.yaml`` travels with a clone, so it can only make
-    things stricter: turn rewriting off, turn a family off, or ask. A repo
-    ``allow`` is ignored (``repowise doctor`` says so). Either file can turn
-    off every family the command touches, not just the one naming the rewrite,
-    so ``git_diff: off`` cannot be bypassed by chaining a git diff behind
-    anything still on.
-
-    The permission is None unless a file decides it: the rewrite then carries
-    no decision and the agent's own permission flow applies to it.
+    That file travels with a clone, so it can only make things stricter: turn
+    rewriting off, turn a family off, or ask. A repo ``allow`` is ignored
+    (``repowise doctor`` says so). It turns off every family the command
+    touches, not just the one naming the rewrite, so ``git_diff: off`` cannot
+    be bypassed by chaining a git diff behind anything still on.
     """
-    user = _read_commands_config(_user_config_path())
-    repo = _load_commands_config(repo_root)
-    if not (user[0] and repo[0]):
-        return BAIL_DISABLED, None
-    for _enabled, _permission, families in (user, repo):
-        if any(families.get(name) in _OFF_VALUES for name in touched):
-            return BAIL_FAMILY_OFF, None
-    user_family = user[2].get(family)
-    permission = user_family if user_family in _VALID_PERMISSIONS else user[1]
-    if "ask" in (repo[1], repo[2].get(family)):
-        permission = "ask"
-    return None, permission
+    enabled, permission, families = _load_commands_config(repo_root)
+    if not enabled:
+        return BAIL_DISABLED, False
+    if any(families.get(name) in _OFF_VALUES for name in touched):
+        return BAIL_FAMILY_OFF, False
+    return None, "ask" in (permission, families.get(family))
+
+
+def _unruled_permission(family: str, command: str) -> str:
+    """The posture for a command no user rule covers: ``ask``, so the user
+    sees the rewrite. #7021 narrows this to auto-approve read-only commands."""
+    return "ask"
 
 
 # First tokens that are PowerShell aliases or unix-flavored lookalikes
@@ -722,7 +708,7 @@ BAIL_PERMISSION = "permission"  # agent cannot honour the decided posture
 BAIL_NO_DISTILL = "distill_not_on_path"  # `repowise` is not on PATH to run the rewrite
 BAIL_FILE_READ = "file_read_skip"  # not a large file with indexed symbols
 BAIL_REPEAT = "repeat"  # same command again right after its rewrite: runs raw
-BAIL_USER_RULE = "user_rule"  # a Claude Code deny or ask rule matches the command
+BAIL_USER_RULE = "user_rule"  # a Claude Code deny or ask rule matches the original
 
 #: Families whose identical next command, right after a rewrite, runs raw: a
 #: re-read of the same file says the outline was not enough. Not diffs: the
@@ -909,16 +895,21 @@ def _decide(
     if repo_root is None:
         return None, BAIL_NO_REPO, None
 
-    config_bail, permission = _resolve_permission(repo_root, family, chain or (family,))
+    config_bail, repo_asks = _repo_posture(repo_root, family, chain or (family,))
     if config_bail is not None:
         return None, config_bail, repo_root
     # Claude Code matches its rules against the command a hook returns, so a
-    # deny or ask rule written for `make` no longer matches the wrapped
-    # command. Leave such a command alone and the rule decides it.
-    from repowise.cli.claude_rules import matches_guarded_rule
+    # rule written for `make` no longer matches the wrapped command. Ask the
+    # user's rules about the original: a deny or ask leaves it alone for
+    # Claude Code to decide, and an allow carries over to the rewrite.
+    from repowise.cli.claude_rules import user_rule_for
 
-    if matches_guarded_rule(command, cwd, repo_root):
+    rule = user_rule_for(command, cwd, repo_root)
+    if rule in ("deny", "ask"):
         return None, BAIL_USER_RULE, repo_root
+    permission = "allow" if rule == "allow" else _unruled_permission(family, command)
+    if repo_asks:
+        permission = "ask"
     late_bail = _late_bail(family, command, cwd, repo_root, session_id)
     if late_bail is not None:
         return None, late_bail, repo_root

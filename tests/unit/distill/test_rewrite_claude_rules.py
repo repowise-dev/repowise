@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from repowise.cli import claude_rules, rewrite_hook
-from repowise.cli.claude_rules import _forms, _pattern_matches, matches_guarded_rule
+from repowise.cli.claude_rules import _forms, _pattern_matches, user_rule_for
 from repowise.cli.rewrite_hook import BAIL_USER_RULE, decide
 
 
@@ -103,9 +103,46 @@ class TestDecideHonorsRules:
         assert decide("pip install somepkg", str(repo)) is None
         assert decide("git status", str(repo)) is not None
 
-    def test_allow_rules_do_not_stop_the_rewrite(self, repo) -> None:
+    def test_allow_rules_rewrite_and_allow(self, repo) -> None:
         _user_settings(allow=["Bash(make:*)"])
-        assert decide("make marker", str(repo)) is not None
+        assert decide("make marker", str(repo)).permission == "allow"
+
+    def test_deny_beats_allow(self, repo) -> None:
+        _user_settings(allow=["Bash(make *)"], deny=["Bash(make deploy)"])
+        assert decide("make all", str(repo)).permission == "allow"
+        assert decide("make deploy", str(repo)) is None
+
+    def test_ask_beats_allow(self, repo) -> None:
+        _user_settings(allow=["Bash(pytest *)"], ask=["Bash(pytest *)"])
+        assert decide("pytest -x", str(repo)) is None
+
+    def test_committed_project_allow_does_not_count(self, repo) -> None:
+        # Shared project settings arrive with a clone; their deny still counts.
+        _settings(repo / ".claude" / "settings.json", allow=["Bash(pip install *)"])
+        assert decide("pip install x", str(repo)).permission == "ask"
+
+    def test_local_and_managed_allow_count(self, repo, tmp_path) -> None:
+        _settings(repo / ".claude" / "settings.local.json", allow=["Bash(pytest *)"])
+        _settings(tmp_path / "managed-claude" / "managed-settings.json", allow=["Bash(make *)"])
+        assert decide("pytest -x", str(repo)).permission == "allow"
+        assert decide("make all", str(repo)).permission == "allow"
+
+    @pytest.mark.parametrize(
+        "command",
+        ["FOO=1 pytest -x", "PYTEST" + " -x", "pytest -x && make"],
+    )
+    def test_allow_is_matched_strictly(self, repo, command) -> None:
+        # An assignment, a different case or an unallowed part means no allow.
+        _user_settings(allow=["Bash(pytest *)"])
+        assert user_rule_for(command, str(repo)) is None
+
+    def test_bare_bash_allow_allows_everything(self, repo) -> None:
+        _user_settings(allow=["Bash"])
+        assert user_rule_for("git status && pytest -x", str(repo)) == "allow"
+
+    def test_glob_allow_is_not_a_tool_allow(self, repo) -> None:
+        _user_settings(allow=["*"])
+        assert user_rule_for("pytest -x", str(repo)) is None
 
     def test_unrelated_rule_leaves_rewrites_alone(self, repo) -> None:
         _user_settings(deny=["Bash(git push *)", "Read(./.env)", "mcp__*"])
@@ -180,21 +217,12 @@ class TestDecideHonorsRules:
         path.write_text("{not json", encoding="utf-8")
         assert decide("git status", str(repo)) is not None
 
-    def test_user_allow_config_does_not_beat_a_deny_rule(self, repo) -> None:
-        user_dir = Path.home() / ".repowise"
-        user_dir.mkdir(parents=True, exist_ok=True)
-        (user_dir / "config.yaml").write_text(
-            "distill:\n  commands:\n    permission: allow\n", encoding="utf-8"
-        )
-        _user_settings(deny=["Bash(make *)"])
-        assert decide("make all", str(repo)) is None
-
-    def test_a_failure_reads_as_a_match(self, repo, monkeypatch) -> None:
+    def test_a_failure_reads_as_ask(self, repo, monkeypatch) -> None:
         def boom(*_a):
             raise RuntimeError("x")
 
         monkeypatch.setattr(claude_rules, "settings_files", boom)
-        assert matches_guarded_rule("git status", str(repo)) is True
+        assert user_rule_for("git status", str(repo)) == "ask"
 
 
 def test_hook_emits_nothing_for_a_denied_command(monkeypatch, repo) -> None:

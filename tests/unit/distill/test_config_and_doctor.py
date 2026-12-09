@@ -277,17 +277,13 @@ def test_doctor_names_what_a_narrowed_matcher_misses(repo: Path, monkeypatch) ->
 
 
 def test_doctor_says_who_approves_a_rewrite(repo: Path, monkeypatch) -> None:
-    # 0.64 changed the default: no silent approval unless the user grants it.
+    # 0.64 changed who approves: the user's Claude Code rules, then a prompt.
     from repowise.cli.agent_adapters.claude_code import ClaudeCodeAdapter
 
     _live_hook(monkeypatch, ClaudeCodeAdapter)
-    assert "your agent's permission rules approve" in _rows(repo)["Distill rewrite hook"][1]
-    user_dir = Path.home() / ".repowise"
-    user_dir.mkdir(parents=True, exist_ok=True)
-    (user_dir / "config.yaml").write_text(
-        "distill:\n  commands:\n    permission: allow\n", encoding="utf-8"
-    )
-    assert "rewrites run unprompted" in _rows(repo)["Distill rewrite hook"][1]
+    detail = _rows(repo)["Distill rewrite hook"][1]
+    assert "rewrites follow your Claude Code rules" in detail
+    assert "Bash(pytest:*)" in detail
 
 
 def test_doctor_warns_that_a_repo_allow_is_ignored(repo: Path, no_real_hook) -> None:
@@ -301,7 +297,7 @@ def test_doctor_warns_that_a_repo_allow_is_ignored(repo: Path, no_real_hook) -> 
     assert row.ok is True and row.level == "warn"
     assert "distill.commands.permission, distill.commands.families.test_output" in row.detail
     assert "git_diff" not in row.detail
-    assert "~/.repowise/config.yaml" in row.detail
+    assert "Bash(pytest:*)" in row.detail
 
 
 # ---------------------------------------------------------------------------

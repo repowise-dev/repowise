@@ -497,8 +497,7 @@ class TestRewritePermissions:
     """The capability contract the hook entry point filters on."""
 
     def test_claude_code_supports_ask_with_mutation(self, adapter) -> None:
-        # None is the no-decision rewrite: Claude Code's own flow decides it.
-        assert adapter.rewrite_permissions == frozenset({"ask", "allow", None})
+        assert adapter.rewrite_permissions == frozenset({"ask", "allow"})
 
     def test_codex_is_allow_only(self, codex_adapter) -> None:
         assert codex_adapter.rewrite_permissions == frozenset({"allow"})

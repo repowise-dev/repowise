@@ -1,29 +1,34 @@
-"""Whether a shell command matches one of the user's Claude Code deny or ask rules.
+"""The user's Claude Code permission rule for a shell command, as the agent wrote it.
 
 The rewrite hook replaces a command with ``repowise distill <command>``, and
 Claude Code matches its permission rules against the command a hook returns,
-not the one the agent wrote. A rule such as ``Bash(make *)`` in ``deny`` or
-``ask`` therefore stops matching once the command is wrapped. The hook asks
-this module first and leaves a matching command alone, so Claude Code sees
-the original and its own rule decides.
+not the one the agent wrote. A rule such as ``Bash(make *)`` therefore stops
+matching once the command is wrapped. :func:`user_rule_for` answers on the
+original instead, so the hook can pass a denied or asked command through
+untouched and mirror an allow rule onto the rewrite.
 
-This mirrors Claude Code's documented matching, leaning toward a match
-wherever the two could differ, because a false match only costs a rewrite:
+This mirrors Claude Code's documented matching. Deny and ask lean toward a
+match wherever the two could differ, because a false match only costs a
+rewrite; allow leans the other way, because a false match would approve
+something the user did not:
 
-- every settings file Claude Code reads rules from: user (``$CLAUDE_CONFIG_DIR``
-  or ``~/.claude``, plus the server-managed cache there), project and local
-  (``.claude/settings.json`` and ``settings.local.json`` in the working
-  directory, the project directory and every folder above them), and the
-  file-based managed policy with its ``managed-settings.d`` drop-ins;
+- settings files: user (``$CLAUDE_CONFIG_DIR`` or ``~/.claude``, plus the
+  server-managed cache there), project and local (``.claude/settings.json`` and
+  ``settings.local.json`` in the working directory, the project directory and
+  every folder above them), and the file-based managed policy with its
+  ``managed-settings.d`` drop-ins. Allow rules are read from the user, local and
+  managed files only: a committed ``.claude/settings.json`` arrives with a clone,
+  and Claude Code itself holds its allow rules until the folder is trusted;
 - ``Bash(...)`` and ``PowerShell(...)`` rules alike, a bare tool name, and a
-  tool-name glob such as ``*``;
-- each subcommand of a chain or pipeline, as written and again with leading
-  ``VAR=value`` assignments, the wrappers Claude Code strips (``timeout``,
-  ``nice``, ``nohup``, ...) and quotes removed.
+  tool-name glob such as ``*`` (deny and ask only);
+- each subcommand of a chain or pipeline. Deny and ask match any subcommand, as
+  written and again with leading ``VAR=value`` assignments, the wrappers Claude
+  Code strips (``timeout``, ``nice``, ``nohup``, ...) and quotes removed. Allow
+  needs every subcommand to match, as written.
 
-Ceiling: an MDM or registry policy is not read, so a deny rule delivered only
-that way is enforced by Claude Code on the rewritten command, which is not the
-same text. The upgrade path is reading those stores per platform.
+Ceiling: an MDM or registry policy is not read, so a rule delivered only that
+way is enforced by Claude Code on the rewritten command, which is not the same
+text. The upgrade path is reading those stores per platform.
 
 Stdlib only, like the rest of the hook's hot path.
 """
@@ -40,8 +45,8 @@ from repowise.cli.shell_lexer import parse_redirect, tokenize
 
 #: The Claude Code tools that carry a shell command.
 _SHELL_TOOLS = ("Bash", "PowerShell")
-#: The rule lists that must keep matching the command as the agent wrote it.
-_GUARDED_LISTS = ("deny", "ask")
+#: Claude Code's rule lists, strictest first.
+_LISTS = ("deny", "ask", "allow")
 #: Wrappers Claude Code strips before matching a Bash rule.
 _PLAIN_WRAPPERS = frozenset({"time", "nohup", "command", "builtin", "noglob"})
 _VALUED_WRAPPER_FLAGS = frozenset({"-n", "-s", "-k", "-i", "-o", "-e"})
@@ -81,29 +86,35 @@ def _project_dirs(starts: list[str]) -> list[str]:
     return list(seen)
 
 
-def settings_files(cwd: str, repo_root: str | None) -> list[str]:
-    """The settings files whose permission rules can apply to a command in *cwd*."""
+def settings_files(cwd: str, repo_root: str | None) -> list[tuple[str, bool]]:
+    """``(path, allow_counts)`` for each settings file whose rules can apply in *cwd*.
+
+    ``allow_counts`` is False for a shared project ``.claude/settings.json``,
+    which arrives with a clone.
+    """
     user = _user_dir()
-    files = [os.path.join(user, name) for name in ("settings.json", "remote-settings.json")]
+    files = [(os.path.join(user, n), True) for n in ("settings.json", "remote-settings.json")]
     starts = [cwd, os.environ.get("CLAUDE_PROJECT_DIR", ""), repo_root or ""]
     for folder in _project_dirs(starts):
-        files.append(os.path.join(folder, ".claude", "settings.json"))
-        files.append(os.path.join(folder, ".claude", "settings.local.json"))
+        files.append((os.path.join(folder, ".claude", "settings.json"), False))
+        files.append((os.path.join(folder, ".claude", "settings.local.json"), True))
     managed = _managed_dir()
-    files.append(os.path.join(managed, "managed-settings.json"))
+    files.append((os.path.join(managed, "managed-settings.json"), True))
     drop_ins = os.path.join(managed, "managed-settings.d")
     try:
         names = sorted(os.listdir(drop_ins))
     except OSError:
         names = []
     files.extend(
-        os.path.join(drop_ins, n) for n in names if n.endswith(".json") and not n.startswith(".")
+        (os.path.join(drop_ins, n), True)
+        for n in names
+        if n.endswith(".json") and not n.startswith(".")
     )
     return files
 
 
-def _guarded_rules(path: str) -> list[str]:
-    """The deny and ask rules in one settings file; none when it is absent or broken.
+def _file_rules(path: str) -> dict[str, list[str]]:
+    """The rule lists in one settings file; empty when it is absent or broken.
 
     Claude Code skips a file it cannot parse, so its rules are not in force
     there either.
@@ -112,19 +123,28 @@ def _guarded_rules(path: str) -> list[str]:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return []
+        return {}
     permissions = data.get("permissions") if isinstance(data, dict) else None
     if not isinstance(permissions, dict):
-        return []
-    rules: list[str] = []
-    for key in _GUARDED_LISTS:
+        return {}
+    rules: dict[str, list[str]] = {}
+    for key in _LISTS:
         entries = permissions.get(key)
         if isinstance(entries, list):
-            rules.extend(e for e in entries if isinstance(e, str))
+            rules[key] = [e for e in entries if isinstance(e, str)]
     return rules
 
 
-def _shell_patterns(rules: list[str]) -> tuple[bool, list[str]]:
+def _collect_rules(cwd: str, repo_root: str | None) -> dict[str, list[str]]:
+    rules: dict[str, list[str]] = {key: [] for key in _LISTS}
+    for path, allow_counts in settings_files(cwd, repo_root):
+        for key, entries in _file_rules(path).items():
+            if key != "allow" or allow_counts:
+                rules[key].extend(entries)
+    return rules
+
+
+def _shell_patterns(rules: list[str], *, tool_globs: bool) -> tuple[bool, list[str]]:
     """``(matches_everything, content patterns)`` of the rules for a shell tool."""
     patterns: list[str] = []
     for rule in rules:
@@ -133,8 +153,10 @@ def _shell_patterns(rules: list[str]) -> tuple[bool, list[str]]:
             continue
         tool, content = match.group("tool").strip(), match.group("content")
         if content is None:
-            # A bare tool name, or a tool-name glob such as `*`.
-            if any(fnmatch.fnmatchcase(name, tool) for name in _SHELL_TOOLS):
+            # A bare tool name, or (deny and ask only) a glob such as `*`.
+            if tool in _SHELL_TOOLS or (
+                tool_globs and any(fnmatch.fnmatchcase(n, tool) for n in _SHELL_TOOLS)
+            ):
                 return True, []
             continue
         if tool not in _SHELL_TOOLS:
@@ -145,22 +167,23 @@ def _shell_patterns(rules: list[str]) -> tuple[bool, list[str]]:
     return False, patterns
 
 
-def _pattern_matches(pattern: str, text: str) -> bool:
+def _pattern_matches(pattern: str, text: str, *, ignore_case: bool = True) -> bool:
     """Claude Code's Bash rule match: ``*`` is any text, ``:*`` a trailing one.
 
     A trailing `` *`` that is the rule's only wildcard also matches the bare
-    command (``ls *`` matches ``ls``). Case is ignored, as PowerShell rules
-    ignore it; for Bash that can only add matches.
+    command (``ls *`` matches ``ls``). Case is ignored for deny and ask, as
+    PowerShell rules ignore it; for Bash that can only add matches.
     """
     if pattern.endswith(":*"):
         pattern = pattern[:-2] + " *"
     if "*" not in pattern:
-        return pattern.lower() == text.lower()
+        return pattern.lower() == text.lower() if ignore_case else pattern == text
     if pattern.endswith(" *") and pattern.count("*") == 1:
         regex = re.escape(pattern[:-2]) + r"(?: .*)?"
     else:
         regex = ".*".join(re.escape(part) for part in pattern.split("*"))
-    return re.fullmatch(regex, text, re.DOTALL | re.IGNORECASE) is not None
+    flags = re.DOTALL | (re.IGNORECASE if ignore_case else 0)
+    return re.fullmatch(regex, text, flags) is not None
 
 
 def _subcommands(command: str) -> list[list[str]]:
@@ -232,24 +255,39 @@ def _forms(command: str) -> set[str]:
     return forms
 
 
-def matches_guarded_rule(command: str, cwd: str, repo_root: str | None = None) -> bool:
-    """True when a Claude Code deny or ask rule matches *command* as written.
+def _any_match(rules: list[str], forms: set[str]) -> bool:
+    everything, patterns = _shell_patterns(rules, tool_globs=True)
+    return everything or any(_pattern_matches(p, f) for p in patterns for f in forms)
 
-    Never raises: a failure reads as a match, which leaves the command
-    unrewritten and Claude Code's own rules in charge.
+
+def _all_allowed(rules: list[str], command: str) -> bool:
+    """Whether every subcommand of *command*, as written, matches an allow rule."""
+    everything, patterns = _shell_patterns(rules, tool_globs=False)
+    if everything:
+        return True
+    subcommands = _subcommands(command)
+    return bool(subcommands) and all(
+        any(_pattern_matches(p, " ".join(words), ignore_case=False) for p in patterns)
+        for words in subcommands
+    )
+
+
+def user_rule_for(command: str, cwd: str, repo_root: str | None = None) -> str | None:
+    """``"deny"``, ``"ask"``, ``"allow"`` or None: the user's rule for *command*.
+
+    Precedence is Claude Code's, deny over ask over allow. Deny and ask match
+    when any subcommand does; allow only when every subcommand does. Never
+    raises: a failure reads as ``"ask"``, which leaves the command unrewritten
+    and Claude Code's own rules in charge.
     """
     try:
-        rules: list[str] = []
-        for path in settings_files(cwd, repo_root):
-            rules.extend(_guarded_rules(path))
-        if not rules:
-            return False
-        everything, patterns = _shell_patterns(rules)
-        if everything:
-            return True
-        if not patterns:
-            return False
+        rules = _collect_rules(cwd, repo_root)
         forms = _forms(command)
-        return any(_pattern_matches(p, f) for p in patterns for f in forms)
+        for key in ("deny", "ask"):
+            if rules[key] and _any_match(rules[key], forms):
+                return key
+        if rules["allow"] and _all_allowed(rules["allow"], command):
+            return "allow"
+        return None
     except Exception:
-        return True
+        return "ask"
