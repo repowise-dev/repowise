@@ -75,9 +75,7 @@ class ClaudeCodeSetup:
 
         hooks = install_claude_code_hooks()
         if hooks:
-            console_obj.print(
-                f"  [{OK}]{glyph('ok')}[/] Claude Code hooks registered (PostToolUse, SessionStart)"
-            )
+            console_obj.print(f"  [{OK}]{glyph('ok')}[/] Claude Code hooks registered")
 
         if _uses_lean_tool_surface(repo_path):
             console_obj.print(
