@@ -5,7 +5,7 @@ Public API:
 
 Each ecosystem-specific parser lives in its own submodule
 (:mod:`.npm`, :mod:`.pypi`, :mod:`.cargo`, :mod:`.go`, :mod:`.nuget`,
-:mod:`.maven`, :mod:`.gradle`, ...) and
+:mod:`.maven`, :mod:`.gradle`, :mod:`.vcpkg`, :mod:`.conan`, ...) and
 exposes ``filenames``, ``ecosystem``, and ``parse(manifest_path, repo_root)``.
 
 The extractor walks the repo (or accepts a pre-computed list of manifest
@@ -22,7 +22,7 @@ from pathlib import Path
 from types import ModuleType
 
 from ..workspace_members import first_party_package_names
-from . import bazel, cargo, cmake, go, gradle, maven, npm, nuget, pypi
+from . import bazel, cargo, cmake, conan, go, gradle, maven, npm, nuget, pypi, vcpkg
 from .base import ExternalSystemRecord, ManifestParser
 
 __all__ = [
@@ -34,7 +34,7 @@ __all__ = [
     "manifests_in",
 ]
 
-_PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel)
+_PARSERS: tuple[ModuleType, ...] = (npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel, vcpkg, conan)
 
 # Map exact filename → parser module
 _FILENAME_PARSERS: dict[str, ModuleType] = {
