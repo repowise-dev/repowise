@@ -22,11 +22,13 @@ from repowise.core.workspace.origins import ContractOrigin
 from ..base import ScanContext, line_at
 from ..langs import CSHARP, JAVA, KOTLIN, PYTHON, RUBY
 from ..strings import call_arguments
+from .ddl import ddl_targets
 from .dialect import _Found, dedup_emit, found_names
 from .names import normalize_table_name, pluralize, snake_case
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
+
 
 class SqlAlchemyDjangoDialect:
     """Python ORMs and migrations: SQLAlchemy ``__tablename__``, Django
@@ -35,12 +37,22 @@ class SqlAlchemyDjangoDialect:
 
     name = "python-orm"
     extensions = PYTHON
-    # `__tablename__`, `db_table`, `op.create_table` and `table=True` all hold it.
-    requires = ("table",)
+    # `__tablename__`, `db_table`, `op.create_table`, `op.execute` and `table=True` hold it.
+    requires = ("table", "op.execute")
 
     _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
     _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]", re.MULTILINE)
     _CREATE_TABLE_RE = re.compile(r"\bop\.create_table\s*\(")
+    _EXECUTE_RE = re.compile(r"\bop\.execute\s*\(")
+    # The first string literal inside an ``op.execute`` argument: the SQL
+    # itself, or the one inside ``sa.text("...")``. Inner bodies only.
+    _SQL_LITERAL_RE = re.compile(
+        r'"""(?P<a>.*?)"""'
+        r"|'''(?P<b>.*?)'''"
+        r'|"(?P<c>(?:[^"\\\n]|\\.)*)"'
+        r"|'(?P<d>(?:[^'\\\n]|\\.)*)'",
+        re.DOTALL,
+    )
     _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
@@ -79,18 +91,48 @@ class SqlAlchemyDjangoDialect:
                 found.append((raw, ContractOrigin.DDL, line_at(content, m.start())))
         return found
 
+    def _executed_tables(self, content: str) -> list[tuple[str, str, int]]:
+        r"""``(raw_name, schema, line)`` for each relation an ``op.execute`` call declares.
+
+        Migrations also create and alter relations through ``op.execute`` with
+        raw SQL (``op.execute("CREATE VIEW ...")``, ``op.execute(sa.text(...))``),
+        which ``op.create_table`` never sees. Only the first argument's first
+        string literal is read, and only when it parses to a ``CREATE`` of a
+        relation kind or an ``ALTER TABLE``; DML and ``CREATE INDEX`` stay
+        silent, as in the ``.sql`` dialect. ``psql_meta_commands`` is off:
+        this SQL is embedded in Python, where a backslash is not a psql command.
+        """
+        found: list[tuple[str, str, int]] = []
+        for m in self._EXECUTE_RE.finditer(content):
+            args = call_arguments(content, m.end() - 1)  # m.end()-1 is the '('
+            if not args:
+                continue
+            literal = self._SQL_LITERAL_RE.search(args[0])
+            if literal is None:
+                continue
+            sql = next(g for g in literal.groups() if g is not None)
+            for raw, schema in ddl_targets(sql, psql_meta_commands=False):
+                table = normalize_table_name(raw)
+                if table is not None:
+                    found.append((table, schema, line_at(content, m.start())))
+        return found
+
     def extract(self, ctx: ScanContext) -> list[Contract]:
         # A migration's `create_table` defines the schema; the rest model it.
         # Each pattern runs only where its literal is: the `^\s*` ones have no
         # literal prefix for the regex engine to skip ahead by.
         content = ctx.content
         seen: set[str] = set()
-        created = (
-            self._created_tables(content)
-            if ctx.has_any(("op.create_table",))
-            else []
-        )
+        created = self._created_tables(content) if ctx.has_any(("op.create_table",)) else []
         out = dedup_emit(ctx, self.name, created, schema="create", seen=seen)
+        executed = self._executed_tables(content) if ctx.has_any(("op.execute",)) else []
+        for schema_kind in ("create", "alter"):
+            rows = [
+                (raw, ContractOrigin.DDL, line)
+                for raw, schema, line in executed
+                if schema == schema_kind
+            ]
+            out += dedup_emit(ctx, self.name, rows, schema=schema_kind, seen=seen)
         found: list[tuple[str, ContractOrigin, int]] = []
         if ctx.has_any(("__tablename__",)):
             found += found_names(self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ from repowise.core.code_origin import is_benchmark_function, is_benchmark_path
 from repowise.core.evidence.runtime_setup import (
     ARGS_PLACEHOLDER,
     RuntimeInputs,
+    is_offered,
     load_runtime_inputs,
     runtime_targets,
+    stores_run,
 )
 from repowise.core.evidence.setup import evidence_setup, offered_classes, runtime_offer
 from repowise.core.generation.flow_entries import console_scripts, python_scripts
@@ -410,6 +413,7 @@ def test_go_benchmarks_and_tests_profile_through_go_test(tmp_path: Path, registe
     main, bench, results, tests = _targets_go(tmp_path, inputs, mains)
 
     assert mains == ["cmd/fx"]
+    # A module that serves nothing: its program runs and exits.
     assert (main["class"], main["command"], main["ingest"]) == ("entry_point", None, None)
     assert bench["command"] == (
         "go test '-run=^$' -bench . -benchmem -count=1 -o .repowise/go-bench-work.test "
@@ -812,15 +816,97 @@ def test_uv_brings_uvicorn_for_an_asgi_app(tmp_path: Path) -> None:
     "source",
     [
         "def create_app():\n    app = FastAPI()\n    return app\n",  # a factory: not module level
-        "from flask import Flask\napp = Flask(__name__)\n",
+        "def create_app():\n    app = Flask(__name__)\n    return app\n",
+        "app = make_app()\n",  # neither framework, and not a wsgi.py
     ],
 )
-def test_only_a_module_level_asgi_app_is_served(tmp_path: Path, source: str) -> None:
+def test_only_a_module_level_app_is_served(tmp_path: Path, source: str) -> None:
     _asgi(tmp_path, source)
 
     found = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))
 
     assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="gunicorn serves on POSIX")
+
+
+@posix_only
+def test_a_flask_app_is_served_by_gunicorn_under_perf_profile(tmp_path: Path) -> None:
+    _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
+
+    serve = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))[0]
+
+    assert (serve["class"], serve["workload"]) == ("entry_point", "serve app.main:app")
+    assert serve["command"] == (
+        'repowise perf profile --duration 60 --profiler py-spy --workload "serve app.main:app" '
+        "-- gunicorn app.main:app"
+    )
+    # perf profile stores the run itself: no ingest line, and the plan still offers it.
+    assert serve["ingest"] is None and is_offered(serve) and stores_run(serve)
+    assert "60 s" in serve["reason"] and "Ctrl-C" in serve["reason"]
+    # perf profile names its profile file itself.
+    assert serve["profile"] is None
+    assert serve["prerequisites"][-1] == "python -m pip install gunicorn"
+
+
+@posix_only
+def test_a_wsgi_file_serves_the_app_it_builds(tmp_path: Path) -> None:
+    # CTFd's and Django's shape: a factory or get_wsgi_application() called in wsgi.py.
+    _python(tmp_path, scripts="", extra='dependencies = ["gunicorn==23.0.0"]\n')
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / "wsgi.py").write_text("from app import create_app\n\napp = create_app()\n")
+    (tmp_path / "app" / "wsgi.py").write_text(
+        "from django.core.wsgi import get_wsgi_application\napplication = get_wsgi_application()\n"
+    )
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("wsgi.py", "app/wsgi.py")))
+    served = {t["workload"]: t for t in found if t["workload"].startswith("serve ")}
+
+    assert sorted(served) == ["serve app.wsgi:application", "serve wsgi:app"]
+    # gunicorn is declared, so uv brings nothing more and nothing is installed.
+    assert served["serve wsgi:app"]["command"].endswith("-- uv run gunicorn wsgi:app")
+    assert served["serve wsgi:app"]["prerequisites"] == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="gunicorn serves on POSIX")
+def test_no_wsgi_target_on_windows(tmp_path: Path) -> None:
+    # gunicorn does not run there, and perf profile refuses --duration.
+    _asgi(tmp_path, "from flask import Flask\napp = Flask(__name__)\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+def test_a_wsgi_file_that_builds_nothing_is_not_served(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "wsgi.py").write_text("app = None\napplication: object = settings.APP\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("wsgi.py",)))
+
+    assert not any(t["workload"].startswith("serve ") for t in found)
+
+
+@posix_only
+def test_uv_brings_gunicorn_when_the_unit_does_not_declare_it(tmp_path: Path) -> None:
+    _asgi(tmp_path, "import flask\nweb = flask.Flask(__name__)\n")
+    (tmp_path / "uv.lock").write_text("")
+
+    serve = _targets(tmp_path, RuntimeInputs(entry_files=("app/main.py",)))[0]
+
+    assert serve["command"].endswith("-- uv run --with gunicorn gunicorn app.main:web")
+    assert serve["prerequisites"] == []
+
+
+def test_an_asgi_app_is_not_also_served_as_wsgi(tmp_path: Path) -> None:
+    _python(tmp_path, scripts="")
+    (tmp_path / "app" / "wsgi.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+
+    found = _targets(tmp_path, RuntimeInputs(entry_files=("app/wsgi.py",)))
+    served = [t for t in found if t["workload"].startswith("serve ")]
+
+    assert len(served) == 1 and "uvicorn" in served[0]["command"]
 
 
 def test_a_red_suite_is_profiled_and_its_failures_counted(tmp_path: Path) -> None:
@@ -885,7 +971,7 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     # profile there, cleaned first, and the ingest line takes the directory.
     assert js["command"] == "node --cpu-prof --cpu-prof-dir=.repowise/node-bin-fx-js bin/fx.js " + ARGS_PLACEHOLDER
     assert js["profile"] == ".repowise/node-bin-fx-js"
-    assert js["prerequisites"] == ["git clean -fqx -- .repowise/node-bin-fx-js"]
+    assert js["prerequisites"] == ["npm install", "git clean -fqx -- .repowise/node-bin-fx-js"]
     assert js["ingest"] == (
         "repowise evidence add .repowise/node-bin-fx-js "
         f'--workload "node bin/fx.js {ARGS_PLACEHOLDER}" --command "node bin/fx.js {ARGS_PLACEHOLDER}" '
@@ -893,6 +979,23 @@ def test_node_bins_get_a_cpu_profile_and_typescript_is_refused(tmp_path: Path) -
     )
     assert "cpuprofile" not in js["reason"]
     assert ts["command"] is None and "TypeScript" in ts["reason"]
+
+
+def test_a_node_bin_installs_its_dependencies_when_the_test_runner_is_unclear(tmp_path: Path) -> None:
+    """markdown-it: a ``test`` script Repowise cannot read still leaves a bin that imports from node_modules."""
+    (tmp_path / "package.json").write_text(
+        '{"name": "md", "bin": {"md": "bin/md.mjs"}, "scripts": {"test": "make test"}}'
+    )
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "md.mjs").write_text("import 'argparse';\n")
+
+    # No run that may lead is stored yet, so the call leads with this bin.
+    plan = evidence_setup(tmp_path, indexed=True, head=SHA, runtime=RuntimeInputs())
+
+    (target,) = [t for u in plan["units"] for t in u["runtime"] if t["class"] == "entry_point"]
+    assert target["prerequisites"][0] == "npm ci"
+    assert "npm ci" in [s["run"] for s in plan["next_call"]["steps"]]
 
 
 def test_next_call_profiles_before_running_tests_with_coverage(tmp_path: Path) -> None:
@@ -1295,6 +1398,22 @@ def test_a_dotnet_unit_is_told_how_to_trace_a_run_but_never_led_to_one(tmp_path:
     assert run["ingest"] is None and ARGS_PLACEHOLDER not in run["command"]
 
 
+def test_a_c_unit_is_told_to_build_then_profile_a_binary(tmp_path: Path) -> None:
+    (tmp_path / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\nproject(calc)\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.c").write_text("int main(void) { return 0; }\n")
+
+    (run,) = _targets(tmp_path)
+
+    assert (run["class"], run["workload"]) == ("entry_point", "native run")
+    assert run["command"] is None and run["ingest"] is None
+    assert "Build the project first" in run["reason"]
+    assert "repowise perf profile -- <binary> <args>" in run["reason"]
+    # Shown, not offered: the agent picks and builds the binary, so no step.
+    # (The reason itself names `<binary>` and `<args>` as the parts to fill in.)
+    assert not is_offered(run)
+
+
 def test_an_entry_points_ingest_line_stores_its_program_without_the_profiler(tmp_path: Path) -> None:
     _python(tmp_path, scripts="")
     (tmp_path / "uv.lock").write_text("")
@@ -1318,3 +1437,70 @@ def test_a_nested_units_entry_point_stores_no_command(tmp_path: Path) -> None:
     assert entry["workload"] == "a: app"
     assert "--command" not in entry["ingest"]
     assert "--command" not in entry["reason"]
+
+
+SERVER_MAIN = (
+    'package main\n\nimport "net/http"\n\n'
+    'func main() { http.ListenAndServe(":8080", nil) }\n'
+)
+
+
+def test_a_go_server_is_recorded_under_load_through_pprof(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "fx" / "main.go").write_text(SERVER_MAIN)
+
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+
+    # Shown but never a step: the ingest line waits in the reason.
+    assert (main["class"], main["ingest"]) == ("entry_point", None)
+    assert main["command"] == (
+        "go tool pprof -proto -seconds 120 -output .repowise/go-run-cmd-fx.pprof "
+        "http://localhost:6060/debug/pprof/profile"
+    )
+    # It imports no net/http/pprof, so the reason says how to add one for the run.
+    assert "`//go:build pprof`" in main["reason"] and "`go run -tags pprof ./cmd/fx`" in main["reason"]
+    assert (
+        'repowise evidence add .repowise/go-run-cmd-fx.pprof --workload "go run ./cmd/fx" '
+        f"--class load_test --commit {SHA}."
+    ) in main["reason"]
+
+
+def test_a_go_server_that_imports_pprof_is_recorded_where_it_serves(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "fx" / "main.go").write_text(SERVER_MAIN)
+    (tmp_path / "cmd" / "fx" / "debug.go").write_text(
+        'package main\n\nimport _ "net/http/pprof"\n'
+    )
+    # A file only a tagged build compiles serves nothing in the run as printed.
+    (tmp_path / "cmd" / "fx" / "zz.go").write_text('//go:build pprof\n\npackage main\n')
+
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+
+    assert main["reason"].startswith(
+        "It imports net/http/pprof: start it with pprof served on localhost:6060"
+    )
+    (tmp_path / "cmd" / "fx" / "debug.go").write_text(
+        '//go:build pprof\n\npackage main\n\nimport _ "net/http/pprof"\n'
+    )
+    (main,) = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx"])
+    assert "`go run -tags pprof ./cmd/fx`" in main["reason"]
+
+
+def test_only_the_main_package_that_serves_gets_the_server_recipe(tmp_path: Path, registered) -> None:
+    _go(tmp_path)
+    registered("pprof")
+    (tmp_path / "cmd" / "server").mkdir()
+    (tmp_path / "cmd" / "server" / "main.go").write_text(SERVER_MAIN)
+    # A comment naming the import serves nothing.
+    (tmp_path / "cmd" / "server" / "doc.go").write_text(
+        'package main\n\n/*\nimport _ "net/http/pprof"\n*/\n'
+    )
+
+    tool, server = _targets_go(tmp_path, RuntimeInputs(), ["cmd/fx", "cmd/server"])
+
+    # ``cmd/fx`` runs and exits: a sibling server says nothing about it.
+    assert (tool["workload"], tool["command"]) == ("go run ./cmd/fx", None)
+    assert server["command"].startswith("go tool pprof -proto")
+    assert "`go run -tags pprof ./cmd/server`" in server["reason"]

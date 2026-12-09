@@ -606,6 +606,17 @@ def test_no_wait_owner_under_a_quarter_of_the_run_or_mostly_busy() -> None:
         assert _workloads([run], {"r1": costs}) == [], name
 
 
+def test_a_wait_owner_owns_no_more_than_the_runs_waits() -> None:
+    # py-spy: a caller blocked 60% of the run on a future whose work a sampled
+    # thread ran, which the run's waits leave out, and 10% on a real lock.
+    run = _run(total=1000, samples=2000, split=(300, 100, 0))
+    caller = _waiter("submit", total=700, wait=0.99)
+    assert _workloads([run], {"r1": [caller]}) == []
+    # The same caller in a run whose waits hold it ranks as before.
+    held = _run(total=1000, samples=2000, split=(300, 700, 0))
+    assert [w["symbol_id"] for w in _workloads([held], {"r1": [caller]})] == ["src/m.py::submit"]
+
+
 def test_two_functions_sharing_the_waits_both_rank_most_waits_first() -> None:
     # A cold `hermes --version`: `git status` in one function, the update check in another.
     run = _run(total=6.0, samples=290, unit="s", split=(0.02, 5.8, 0.15))

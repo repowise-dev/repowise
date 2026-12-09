@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -27,6 +28,7 @@ from repowise.cli.commands._report_ingest import (
     refuse_partial,
     report_stored_partial,
 )
+from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
     ensure_repowise_dir,
     get_db_url_for_repo,
@@ -46,6 +48,7 @@ from repowise.core.evidence.add import (
     evidence_paths,
     evidence_report_dir,
     prepare_evidence_files,
+    read_kind,
 )
 from repowise.core.evidence.ci_snippet import CI_KINDS
 from repowise.core.evidence.format_v1 import VALUE_KINDS
@@ -105,7 +108,14 @@ def evidence_group() -> None:
 
 @evidence_group.command("add")
 @click.argument("files", metavar="FILE...", nargs=-1, required=True, type=click.Path(path_type=Path))
-@click.option("--workload", "workload", required=True, help="What ran, e.g. 'cli build'.")
+@click.option(
+    "--workload",
+    "workload",
+    default=None,
+    help="What ran, e.g. 'cli build'. Required, except for an error file that names one "
+    "service (an OpenTelemetry service.name, a repowise-sentry export's project): its "
+    "name is used.",
+)
 @click.option(
     "--command",
     "command",
@@ -133,6 +143,13 @@ def evidence_group() -> None:
     default=None,
     type=click.Path(file_okay=False, path_type=Path),
     help="The checkout the run used. Defaults to the repository root.",
+)
+@click.option(
+    "--runtime-root",
+    default=None,
+    help="The directory a profile's code ran from, as the runtime saw it, when not the "
+    "checkout: a container's /app, a deploy's /srv/api. Frames are read under it and "
+    "joined to the checkout's files. Defaults to the checkout.",
 )
 @click.option(
     "--dirty/--clean",
@@ -192,11 +209,12 @@ def evidence_group() -> None:
 @format_option()
 def evidence_add(
     files: tuple[Path, ...],
-    workload: str,
+    workload: str | None,
     command: str | None,
     workload_class: str | None,
     commit: str | None,
     checkout_root: Path | None,
+    runtime_root: str | None,
     dirty: bool | None,
     environment: str | None,
     input_format: str | None,
@@ -216,7 +234,7 @@ def evidence_add(
     hyperfine or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
-    psql --csv), detected from its content. Several
+    psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
     profiles (a parent process and its workers, or a directory holding one file
     per process) merge into one run; they must share a format, unit, tool and
     clock.
@@ -225,7 +243,8 @@ def evidence_add(
     Gradle report directory, or a quoted glob such as '**/target/surefire-reports/*.xml'
     for one directory per module) read as one run; other files beside them are left out.
     A profile's frames join to the indexed functions only under the checkout
-    root, each checked by a second signal; the rest are counted by reason.
+    root (or --runtime-root, where the code ran), each checked by a second
+    signal; the rest are counted by reason.
     v1 entries name their function (path, qualified name, line) and match
     exactly. Evidence from another commit than HEAD keeps its commit and
     reads as stale; it is never re-mapped. The production class is set only
@@ -239,12 +258,14 @@ def evidence_add(
         repowise evidence add prof.speedscope.json --workload "cli build" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add prof.speedscope.json --workload "format" --command "black src" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add stacks.txt --workload "api" --class load_test --value-kind cpu --commit $(git rev-parse HEAD)
+        repowise evidence add api.pprof --workload "api" --class load_test --runtime-root /app --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "pytest bench" --class benchmark --commit $(git rev-parse HEAD)
         repowise evidence add bench.json --workload "go bench" --class benchmark --format json
         repowise evidence add parent.json worker-1.json worker-2.json --workload "build" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add .repowise/node-app --workload "node app" --class entry_point --commit $(git rev-parse HEAD)
         repowise evidence add target/surefire-reports --workload "maven tests" --class unit_test --commit $(git rev-parse HEAD)
         repowise evidence add statements.csv --workload "prod db"
+        repowise evidence add traces.json --runtime-root /app
 
     Exits 1 when nothing was stored, 2 on a usage error.
     """
@@ -252,12 +273,19 @@ def evidence_add(
     notices = notice_console(fmt)
     commit = commit.lower() if commit is not None else None
     named_environment = environment
+    # The options left out, so a refusal of one reads as missing, not invalid.
+    unset = _unset(
+        ("--workload", workload), ("--command", command), ("--class", workload_class),
+        ("--commit", commit), ("--checkout-root", checkout_root), ("--runtime-root", runtime_root),
+        ("--environment", environment), ("--input-format", input_format),
+        ("--value-kind", value_kind), ("--measured-at", measured_at), ("--window", window),
+    )
     try:
         check_options(
             workload, workload_class, environment or detect_environment(), commit, command=command
         )
     except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+        _refuse(exc, fmt, unset)
 
     repo_path = _resolve_repo(repo, notices)
     said, ran_at = _said_or_ran(measured_at)
@@ -270,6 +298,7 @@ def evidence_add(
             workload_class=workload_class,
             commit=commit,
             checkout_root=checkout_root,
+            runtime_root=runtime_root,
             dirty=dirty,
             environment=named_environment,
             input_format=input_format,
@@ -281,20 +310,20 @@ def evidence_add(
             window=window,
         )
     except EvidenceRefusedError as exc:
-        _refuse(exc, fmt)
+        _refuse(exc, fmt, unset)
     if payload["stored"]:
         _refresh_agent_files(repo_path, notices)
     if fmt == "json":
         emit_json(payload)
     if not payload["stored"]:
-        raise click.exceptions.Exit(1)
+        raise with_reason(click.exceptions.Exit(1), payload.get("reason") or "not_stored")
 
 
 def add_run(
     files: tuple[Path, ...],
     *,
     repo_path: Path,
-    workload: str,
+    workload: str | None,
     command: str | None,
     workload_class: str | None,
     commit: str | None,
@@ -308,6 +337,7 @@ def add_run(
     measured_at: datetime | None = None,
     ran_at: datetime | None = None,
     window: tuple[datetime, datetime] | None = None,
+    runtime_root: str | None = None,
 ) -> dict[str, Any]:
     """Read *files* as one run and store it: ``evidence add`` after its options
     are checked, also run by ``perf profile``. Returns the JSON payload; raises
@@ -316,13 +346,18 @@ def add_run(
     *environment* is the one named, None for the detected one. *measured_at*
     is the run's time as said; else the time the file records, else *ran_at*
     (:func:`~repowise.core.evidence.add.store_evidence`). *window* is the
-    wall-clock window the run covers, for a file that states none."""
+    wall-clock window the run covers, for a file that states none. *runtime_root*
+    is the directory the profiled code ran from, when not the checkout.
+    *workload* None takes the one an error file names (:func:`_file_workload`)."""
     named_environment = environment
     environment = environment or detect_environment()
     ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
-        raise click.BadParameter(f"{root} is not a directory.", param_hint="--checkout-root")
+        raise with_reason(
+            click.BadParameter(f"{root} is not a directory.", param_hint="--checkout-root"),
+            "invalid_checkout_root",
+        )
 
     from repowise.core.repo_config import load_repo_config
 
@@ -332,12 +367,16 @@ def add_run(
     prepared = _read_run(
         files, root, max_file_mb,
         commit=commit, dirty=dirty, input_format=input_format, value_kind=value_kind,
+        runtime_root=runtime_root,
     )
+    if workload is None:
+        workload = _file_workload(prepared)
     # The class the file's kind takes, refused before the index is opened (a
     # converted profile is a profile).
-    stored_class, why = run_class(prepared.doc.kind if prepared.doc else "profile", workload_class)
+    stored_class, why = run_class(read_kind(prepared), workload_class)
     if why is not None:
-        raise click.BadParameter(why, param_hint="--class")
+        reason = "missing_class" if workload_class is None else "invalid_class"
+        raise with_reason(click.BadParameter(why, param_hint="--class"), reason)
     if stored_class == "production" and named_environment is None:
         # Production ran where users are, not on the machine adding the file.
         environment = "production"
@@ -359,6 +398,30 @@ def add_run(
     )
 
 
+def _file_workload(prepared: PreparedEvidence) -> str:
+    """The workload an error file names (its one service), for a run added with
+    no ``--workload``; every other file, and one naming none, needs the option."""
+    from repowise.core.evidence.error_convert import file_workload
+    from repowise.core.evidence.format_v1 import EvidenceFormatError
+
+    named = None
+    if prepared.errors is not None:
+        try:
+            named = file_workload(prepared.errors)
+        except EvidenceFormatError as exc:
+            raise EvidenceRefusedError("invalid_evidence", str(exc), exc.hint) from None
+    if named is None:
+        raise with_reason(
+            click.MissingParameter(
+                ctx=click.get_current_context(silent=True),
+                param_hint="'--workload'",
+                param_type="option",
+            ),
+            "missing_workload",
+        )
+    return named
+
+
 def _read_run(
     files: tuple[Path, ...],
     root: Path,
@@ -368,16 +431,17 @@ def _read_run(
     dirty: bool | None,
     input_format: str | None,
     value_kind: str | None,
+    runtime_root: str | None = None,
 ) -> PreparedEvidence:
     """Read and check *files* as one run, each refused by size before it is read."""
     try:
         paths = evidence_paths(files)
     except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+        raise _unreadable(exc) from None
     try:
         heads = [_size_and_head(path) for path in paths]
     except OSError as exc:
-        raise click.BadParameter(f"cannot read {exc.filename or 'FILE'}: {exc.strerror}", param_hint="FILE") from None
+        raise _unreadable(exc) from None
     # Checked before reading, so a file too large is never loaded.
     for path, (size, head) in zip(paths, heads, strict=True):
         check_file_size(size, max_file_mb, str(path), head)
@@ -391,6 +455,7 @@ def _read_run(
         value_kind=value_kind,
         # Again on the bytes read, which a file replaced since the check can change.
         max_file_mb=max_file_mb,
+        runtime_root=runtime_root,
     )
 
 
@@ -420,6 +485,12 @@ def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
         )
 
 
+def _unreadable(exc: OSError) -> click.BadParameter:
+    """The usage error for a FILE that could not be read."""
+    message = f"cannot read {exc.filename or 'FILE'}: {exc.strerror}"
+    return with_reason(click.BadParameter(message, param_hint="FILE"), "unreadable_file")
+
+
 def _size_and_head(path: Path) -> tuple[int, bytes]:
     """*path*'s size and the first bytes its format is sniffed from."""
     from repowise.core.evidence.profile_formats import SNIFF_BYTES
@@ -428,12 +499,28 @@ def _size_and_head(path: Path) -> tuple[int, bytes]:
         return os.fstat(f.fileno()).st_size, f.read(SNIFF_BYTES)
 
 
-def _refuse(exc: EvidenceRefusedError, fmt: str) -> NoReturn:
-    """A usage error for an option at fault, else the refusal for the file."""
+def _refuse(exc: EvidenceRefusedError, fmt: str, unset: Collection[str] = ()) -> NoReturn:
+    """A usage error for an option at fault, else the refusal for the file.
+    *unset* names the options left out, whose refusal is recorded as missing."""
     if exc.option is not None:
-        raise click.BadParameter(str(exc), param_hint=exc.option) from None
+        reason = _option_reason(exc.option, missing=exc.option in unset)
+        raise with_reason(click.BadParameter(str(exc), param_hint=exc.option), reason) from None
     emit_refusal(exc.code, str(exc), fmt, remedy=exc.hint)
     raise exc  # unreachable: emit_refusal exits
+
+
+def _unset(*options: tuple[str, object]) -> set[str]:
+    """The names of *options* given no value."""
+    return {name for name, value in options if value is None}
+
+
+def _option_reason(option: str, *, missing: bool = False) -> str:
+    """``invalid_<option>`` (``missing_<option>`` for one left out) for the option
+    a refusal names: ``--checkout-root`` -> ``invalid_checkout_root``, ``FILE`` ->
+    ``invalid_file``. The name comes from the code that refused it, never from
+    what was typed."""
+    prefix = "missing_" if missing else "invalid_"
+    return prefix + option.lstrip("-").replace("-", "_").lower()
 
 
 async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
@@ -505,7 +592,8 @@ async def _store(
         )
     for warning in payload.get("warnings", ()):
         notices.print(f"[yellow]{escape(warning['message'])} {escape(warning['remedy'])}[/yellow]")
-    _report_uncommitted(notices, payload["skipped"])
+    # A refusal before the join (the error workload cap) carries no counts.
+    _report_uncommitted(notices, payload.get("skipped", {}))
     if payload["stored"]:
         _report_stored(
             notices,
@@ -530,7 +618,7 @@ async def _store(
             "function as the qualified name repowise indexed",
             out=notices,
         )
-    else:
+    elif payload["reason"] != "max_workloads":
         notices.print("[red]No entry matched an indexed function, so nothing was stored.[/red]")
     if not payload["stored"] and payload.get("remedy"):
         notices.print(f"[yellow]{escape(payload['remedy'])}[/yellow]")
@@ -607,14 +695,64 @@ def _report_conversion(notices: Any, name: str, summary: dict[str, Any], profile
     if idle and round(idle, 2) > 0:
         # Threads parked waiting for work, no repo frame on them: out of the run's total.
         of_run += f" (idle threads left out: {idle:.0%} of the time recorded)"
-    skipped = "no repo frames" if rate is None else f"{rate:.0%} of repo frame time skipped"
-    reasons = ", ".join(
-        f"{reason} {part:.0%}" for reason, part in summary["skipped_share_by_reason"].items()
-    )
+    unowned = summary.get("unowned_libraries") or {}
+    if unowned:
+        # Library time no row holds: no repo frame is on its stacks.
+        named = ", ".join(f"{name} {share:.0%}" for name, share in unowned.items())
+        their = "its stacks" if len(unowned) == 1 else "their stacks"
+        of_run += escape(f"; {named} of the run, with no repo function on {their}")
     merged = f" ({profiles} profiles merged into one run)" if profiles > 1 else ""
     notices.print(
-        f"Converted {escape(name)}{merged}: {split} of {of_run}; {skipped}"
-        + (f" ({escape(reasons)})." if reasons else ".")
+        f"Converted {escape(name)}{merged}: {split} of {of_run}; "
+        f"{escape(_skipped_words(rate, summary['skipped_share_by_reason']))}."
+    )
+
+
+#: Skip reasons of files under the checkout that nobody here maintains: their
+#: frames are charged to the repo function that called them, never repo frames.
+_LEFT_OUT_FILES = ("vendored", "generated")
+_LEFT_OUT = (*_LEFT_OUT_FILES, "compiler_made")
+
+
+def _skipped_words(rate: float | None, by_reason: dict[str, float]) -> str:
+    """How much repo frame time did not join, by reason. Vendored and generated
+    files under the checkout (a ``node_modules`` beside the code) and
+    compiler-made JVM methods are no repo frames, so the share is over the rest
+    and they are named apart."""
+    if rate is None:
+        return "no repo frames"
+    left_out = [r for r in _LEFT_OUT if r in by_reason]
+    if not left_out:
+        reasons = ", ".join(f"{reason} {part:.0%}" for reason, part in by_reason.items())
+        return f"{rate:.0%} of repo frame time skipped" + (f" ({reasons})" if reasons else "")
+    file_reasons = [r for r in _LEFT_OUT_FILES if r in by_reason]
+    has_compiler = "compiler_made" in by_reason
+    own = 1.0 - sum(by_reason[r] for r in left_out)
+    if own < 0.005:  # under the rounding of the shares: nothing left to read over
+        parts = []
+        if file_reasons:
+            parts.append(f"{' and '.join(file_reasons)} files")
+        if has_compiler:
+            parts.append("compiler-made bridge and accessor methods")
+        return f"almost all frame time under the checkout is in {' and '.join(parts)} (charged to their callers)"
+    reasons = ", ".join(
+        f"{reason} {part / own:.0%}"
+        for reason, part in by_reason.items()
+        if reason not in _LEFT_OUT
+    )
+    skipped = max(rate - (1.0 - own), 0.0) / own
+    clauses = []
+    if file_reasons:
+        clauses.append(
+            f"{' and '.join(file_reasons)} files under the checkout left out (charged to their callers)"
+        )
+    if has_compiler:
+        clauses.append("compiler-made bridge and accessor methods charged to their callers")
+    return (
+        f"{skipped:.0%} of repo frame time skipped"
+        + (f" ({reasons})" if reasons else "")
+        + ", "
+        + ", ".join(clauses)
     )
 
 
@@ -683,12 +821,10 @@ def _report_stored(
 ) -> None:
     """Print what was stored, what was left out and whether it reads as current."""
     verb = "Restamped" if restamped else "Stored"
-    commit = summary["commit_sha"]
-    at = commit[:12] if commit else "an unknown deployed commit"
     notices.print(
         f"[green]{verb} {summary['kind']} evidence for {escape(summary['workload'])}[/green]"
         f"{escape(_production_window(summary))}: {stored} of {summary['entries']} entries "
-        f"stored at {at}."
+        f"{_stored_at(summary)}."
     )
     labels = (("Skipped", summary["skipped"]), ("Kept without a function", summary["unlinked"]))
     for label, counts in labels:
@@ -707,6 +843,19 @@ def _report_stored(
     if summary.get("low_signal"):
         notices.print(_low_signal_note(summary["low_signal"]).strip())
     _report_staleness(notices, summary, index_commit)
+
+
+def _stored_at(summary: dict[str, Any]) -> str:
+    """``stored at <commit>``; for an error run, which spans deploys, how many
+    samples were checked at their own release and how many named none (one
+    whose release git cannot read gets its own warning)."""
+    checked = summary.get("samples_checked")
+    if checked is None:
+        commit = summary["commit_sha"]
+        return f"stored at {commit[:12] if commit else 'an unknown deployed commit'}"
+    words = f"stored; {checked} sample{'' if checked == 1 else 's'} checked at their own release"
+    unknown = summary["unlinked"].get("release_unknown")
+    return words + (f", {unknown} with none (release_unknown)" if unknown else "")
 
 
 #: Skip reasons that mean the profiled code had uncommitted edits.
@@ -796,7 +945,13 @@ def evidence_setup_command(repo: str | None, write: bool, ci: str | None, fmt: s
         repowise evidence setup --write --ci gitlab
     """
     if ci is not None and not write:
-        raise click.UsageError("--ci names the file --write writes; add --write.")
+        raise with_reason(
+            click.UsageError(
+                f"--ci names the file --write writes; add --write: "
+                f"repowise evidence setup --write --ci {ci}"
+            ),
+            "ci_needs_write",
+        )
     _print_setup(repo, fmt, write=write, ci=ci, command="evidence")
 
 
@@ -843,7 +998,23 @@ def _print_setup(
     for unit in plan["units"]:
         for line in _setup_lines(unit):
             notices.print(line)
+    _print_errors(plan, notices)
     _print_next(plan, notices)
+
+
+def _print_errors(plan: dict[str, Any], notices: Any) -> None:
+    """The error tracker offer, unless ``next_call`` already is it (then it has no steps here)."""
+    from repowise.core.evidence.setup import ERROR_TRACKERS
+
+    errors = plan.get("errors")
+    if errors is None or "steps" not in errors:
+        return
+    tracker = ERROR_TRACKERS[errors["source"]]
+    notices.print(
+        f"[bold]Production errors[/bold]: {tracker} is declared in "
+        f"{escape(', '.join(errors['declared_in']))}. {escape(errors['purpose'])}"
+    )
+    _print_call_body(errors, notices)
 
 
 def _print_next(plan: dict[str, Any], notices: Any) -> None:
@@ -854,11 +1025,7 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
     if call is None:
         return
     notices.print(f"[bold]Next[/bold]: {escape(call['purpose'])}")
-    for step in call["steps"]:
-        env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
-        notices.print(
-            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
-        )
+    _print_call_body(call, notices)
     if call.get("fallback"):
         notices.print(
             f"[bold]If the program cannot run here[/bold]: {escape(call['fallback']['purpose'])} "
@@ -868,6 +1035,17 @@ def _print_next(plan: dict[str, Any], notices: Any) -> None:
         optional = call["optional"]
         notices.print(f"[bold]Optional[/bold]: {escape(', '.join(optional['workloads']))}. "
                       f"{escape(optional['purpose'])}")
+
+
+def _print_call_body(call: dict[str, Any], notices: Any) -> None:
+    """A call's Collector config, when it has one, then its steps."""
+    if call.get("collector"):
+        notices.print(f"  [dim]add to the Collector's config:[/dim]\n[cyan]{escape(call['collector'])}[/cyan]")
+    for step in call["steps"]:
+        env = f" with {_env_words(step['env'])} in its environment" if step.get("env") else ""
+        notices.print(
+            f"  [dim]in {escape(step['cwd'])}{escape(env)}[/dim]\n    [cyan]{escape(step['run'])}[/cyan]"
+        )
 
 
 def _write_ci(repo_path: Path, snippet: dict[str, Any], fmt: str) -> None:
@@ -962,11 +1140,27 @@ def _setup_lines(unit: dict[str, Any]) -> list[str]:
     if cov["ingest"]:
         lines.append(f"  ingest (from the repository root): [cyan]{escape(cov['ingest'])}[/cyan]")
     lines += _timings_lines(unit.get("test_timings"))
-    for target in unit.get("runtime", ()):
+    return lines + _runtime_lines(unit.get("runtime", ()), set(cov["prerequisites"] if cov["command"] else ()))
+
+
+def _runtime_lines(targets: Iterable[dict[str, Any]], shown: set[str]) -> list[str]:
+    """Each runtime target in words, after the install steps it needs that *shown* does not hold.
+
+    A target with a reason never reaches ``next_call``, whose steps carry the installs, so
+    its own (``dotnet tool install --global dotnet-trace``) would otherwise go unprinted.
+    Each step prints once per unit; removing an older profile is ``perf profile``'s own step.
+    """
+    from repowise.core.evidence.setup import CLEAN_STEP
+
+    lines: list[str] = []
+    for target in targets:
         head = f"  {target['class']} [bold]{escape(target['workload'])}[/bold]"
         if not target["command"]:
             lines.append(f"{head}: [yellow]{escape(target['reason'])}[/yellow]")
             continue
+        needs = [p for p in target.get("prerequisites") or () if p not in shown and not p.startswith(CLEAN_STEP)]
+        shown.update(needs)
+        lines += [f"  needs: [cyan]{escape(p)}[/cyan]" for p in needs]
         lines.append(f"{head}: [cyan]{escape(target['command'])}[/cyan]")
         if target["reason"]:
             lines.append(f"    [yellow]{escape(target['reason'])}[/yellow]")
@@ -989,7 +1183,6 @@ async def _stored_inputs(
     its plan and no empty store is left behind.
     """
     from repowise.cli.helpers import StaleIndexError, repo_index_session
-    from repowise.core.evidence.runtime_setup import load_runtime_inputs
     from repowise.core.evidence.setup import DOCTOR_COMMAND, UPDATE_COMMAND
     from repowise.core.persistence.crud.analysis.coverage import load_newest_ingest
     from repowise.core.persistence.crud.build_units import load_build_units
@@ -1004,7 +1197,7 @@ async def _stored_inputs(
                 ingest = await load_newest_ingest(session, repo_id)
                 commit = ingest.ingested_commit_sha if ingest is not None else None
                 units = await load_build_units(session, repo_id)
-                inputs = await load_runtime_inputs(session, repo_id) if runtime else None
+                inputs = await _runtime_inputs(session, repo_id) if runtime else None
                 return True, units, commit, inputs, None, DOCTOR_COMMAND
     except StaleIndexError as exc:
         # Written by an older repowise and not repairable in place; its message says to update.
@@ -1012,6 +1205,29 @@ async def _stored_inputs(
     # The session swallows read errors; ask once more to tell a store that
     # does not hold this repository from one that cannot be read.
     return False, None, None, None, await _index_read_error(repo_path), DOCTOR_COMMAND
+
+
+async def _runtime_inputs(session: Any, repo_id: str) -> Any:
+    """The stored runtime inputs, with the error trackers still to connect.
+
+    A failed read of those costs only the offer, never the plan.
+    """
+    from dataclasses import replace
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.evidence.runtime_setup import (
+        load_runtime_inputs,
+        unconnected_error_reporters,
+    )
+
+    inputs = await load_runtime_inputs(session, repo_id)
+    try:
+        async with session.begin_nested():
+            reporters = await unconnected_error_reporters(session, repo_id)
+    except SQLAlchemyError:
+        return inputs
+    return replace(inputs, error_reporters=reporters)
 
 
 async def _index_read_error(repo_path: Path) -> str | None:
@@ -1091,6 +1307,8 @@ def _status_line(run: dict[str, Any]) -> str:
     """One workload's newest run, in words; an unknown value says so, never 0."""
     from repowise.core.evidence.status import split_words
 
+    if run.get("errors") is not None:
+        return _errors_line(run)
     split = split_words(run)
     if split is None:
         # A profile stored before the split was recorded; other kinds have none.
@@ -1118,6 +1336,30 @@ def _status_line(run: dict[str, Any]) -> str:
         + (
             f"\n  [yellow]Ranks no function: {escape(run['unranked'])}.[/yellow]"
             if run.get("unranked")
+            else ""
+        )
+    )
+
+
+def _errors_line(run: dict[str, Any]) -> str:
+    """A production error run: its groups, its window, and how many name the
+    function they were raised in; how to set the release when samples have none."""
+    from repowise.core.evidence.error_groups import RELEASE_REASONS
+
+    errors = run["errors"]
+    window = run.get("window") or {}
+    start, end = (window.get(k) for k in ("start", "end"))
+    over = f" over {start[5:10]}..{end[5:10]}" if start and end else ""
+    unchecked = sum(n for reason, n in errors["unplaced"].items() if reason in RELEASE_REASONS)
+    return (
+        f"[bold]{escape(run['workload'])}[/bold] (errors, {escape(run['environment'])}): "
+        f"{errors['groups']:,} group{'' if errors['groups'] == 1 else 's'}{over}, "
+        f"{errors['placed']:,} placed on a function."
+        + (
+            f"\n  [yellow]{unchecked:,} {'group places' if unchecked == 1 else 'groups place'} "
+            "no frame: set the SDK's release to the "
+            "deployed commit SHA and fetch that commit here.[/yellow]"
+            if unchecked
             else ""
         )
     )
@@ -1159,6 +1401,22 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
         await engine.dispose()
 
 
+async def _add_error_tallies(session: Any, workloads: list[dict[str, Any]]) -> None:
+    """Give each error run its groups, how many name a function, and the rest
+    by reason; every other run is left as it is. One read."""
+    from repowise.core.persistence.crud import error_group_tally
+
+    errors = [w for w in workloads if w["kind"] == "error_event"]
+    tally = await error_group_tally(session, [w["run_id"] for w in errors])
+    for workload in errors:
+        by_reason = tally.get(workload["run_id"], {})
+        workload["errors"] = {
+            "groups": sum(by_reason.values()),
+            "placed": by_reason.get(None, 0),
+            "unplaced": dict(sorted((k, v) for k, v in by_reason.items() if k)),
+        }
+
+
 async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
     from repowise.core.evidence.compare import comparison_payload
     from repowise.core.evidence.compare_history import load_comparisons
@@ -1180,6 +1438,7 @@ async def _status(repo_path: Path, *, compare: bool = False) -> dict[str, Any]:
             # Only a profile run that ranks nothing, so every other entry is unchanged.
             if workload["run_id"] in notes:
                 workload["unranked"] = notes[workload["run_id"]]
+        await _add_error_tallies(session, out["workloads"])
         if compare:
             found = await load_comparisons(session, repo_row.id, repo_path)
             out["compare"] = [comparison_payload(c) for c in found]

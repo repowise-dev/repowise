@@ -29,21 +29,34 @@ export function findAction(
   return null;
 }
 
+/** Core's title for the `evidence_found` step that names an error tracker and no files. */
+const ERRORS_STEP = /^Connect production errors from (.+)$/;
+
+/** The error tracker an `evidence_found` step asks to connect; null for any other step. */
+export function errorsTrackerOf(step: Pick<NextAction, "title"> | null): string | null {
+  return ERRORS_STEP.exec(step?.title ?? "")?.[1] ?? null;
+}
+
 /**
- * Whether runtime evidence is stored for the repo, and the profile or
- * benchmark files the `evidence_found` step names. Null until both reads
+ * Whether runtime evidence is stored for the repo, the profile or benchmark
+ * files the `evidence_found` step names, and the error tracker it names when
+ * the code reports to one and no error run is stored. Null until both reads
  * settle, or when the evidence status cannot be read, so a view stays silent
  * instead of guessing.
  */
 export function useRuntimeEvidence(
   repoId: string,
-): { connected: boolean; found: string[] } | null {
+): { connected: boolean; found: string[]; errorsTracker: string | null } | null {
   const connected = useEvidenceConnected(repoId);
   const { data: actions, error } = useRepoActions(repoId);
   if (connected === null) return null;
   if (!actions && !error) return null;
   const step = findAction(actions, "evidence_found");
-  return { connected, found: step?.details.map((d) => d.path) ?? [] };
+  return {
+    connected,
+    found: step?.details.map((d) => d.path) ?? [],
+    errorsTracker: errorsTrackerOf(step),
+  };
 }
 
 /**

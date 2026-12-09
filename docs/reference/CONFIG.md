@@ -86,6 +86,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
 | `follow_renames` | `false` |  | Follow files across renames in git history. |  |
+| `commit_graph` | `true` |  | Keep a changed-path commit graph in the repo's .git (objects/info/commit-graphs), so blame and file history read less of a long history. Off leaves .git untouched. |  |
 | `sql_dialect` | unset |  | SQL dialect for parsing .sql files (a sqlglot name such as postgres). |  |
 | `compile_commands` | unset |  | Where compile_commands.json is, for C and C++ include paths: the file or its folder, relative to the repo root or absolute. Unset: the repo root, then build/. |  |
 | `forges.hosts` | `{}` |  | Which forge a self-hosted git host is: host to github, gitlab, azure, bitbucket or generic. |  |
@@ -928,10 +929,12 @@ agent_provenance:
 ## The `evidence:` block
 
 Caps on the runtime evidence `repowise evidence add` stores (profiles,
-benchmark results, test timings, query counts). A capped run keeps its
-costliest entries and counts the rest, so a reader shows them as unknown,
-never as zero. How evidence is collected and joined:
-[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md).
+benchmark results, test timings, query counts, production statement and route
+windows), and the bars a measured function clears to be ranked and to lead. A
+capped run keeps its costliest entries and counts the rest, so a reader shows
+them as unknown, never as zero. How evidence is collected and joined:
+[RUNTIME_EVIDENCE.md](../layers/RUNTIME_EVIDENCE.md) and
+[architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
 <!-- BEGIN GENERATED settings:evidence (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does |
@@ -941,6 +944,7 @@ never as zero. How evidence is collected and joined:
 | `max_rows_per_run` | `30000` | >= 1 | Most benchmark, test or query rows stored from one run; the rest are counted. |
 | `history_runs` | `20` | >= 1 | Runs kept per workload and environment for each evidence kind; oldest go first. |
 | `max_runs` | `50` | >= 1 | Runs kept per evidence kind across all workloads; oldest go first, but each workload and environment always keeps its newest run, so the kind can exceed this by up to the number of workloads. |
+| `errors.max_workloads` | `20` | >= 1 | Most production error workloads (a Sentry project or an OpenTelemetry service, per environment) stored. A run of one more is not stored. Every workload keeps its newest run, so this bounds the error store. |
 | `rank_top_n` | `10` | >= 1 | A measured function is ranked when it is among this many production functions with the most self time in its run (built-ins and libraries it calls included, waits excluded). |
 | `rank_min_samples` | `30` | >= 1 | Fewest self samples on a function for it to be ranked; below this the run has not enough samples in repo code. Runs that count no samples rank by their order alone. |
 | `lead_min_share` | `0.025` | 0-1 | Self share of the run's time a ranked function needs to count as a measured cost from one run. |
@@ -970,7 +974,6 @@ issues and runs only once `REPOWISE_PLUGIN_FORGE_TOKEN` is set (see
 <!-- BEGIN GENERATED settings:plugins (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does | Env var |
 |-----|---------|--------------|---------|
-| `forge.api_url` | `""` | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. | `REPOWISE_PLUGIN_FORGE_API_URL` (when the file is unset) |
 | `forge.bug_labels` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` (when the file is unset) |
 <!-- END GENERATED settings:plugins -->
 
@@ -1541,6 +1544,10 @@ Keys resolve in order:
 | `OLLAMA_EMBEDDING_MODEL` | Ollama embedding model; also selects the `ollama` embedder |
 | `OLLAMA_EMBEDDING_DIMS` | Ollama output dimensions (optional; inferred from the model) |
 
+- `repowise config list --area generation` warns when an Ollama dimension
+  override exceeds the known native width of the model selected by automatic
+  reindexing. With `--format json`, the warning appears in the `warnings` array
+  when present.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 30 seconds for `ollama`, 10 elsewhere.
   Raise it for a local endpoint: one request embeds a whole batch, and an
   expired batch shows only as `N/N items failed to embed`.
@@ -1725,7 +1732,7 @@ as a masked CI/CD variable ([CI.md](../start/CI.md#gitlab)).
 | Variable | Default | What it does | Config key |
 |----------|---------|--------------|------------|
 | `REPOWISE_PLUGIN_FORGE_TOKEN` | unset | GitHub or GitLab token that can read this repository's pull or merge requests and issues. Setting it turns on the built-in forge issue source. |  |
-| `REPOWISE_PLUGIN_FORGE_API_URL` | unset | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. | `plugins.forge.api_url` (the file wins) |
+| `REPOWISE_PLUGIN_FORGE_API_URL` | unset | API endpoint of a self-managed host: GitHub's GraphQL URL (https://ghe.example.com/api/graphql) or GitLab's API root (https://git.example.com/api/v4), https on the remote's host. Empty reads it from the remote. The token goes there, so it is read from the process environment only, never from the repository's config or .repowise/.env. |  |
 | `REPOWISE_PLUGIN_FORGE_BUG_LABELS` | `[bug, type: bug, type/bug, type::bug, kind/bug, incident]` | Labels that make an issue with no issue type a bug (incident for incident), matched without case. Any other issue is a feature, task or other by its type. | `plugins.forge.bug_labels` (the file wins) |
 <!-- END GENERATED settings:env-plugins -->
 

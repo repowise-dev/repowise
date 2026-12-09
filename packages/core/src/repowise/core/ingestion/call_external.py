@@ -17,6 +17,7 @@ that calls ``jest.mock("m")`` (or ``vi.mock``, ``doMock``,
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from ..code_origin import path_origin
 from .call_inheritance import _EXTERNAL_PREFIX
@@ -45,6 +46,28 @@ _ACTUAL_OF = rb"(?:requireActual|importActual)\s*(?:<[^>()]*>)?\s*\(\s*['\"`]%s[
 _READABLE_FACTORY = re.compile(rb"\s*(?:\)|,\s*(?:async\s*)?(?:\(|function\b))")
 _MOCKS_DIR = "__mocks__"
 _JS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def repo_roots(paths: Iterable[str]) -> frozenset[str]:
+    """Top-level directory and module names of *paths* and of their ``src/``.
+
+    A package call whose module starts with one of these is refused as the
+    repo's own code, so a patch that changes this set re-resolves the files
+    calling into the names that moved.
+    """
+    names: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        for start in (0, 1) if parts[0] == "src" else (0,):
+            if len(parts) > start:
+                names.add(parts[start].split(".", 1)[0])
+    names.discard("src")
+    return frozenset(names)
+
+
+def module_root(ecosystem: str, module: str) -> str:
+    """The first segment of *module*'s package, as :func:`repo_roots` names it."""
+    return package_root(ecosystem, module).split("/", 1)[0]
 
 
 class ExternalCallsMixin:
@@ -195,20 +218,13 @@ class ExternalCallsMixin:
         """
         if ecosystem == "npm" and (module.startswith(_ALIAS_PREFIXES) or module.startswith("@/")):
             return True
-        return package_root(ecosystem, module).split("/", 1)[0] in self._repo_roots()
+        return module_root(ecosystem, module) in self._repo_roots()
 
     def _repo_roots(self) -> frozenset[str]:
         """Top-level directory and module names of the repo and of its ``src/``."""
         roots = getattr(self, "_repo_root_names", None)
         if roots is None:
-            names: set[str] = set()
-            for path in self._parsed_files:  # type: ignore[attr-defined]
-                parts = path.split("/")
-                for start in (0, 1) if parts[0] == "src" else (0,):
-                    if len(parts) > start:
-                        names.add(parts[start].split(".", 1)[0])
-            names.discard("src")
-            roots = self._repo_root_names = frozenset(names)
+            roots = self._repo_root_names = repo_roots(self._parsed_files)  # type: ignore[attr-defined]
         return roots
 
     def _longest_bound_prefix(

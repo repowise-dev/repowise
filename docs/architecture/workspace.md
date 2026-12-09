@@ -147,7 +147,9 @@ links are appended after it.
    orphans. A .NET project's `<Protobuf GrpcServices="Client">` proto provides nothing.
 4. **Type passes**, in `MATCHERS` order: HTTP `gateway_pass` (`gateway_route`),
    `base_resolved_pass`, `candidate_pass` (`unique_path`, `ambiguous_path`, `prefix_stripped`), `segment_pass` (`param_segment`) and `service_pass`; topic
-   `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`).
+   `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
+   `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
+   bare `table` provider when exactly one repo declares it).
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
    operational path (`/health`, `/metrics`, the root) links only to the consumer's
    resolved target repo, or with none to its own repo when its base or host does not

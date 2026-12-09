@@ -449,14 +449,10 @@ async def batch_upsert_graph_node_membership(
         gate=UpsertGate(
             key_column=GraphNodeMembership.node_id,
             columns=_MEMBERSHIP_FIELDS,
-            item_values_fn=lambda kv: {
-                k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS
-            },
+            item_values_fn=lambda kv: {k: v for k, v in kv[1].items() if k in _MEMBERSHIP_FIELDS},
             # Pruned keys are excluded: their rows are gone by the time the
             # upsert runs, and a snapshot never sends a key it just pruned.
-            prefetched={
-                row[0]: row[1:] for row in existing_rows if row[0] in current
-            },
+            prefetched={row[0]: row[1:] for row in existing_rows if row[0] in current},
         ),
         insert_fn=lambda kv: {
             "id": _new_uuid(),
@@ -1169,13 +1165,21 @@ async def get_node_degree_counts(
             if src == node_id:
                 counts["out_degree"] += 1
         return counts
-    in_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.target_node_id == node_id,
+    in_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.target_node_id == node_id,
+        )
     )
-    out_q = select(func.count()).select_from(GraphEdge).where(
-        GraphEdge.repository_id == repository_id,
-        GraphEdge.source_node_id == node_id,
+    out_q = (
+        select(func.count())
+        .select_from(GraphEdge)
+        .where(
+            GraphEdge.repository_id == repository_id,
+            GraphEdge.source_node_id == node_id,
+        )
     )
     if edge_types:
         in_q = in_q.where(GraphEdge.edge_type.in_(edge_types))
@@ -1235,12 +1239,62 @@ async def get_node_degree_by_edge_type(
     return counts
 
 
+def _node_is_excluded_cached(
+    node_id: str,
+    exclude_spec: Any,
+    cache: dict[str, bool],
+) -> bool:
+    cached = cache.get(node_id)
+    if cached is None:
+        from repowise.core.exclusion import node_is_excluded
+
+        cached = node_is_excluded(node_id, exclude_spec)
+        cache[node_id] = cached
+    return cached
+
+
+async def _count_bulk_degrees_excluding(
+    session: AsyncSession,
+    repository_id: str,
+    present: list[str],
+    counts: dict[str, dict[str, int]],
+    edge_types: list[str] | None,
+    exclude_spec: Any,
+) -> dict[str, dict[str, int]]:
+    excluded_cache: dict[str, bool] = {}
+
+    for column, key, end_idx in (
+        (GraphEdge.target_node_id, "in_degree", 1),
+        (GraphEdge.source_node_id, "out_degree", 0),
+    ):
+        for i in range(0, len(present), _BATCH_SIZE):
+            q = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+                GraphEdge.repository_id == repository_id,
+                column.in_(present[i : i + _BATCH_SIZE]),
+            )
+            if edge_types:
+                q = q.where(GraphEdge.edge_type.in_(edge_types))
+            rows = (await session.execute(q)).all()
+            allowed = (
+                row[end_idx]
+                for row in rows
+                if not (
+                    _node_is_excluded_cached(row[0], exclude_spec, excluded_cache)
+                    or _node_is_excluded_cached(row[1], exclude_spec, excluded_cache)
+                )
+            )
+            for node_id in allowed:
+                counts[node_id][key] += 1
+    return counts
+
+
 async def get_node_degree_counts_bulk(
     session: AsyncSession,
     repository_id: str,
     node_ids: list[str],
     *,
     edge_types: list[str] | None = None,
+    exclude_spec: Any = None,
 ) -> dict[str, dict[str, int]]:
     """Return ``node_id -> {in_degree, out_degree}`` for many nodes at once.
 
@@ -1248,7 +1302,7 @@ async def get_node_degree_counts_bulk(
     count per direction). Callers that need degrees for a set of files were
     otherwise forced into an N+1.
 
-    ``edge_types`` narrows the count exactly as it does in
+    ``edge_types`` and ``exclude_spec`` narrow the count exactly as they do in
     :func:`get_node_degree_counts`. The two must stay in step: they are the
     single and bulk halves of one question, and both feed ``file_signals``.
 
@@ -1276,6 +1330,10 @@ async def get_node_degree_counts_bulk(
     if not counts:
         return {}
     present = list(counts)
+    if exclude_spec:
+        return await _count_bulk_degrees_excluding(
+            session, repository_id, present, counts, edge_types, exclude_spec
+        )
     for column, key in (
         (GraphEdge.target_node_id, "in_degree"),
         (GraphEdge.source_node_id, "out_degree"),

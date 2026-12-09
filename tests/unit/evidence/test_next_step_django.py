@@ -93,8 +93,8 @@ def test_a_filtered_per_row_read_says_prefetch_with_to_attr() -> None:
 
 def test_a_queryset_evaluation_alone_never_says_prefetch() -> None:
     # The time may be the rows' own query: a collection read needs a manager frame.
-    step = next_step(_row([ITER]), "python", [_lazy("Order.lines", 'prefetch_related("lines")')])
-    assert step is not None and "N+1" not in step.next
+    finding = _lazy("Order.lines", 'prefetch_related("lines")')
+    assert next_step(_row([ITER]), "python", [finding]) is None
 
 
 def test_a_lone_foreign_key_read_with_no_loop_stays_silent() -> None:
@@ -109,11 +109,8 @@ def test_a_loop_finding_on_another_function_does_not_make_the_read_per_row() -> 
 
 def test_access_kind_disagreeing_with_the_measured_time_never_says_n_plus_one() -> None:
     # The finding reads a forward key, but the run measured only the rows' own query.
-    step = next_step(
-        _row([ITER]), "python", [_lazy("Order.customer", 'select_related("customer")')]
-    )
-    assert step is not None and "N+1" not in step.next
-    assert step.next.startswith("count the queries")
+    finding = _lazy("Order.customer", 'select_related("customer")')
+    assert next_step(_row([ITER]), "python", [finding]) is None
 
 
 def test_a_single_row_read_like_a_footer_first_stays_silent() -> None:

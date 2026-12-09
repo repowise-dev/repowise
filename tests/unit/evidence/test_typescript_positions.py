@@ -229,3 +229,113 @@ def test_compiled_typescript_refuses_only_when_it_is_charged_time(ts_weight, ref
     conv = convert()
     assert [e["function"] for e in conv.document["symbols"]] == ["main"]
     assert conv.document["skipped"]["unsupported_language"] == 2
+
+
+# A store whose only function the run hits is a `const` arrow nested in an
+# indexed function (zustand's setState in createStoreImpl), sharing its name
+# with an interface member the index holds.
+_STORE = [
+    "export interface StoreApi<T> {",  # 1
+    "  setState: (s: T) => void",  # 2
+    "}",  # 3
+    "export const createStore = (init: number) => {",  # 4
+    "  let state = init",  # 5
+    "  const setState: StoreApi<number>['setState'] = (s) => {",  # 6
+    "    state = s",  # 7
+    "  }",  # 8
+    "  return { setState }",  # 9
+    "}",  # 10
+]
+_STORE_COLUMN = _STORE[5].index("(s) =>") + 1
+
+
+def _store_symbols() -> dict[str, list]:
+    return {
+        "src/store.ts": [
+            _sym("src/store.ts", "store.StoreApi.setState", 2, 2, "method"),
+            _sym("src/store.ts", "store.createStore", 4, 10, "function"),
+        ]
+    }
+
+
+def _store_run(column: int = _STORE_COLUMN):
+    url = "file:///w/src/store.ts"
+    # setState runs on its own: createStore returned long before.
+    return read(_profile([(1, "(root)", "", -1, -1, [2]), (2, "setState", url, 5, column - 1, [])], [2, 2]))
+
+
+def _store_reader(source: list[str]):
+    return lambda rel: source if rel == "src/store.ts" else None
+
+
+def test_a_nested_arrow_bound_under_a_type_vouches_for_its_file_alone() -> None:
+    out = accept_source_positions(
+        _store_run(), "/w", _store_symbols(), read_lines=_store_reader(_STORE)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"javascript"}
+
+
+@pytest.mark.parametrize(
+    ("source", "column"),
+    [
+        # No type annotation: a compiler could keep the line, so one function is too few.
+        ([*_STORE[:5], "  const setState = (s) => {", *_STORE[6:]], len("  const setState = ") + 1),
+        # The column is not where the arrow starts: the name collision stands.
+        (_STORE, _STORE_COLUMN + 1),
+        # Another name bound on the line.
+        ([*_STORE[:5], _STORE[5].replace("const setState", "const update"), *_STORE[6:]], _STORE_COLUMN),
+    ],
+)
+def test_a_nested_arrow_does_not_vouch_when_its_line_cannot_single_it_out(source, column) -> None:
+    out = accept_source_positions(
+        _store_run(column), "/w", _store_symbols(), read_lines=_store_reader(source)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"typescript"}
+
+
+def test_a_nested_arrow_run_after_its_function_returned_reads_as_a_closure() -> None:
+    conv = convert_profile(
+        _store_run(), root="/w", symbols_by_file=_store_symbols(), read_lines=_store_reader(_STORE)
+    )
+
+    (row,) = conv.document["symbols"]
+    assert row["function"] == "store.createStore"
+    assert row["inside"] == [
+        {"name": "(own code)", "kind": "own", "share": 1.0,
+         "closure": {"line": 6, "name": "setState", "share": 1.0}}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "at"),
+    [
+        # A function expression: V8 starts it at its parameter list.
+        ("  const setState: StoreApi<number>['setState'] = function (s) {", "(s)"),
+        ("  const setState: StoreApi<number>['setState'] = async (s): Promise<void> => {", "async"),
+    ],
+)
+def test_a_function_expression_bound_under_a_type_vouches_too(line, at) -> None:
+    source = [*_STORE[:5], line, *_STORE[6:]]
+    out = accept_source_positions(
+        _store_run(line.index(at) + 1), "/w", _store_symbols(), read_lines=_store_reader(source)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"javascript"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  const setState: StoreApi<number>['setState'] = (factory())",  # a call, not a function
+        "  const setState: StoreApi<number>['setState'] = (s",  # the parameters do not close here
+    ],
+)
+def test_a_parenthesis_that_opens_no_function_does_not_vouch(line) -> None:
+    source = [*_STORE[:5], line, *_STORE[6:]]
+    out = accept_source_positions(
+        _store_run(line.index("(") + 1), "/w", _store_symbols(), read_lines=_store_reader(source)
+    )
+
+    assert {f.language for f in out.frames if f.path} == {"typescript"}

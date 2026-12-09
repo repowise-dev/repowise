@@ -80,6 +80,25 @@ def test_a_benchmark_measuring_the_function_beats_the_workload_rerun() -> None:
     assert run_verify({"workload_name": "pytest", "workload_class": "unit_test"}) is None
 
 
+def test_a_unit_test_run_a_question_names_reruns_its_tests_under_perf_measure() -> None:
+    run = {"workload_name": "pytest tests/test_x.py", "workload_class": "unit_test"}
+    assert run_verify(run) is None
+    assert run_verify(run, tests_lead=True) == (
+        "repowise perf measure --save before -- pytest tests/test_x.py\n"
+        "repowise perf measure --against before -- pytest tests/test_x.py"
+    )
+    # The stored command is what reran; a name that is no command gets none.
+    stored = {**run, "workload_name": "unit tests", "workload_command": "python -m pytest -q"}
+    assert run_verify(stored, tests_lead=True) == (
+        "repowise perf measure --save before -- python -m pytest -q\n"
+        "repowise perf measure --against before -- python -m pytest -q"
+    )
+    assert run_verify({**run, "workload_name": "unit tests"}, tests_lead=True) is None
+    # Every other class reads as it did.
+    entry = {"workload_name": "repowise status", "workload_class": "entry_point"}
+    assert run_verify(entry, tests_lead=True) == run_verify(entry)
+
+
 def test_the_json_form_holds_every_field_with_its_source() -> None:
     row = _row(benchmark=BENCH).as_dict()
 
@@ -177,16 +196,16 @@ def test_the_text_form_leads_with_the_step_and_ends_with_verify() -> None:
     assert lines[1].startswith("why: ") and "directory walk" in lines[1]
     assert lines[2] == "driven by: status_cmd.py::_workspace_rows 100%"
     assert lines[3] == (
-        "self 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
+        "self with libraries 9% of the run (7% to 11%) · with callees 12% · 63 samples · 2 callers · "
         "owner Ada · last changed 2026-10-03 (abcdef1, #42) · "
         "test that ran it tests/unit/cli/test_status_storage.py::test_sums"
     )
     assert lines[4] == (
         "verify: repowise perf measure --save before "
-        '--check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status '
-        "before the change, then --against before after it"
+        '--check "pytest tests/unit/cli/test_status_storage.py::test_sums" -- repowise status'
     )
-    assert len(lines) == 5
+    assert lines[5] == "        repowise perf measure --against before -- repowise status"
+    assert len(lines) == 6
 
 
 def test_the_mcp_form_is_the_action_with_no_bookkeeping() -> None:
@@ -244,7 +263,8 @@ def test_a_workload_rerun_runs_the_rows_tests_as_its_behaviour_check() -> None:
     assert command == (
         "repowise perf measure --save before --check "
         '"pytest tests/unit/test_status.py::test_empty tests/unit/test_status.py::test_sums" '
-        "-- repowise status before the change, then --against before after it"
+        "-- repowise status\n"
+        "repowise perf measure --against before -- repowise status"
     )
     # No tests, or tests no single command runs: the text is as it always was.
     plain = row_verify(None, "repowise status", "entry_point")
@@ -315,3 +335,97 @@ def test_a_caller_constructing_the_class_is_labelled_on_its_constructor() -> Non
     # No constructing caller: the row and its JSON are as before.
     plain = _row(constructors=()).as_dict()
     assert "constructed_by" not in plain and plain == _row().as_dict()
+
+
+def _closure_inside(*shares: float) -> str:
+    closures = [{"line": 66, "name": "setState", "share": s} for s in shares]
+    return json.dumps(
+        [{"name": f"c{i}", "kind": "library", "share": 0.3, "closure": c} for i, c in enumerate(closures)]
+    )
+
+
+def test_a_row_whose_time_ran_in_its_closure_is_named_as_that_closure() -> None:
+    row = _row(inside_json=_closure_inside(0.3, 0.25)).as_dict()
+
+    assert row["closure"] == {"share": 0.55, "line": 66, "name": "setState"}
+    assert row["label"] == "setState, a closure defined in _index_storage_bytes (line 66)"
+    assert row["sources"]["closure"] == "run_inside"
+    text = row_text(row)
+    assert text[2].startswith("closure: 55% of its time runs in the closure while the function")
+    assert row_compact(row)["label"] == row["label"]
+    assert any(p.startswith("closure: 55%") and p.endswith(f" - {row['label']}") for p in row_why_drivers(row))
+
+
+def test_a_row_mostly_its_own_function_keeps_its_name() -> None:
+    row = _row(inside_json=_closure_inside(0.3, 0.1)).as_dict()
+
+    assert "closure" not in row
+    assert "label" not in row
+    assert not any(line.startswith("closure:") for line in row_text(row))
+
+
+def test_a_closure_with_no_line_or_name_is_named_by_its_method() -> None:
+    inside = json.dumps([{"name": "a", "kind": "own", "share": 0.9, "closure": {"share": 0.7}},
+                         {"name": "b", "kind": "own", "share": 0.4, "closure": {"share": 0.4}}])
+    row = action_row(
+        _measured(symbol_id="src/jobs.py::Runner::deco"), inside_json=inside
+    ).as_dict()
+
+    assert row["closure"] == {"share": 1.0}
+    assert row["label"] == "a closure defined in Runner.deco"
+
+
+def test_several_closures_are_never_named_as_one() -> None:
+    inside = json.dumps([
+        {"name": "a", "kind": "own", "share": 0.3, "closure": {"share": 0.26, "line": 3, "name": "a"}},
+        {"name": "b", "kind": "own", "share": 0.3, "closure": {"share": 0.25, "line": 9, "name": "b"}},
+    ])
+    row = _row(inside_json=inside).as_dict()
+
+    assert row["closure"] == {"share": 0.51, "several": True}
+    assert row["label"] == "closures defined in _index_storage_bytes"
+    assert row_text(row)[2].startswith("closure: 51% of its time runs in closures while")
+
+
+def test_exactly_half_in_closures_is_not_most() -> None:
+    assert "closure" not in _row(inside_json=_closure_inside(0.3, 0.2)).as_dict()
+
+
+def test_a_profile_rows_database_time_reads_as_its_own_line_and_never_in_mcp() -> None:
+    """A profile row's ``database`` is one text line beside its self share; the
+    MCP form leaves it out (the statement group lists the same function)."""
+    measured = NS(
+        symbol_id=FN, run_id="r1", rank=3, self_share=0.05, share_low=0.05, share_high=0.05,
+        total_share=0.05, samples=756, freshness="current",
+    )
+    database = {
+        "run_id": "s1", "workload_name": "db", "share": 0.87, "calls": 1,
+        "total_ms": 41.8, "mean_ms": None, "statements": 1,
+    }
+    row = action_row(measured, database=database).as_dict()
+    assert row["database"] == database and row["sources"]["database"] == "statement_stats"
+    assert row_text(row)[0] == (
+        "database: its statements took 87% of the \"db\" window's statement time "
+        "(1 statement, 1 call)"
+    )
+    assert "database" not in row_compact(row)
+    plain = action_row(measured).as_dict()
+    assert "database" not in plain and not any(t.startswith("database") for t in row_text(plain))
+
+
+def test_a_measured_items_why_puts_its_database_time_before_the_missing_rule() -> None:
+    from repowise.core.analysis.health.fix_first.perf_units import _row_fields
+
+    row = {"share": 0.05, "database": {"workload_name": "db", "share": 0.004}}
+    out = _row_fields(row, "api")
+    assert out["why"] == (
+        '5% of the "api" run is self time here, with the libraries it calls; its statements took under 1% of the "db" '
+        "window's statement time; no rule names what it repeats."
+    )
+    # A window that stored no statement time says nothing.
+    none = _row_fields({"share": 0.05, "database": {"workload_name": "db", "share": None}}, "api")
+    assert none["why"] == (
+        '5% of the "api" run is self time here, with the libraries it calls; '
+        "no rule names what it repeats."
+    )
+    assert [f.label for f in none["facts"]] == ["self time with libraries"]

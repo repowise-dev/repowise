@@ -179,6 +179,8 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 
 A question about speed (what is slow, what to make faster, where the time goes) on a repository with stored runtime evidence leads with the top 3 measured functions in `measured`, from the same rows `get_health(include=["performance"])` lists, with or without a provider. With nothing to lead with, the same question gets a small `measured` block instead: `status` says why (`no_runtime_data`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`, or `no_program_run` when only test or benchmark runs are stored) and `command` what changes it, such as `repowise evidence setup --format json`. With `not_ranked`, `note` says why the newest run ranks nothing when that is known: most time outside repo code, with the split, or too few samples for any function to rank. The answer text does not change. Any other question gets the usual reply.
 
+A question about production failures (what fails in production, why `GET /x` returns 500, what a named function throws) on a repository with a stored production error run leads with up to 3 error groups in `errors`: type, the window's events and users, the function each was raised in, its route, the sample's release and the tests covering that function. A route, file, directory, package, function, class or exception type (a crash signal such as `SIGABRT` included) the question names must match a group, or nothing is added; a file or package matches where the error was raised, not the handler it surfaced through. Any other question, and every question on a repository with no error run, gets the usual reply.
+
 A why-question also reads the decisions in force that answer it (ranked as `get_why` ranks a question) and the ones over the top hits, so a recorded reason is cited whichever files retrieval surfaced. Background records reach the answer labelled as not binding. With `decisions.mode: off`, no decision is read.
 
 ```
@@ -194,7 +196,7 @@ A triage card per file, module or symbol: summary, symbols with signatures, hots
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `targets` | list[string] | required | Paths, module paths, `"path::Symbol"`, `"component:<name>"`, `"change:<id>"`, `"package:<name>"` |
-| `include` | list[string] | none | `full_doc`, `ownership`, `last_change`, `callers`, `callees`, `references`, `decisions`, `skeleton`, `health`, `doc_drift`, `symbols`, `changes`, `suspects` (with `symptom`), `files` ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#context-opt-in-blocks)). Accepted, not advertised: `references+`, `skeleton+`, `metrics`, `community`, `facts`, `provenance` |
+| `include` | list[string] | none | `full_doc`, `ownership`, `last_change`, `callers`, `callees`, `references`, `decisions`, `skeleton`, `health`, `doc_drift`, `symbols`, `changes`, `suspects` (with `symptom`), `files`, `errors` ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#context-opt-in-blocks)). Accepted, not advertised: `references+`, `skeleton+`, `metrics`, `community`, `facts`, `provenance` |
 | `compact` | bool | `true` | `false` adds the structure block, imports and docstrings. Accepted, not advertised |
 | `symptom` | string | none | Issue text, error or stack trace for `suspects` to rank against instead of path words; sent alone, it adds `suspects` |
 | `repo` | string | default repo | `"all"` returns an error |
@@ -368,7 +370,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `targets` | list[string] | none (dashboard) | File paths or `module:<name>`; misses go to `unresolved` |
-| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if` ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
+| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
 | `only` | list[string] | none | Keep these top-level keys; identity, totals and recovery always survive |
 | `limit` | int | `20` | Rows per ranked list, max 50; `0` for none |
 | `cursor` | int | `0` | Offset into a ranked list (or `fix_first` when named in `only`); `recovery` names the next call |

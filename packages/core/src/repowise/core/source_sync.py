@@ -45,6 +45,7 @@ __all__ = [
     "FetchingSeam",
     "PlannedSource",
     "busy",
+    "cursor_for",
     "fetching_seams",
     "ledger_cursor",
     "ledger_entry",
@@ -508,15 +509,21 @@ def _legacy_entry(repo_path: Path, planned: PlannedSource, *, strict: bool) -> d
 
 
 def ledger_cursor(entry: Mapping[str, Any], planned: PlannedSource) -> str | None:
-    """The cursor *planned*'s last sync kept in *entry*, ``None`` before its first.
+    """The cursor *planned*'s last sync kept in *entry*, ``None`` before its first."""
+    return cursor_for(entry.get("cursor"), entry.get("settings_fp"), planned)
 
-    Also ``None`` once its plain settings changed (another database, another
-    team): the cursor is the source's own position, which means nothing there.
+
+def cursor_for(entry_cursor: Any, entry_fp: Any, planned: PlannedSource) -> str | None:
+    """*entry_cursor* when it is still *planned*'s position, else ``None``.
+
+    ``None`` once its plain settings changed (*entry_fp*, the ``settings_fp``
+    stored with the cursor, no longer matches: another database, another
+    team), since the cursor is the source's own position and means nothing
+    there. A host that keeps the cursor in its own store applies the same rule.
     """
-    if entry.get("settings_fp") != planned.settings_fp:
+    if entry_fp != planned.settings_fp:
         return None
-    cursor = entry.get("cursor")
-    return cursor if isinstance(cursor, str) else None
+    return entry_cursor if isinstance(entry_cursor, str) else None
 
 
 def record_result(

@@ -797,11 +797,12 @@ def test_the_command_builds_the_coroutine_of_the_tool_it_names(
 def test_an_unindexed_repo_is_refused_before_any_tool_runs(monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(_ta, "run", _spy_run({}, calls))
+    (tmp_path / ".git").mkdir()  # a checkout with no index
     result = CliRunner(mix_stderr=False).invoke(
         ask_command, ["q?", "--path", str(tmp_path), "--no-workspace"]
     )
     assert result.exit_code != 0
-    assert "not indexed" in (result.stderr or result.output)
+    assert "has no repowise index" in (result.stderr or result.output)
     assert calls == []
 
 
@@ -1289,3 +1290,38 @@ def test_why_asks_for_history_once_when_the_answer_holds_records(monkeypatch, re
     )
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
+
+
+MEASURED_PAYLOAD = {
+    **ANSWER_PAYLOAD,
+    "answer": "Measured by stored runtime evidence: `a.py::slow` 61% of `serve` (rows in `measured`).",
+    "measured": {
+        "rows": [{"symbol_id": "a.py::slow", "share": 0.612, "verdict": "investigate: 100% in Cache.get"}],
+        "runs": [{"workload": "serve", "age_days": 0, "verify": "repowise perf measure --save before -- app"}],
+        "more": 'get_health(include=["performance"])',
+    },
+}
+
+
+def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
+    """The answer says "rows in `measured`": both outputs carry them, with the run's verify line."""
+    parsed = json.loads(_invoke(monkeypatch, ask_command, ["why slow?", "--format", "json"], repo,
+                                MEASURED_PAYLOAD).stdout)
+    assert parsed["measured"] == MEASURED_PAYLOAD["measured"]
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, MEASURED_PAYLOAD).stdout
+    assert "a.py::slow" in table and "61%" in table
+    assert "investigate: 100% in Cache.get" in table
+    assert "verify: repowise perf measure --save before -- app" in table
+    # An older run says its age and which measured functions changed since.
+    stale = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "age_days": 9, "changed_since": [{"symbol_id": "a.py::slow"}]}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, stale).stdout
+    assert "(9 days old)" in table and "1 measured function(s) changed since this run" in table
+    newer = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "newer_run": {"commit": "abc", "measured_on": "2026-12-06",
+                                            "reason": "not_ranked", "note": "most time outside repo code"}}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, newer).stdout
+    assert "a newer run (2026-12-06) ranks nothing: most time outside repo code" in table
+    # A block with nothing ranked still says why.
+    empty = {**ANSWER_PAYLOAD, "measured": {"status": "not_ranked", "note": "too few samples"}}
+    assert "too few samples" in _invoke(monkeypatch, ask_command, ["why slow?"], repo, empty).stdout

@@ -50,8 +50,15 @@ def repo(tmp_path: Path, tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> P
     return tmp_path
 
 
-def _stand_in(monkeypatch: pytest.MonkeyPatch, root: Path, *, exit_code: int = 0) -> None:
-    """Plan every command as a run that writes a v1 profile, timed as a quick python call."""
+def _stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    exit_code: int = 0,
+    workload_class: str = "entry_point",
+    timed: tuple[str, ...] | None = None,
+) -> None:
+    """Plan every command as a run that writes a v1 profile."""
     profile = ".repowise/app-build.json"
     plan = ProfilePlan(
         language="python",
@@ -61,8 +68,8 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, root: Path, *, exit_code: int = 0
         input_format="repowise-evidence-v1",
         value_kind=None,
         workload="app build",
-        workload_class="entry_point",
-        timed=(sys.executable, "-c", "pass"),
+        workload_class=workload_class,
+        timed=timed if timed is not None else (sys.executable, "-c", "pass"),
     )
     monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: plan)
 
@@ -78,7 +85,11 @@ def test_one_command_profiles_stores_shows_the_rows_and_saves_a_baseline(repo, m
 
     assert result.exit_code == 0, (result.stdout, result.stderr)
     doc = json.loads(result.stdout)
-    assert doc["status"] == "profiled" and doc["class"] == "entry_point"
+    assert (
+        doc["status"] == "profiled"
+        and doc["class"] == "entry_point"
+        and doc["class_inferred"] is True
+    )
     assert doc["evidence"]["stored"] is True and doc["evidence"]["matched"] == 1
     (row,) = doc["measured"]["measured"]["rows"]
     assert row["symbol_id"] == "src/app.py::build"
@@ -112,6 +123,146 @@ def test_no_baseline_profiles_and_stores_only(repo, monkeypatch) -> None:
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
     assert doc["status"] == "profiled" and doc["baseline"] is None and doc["next_call"] is None
+
+
+@pytest.mark.parametrize(
+    ("class_option", "workload_class", "command", "expected_header"),
+    [
+        ((), "entry_point", ("python", "app.py"), "Profiling `python app.py` with stand-in"),
+        (
+            ("--class", "entry_point"),
+            "entry_point",
+            ("python", "app.py"),
+            'Profiling `python app.py` with stand-in as entry_point "app build"',
+        ),
+        (
+            (),
+            "unit_test",
+            ("pytest", "tests/test_app.py"),
+            'Profiling `pytest tests/test_app.py` with stand-in as unit_test "app build"',
+        ),
+        (
+            (),
+            "benchmark",
+            ("python", "benchmark.py"),
+            'Profiling `python benchmark.py` with stand-in as benchmark "app build"',
+        ),
+    ],
+)
+def test_profile_header_only_omits_an_inferred_entry_point_class(
+    repo, monkeypatch, class_option, workload_class, command, expected_header
+) -> None:
+    _stand_in(monkeypatch, repo, workload_class=workload_class, timed=command)
+
+    result = _profile("--no-baseline", *class_option, "--", *command)
+
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    assert result.stdout.splitlines()[0] == expected_header
+
+
+def _stopped(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Every run ends as one stopped by Ctrl-C would: it ran, then SIGINT ended it.
+    Returns the options each run was started with."""
+    from repowise.core import command_runner
+
+    real, calls = command_runner.run_command, []
+
+    def stopped(command: str, **kwargs):
+        calls.append(dict(kwargs))
+        kwargs.pop("stoppable", None), kwargs.pop("stop_after", None)
+        return replace(real(command, **kwargs), stopped=True, exit_code=-2)
+
+    monkeypatch.setattr(command_runner, "run_command", stopped)
+    return calls
+
+
+def test_a_stopped_server_is_stored_as_it_stands_without_a_baseline(repo, monkeypatch) -> None:
+    # A server exits however SIGINT ends it: its exit code is not judged.
+    _stand_in(monkeypatch, repo, exit_code=3)
+    calls = _stopped(monkeypatch)
+
+    result = _profile("--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    doc = json.loads(result.stdout)
+    assert doc["status"] == "profiled" and doc["evidence"]["stored"] is True
+    assert doc["measured"]["measured"]["rows"]
+    # Not run again (no thread or 1 ms re-run), and no baseline: a stopped run has no end to time.
+    assert len(calls) == 1 and calls[0]["stoppable"] is True and calls[0]["stop_after"] is None
+    assert doc["baseline"] is None and doc["next_call"] is None
+    assert not (repo / ".repowise" / "perf" / "before.json").exists()
+    assert any(n.startswith("The run was stopped after") for n in doc["notes"])
+    # Nor a command for a verify line to time: a server's rows are checked by its load again.
+    (run,), _ = _stored(repo)
+    assert run.workload_command is None
+    assert doc["class"] == run.workload_class == "load_test"
+
+
+def test_a_stopped_run_keeps_the_class_it_was_given(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    _stopped(monkeypatch)
+
+    doc = json.loads(
+        _profile("--class", "entry_point", "--format", "json", "--", "app", "build").stdout
+    )
+
+    assert doc["class"] == "entry_point" and doc["class_inferred"] is False
+
+
+def test_a_stopped_run_whose_profiler_wrote_nothing_says_to_exit_on_sigint(
+    repo, monkeypatch
+) -> None:
+    _stand_in(monkeypatch, repo)
+    plan = perf_profile_cmd._plan()
+    silent = replace(plan, run=(sys.executable, "-c", "pass"))
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: silent)
+    _stopped(monkeypatch)
+
+    doc = json.loads(_profile("--format", "json", "--", "app", "build").stdout)
+
+    assert doc["status"] == "no_profile" and "exit cleanly on SIGINT" in doc["message"]
+    assert _stored(repo)[0] == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="--duration is refused on Windows")
+def test_duration_stops_the_run_after_that_many_seconds(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+    calls = _stopped(monkeypatch)
+
+    result = _profile("--duration", "30", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 0, (result.stdout, result.stderr)
+    assert calls[0]["stop_after"] == 30
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="--duration is refused on Windows")
+def test_duration_must_leave_the_program_time_to_exit(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+
+    result = _profile(
+        "--duration", "60", "--timeout", "60", "--format", "json", "--", "app", "build"
+    )
+
+    assert result.exit_code == 2
+    assert "shorter than --timeout" in json.loads(result.stdout)["message"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="--duration is refused on Windows")
+def test_a_duration_that_is_not_a_number_is_refused(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+
+    result = _profile("--duration", "nan", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX sends SIGINT")
+def test_duration_is_refused_on_windows(repo, monkeypatch) -> None:
+    _stand_in(monkeypatch, repo)
+
+    result = _profile("--duration", "30", "--format", "json", "--", "app", "build")
+
+    assert result.exit_code == 2 and "Ctrl-C" in json.loads(result.stdout)["message"]
 
 
 def test_the_stored_run_is_dated_by_when_the_profiled_run_started(repo, monkeypatch) -> None:
@@ -423,6 +574,11 @@ _WRITE_LOOP = (
     "'shared':{'frames':[{'name':'main','file':f,'line':1},{'name':'epoll.poll','file':'<built-in>',"
     "'line':0},{'name':'build','file':f,'line':1}]}},open(o,'w'))"
 )
+#: The same, its main thread forking a worker process instead of in the loop.
+_WRITE_FORK = _WRITE_LOOP.replace(
+    "{'name':'epoll.poll','file':'<built-in>','line':0}",
+    "{'name':'Popen._launch','file':'/usr/lib/python3.12/multiprocessing/popen_fork.py','line':66}",
+)
 #: A py-spy-shaped profile of py-spy's wrapper (process 9, waiting on its child) and
 #: the program's two threads: the main one in the loop's select under ``main``, a
 #: worker in ``build`` for *busy* of its samples, parked in its pool for the rest; then
@@ -450,6 +606,7 @@ _WRITE_THREADS = (
 def _handed_off(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, busy: int = 100, code: str = "0",
     threads: ProfilePlan | ProfileRefusal | None = None, worker: int = 900,
+    writer: str = _WRITE_LOOP,
 ) -> Path:
     """Plan a pyinstrument run busy for *busy* of 1,000 samples whose py-spy plan
     of every thread exits *code*; return the profile's path."""
@@ -471,7 +628,7 @@ def _handed_off(
     plan = ProfilePlan(
         language="python",
         profiler="pyinstrument",
-        run=(sys.executable, "-c", _WRITE_LOOP, out, str(busy), app),
+        run=(sys.executable, "-c", writer, out, str(busy), app),
         profile=profile,
         input_format="speedscope",
         value_kind=None,
@@ -506,8 +663,20 @@ def test_a_run_waiting_on_other_threads_is_profiled_again_on_every_thread(repo, 
     assert not (repo / ".repowise" / "app-build.exit").exists()
 
 
+def test_a_run_that_forks_workers_is_profiled_again_with_them(repo, monkeypatch) -> None:
+    # A fifth of the run forks workers: their work is in no row of the main thread's profile.
+    path = _handed_off(monkeypatch, repo, busy=800, writer=_WRITE_FORK)
+
+    doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
+
+    assert doc["profiler"] == "py-spy"
+    assert json.loads(path.read_text())["exporter"] == "py-spy@0.4.4"
+    assert any("20% of its run waited" in n and "other processes" in n for n in doc["notes"])
+
+
 def test_a_run_mostly_busy_on_its_own_thread_runs_once(repo, monkeypatch) -> None:
-    path = _handed_off(monkeypatch, repo, busy=600)
+    # Under a tenth of the run handed off.
+    path = _handed_off(monkeypatch, repo, busy=950)
 
     doc = json.loads(_profile("--no-baseline", "--format", "json", "--", "app", "build").stdout)
 
@@ -548,3 +717,36 @@ def test_a_loop_awaiting_its_own_io_keeps_the_main_threads_profile(repo, monkeyp
     assert doc["profiler"] == "pyinstrument"
     assert json.loads(path.read_text())["exporter"] == "pyinstrument@5.0.0"
     assert any("no thread but the main one running work" in n for n in doc["notes"]), doc["notes"]
+
+
+def test_the_thread_run_of_a_short_run_samples_every_millisecond() -> None:
+    spy = ProfilePlan("python", "py-spy", ("py-spy", "record", "--rate", "100", "--", "app"), "p",
+                      "speedscope", "wall", "app", "entry_point", ("app",))
+
+    def first(samples: int) -> bytes:
+        profile = {"type": "sampled", "samples": [[0]] * samples, "weights": [0.01] * samples}
+        return json.dumps({"profiles": [profile], "shared": {"frames": []}}).encode()
+
+    # Under 600 samples at 10 ms: too few to rank short functions, so 1 ms.
+    assert perf_profile_cmd._rate_for(spy, first(400)).run[3] == "1000"
+    assert perf_profile_cmd._rate_for(spy, first(600)) is spy
+
+
+def test_a_refusal_records_its_status_as_the_reason(repo, monkeypatch, instrumented) -> None:
+    refusal = ProfileRefusal("profiler_missing", "py-spy is not on PATH")
+    monkeypatch.setattr(perf_profile_cmd, "_plan", lambda *_a, **_k: refusal)
+
+    result, event = instrumented(perf_group, ["profile", "--format", "json", "--", "pytest"])
+
+    assert result.exit_code == 2
+    assert event["status"] == "error" and event["error_type"] == "Exit"
+    assert event["extra"] == {"failure_reason": "profiler_missing"}
+
+
+def test_outside_a_checkout_records_not_a_checkout(tmp_path: Path, monkeypatch, instrumented) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result, event = instrumented(perf_group, ["profile", "--", "python", "-c", "pass"])
+
+    assert result.exit_code == 2 and "not a git checkout" in result.output
+    assert event["extra"] == {"failure_reason": "not_a_checkout"}

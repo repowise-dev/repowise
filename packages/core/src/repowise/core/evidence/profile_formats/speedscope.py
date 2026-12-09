@@ -105,12 +105,26 @@ def read(data: bytes) -> ProfileRun:
         skipped=skipped,
         tests_failed=_count(doc.get("testsFailed")),
         command=_program_command(tool, doc.get("name")),
+        processes=_processes(profiles),
     )
 
 
 #: A file at least this large has its events read one at a time; a smaller one
 #: is read whole, which is about 3 times faster and peaks at 5 to 7 times the file.
 STREAM_FROM_BYTES = 32 * 1024 * 1024
+
+
+#: py-spy's name for a thread's profile: ``Process <pid> Thread <tid> "<name>"``.
+_SPY_THREAD = re.compile(r"Process (\d+) Thread \d+")
+
+
+def _processes(profiles: list[dict[str, Any]]) -> int | None:
+    """How many processes the profiles sampled, when every one names its process
+    (py-spy's :data:`_SPY_THREAD`); None otherwise."""
+    pids = [_SPY_THREAD.match(str(p.get("name") or "")) for p in profiles]
+    if not pids or any(m is None for m in pids):
+        return None
+    return len({m.group(1) for m in pids if m is not None})
 
 
 def _document(data: bytes) -> dict[str, Any]:

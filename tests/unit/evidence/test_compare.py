@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS  # noqa: N814
 
 from repowise.core.evidence.compare import (
+    COMPARED_KINDS,
     Cause,
     History,
     benchmark_reach,
@@ -225,6 +226,24 @@ def test_a_benchmark_profile_says_what_the_benchmarks_ran() -> None:
     history = History(ranges={(BASE, HEAD): [(HEAD, "plant")]}, touched={HEAD: {GET_VALUE}})
     found = next(c for c in compare_runs(runs, rows, history) if c.kind == "benchmark")
     assert found.cause.commits[0].functions == (GET_VALUE,)
+
+
+def test_runs_to_read_skips_the_kinds_compare_runs_never_compares() -> None:
+    runs, _ = _series([100, 101, 99], [160])
+    bench_ids = [r.id for r in runs]
+    for n, kind in enumerate(("route_latency", "statement_stats", "error_event")):
+        for i, commit in enumerate((BASE, HEAD)):
+            runs.append(_run(10 + 2 * n + i, commit, kind=kind, workload=kind))
+    uncompared = [r for r in runs if r.kind not in COMPARED_KINDS]
+    assert len(uncompared) == 6
+    assert runs_to_read(uncompared) == []
+    assert sorted(runs_to_read(runs)) == sorted(bench_ids)
+
+
+def test_every_compared_kind_has_its_rows_read() -> None:
+    for kind in sorted(COMPARED_KINDS):
+        runs = [_run(i, commit, kind=kind, workload=kind) for i, commit in enumerate((BASE, HEAD))]
+        assert sorted(runs_to_read(runs)) == ["r0", "r1"], kind
 
 
 def _with_bench_profile(runs: list, rows: dict, *functions: str) -> None:

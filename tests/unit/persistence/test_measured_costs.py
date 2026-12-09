@@ -223,9 +223,8 @@ async def test_each_workload_keeps_its_rows_with_context_and_static_links(async_
     # Its test runs on each side as the behaviour check.
     assert serve["verify"] == (
         "repowise perf measure --save before "
-        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1> '
-        "before the change, "
-        "then --against before after it"
+        '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>\n'
+        "repowise perf measure --against before -- <command that runs w-r1>"
     )
     # ``share`` is the cost (self), with its interval; inclusive is context.
     assert (serve["share"], serve["share_low"], serve["share_high"]) == (0.1, 0.08, 0.12)
@@ -1118,7 +1117,7 @@ async def test_a_measured_item_with_a_next_step_leads_fix_first_with_its_row(
         '--check "pytest tests/test_app.py::test_serve" -- <command that runs w-r1>'
     )
     assert [t.path for t in lead.verify.tests] == ["tests/test_app.py::test_serve"]
-    assert ("self time", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
+    assert ("self time with libraries", '10% of the "w-r1" run') in [(f.label, f.value) for f in lead.facts]
     compact = lead.compact()
     assert "os.scandir" in compact["first_step"]["action"] and compact["verify"]["command"]
 
@@ -1147,6 +1146,71 @@ async def test_a_failed_row_read_keeps_the_health_write_and_the_item_never_leads
     assert len(items) == 2
     assert all(json.loads(r.details_json)["may_lead"] is False for r in items)
     assert all("measured_row" not in json.loads(r.details_json) for r in items)
+
+
+async def test_a_profile_row_carries_its_statements_database_time_beside_its_share(
+    async_session,
+) -> None:
+    """F-HO-6: a CPU profile does not see a wait, so a function whose queries
+    hold most of the database's time can show a small self share. Its profile
+    row and its Fix first item carry the statement join's database time beside
+    that share; the share, the rank and the order stay the profile's."""
+    from sqlalchemy import select
+
+    from repowise.core.evidence.action_row import row_text
+    from repowise.core.persistence.crud import finalize_performance_opportunities
+    from repowise.core.persistence.crud.analysis.fix_first import load_fix_first
+
+    repo_id, _ = await _measured_items(async_session)
+    before = await load_fix_first(async_session, repo_id, limit=None)
+    await _seed_statements(async_session, repo_id)
+    await finalize_performance_opportunities(async_session, repo_id)
+
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    load, serve = view["measured"]["rows"]
+    assert (load["symbol_id"], load["share"], serve["share"]) == (f"{APP}::load", 0.2, 0.1)
+    assert serve["database"] == {
+        "run_id": "s1", "workload_name": "orders-db", "share": 0.5, "calls": 50,
+        "total_ms": 500.0, "mean_ms": 10.0, "statements": 2,
+    }
+    assert serve["sources"]["database"] == "statement_stats"
+    assert serve["sources"]["share"] == "workload_hotness"
+    assert load["database"]["share"] == 0.1
+    assert (
+        "database: its statements took 50% of the \"orders-db\" window's statement time "
+        "(2 statements, 50 calls, 10 ms mean)"
+    ) in row_text(serve)
+
+    after = await load_fix_first(async_session, repo_id, limit=None)
+    assert [i.id for i in after.items] == [i.id for i in before.items]
+    rows = (await async_session.execute(select(PerformanceOpportunity))).scalars().all()
+    serve_id = next(r.opportunity_id for r in rows if r.intervention_symbol == f"{APP}::serve")
+    item = next(i for i in after.items if i.source.opportunity_id == serve_id)
+    assert item.gain.text == 'up to 10% of the "w-r1" run'
+    assert ("database time", "50% of the \"orders-db\" window's statement time") in [
+        (f.label, f.value) for f in item.facts
+    ]
+    assert item.why.endswith(
+        "its statements took 50% of the \"orders-db\" window's statement time."
+    )
+
+
+async def test_a_unit_test_rows_function_gets_no_production_database_time(async_session) -> None:
+    """A unit-test run's rows stay apart from production: no database time."""
+    repo_id, _ = await _measured_items(async_session, "unit_test")
+    await _seed_statements(async_session, repo_id)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert view["measured_in_tests"]["rows"]
+    assert all("database" not in r for r in view["measured_in_tests"]["rows"])
+
+
+async def test_a_profile_row_with_no_joined_statement_has_no_database_time(async_session) -> None:
+    """Statements the join put on no single function never attach to a row."""
+    repo_id, _ = await _measured_items(async_session)
+    await _seed_statements(async_session, repo_id, joined=False)
+    view = await measured_costs(async_session, repo_id, now=NOW)
+    assert all("database" not in r for r in view["measured"]["rows"])
+    assert all("database" not in r["sources"] for r in view["measured"]["rows"])
 
 
 def _statement_run(repo_id: str, run_id: str, *, day: int = 16) -> EvidenceRun:
@@ -2000,6 +2064,86 @@ async def test_rows_a_handler_drives_are_read_over_the_stored_driver_paths(async
     assert await rows_driven_by(async_session, asked, {f"{APP}::other"}) == {("r1", f"{APP}::search")}
 
 
+async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_session) -> None:
+    """``run_cost_shares``: self and inclusive shares of a profile run, as a
+    ranked row carries them; none for a run that is not a profile, a run that
+    counts calls, a function the run stores no cost for, or a stale body."""
+    from repowise.core.persistence.crud import run_cost_shares
+
+    repo = await insert_repo(async_session, head_commit="c" * 40)
+    old = _run(repo.id, "r2")
+    old.commit_sha = "d" * 40
+    counted = _run(repo.id, "r3")
+    async_session.add_all([_run(repo.id, "r1"), _route_run(repo.id, "w1"), old, counted])
+
+    def cost(run_id: str, name: str = "handler", **over) -> EvidenceSymbolCost:
+        return EvidenceSymbolCost(
+            run_id=run_id, symbol_id=f"{APP}::{name}", repository_id=repo.id,
+            self_value=80.0, total_value=430.0, **over,
+        )
+
+    def under(caller: str, share: float) -> str:
+        return json.dumps([{"symbol": f"{APP}::{caller}", "share": share}])
+
+    async_session.add_all([
+        cost("r1"), cost("r2"), cost("r3"), cost("r3", "loop", call_count=9),
+        cost("r1", "render", drivers_json=under("handler", 1.0)),
+        cost("r1", "count", drivers_json=under("render", 1.0)),
+        cost("r1", "shared", drivers_json=under("handler", 0.4)),
+        cost("r1", "below_shared", drivers_json=under("shared", 1.0)),
+        # A template line it drives, and a function that line drives (stored by
+        # the line's path and ``<path>:<line>`` name only).
+        EvidenceSymbolCost(
+            run_id="r1", symbol_id="app/list.html::<template>:27", repository_id=repo.id,
+            self_value=0.0, total_value=80.0, drivers_json=under("handler", 1.0),
+        ),
+        cost("r1", "count_officers", drivers_json=json.dumps(
+            [{"name": "app/list.html:27", "path": "app/list.html", "share": 1.0}]
+        )),
+    ])
+    await async_session.flush()
+
+    def shares(run_id: str, name: str = "handler"):
+        return run_cost_shares(async_session, repo.id, run_id, f"{APP}::{name}", whole=0.999)
+
+    # The functions it drives whole, hop by hop: not one it shares, nor below that.
+    assert await shares("r1") == (
+        0.08,
+        0.43,
+        {
+            f"{APP}::render": 0.08,
+            f"{APP}::count": 0.08,
+            "app/list.html::<template>:27": 0.0,
+            f"{APP}::count_officers": 0.08,
+        },
+    )
+    assert await shares("r1", "other") is None
+    assert await shares("w1") is None
+    assert await shares("gone") is None
+    # A tracer's run only orders its rows.
+    assert await shares("r3") is None
+    # Not at the indexed commit, and no body digest says the body is the same.
+    assert await shares("r2") is None
+    # Not at the indexed commit with the same bodies: read, but the walk stops at
+    # a body changed since the run.
+    old2 = _run(repo.id, "r4")
+    old2.commit_sha = "d" * 40
+    async_session.add(old2)
+    async_session.add_all([
+        FunctionFact(repository_id=repo.id, symbol_id=f"{APP}::{n}", execution_role="sync",
+                     body_digest=n[0] * 32)
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
+        cost("r4", body_digest="h" * 32),
+        cost("r4", "render", drivers_json=under("handler", 1.0), body_digest="x" * 32),
+        cost("r4", "count", drivers_json=under("render", 1.0), body_digest="c" * 32),
+        cost("r4", "direct", drivers_json=under("handler", 1.0), body_digest=None),
+    ])
+    await async_session.flush()
+    assert await shares("r4") == (0.08, 0.43, {})
+
+
 async def test_a_cost_every_request_runs_reads_under_a_handler_it_holds_a_part_of(
     async_session,
 ) -> None:
@@ -2088,6 +2232,18 @@ async def test_a_row_driven_by_a_pass_through_caller_names_the_callers_past_it(
     # The least each can have driven: ``mid`` spends 20 of its 320 off the path.
     assert row["driven_through"] == {
         wrap: {"drivers": {outer: 0.68, "src/b.py::cli": 0.2533}, "via": {outer: [mid], "src/b.py::cli": [mid]}}
+    }
+
+    # ``outer`` is a middleware whose time is Django's request chain
+    # (F-HO-PL-5): above every request, it is no driver of ``load``.
+    stored = await async_session.get(EvidenceSymbolCost, {"run_id": "r1", "symbol_id": outer})
+    stored.inside_json = json.dumps(
+        [{"name": "convert_exception_to_response.<locals>.inner", "kind": "library", "share": 1.0}]
+    )
+    await async_session.flush()
+    (row,) = (await measured_costs(async_session, repo.id, now=NOW))["measured"]["rows"]
+    assert row["driven_through"] == {
+        wrap: {"drivers": {"src/b.py::cli": 0.2533}, "via": {"src/b.py::cli": [mid]}}
     }
 
 

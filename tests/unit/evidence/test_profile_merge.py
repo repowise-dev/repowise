@@ -59,9 +59,11 @@ def test_runs_that_do_not_add_up_are_refused(other, says) -> None:
         ("/usr/local/go/src/os/exec/exec.go", "os/exec.(*Cmd).Wait", "go", True),
         ("node:internal/child_process", "spawn", "javascript", True),
         ("node:internal/worker", "Worker", "javascript", True),
+        ("node:internal/worker/io", "MessagePort.postMessage", "javascript", True),
         # Threads, not processes.
         ("/usr/lib/python3.12/multiprocessing/dummy/__init__.py", "Pool", "python", False),
         ("/usr/lib/python3.12/threading.py", "Thread.join", "python", False),
+        ("node:internal/worker/js_transferable", "structuredClone", "javascript", False),
         # A dependency's own file of the same name.
         ("/venv/lib/site-packages/pkg/subprocess.py", "run", "python", False),
         ("/r/app.py", "main", "python", False),

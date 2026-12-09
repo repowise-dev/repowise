@@ -1,6 +1,7 @@
 """Bundled profile positions must join the original source, across readers."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -484,3 +485,328 @@ def test_a_file_on_neither_side_is_not_read_from_disk(tmp_path):
     assert read("missing.js") is None
     # Only the file that was read from disk marks the run's maps as unchecked.
     assert from_disk == {"untracked.js"}
+
+
+def _section(line, column, sources, mappings, names=()):
+    return {"offset": {"line": line, "column": column},
+            "map": {"version": 3, "sources": sources, "names": list(names), "mappings": mappings}}
+
+
+def test_indexed_map_sections_lay_at_their_offsets():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    text = json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA;AACA"),
+        _section(2, 0, ["b.ts"], "AAAA,EAAE;AACA"),
+    ]})
+    lines = _decode(text, "dist/chunk.js.map")
+    first = _position(1, 1, lines)
+    assert (first.source, first.line, first.original_column) == ("dist/a.ts", 1, 1)
+    assert (_position(2, 5, lines).source, _position(2, 5, lines).line) == ("dist/a.ts", 2)
+    assert _position(3, 1, lines).source == "dist/b.ts"
+    assert (_position(3, 3, lines).source, _position(3, 3, lines).original_column) == ("dist/b.ts", 3)
+    assert (_position(4, 1, lines).source, _position(4, 1, lines).line) == ("dist/b.ts", 2)
+
+
+def test_a_line_two_sections_share_is_unmapped():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    # b starts mid-line: a writer may count that column in other units than V8.
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA;AACA"),
+        _section(1, 10, ["b.ts"], "AAAA;AACA"),
+    ]}), "chunk.js.map")
+    assert _position(1, 1, lines).source == "a.ts"
+    assert _position(2, 1, lines) is None
+    assert _position(2, 11, lines) is None
+    assert _position(3, 1, lines).source == "b.ts"
+
+
+def test_overlapping_sections_are_refused_and_empty_rows_past_the_next_start_are_not():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    with pytest.raises(EvidenceFormatError, match="overlap"):
+        _decode(json.dumps({"version": 3, "sections": [
+            _section(0, 0, ["a.ts"], "AAAA;AACA;AACA"),  # maps line 2, where b starts
+            _section(1, 0, ["b.ts"], "AAAA"),
+        ]}), "chunk.js.map")
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA;;"),
+        _section(1, 0, ["b.ts"], "AAAA"),
+    ]}), "chunk.js.map")
+    assert _position(2, 1, lines).source == "b.ts"
+
+
+def test_the_last_section_runs_to_the_bundles_end():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    text = json.dumps({"version": 3, "sections": [_section(0, 0, ["a.ts"], "A")]})
+    lines = _decode(text, "chunk.js.map", widths=[10, 10, 10])
+    assert _position(3, 1, lines) is None
+
+
+@pytest.mark.parametrize("sections", [
+    [{"offset": {"line": 0, "column": 0}, "url": "other.map"}],
+    [_section(1, 0, ["a.ts"], "AAAA"), _section(0, 0, ["b.ts"], "AAAA")],
+    [_section(0, 0, ["a.ts"], "AAAA"), _section(0, 0, ["b.ts"], "AAAA")],
+    [{"offset": {"line": -1, "column": 0}, "map": {"version": 3, "sources": [], "mappings": ""}}],
+    [{"offset": {"line": 0, "column": 0}, "map": {"version": 3, "sections": []}}],
+    "nope",
+])
+def test_unusable_indexed_maps_are_refused(sections):
+    from repowise.core.evidence.source_maps import _decode
+
+    with pytest.raises(EvidenceFormatError, match="source map"):
+        _decode(json.dumps({"version": 3, "sections": sections}), "chunk.js.map")
+
+
+def test_a_profile_through_an_indexed_map_joins_the_original_file(bundle):
+    root, data = bundle
+    indexed = {"version": 3, "sections": [_section(0, 0, data["sources"], data["mappings"], data["names"])]}
+    (root / "bundle.js.map").write_text(json.dumps(indexed))
+    result = convert_profile(
+        _run(root, "cpuprofile"), root=str(root), value_kind="cpu",
+        symbols_by_file={"src/app.ts": [_sym("src/app.ts", "original", 1, 1, "function")]},
+        read_lines=checkout_reader(root),
+    )
+    assert [s["path"] for s in result.document["symbols"]] == ["src/app.ts"]
+
+
+def test_turbopack_sources_name_no_checkout_file():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["turbopack:///[turbopack]/nodejs/runtime/runtime-base.ts"], "AAAA"),
+        _section(1, 0, ["../../src/lib/a.ts"], "AAAA"),
+        _section(2, 0, ["../../public/x.json.%5Bjson%5D.cjs/turbopack%3A///public/x.json"], "AAAA"),
+    ]}), ".next/server/chunks/x.js.map")
+    assert _position(1, 1, lines).source == ".next/server/chunks/<turbopack module>"
+    assert _position(2, 1, lines).source == ".next/src/lib/a.ts"
+    assert _position(3, 1, lines).source == ".next/server/chunks/<turbopack module>"
+
+
+def test_a_columnless_frame_on_a_sections_first_line_reads_its_one_mapping():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [
+        _section(0, 0, ["a.ts"], "AAAA"), _section(1, 0, ["b.ts"], "AAAA"),
+    ]}), "chunk.js.map")
+    assert _position(2, None, lines).source == "b.ts"
+
+
+def test_a_sections_unmapped_trailing_lines_stay_in_the_map():
+    from repowise.core.evidence.source_maps import _decode, _position
+
+    lines = _decode(json.dumps({"version": 3, "sections": [_section(0, 0, ["a.ts"], "AAAA;;;")]}),
+                    "chunk.js.map")
+    assert len(lines) == 4
+    assert _position(4, 1, lines) is None
+
+
+@pytest.mark.parametrize("offset", [(10**9, 0), (1, 11)])
+def test_a_section_offset_outside_the_bundle_is_refused(offset):
+    from repowise.core.evidence.source_maps import _decode
+
+    text = json.dumps({"version": 3, "sections": [_section(*offset, ["a.ts"], "AAAA")]})
+    with pytest.raises(EvidenceFormatError, match="outside the bundle"):
+        _decode(text, "chunk.js.map", widths=[10, 10, 10])
+
+
+@pytest.mark.parametrize(("line", "column", "starts"), [
+    ("export async function GET(", 23, True),  # a function's parameter list
+    ("export function withDateRange<T>(shape?: T) {", 8, True),  # at ``function``
+    ("export function original() {}", 17, True),  # a function's own name
+    ("  static async *handler(a) {", 17, True),  # a method's name after modifiers
+    ("  const f = async (a) => a;", 13, True),
+    ("  items.map(x => x.id);", 13, True),  # one bare arrow parameter
+    ("  return hash(getAppSecret());", 15, False),  # a call: an inlined function's call site
+    ("      : differenceInDays(endDate, startDate) <= 30", 9, False),
+    ("  if (arr === undefined || arr === null) return [];", 42, False),
+    ("short", 99, False),
+])
+def test_an_original_position_must_be_one_a_function_starts_at(line, column, starts):
+    from repowise.core.evidence.source_maps import _starts_function_at
+
+    assert _starts_function_at([line], 1, column) is starts
+
+
+def test_a_frame_mapped_where_no_function_starts_stays_unjoined(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function original() {\n  return hash(inner());\n}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text("function a() {}\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8")
+    # The bundle's function maps onto the call ``hash(...)``, as a minifier's inlining can.
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [], "mappings": "AACY"}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    result = convert_profile(
+        _run(tmp_path, "cpuprofile"), root=str(tmp_path), value_kind="cpu",
+        symbols_by_file={"src/app.ts": [_sym("src/app.ts", "original", 1, 3, "function")]},
+        read_lines=checkout_reader(tmp_path),
+    )
+    assert result.document["symbols"] == []
+    assert result.document["skipped"].get("not_indexed") == 1
+
+
+def test_an_executing_position_maps_inside_its_function_and_keeps_its_name(tmp_path):
+    # An error thrown inside original(): no function starts at the mapped position.
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame, resolve_frames
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text(
+        "function original() {\n  throw new Error('x');\n}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "function a(){throw new Error('x')}\n//# sourceMappingURL=bundle.js.map\n",
+        encoding="utf-8",
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": ["original", "Error"],
+            "mappings": _mappings([[(0, 0, 0, 0, 0), (13, 0, 1, 2), (23, 0, 1, 12, 1)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="original", column=14)
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    symbols = {"src/app.ts": [_sym("src/app.ts", "original", 1, 3, "function")]}
+    read = checkout_reader(tmp_path)
+
+    profile = remap_profile(run, root=root, read_lines=read)
+    assert profile.frames[0].path.endswith("<unmapped position>")
+
+    mapped = remap_profile(run, root=root, read_lines=read, executing=True)
+    (placed,) = mapped.frames
+    assert (placed.path, placed.line, placed.function) == (f"{root}/src/app.ts", 2, "original")
+    res = resolve_frames(mapped.frames, root=root, symbols_by_file=symbols, read_lines=read,
+                         executing=True)
+    assert [r.symbol.name for r in res.resolved] == ["original"]
+    # A minified name the map does not turn into the function's own never joins.
+    minified = remap_profile(
+        ProfileRun(frames=(ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="a",
+                                        column=14),), stacks=(Stack((0,), 1.0, 1),), unit="samples"),
+        root=root, read_lines=read, executing=True,
+    )
+    assert resolve_frames(minified.frames, root=root, symbols_by_file=symbols, read_lines=read,
+                          executing=True).skipped == {"second_signal_mismatch": 1}
+    # At the ``Error`` token the map names ``Error``; the frame keeps its own name.
+    at_token = remap_profile(
+        ProfileRun(frames=(replace(frame, column=24),), stacks=(Stack((0,), 1.0, 1),), unit="samples"),
+        root=root, read_lines=read, executing=True,
+    )
+    assert at_token.frames[0].function == "original"
+    # A stale map pointing past the original line's end places nothing.
+    stale = dict(data, mappings=_mappings([[(0, 0, 0, 0, 0), (13, 0, 1, 900)]]))
+    (tmp_path / "bundle.js.map").write_text(json.dumps(stale), encoding="utf-8")
+    past = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path), executing=True)
+    assert past.frames[0].path.endswith("<unmapped position>")
+
+
+def test_an_error_frame_the_map_cannot_place_is_skipped_not_the_run(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\nfunction g() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "function f(){}function g(){}\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8"
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[(0, 0, 0, 0), (14, 0, 1, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    # No column on a line with two mapped segments: the map cannot say which.
+    frame = ProfileFrame(f"{root}/bundle.js", 1, "javascript", function="f")
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    with pytest.raises(EvidenceFormatError):
+        remap_profile(run, root=root, read_lines=checkout_reader(tmp_path))
+    mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path), executing=True)
+    assert mapped.frames[0].path.endswith("<unmapped position>")
+
+
+def test_a_column_past_the_end_of_the_bundles_line_places_nowhere(bundle):
+    # bundle.js line 1 is ``function a() {}``: 15 columns. Before, column 40 took
+    # the line's last mapped segment and joined it.
+    from dataclasses import replace
+
+    from repowise.core.evidence.source_maps import remap_profile
+
+    root, _ = bundle
+    run = _run(root, "speedscope")
+    valid = remap_profile(run, root=str(root), read_lines=checkout_reader(root))
+    assert valid.frames[0].path.endswith("src/app.ts")
+    past = replace(run, frames=(replace(run.frames[0], column=40),))
+    for executing in (False, True):
+        mapped = remap_profile(past, root=str(root), read_lines=checkout_reader(root),
+                               executing=executing)
+        assert mapped.frames[0].path.endswith("<unmapped position>"), executing
+    # The last column of the line still maps.
+    last = replace(run, frames=(replace(run.frames[0], column=16),))
+    kept = remap_profile(last, root=str(root), read_lines=checkout_reader(root), executing=True)
+    assert kept.frames[0].path.endswith("src/app.ts")
+
+
+def test_a_line_the_bundle_lacks_places_nowhere_and_its_line_end_still_maps(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\n", encoding="utf-8")
+    # Line 1 empty (where a CommonJS wrapper starts), line 2 code; the map has a third row.
+    (tmp_path / "bundle.js").write_text("\nfunction f(){}\n//# sourceMappingURL=bundle.js.map\n",
+                                        encoding="utf-8")
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[(0, 0, 0, 0)], [(0, 0, 0, 0)], [], [], [(0, 0, 0, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+
+    def mapped(line, column, executing):
+        frame = ProfileFrame(f"{root}/bundle.js", line, "javascript", function="f", column=column)
+        run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+        return remap_profile(run, root=root, read_lines=checkout_reader(tmp_path),
+                             executing=executing).frames[0].path
+
+    for executing in (False, True):
+        assert mapped(1, 1, executing).endswith("src/app.ts")  # 0:0 on the empty line
+        assert mapped(5, 1, executing).endswith("<unmapped position>")  # past the bundle's end
+
+
+
+def test_line_separators_count_as_bundle_lines(tmp_path):
+    # V8 and maps end a line at U+2028; a checkout reader does not split there.
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text(
+        "var s='  ';\nfunction f(){}\n//# sourceMappingURL=bundle.js.map\n",
+        encoding="utf-8",
+    )
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[], [], [], [(0, 0, 0, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 4, "javascript", function="f", column=1)
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    for executing in (False, True):
+        mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path),
+                               executing=executing)
+        assert mapped.frames[0].path.endswith("src/app.ts"), executing
+
+
+def test_a_columnless_frame_on_a_row_the_bundle_lacks_places_nowhere(tmp_path):
+    from repowise.core.evidence.profile_formats.model import ProfileRun, Stack
+    from repowise.core.evidence.source_maps import remap_profile
+    from repowise.core.frame_resolver import ProfileFrame
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.ts").write_text("function f() {}\nfunction g() {}\n", encoding="utf-8")
+    (tmp_path / "bundle.js").write_text("f()\n//# sourceMappingURL=bundle.js.map\n", encoding="utf-8")
+    data = {"version": 3, "sources": ["src/app.ts"], "names": [],
+            "mappings": _mappings([[], [], [], [], [(0, 0, 0, 0), (14, 0, 1, 0)]])}
+    (tmp_path / "bundle.js.map").write_text(json.dumps(data), encoding="utf-8")
+    root = str(tmp_path).replace("\\", "/")
+    frame = ProfileFrame(f"{root}/bundle.js", 5, "javascript", function="f")
+    run = ProfileRun(frames=(frame,), stacks=(Stack((0,), 1.0, 1),), unit="samples")
+    mapped = remap_profile(run, root=root, read_lines=checkout_reader(tmp_path))
+    assert mapped.frames[0].path.endswith("<unmapped position>")

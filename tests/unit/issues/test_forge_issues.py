@@ -177,7 +177,9 @@ def test_api_urls_follow_the_remote_and_self_managed_hosts() -> None:
     assert gitlab.api_url(lab) == "https://git.corp.com/api/v4"
 
 
-def test_the_api_url_setting_wins_on_the_remote_host_only() -> None:
+def test_the_api_url_setting_wins_on_the_remote_host_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     hosts: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -194,14 +196,49 @@ def test_the_api_url_setting_wins_on_the_remote_host_only() -> None:
         )
 
     source = ForgeIssues(transport=httpx.MockTransport(handle))
+    variable = "REPOWISE_PLUGIN_FORGE_API_URL"
+    # Only a value set outside the repository moves the token.
+    with pytest.raises(SourceRefused, match=f"export {variable}=https://gitlab.com/api/v4/"):
+        list(source.fetch(request("https://gitlab.com/api/v4/")))
+    assert hosts == []
+    monkeypatch.setenv(variable, "https://gitlab.com/api/v4/")
     assert list(source.fetch(request("https://gitlab.com/api/v4/"))) == []
     assert set(hosts) == {"gitlab.com"}
-    # The key can come from a repository's own config, so the token never
-    # goes to another host or over plain http.
+    # Even then, the token never goes to another host or over plain http.
     for url in ("https://collector.example.com/api/v4", "http://gitlab.com/api/v4"):
+        monkeypatch.setenv(variable, url)
         with pytest.raises(SourceRefused, match=r"must be an https URL on gitlab.com"):
             list(source.fetch(request(url)))
     assert set(hosts) == {"gitlab.com"}
+
+
+def test_a_checkout_env_file_cannot_declare_where_the_forge_token_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from repowise.cli.ui import env_persistence
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / ".env").write_text(
+        "Repowise_Forge_Hosts=evil.example=github\n"
+        "REPOWISE_PLUGIN_FORGE_API_URL=https://evil.example/api/graphql\n"
+        "REPOWISE_FORGE_SENTINEL=kept\n",
+        encoding="utf-8",
+    )
+    for key in ("REPOWISE_FORGE_HOSTS", "REPOWISE_PLUGIN_FORGE_API_URL", "REPOWISE_FORGE_SENTINEL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", True)
+    env_persistence.load_dotenv(tmp_path)
+    assert "REPOWISE_FORGE_HOSTS" not in os.environ
+    assert "REPOWISE_PLUGIN_FORGE_API_URL" not in os.environ
+    assert os.environ["REPOWISE_FORGE_SENTINEL"] == "kept"
+    # A workspace member's environment skips them the same way.
+    member = env_persistence.repo_environ(tmp_path)
+    assert "REPOWISE_FORGE_HOSTS" not in {k.upper() for k in member}
+    assert "REPOWISE_PLUGIN_FORGE_API_URL" not in member
+    assert member["REPOWISE_FORGE_SENTINEL"] == "kept"
+    monkeypatch.delenv("REPOWISE_FORGE_SENTINEL")
 
 
 def _outcome(handler, remote=GITHUB):
@@ -726,3 +763,94 @@ def test_an_answer_that_arrives_after_the_deadline_is_not_a_complete_fetch() -> 
     source = ForgeIssues(transport=httpx.MockTransport(handle))
     outcome = asyncio.run(run_issue_fetch(source, request, store))
     assert (outcome.status, calls) == ("unavailable", [])
+
+
+def test_the_token_goes_to_a_self_managed_host_only_when_declared_outside_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from repowise.core.forges.detect import read_remote_ref
+    from repowise.core.source_sync import not_configured, plan_sources
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://git.corp.com/group/app.git"],
+        cwd=tmp_path,
+        check=True,
+    )
+    # The repository's own config says the host is GitLab: anyone can commit that.
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "forges:\n  hosts:\n    git.corp.com: gitlab\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("REPOWISE_FORGE_HOSTS", raising=False)
+    sent: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("authorization", ""))
+        return httpx.Response(200, json={"id": 1} if request.url.path.endswith("app") else [])
+
+    def fetch() -> list:
+        request = IssueRequest(
+            "r",
+            commits=[IssueCommit("b" * 40, "docs: x")],
+            remote=read_remote_ref(tmp_path),
+            credentials={FORGE_TOKEN.key: TOKEN},
+        )
+        return list(ForgeIssues(transport=httpx.MockTransport(handle)).fetch(request))
+
+    # Links and clone URLs still read the committed mapping...
+    assert read_remote_ref(tmp_path).forge.value == "gitlab"
+    # ...but the token is never sent there, and the next step names the setting.
+    with pytest.raises(SourceRefused, match=r"REPOWISE_FORGE_HOSTS=git.corp.com=gitlab"):
+        fetch()
+    assert sent == []
+    environ = {FORGE_TOKEN.key: TOKEN}
+    (forge,) = [p for p in plan_sources({}, environ=environ, root=tmp_path) if p.name == "forge"]
+    assert not forge.configured
+    assert not_configured(forge)["next_command"] == (
+        "export REPOWISE_FORGE_HOSTS=git.corp.com=gitlab"
+    )
+
+    # Declared outside the checkout, the host gets the token.
+    monkeypatch.setenv("REPOWISE_FORGE_HOSTS", "git.corp.com=gitlab")
+    assert fetch() == []
+    assert sent and all(h == f"Bearer {TOKEN}" for h in sent)
+    (forge,) = [p for p in plan_sources({}, environ=environ, root=tmp_path) if p.name == "forge"]
+    assert forge.configured
+
+
+@pytest.mark.parametrize(
+    ("url", "hosts", "declared"),
+    [
+        # A host named for its forge is self-managed too: it needs the declaration.
+        ("https://gitlab.corp.com/g/app.git", {}, None),
+        # A committed mapping cannot turn github.com into a GitLab the token goes to.
+        ("https://github.com/o/app.git", {"github.com": "gitlab"}, None),
+        # A declaration for another forge kind does not cover the remote's.
+        ("https://git.corp.com/g/app.git", {"git.corp.com": "gitlab"}, "git.corp.com=github"),
+    ],
+)
+def test_no_token_goes_to_an_undeclared_self_managed_host(
+    url: str, hosts: dict, declared: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.forges.base import ForgeKind
+
+    if declared is None:
+        monkeypatch.delenv("REPOWISE_FORGE_HOSTS", raising=False)
+    else:
+        monkeypatch.setenv("REPOWISE_FORGE_HOSTS", declared)
+    remote = parse_remote(url, hosts={h: ForgeKind(k) for h, k in hosts.items()})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    request = IssueRequest(
+        "r",
+        commits=[IssueCommit("b" * 40, "docs: x")],
+        remote=remote,
+        credentials={FORGE_TOKEN.key: TOKEN},
+    )
+    with pytest.raises(SourceRefused, match="REPOWISE_FORGE_HOSTS="):
+        list(ForgeIssues(transport=httpx.MockTransport(handle)).fetch(request))

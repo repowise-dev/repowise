@@ -12,6 +12,7 @@ It installs nothing: a missing profiler is named with its install line.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -24,6 +25,7 @@ from typing import Any, NoReturn
 import click
 from rich.markup import escape
 
+from repowise.cli.errors import with_reason
 from repowise.cli.helpers import run_async
 from repowise.cli.output import emit_json, format_option, notice_console
 from repowise.core.evidence.ingest import FLAG_WORKLOAD_CLASSES
@@ -120,6 +122,14 @@ _FINE_BUDGET_S = 30.0
     help="Seconds one run may take before it is killed.",
 )
 @click.option(
+    "--duration",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    metavar="SECONDS",
+    help="Stop the run after this many seconds, as Ctrl-C would, and store what it profiled: "
+    "for a server you send requests to while it runs. Not on Windows: stop it with Ctrl-C.",
+)
+@click.option(
     "--check",
     metavar="CMD",
     help="A behaviour check (the tests of the code you will change), run once before "
@@ -135,6 +145,7 @@ def perf_profile_command(
     no_baseline: bool,
     runs: int,
     timeout: float,
+    duration: float | None,
     check: str | None,
     fmt: str,
     command: tuple[str, ...],
@@ -148,6 +159,7 @@ def perf_profile_command(
         repowise perf profile -- node bin/cli.js build
         repowise perf profile -- java -cp build/libs/app.jar com.acme.Main build
         repowise perf profile -- cargo run --release -- build
+        repowise perf profile --duration 60 -- gunicorn app:app
         <fix the code>
         repowise perf measure --against before -- mytool build
 
@@ -167,6 +179,15 @@ def perf_profile_command(
     printed perf measure --against line says Faster, Slower or Noise. An
     existing baseline of the same command is kept unless --save names one.
 
+    A run that does not end by itself (a server) is stopped with Ctrl-C, with
+    SIGTERM, or after --duration seconds: the program gets SIGINT, as Ctrl-C
+    in its own terminal would, its profiler writes the profile, and the run is
+    stored as it stands, without its exit code checked, a stored command or a
+    baseline, and as a load test unless --class names a class. A second Ctrl-C aborts and stores nothing. A profiler that writes
+    only when the program exits (node --cpu-prof) needs a program that exits
+    cleanly on SIGINT. On Windows the console sends Ctrl-C to the program itself
+    and --duration is refused.
+
     Exit codes: 0 stored (and the baseline saved, kept or skipped); 1 the
     profile was read but nothing was stored; 2 nothing could run (a usage
     error, no index, a missing profiler, a run that failed) or the baseline
@@ -178,6 +199,8 @@ def perf_profile_command(
     tokens = command_tokens(command)
     if isinstance(tokens, ProfileRefusal):
         _refused(tokens, fmt)
+    if duration is not None and (why := _duration_refusal(duration, timeout)):
+        _refused(ProfileRefusal("usage", why), fmt, reason="duration_refused")
     here = Path.cwd().resolve()
     root = _repo_root(here)
     checkout = find_checkout(here)
@@ -186,6 +209,7 @@ def perf_profile_command(
         _refused(
             ProfileRefusal("usage", "not a git checkout: evidence needs the commit it measured"),
             fmt,
+            reason="not_a_checkout",
         )
     if not _indexed(root):
         _refused(
@@ -199,13 +223,28 @@ def perf_profile_command(
     plan = _plan(tokens, root, profiler, workload, workload_class)
     if isinstance(plan, ProfileRefusal):
         _refused(plan, fmt)
-    _Profile(plan, root, here, (checkout.root, head), fmt, timeout).run(
+    _Profile(plan, root, here, (checkout.root, head), fmt, timeout, duration).run(
         check=check,
         save_name=save_name,
         no_baseline=no_baseline,
         runs=runs,
         class_inferred=workload_class is None,
     )
+
+
+def _duration_refusal(duration: float, timeout: float) -> str | None:
+    """Why --duration *duration* cannot run, or None."""
+    if os.name == "nt":
+        return (
+            "--duration stops the run with SIGINT, which Windows cannot send to one program: "
+            "leave it out and stop the run with Ctrl-C"
+        )
+    if not duration < timeout:  # a NaN too
+        return (
+            f"--duration ({duration:g} s) must be shorter than --timeout ({timeout:g} s): the "
+            "program needs time after it is stopped to exit and write its profile"
+        )
+    return None
 
 
 def _plan(
@@ -260,8 +299,46 @@ def _indexed(root: Path) -> bool:
         return False
 
 
-def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
-    """Say why nothing ran and what to do, then exit 2."""
+def _handed_off(profile: bytes) -> str | None:
+    """Why a pyinstrument *profile* (the main thread alone) left work out: it
+    waited on an event loop, on work in flight on other threads, or on other
+    processes for :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` of
+    its run or more. None otherwise, and for a file ingest will refuse (it names
+    what is wrong)."""
+    from repowise.core.evidence.format_v1 import EvidenceFormatError
+    from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
+    from repowise.core.evidence.profile_formats import speedscope
+
+    try:
+        share = handed_off_share(speedscope.read(profile))
+    except (EvidenceFormatError, ValueError):
+        return None
+    if share < HANDED_OFF:
+        return None
+    return (
+        f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited on "
+        "an event loop, on work in flight on other threads, or on other processes"
+    )
+
+
+def _rate_for(threads: ProfilePlan, first: bytes) -> ProfilePlan:
+    """*threads* (py-spy's plan) sampling every 1 ms when the first run held under
+    :data:`_FINE_BELOW` samples, too few to rank short functions at 10 ms (the
+    re-sample :meth:`_Profile._sample_finely` would have run); as it is otherwise."""
+    import json
+
+    from repowise.core.evidence.profile_command import profile_samples, sampled_finely
+
+    try:
+        held = profile_samples(json.loads(first))
+    except (ValueError, TypeError, AttributeError):
+        return threads
+    return sampled_finely(threads) if held < _FINE_BELOW else threads
+
+
+def _refused(refusal: ProfileRefusal, fmt: str, *, reason: str | None = None) -> NoReturn:
+    """Say why nothing ran and what to do, then exit 2. *reason* names a
+    ``usage`` refusal more closely for telemetry; the output is the same."""
     if fmt == "json":
         emit_json(
             {
@@ -276,7 +353,7 @@ def _refused(refusal: ProfileRefusal, fmt: str) -> NoReturn:
         notices.print(f"[red]{escape(refusal.message)}[/red]")
         for line in refusal.install:
             notices.print(f"  {escape(line)}")
-    raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+    raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), reason or refusal.status)
 
 
 class _Profile:
@@ -290,10 +367,13 @@ class _Profile:
         checkout: tuple[Path, str],
         fmt: str,
         timeout: float,
+        duration: float | None = None,
     ) -> None:
         self.plan, self.root, self.here = plan, root, here
         self.checkout, self.head = checkout
-        self.fmt, self.timeout = fmt, timeout
+        self.fmt, self.timeout, self.duration = fmt, timeout, duration
+        #: The profiled run was stopped (Ctrl-C, SIGTERM or --duration), not run to its end.
+        self.stopped = False
         self.notices = notice_console(fmt)
         self.notes: list[str] = list(plan.notes)
         self.command = stored_command(plan.timed)
@@ -321,15 +401,7 @@ class _Profile:
         job = self._job(timed, check, runs)
         if check:
             job.refuse_failing_base(check, self.here)
-        try:
-            seconds = self._profile(profiled)
-            if not self._sample_threads():
-                self._sample_finely(seconds)
-        finally:
-            # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
-            # outlives the run, converted or not.
-            for rel in self.plan.scratch if self.plan.convert else ():
-                (self.root / rel).unlink(missing_ok=True)
+        seconds = self._profiled(profiled, class_inferred)
         payload = self._ingest()
         doc: dict[str, Any] = {
             "status": "profiled" if payload.get("stored") else "not_stored",
@@ -344,20 +416,51 @@ class _Profile:
         }
         if not payload.get("stored"):
             self.emit(doc, measured=None)
-            raise click.exceptions.Exit(_EXIT_NOT_STORED)
+            raise with_reason(
+                click.exceptions.Exit(_EXIT_NOT_STORED), payload.get("reason") or "not_stored"
+            )
         measured = self._measured(payload.get("run_id"))
         doc["measured"] = measured
         baseline, retry = (
-            (None, None) if no_baseline else self._baseline(job, save_name, seconds, runs)
+            (None, None)
+            if no_baseline or self.stopped
+            else self._baseline(job, save_name, seconds, runs)
         )
         doc["baseline"] = baseline
         doc["next_call"] = _next_call(self.here, baseline, retry, self.plan.timed)
         doc["notes"] = self.notes
         self.emit(doc, measured=measured)
         if retry is not None and baseline is None and retry.get("failed"):
-            raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+            raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), "baseline_failed")
 
     # -- stages ---------------------------------------------------------------
+
+    def _profiled(self, profiled: str, class_inferred: bool) -> float:
+        """Profile the run, sampled again when it needs it; its seconds."""
+        try:
+            seconds = self._profile(profiled, class_inferred)
+            # A stopped run (a server) is not run again: it would wait to be stopped too.
+            if not self.stopped and not self._sample_threads():
+                self._sample_finely(seconds)
+        finally:
+            # A JFR recording or perf.data (hundreds of MB with DWARF stacks) never
+            # outlives the run, converted or not.
+            for rel in self.plan.scratch if self.plan.convert else ():
+                (self.root / rel).unlink(missing_ok=True)
+        if self.stopped and class_inferred:
+            self._as_load_test()
+        return seconds
+
+    def _as_load_test(self) -> None:
+        """A program stopped by hand is a server under the load it was sent: its
+        rows are checked by running that load again, not by timing a command."""
+        if self.plan.workload_class != "entry_point":
+            return
+        self.plan = replace(self.plan, workload_class="load_test")
+        self.notes.append(
+            "Stored as a load test: a server's rows are checked by profiling the same load "
+            "again after the change. Pass --class to choose another."
+        )
 
     def _job(self, timed: str, check: str | None, runs: int) -> Any:
         from repowise.cli.commands.perf_cmd import _Job, _run_once
@@ -376,39 +479,70 @@ class _Profile:
             fmt=self.fmt,
         )
 
-    def _profile(self, profiled: str) -> float:
+    def _profile(self, profiled: str, class_inferred: bool) -> float:
         """Run the command under the profiler once; exit 2 unless it ran clean and wrote a profile."""
         from repowise.core.command_runner import run_command
         from repowise.core.git_head import read_head_commit
 
         plan = self.plan
         self._clean()
+        workload_label = (
+            f' as {plan.workload_class} "{escape(plan.workload)}"'
+            if not class_inferred or plan.workload_class != "entry_point"
+            else ""
+        )
         self.notices.print(
-            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)} "
-            f'as {plan.workload_class} "{escape(plan.workload)}"'
+            f"Profiling `{escape(' '.join(plan.timed))}` with {escape(plan.profiler)}"
+            f"{workload_label}"
         )
         self.started = datetime.now(UTC)
-        run = run_command(profiled, cwd=self.here, timeout=self.timeout)
+        run = run_command(
+            profiled,
+            cwd=self.here,
+            timeout=self.timeout,
+            stoppable=True,
+            stop_after=self.duration,
+        )
+        self.stopped = run.stopped
         if run.timed_out:
             self.fail(
                 "timed_out",
-                f"the run did not finish within {self.timeout:g} s; nothing was stored. Raise --timeout",
+                f"the run was stopped but had not exited when --timeout ({self.timeout:g} s from "
+                "its start) ended; nothing was stored"
+                if run.stopped
+                else f"the run did not finish within {self.timeout:g} s; nothing was stored. "
+                "Raise --timeout, or stop a server with Ctrl-C or --duration",
                 run,
             )
-        code = self._exit_code(run)
-        if code != 0:
-            self.fail(
-                "command_failed",
-                f"the command exited {code}; a failed run is never stored. Fix it, then profile again",
-                run,
+        if run.stopped:
+            # Stopped by hand, the program ends however SIGINT ends it: no exit code to judge.
+            if plan.exit_file:
+                Path(plan.exit_file).unlink(missing_ok=True)
+            self.notes.append(
+                f"The run was stopped after {run.seconds:.0f} s and stored as it stands: its "
+                "exit code is not checked, and a stopped run stores no command and times no "
+                "baseline, since it has no end to time."
             )
+        else:
+            code = self._exit_code(run)
+            if code != 0:
+                self.fail(
+                    "command_failed",
+                    f"the command exited {code}; a failed run is never stored. Fix it, then "
+                    "profile again",
+                    run,
+                )
         if plan.convert:
             self._convert(run)
         if not self._wrote_profile():
             self.fail(
                 "no_profile",
-                f"{plan.profiler} wrote no profile at {plan.profile}: the program may have handed "
-                "its work to another process, or the profiler could not read it",
+                f"{plan.profiler} wrote no profile at {plan.profile} after the run was stopped: "
+                "a profiler that writes on exit writes nothing when SIGINT kills the program, so "
+                "make the program exit cleanly on SIGINT"
+                if run.stopped
+                else f"{plan.profiler} wrote no profile at {plan.profile}: the program may have "
+                "handed its work to another process, or the profiler could not read it",
                 run,
             )
         if read_head_commit(self.checkout) != self.head:
@@ -463,25 +597,21 @@ class _Profile:
         )
 
     def _sample_threads(self) -> bool:
-        """Profile the command again under py-spy across every thread when the
-        pyinstrument run mostly waited on work other threads ran; True when that
-        profile replaced the first.
+        """Profile the command again under py-spy across every thread and process
+        when the pyinstrument run handed work to other threads or processes;
+        True when that profile replaced the first.
 
         pyinstrument samples the main thread alone, so a run that hands its work
-        to ``asyncio.to_thread`` or an executor shows only the loop or the wait
-        (:func:`~repowise.core.evidence.profile_convert.handed_off_share` at
-        :data:`~repowise.core.evidence.profile_convert.HANDED_OFF` or more). py-spy
-        ``--idle`` samples every thread on the same wall clock; the speedscope
-        reader folds its threads into one run, and a thread parked waiting for
-        work with no repo frame counts as idle, never as a wait. py-spy's own
+        to ``asyncio.to_thread``, an executor or worker processes shows only the
+        loop, the wait or the fork (:func:`_handed_off`). py-spy ``--idle --subprocesses`` samples every thread of every process on
+        the same wall clock; the speedscope reader folds them into one run, a
+        thread parked waiting for work with no repo frame counts as idle, and a
+        wait on work the run sampled elsewhere counts in no bucket. py-spy's own
         wrapper process is left out (:func:`~repowise.core.evidence.profile_command.fold_threads`).
         When py-spy cannot run, its run fails, or no thread but the main one ran
         work (an event loop awaiting its own I/O), the first profile is stored,
         with a note.
         """
-        from repowise.core.evidence.format_v1 import EvidenceFormatError
-        from repowise.core.evidence.profile_convert import HANDED_OFF, handed_off_share
-        from repowise.core.evidence.profile_formats import speedscope
         from repowise.core.git_head import read_head_commit
 
         threads = self.plan.threads
@@ -489,33 +619,28 @@ class _Profile:
         if threads is None or not path.is_file():
             return False
         first = path.read_bytes()
-        try:
-            share = handed_off_share(speedscope.read(first))
-        except (EvidenceFormatError, ValueError):
-            return False  # ingest names what is wrong with it
-        if share < HANDED_OFF:
+        said = _handed_off(first)
+        if said is None:
             return False
-        said = (
-            f"pyinstrument samples the main thread alone, and {share:.0%} of its run waited "
-            "on an event loop or on work in flight elsewhere"
-        )
         if isinstance(threads, ProfileRefusal):
             self.notes.append(
                 f"{said}; work other threads ran is not in this profile. {threads.message}"
             )
             return False
-        count, why = self._threads_run(threads)
+        spy = _rate_for(threads, first)
+        count, why = self._threads_run(spy)
         if read_head_commit(self.checkout) != self.head:
             self.fail("head_moved", "HEAD moved while the command ran; profile again on one commit")
         if why is not None:
             path.write_bytes(first)
             self.notes.append(f"{said}; {why}, so the main thread's profile is stored.")
             return False
-        self.plan = replace(threads, notes=self.plan.notes)
+        self.plan = replace(spy, notes=self.plan.notes)
         self.notes.append(
-            f"{said}, so it ran again under py-spy sampling every thread, idle ones included: "
-            f"the stored profile folds its {count} thread{'s' if count != 1 else ''} into one "
-            "run, and threads parked waiting for work count as idle."
+            f"{said}, so it ran again under py-spy sampling every thread and worker process"
+            f"{'' if spy is threads else ' every 1 ms'}: the stored profile folds its {count} "
+            f"thread{'s' if count != 1 else ''} into one run, threads parked waiting for work "
+            "count as idle, and a wait on work they ran is no wait."
         )
         return True
 
@@ -753,7 +878,8 @@ class _Profile:
             detect_environment,
         )
 
-        command: str | None = self.command
+        # A stopped run (a server) has no end for a verify line to time.
+        command: str | None = None if self.stopped else self.command
         try:
             check_options(
                 self.plan.workload,
@@ -887,7 +1013,7 @@ class _Profile:
             self.notices.print(f"[red]{escape(message)}[/red]")
             if tail:
                 self.notices.print(f"Last output:\n{escape(tail)}")
-        raise click.exceptions.Exit(_EXIT_NOTHING_RAN)
+        raise with_reason(click.exceptions.Exit(_EXIT_NOTHING_RAN), code)
 
     def emit(self, doc: dict[str, Any], *, measured: dict[str, Any] | None) -> None:
         if self.fmt == "json":

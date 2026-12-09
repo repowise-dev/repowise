@@ -36,8 +36,10 @@ The run's time is split four ways, each stack into exactly one:
   loads included, not waits: it is that function's self time on its row, and
   the step (moving the import) is in repo code;
 - the rest: test or tooling code, module bodies no function's import
-  owns, unresolved frames, and stacks with no repo frame that run only the
-  runtime.
+  owns (the libraries they and their class bodies import included, a
+  library's lazy ``__getattr__`` import too: that time loads them, it does
+  not call them), unresolved frames, and stacks with no repo frame that run
+  only the runtime.
 
 A Python stack with no repo frame whose innermost frame parks a thread waiting for
 work (:func:`is_idle_leaf`: a wait frame, or a frame a sampler shows above
@@ -119,7 +121,10 @@ a share of its inclusive weight, up to :data:`TOP_SPLIT` of each:
   ``go tool pprof -peek``'s callee list with the flat time as ``own``. A callee
   also names its heaviest ``leaf``, the frame its stacks end in (``name``,
   ``kind`` as above, ``share``), when that is not the callee itself: what a
-  library call spends its time on.
+  library call spends its time on. A stack that runs a deep copy below the
+  callee (``next_step.LIBRARY_COPIES``: ``deepClone``, ``cloneDeep``,
+  ``copy.deepcopy``) ends, for this, in the outermost such copy, since its last
+  frame is only the copy's own recursion (arktype's ``_clone``).
 - ``drivers``: the nearest maintained repo frame above the symbol's outermost
   occurrence (the code that drove it, through any library in between), else
   the frame directly above; a root frame has none. A Python def nested in an
@@ -138,7 +143,14 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import is_vendored_or_generated_path, path_origin
-from repowise.core.frame_resolver import frame_paths, parse_clr_frame, resolve_frames
+from repowise.core.frame_resolver import (
+    frame_paths,
+    js_starts_function,
+    js_tail,
+    parse_clr_frame,
+    parse_jvm_frame,
+    resolve_frames,
+)
 
 from .format_v1 import (
     _LONG_TEXT,
@@ -149,7 +161,7 @@ from .format_v1 import (
     EvidenceFormatError,
     template_row_id,
 )
-from .next_step import CALLED_KINDS
+from .next_step import CALLED_KINDS, LIBRARY_COPIES
 
 if TYPE_CHECKING:
     from repowise.core.frame_resolver import (
@@ -166,7 +178,7 @@ if TYPE_CHECKING:
 #: The v1 reason for a frame outside the checkout, which the store counts apart.
 _OUTSIDE = "outside_repo"
 #: Frame outcomes that are code nobody here maintains: charged to the repo caller.
-_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated"})
+_UNMAINTAINED = frozenset({"outside_root", "vendored", "generated", "compiler_made"})
 
 #: Frames that block rather than work, by the standard-library file that
 #: defines them (path suffix) and the function's last name segment. Only frames
@@ -223,18 +235,28 @@ THREAD_STARTS: dict[str, frozenset[str]] = {
 #: on the stack: an event loop's select or turn (asyncio, a ``select`` or
 #: ``poll`` built-in) while a coroutine awaits a query. Never idle.
 _LOOP_WAITS = frozenset({"select", "run_forever", "_run_once", "poll", "control"})
-#: Waits for a result another thread or process is computing (a future's
-#: result, a thread or process join, a pool's ``get``): a caller awaiting work
-#: in flight, never a thread parked for work, wherever they sit on the stack.
-_RESULT_WAITS: dict[str, frozenset[str]] = {
+#: Waits for a result another thread is computing (a future's result, a
+#: thread's join): a caller awaiting work in flight, never a thread parked for
+#: work, wherever they sit on the stack. ``Thread.start`` waits until the new
+#: thread runs, which under the GIL lasts until that thread lets go of it: an
+#: executor that starts a thread per task (a pool per call) holds its caller
+#: there while the task runs.
+_THREAD_RESULT_WAITS: dict[str, frozenset[str]] = {
     "concurrent/futures/_base.py": frozenset({"result", "exception", "wait", "as_completed"}),
-    "threading.py": frozenset({"join", "_wait_for_tstate_lock"}),
+    "threading.py": frozenset({"join", "_wait_for_tstate_lock", "start"}),
+}
+#: The same, and a process pool's ``get``, ``wait`` and ``join``.
+_RESULT_WAITS: dict[str, frozenset[str]] = {
+    **_THREAD_RESULT_WAITS,
     "multiprocessing/pool.py": frozenset({"get", "wait", "join"}),
 }
 #: Libraries that run work in other processes and wait on them by path
 #: fragment: pytest-xdist's controller and its execnet channels wait on test
 #: workers, never for work of their own.
 _PROCESS_WAIT_PATHS = ("/xdist/", "/execnet/")
+#: Frames that start or wait on Python worker processes, which py-spy
+#: ``--subprocesses`` samples (a ``subprocess`` may run any program, which it does not).
+_PYTHON_WORKER_PATHS = ("/multiprocessing/", "/concurrent/futures/process.py", *_PROCESS_WAIT_PATHS)
 
 #: .NET frames that block, by type (``Namespace.Type+Nested``, as
 #: :attr:`~repowise.core.frame_resolver.ClrFrameName.type_name` spells it) and
@@ -340,8 +362,13 @@ def clr_module(frame: ProfileFrame) -> str | None:
 CHILD_PROCESS_PATHS = (
     "/multiprocessing/", "/concurrent/futures/process.py", "/subprocess.py",
     "node:child_process", "node:internal/child_process", "node:cluster",
-    "node:internal/cluster/", "node:worker_threads", "node:internal/worker",
+    "node:internal/cluster/", "node:worker_threads",
 )  # fmt: skip
+#: Node modules, matched whole, that create a worker thread or pass messages to
+#: one: ``Worker`` and its message ports. Other modules under
+#: ``node:internal/worker/`` run in the calling thread (``structuredClone`` is
+#: defined in ``js_transferable``), so a prefix match would misread them.
+NODE_WORKER_MODULES = frozenset({"node:internal/worker", "node:internal/worker/io"})
 CHILD_PROCESS_FUNCTIONS = frozenset(
     {
         "posix.fork", "os.fork", "posix.posix_spawn", "os.posix_spawn", "os.waitpid",
@@ -357,6 +384,10 @@ TOP_SPLIT = MAX_SPLIT_ITEMS
 #: installer's directory, else after the standard library's.
 _INSTALLED_RE = re.compile(r"(?:^|/)(?:site|dist)-packages/(?P<top>[^/]+)")
 _STDLIB_RE = re.compile(r"(?:^|/)(?:Lib|lib(?:64)?/python\d+(?:\.\d+)?)/(?P<top>[^/]+)")
+#: Where an npm package's name starts: after a ``node_modules/``, scoped or not. The
+#: last one names the package (pnpm's ``.pnpm/<name>@<version>/node_modules/<name>``,
+#: a dependency's own nested ``node_modules``); ``.pnpm`` and ``.bin`` are no package.
+_NODE_MODULES_RE = re.compile(r"(?<![^/])node_modules/(?P<top>@[^/]+/[^/]+|[^/.@][^/]*)(?=/)")
 #: Import machinery, by path fragment: CPython's frozen importlib, Node's module loader.
 _IMPORT_PATHS = ("importlib._bootstrap", "node:internal/modules/")
 _IMPORT_FUNCTIONS = frozenset({"__import__", "importlib.import_module", "import_module"})
@@ -386,6 +417,31 @@ def package_name(path: str) -> str:
         parts = norm.rsplit("/", 2)
         top = parts[-2] if parts[-1] == "__init__.py" and len(parts) > 1 else parts[-1]
     return top.removesuffix(".py") or top
+
+
+def library_package(frame: ProfileFrame) -> str | None:
+    """The installed package a library frame runs in, as its package manager names
+    it; ``None`` for the standard library, the runtime, or a frame naming none.
+
+    npm's from the last ``node_modules/`` in the path (``prettier``,
+    ``@ark/util``, pnpm's store included), Python's from ``site-packages``
+    (:func:`package_name`), and a JVM frame's Java package outside the JDK
+    (``com.fasterxml.jackson.databind``: a JVM profile names classes, not jars),
+    the Kotlin and Scala standard libraries left out as well. Read only for frames
+    the split calls library code: a pathless JVM frame may be this checkout's own
+    class left unplaced, so it names none.
+    """
+    path = frame.path.replace("\\", "/")
+    npm = [m["top"] for m in _NODE_MODULES_RE.finditer(path)]
+    if npm:
+        return npm[-1]
+    if _INSTALLED_RE.search(path):
+        return package_name(path)
+    if frame.language in ("java", "kotlin") and not frame.function.startswith(_JDK_NAMES):
+        jvm = parse_jvm_frame(frame.function)
+        if jvm is not None and jvm.package and jvm.package[0] not in ("kotlin", "scala"):
+            return ".".join(jvm.package)
+    return None
 
 
 def installed_module_path(path: str) -> str | None:
@@ -444,7 +500,7 @@ def is_library_frame(frame: ProfileFrame, reason: str | None) -> bool:
     the JDK's (:data:`_JDK_NAMES`, ``java/util/HashMap.get``); an application's
     own pathless frames are not known to be library code.
     """
-    if reason in ("vendored", "generated"):
+    if reason in ("vendored", "generated", "compiler_made"):
         return True
     if reason != "outside_root" or is_native_frame(frame) or is_import_frame(frame):
         return False
@@ -458,6 +514,8 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
     if frame.function in CHILD_PROCESS_FUNCTIONS or frame.function.startswith(
         _CHILD_PROCESS_PREFIXES
     ):
+        return True
+    if frame.path in NODE_WORKER_MODULES:
         return True
     path = _rooted(frame.path)
     if "/multiprocessing/dummy/" in path or is_vendored_or_generated_path(path):
@@ -520,6 +578,7 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         tests_failed=sum(failed) if failed else None,
         # A command only when every profile names the same one.
         command=runs[0].command if len({run.command for run in runs}) == 1 else None,
+        processes=sum(run.processes or 1 for run in runs),
     )
 
 
@@ -589,6 +648,10 @@ def is_idle_leaf(frame: ProfileFrame) -> bool:
 _SLEEP_CALL = re.compile(r"^(?!\s*(?:async\s+)?def\s)[^#]*(?<![\w.])(?<!await )(?:time\.)?sleep\(")
 #: What an inside item and a leaf name such a sleep as (:meth:`_Tally._sleep_key`).
 _SLEEP_KEY = ("frame", "time.sleep", "")
+#: A closure's own name worth printing: an identifier, not a compiler's ``func1``.
+_CLOSURE_NAME_RE = re.compile(r"(?!func\d+$)[A-Za-z_$][\w$]*")
+#: Languages whose folded frames are always nested functions (:meth:`_Tally._closure`).
+_CLOSURE_LANGUAGES = frozenset({"javascript", "python", "go"})
 
 
 def _sleeping_frames(
@@ -619,28 +682,42 @@ def _sleeping_frames(
     return frozenset(out)
 
 
+#: Least share of the run a library must hold, with no repo frame on its stacks,
+#: for the summary to name it (:attr:`ProfileConversion.unowned_libraries`):
+#: ``status.REPO_BOUND``, the share under which faster code moves a run little.
+UNOWNED_NAMED = 0.10
+#: Packages the summary names at most.
+UNOWNED_NAMES = 3
+
 #: Least share of a main-thread profile handed off (:func:`handed_off_share`)
-#: for ``perf profile`` to sample every thread: most of the run.
-HANDED_OFF = 0.5
+#: for ``perf profile`` to sample every thread and process: a tenth of the run,
+#: work the size of a row worth reading that the main thread never ran. A
+#: process's share bounds nothing (its children run alongside it), so the floor
+#: is low. Ceiling: a fixed floor, set on two runs (a pool per call held 25% to
+#: 28% in ``Thread.start``, forked workers 19%); a run that only shells out to
+#: ``git`` past it costs one more run, and keeps its first profile.
+HANDED_OFF = 0.10
 
 
 def handed_off_share(run: ProfileRun) -> float:
-    """Share of *run*'s weight blocked in an event loop's select or turn, or on a
-    result in flight on another thread or process (:func:`awaits_result`).
+    """Share of *run*'s weight blocked in an event loop's select or turn, on a
+    result in flight on another thread or process (:func:`awaits_result`), or
+    starting or waiting on another process (:func:`is_child_process_frame`).
 
     A profiler that samples one thread (pyinstrument) shows such a run as the
-    loop or the wait; the work it waits on (``asyncio.to_thread``, an executor,
-    a worker) ran on threads it never sampled. Read off frame names alone, as
-    the conversion reads them, so it needs no index.
+    loop, the wait or the fork; the work it waits on (``asyncio.to_thread``, an
+    executor, a worker process) ran on threads and in processes it never
+    sampled. Read off frame names alone, as the conversion reads them, so it
+    needs no index.
     """
     loop = [
         is_wait_frame(f) and f.function.rsplit(".", 1)[-1] in _LOOP_WAITS for f in run.frames
     ]
-    awaits = [awaits_result(f) for f in run.frames]
+    elsewhere = [awaits_result(f) or is_child_process_frame(f) for f in run.frames]
     total = held = 0.0
     for stack in run.stacks:
         total += stack.weight
-        if stack.frames and (loop[stack.frames[-1]] or any(awaits[i] for i in stack.frames)):
+        if stack.frames and (loop[stack.frames[-1]] or any(elsewhere[i] for i in stack.frames)):
             held += stack.weight
     return held / total if total > 0 else 0.0
 
@@ -677,6 +754,10 @@ class ProfileConversion:
     #: ``CPU_TIME`` leaves (native code, running or blocked, is the export's
     #: other leaf); None for a run without them.
     managed: float | None = None
+    #: ``libraries`` weight on stacks with no repo frame at all, by the installed
+    #: package (:func:`library_package`) of the outermost frame that names one: time
+    #: no row holds (a library's own callbacks, work resumed after an ``await``).
+    unowned_libraries: dict[str, float] = field(default_factory=dict)
 
     @property
     def explained_share(self) -> float | None:
@@ -705,6 +786,19 @@ class ProfileConversion:
         repo = self.repo_frame_time
         return (repo - self.frame_time.get("resolved", 0.0)) / repo if repo > 0 else None
 
+    def _unowned_named(self) -> dict[str, float]:
+        """The packages holding :data:`UNOWNED_NAMED` of the run with no repo frame
+        on their stacks, costliest first, at most :data:`UNOWNED_NAMES`."""
+        if not self.total:
+            return {}
+        ranked = sorted(self.unowned_libraries.items(), key=lambda kv: (-kv[1], kv[0]))
+        # The cut on the exact share, so 9.996% is not rounded up into it.
+        return {
+            name: round(value / self.total, 4)
+            for name, value in ranked[:UNOWNED_NAMES]
+            if value / self.total >= UNOWNED_NAMED
+        }
+
     def summary(self) -> dict[str, Any]:
         repo = self.repo_frame_time
         skipped = (
@@ -728,6 +822,8 @@ class ProfileConversion:
             # idle time over all the time recorded, idle threads included.
             **({"idle_share": self._idle_share()} if self.idle else {}),
             **({"managed_share": self.share(self.managed)} if self.managed is not None else {}),
+            # Only when a library holds that much with no repo frame, likewise.
+            **({"unowned_libraries": unowned} if (unowned := self._unowned_named()) else {}),
             "explained_share": None if share is None else round(share, 4),
             "skip_rate": None if rate is None else round(rate, 4),
             "skipped_share_by_reason": skipped,
@@ -776,7 +872,7 @@ def convert_profile(
     if map_sources:
         run = remap_profile(run, root=root, read_lines=read_lines, origins=origins,
                             dirty_paths=dirty_paths)
-    run = accept_source_positions(run, root, symbols_by_file, dirty_paths, origins)
+    run = accept_source_positions(run, root, symbols_by_file, dirty_paths, origins, read_lines)
     refuse_compiled_positions(run, root, read_lines, origins)
     resolution = resolve_frames(
         run.frames,
@@ -790,7 +886,13 @@ def convert_profile(
         jinja_setup=jinja_setup,
     )
     tally = _Tally(
-        run.frames, resolution, origins or {}, _sleeping_frames(run, resolution, read_lines)
+        run.frames,
+        resolution,
+        origins or {},
+        _sleeping_frames(run, resolution, read_lines),
+        # py-spy samples every thread of each process it reads.
+        threads_sampled=run.tool_name == "py-spy",
+        processes_sampled=(run.processes or 1) > 1,
     )
     for stack in run.stacks:
         tally.add(stack)
@@ -837,7 +939,22 @@ def convert_profile(
         tally.child_processes,
         tally.idle,
         tally.managed if tally.thread_time else None,
+        dict(tally.unowned_libraries),
     )
+
+
+def _library_marks(
+    frames: Sequence[ProfileFrame], library: Sequence[bool], unmaintained: Sequence[bool]
+) -> tuple[list[str | None], list[bool]]:
+    """Per frame, the installed package a library frame names (any language), for
+    the library time no repo frame holds; and whether an unmaintained frame is a
+    deep copy (``next_step.LIBRARY_COPIES``), which names a callee's leaf."""
+    packages = [library_package(f) if lib else None for f, lib in zip(frames, library, strict=True)]
+    copies = [
+        un and f.function.rsplit(".", 1)[-1] in LIBRARY_COPIES
+        for f, un in zip(frames, unmaintained, strict=True)
+    ]
+    return packages, copies
 
 
 class _Tally:
@@ -849,8 +966,16 @@ class _Tally:
         resolution: FrameResolution,
         origins: Mapping[str, str],
         sleeps: frozenset[int] = frozenset(),
+        *,
+        threads_sampled: bool = False,
+        processes_sampled: bool = False,
     ) -> None:
         self._reasons = resolution.reasons
+        #: Whether the run sampled every thread of its process (py-spy does), and
+        #: every process it started: a wait on their work is then not this run's
+        #: time spent waiting (:meth:`_handed_off`).
+        self._threads_sampled = threads_sampled
+        self._processes_sampled = processes_sampled
         #: Repo frames that, as a stack's leaf, sleep in C (:func:`_sleeping_frames`).
         self._sleeps = sleeps
         self._thread_start = [_named_in(f, THREAD_STARTS) for f in frames]
@@ -875,6 +1000,10 @@ class _Tally:
             clr_module(f) is not None and not lib
             for f, lib in zip(frames, self._library, strict=True)
         ]
+        self._awaits_thread = [_named_in(f, _THREAD_RESULT_WAITS) for f in frames]
+        self._python_worker = [
+            any(part in _rooted(f.path) for part in _PYTHON_WORKER_PATHS) for f in frames
+        ]
         self._child = [is_child_process_frame(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
@@ -893,6 +1022,10 @@ class _Tally:
             )
         ]
         self._installed = {p for p in self._package if p is not None}
+        self._library_package, self._copies = _library_marks(
+            frames, self._library, self._unmaintained
+        )
+        self.unowned_libraries: Counter[str] = Counter()
         self._module_body = [f.function == MODULE_FUNCTION for f in frames]
         #: Packages some stack entered from code, not from the import loading them.
         self._called: set[str] = set()
@@ -921,6 +1054,8 @@ class _Tally:
         self._inside_kinds: dict[tuple[str, tuple[Any, ...]], Counter[str]] = {}
         #: Per symbol and callee, weight by the stack's leaf frame, and each leaf's kind.
         self._leaves: dict[tuple[str, tuple[Any, ...]], Counter[tuple[Any, ...]]] = {}
+        #: Per symbol and callee, weight by the closure it ran in (:meth:`_closure`).
+        self._closures: dict[tuple[str, tuple[Any, ...]], Counter[tuple[Any, ...]]] = {}
         self._leaf_kind: dict[tuple[Any, ...], str] = {}
         self._drivers: dict[str, Counter[tuple[Any, ...]]] = {}
         #: What a callee or caller key is written as.
@@ -1090,13 +1225,14 @@ class _Tally:
                 key, kind = self._imported(frames, first[sid])
             else:
                 key, kind = self._callee(frames, k, below[k])
+                self._note_closure(frames, sid, first[sid], key, weight)
             self._inside.setdefault(sid, Counter())[key] += weight
             self._inside_kinds.setdefault((sid, key), Counter())[kind] += weight
             # A module's imports are named by package, a repo module a function
             # imports by path; the frame an import ended in says nothing about
             # what to do.
             if kind != "own" and not module and key[0] != "imports":
-                leaf = self._leaf_key(frames[self._innermost(frames)])
+                leaf = self._leaf_key(self._leaf_at(frames, k, below[k]))
                 self._leaves.setdefault((sid, key), Counter())[leaf] += weight
         for sid, k in first.items():
             prev = self._driver_at(frames, sid, above, above[k])
@@ -1134,6 +1270,41 @@ class _Tally:
             self._named.setdefault(key, {"name": path})
             return key, "import"
         return self._frame_key(segment[0]), self._unmaintained_kind(segment)
+
+    def _leaf_at(self, frames: tuple[int, ...], k: int, nxt: int) -> int:
+        """The frame the stack ends in for the callee of position *k*, or the deep
+        copy it runs (:meth:`_copy_below`)."""
+        copy = self._copy_below(frames, k, nxt)
+        return frames[self._innermost(frames)] if copy is None else copy
+
+    def _copy_below(self, frames: tuple[int, ...], k: int, nxt: int) -> int | None:
+        """The outermost deep copy (``next_step.LIBRARY_COPIES``) the callee of position
+        *k* runs below itself, before the next repo frame *nxt*; ``None`` when there is
+        none. A recursive copy's stacks end in its own helpers (arktype's ``_clone``),
+        so the copy names the leaf instead. The callee's own recursion is not one, nor
+        is a copy whose stack goes on into repo code (a customizer it calls back)."""
+        segment = frames[k + 1 : nxt]
+        if len(segment) < 2 or nxt < len(frames):
+            return None
+        callee = self._frames[segment[0]]
+        copy = next(
+            (
+                i
+                for i in segment[1:]
+                if self._copies[i]
+                and (self._frames[i].function, self._frames[i].path)
+                != (callee.function, callee.path)
+            ),
+            None,
+        )
+        # Only when the stack ends in the copy's own file or a built-in: a callback
+        # into other code (another package's customizer, ``__deepcopy__``) is that
+        # code's time.
+        end = frames[self._innermost(frames)]
+        leaf = self._frames[end]
+        if copy is None or not (leaf.path == self._frames[copy].path or self._native[end]):
+            return None
+        return copy
 
     def _innermost(self, frames: tuple[int, ...]) -> int:
         """The position of the stack's innermost real frame: ``dotnet-trace``'s
@@ -1263,6 +1434,46 @@ class _Tally:
             for h in hits
         )
 
+    def _note_closure(
+        self, frames: tuple[int, ...], sid: str, at: int, key: tuple[Any, ...], weight: float
+    ) -> None:
+        """*weight* to the closure *sid*'s callee *key* ran in on this stack, if any."""
+        closure = self._closure(frames, sid, at)
+        if closure is not None:
+            self._closures.setdefault((sid, key), Counter())[closure] += weight
+
+    def _closure(self, frames: tuple[int, ...], sid: str, at: int) -> tuple[Any, ...] | None:
+        """The closure *sid*'s time ran in on this stack, as ``(line, name)``, or None.
+
+        One when *sid*'s outermost frame (position *at*) is a frame folded into
+        it (a closure, lambda or nested function with no symbol of its own) and
+        the function's own frame is nowhere on the stack: it runs while the
+        function that wrote it is not running (after it returned, as a callback
+        a library calls, a decorator's wrapper or a goroutine, or on another
+        thread or task while it waits), so its time is not that function's work. *line* is the closure's start where the format
+        records it (a V8 frame's line, Go's ``s=``), *name* its own name when it
+        has one (``setState``, ``wrapper``; not ``func1`` or ``<lambda>``).
+        Only JavaScript, Python and Go fold nothing but nested functions; a
+        C++ implicit constructor or a JVM bridge folds too, so those languages
+        never count here.
+
+        Ceiling: a profiler that cuts a deep stack's root side (a depth cap)
+        can drop the function's own frame from a stack where it was running,
+        and such a stack reads as a closure. V8 and Bun keep whole stacks;
+        Go's pprof keeps up to its depth limit. Upgrade path: a format flag
+        for truncated stacks, which then never count.
+        """
+        hit = self._resolved.get(frames[at])
+        symbol = self._symbols[sid][1]
+        frame = self._frames[frames[at]]
+        if hit is None or not hit.folded or symbol is None or frame.language not in _CLOSURE_LANGUAGES:
+            return None
+        if self._running(frames, symbol):
+            return None
+        line = frame.line if frame.language == "javascript" else frame.start_line
+        name = frame.function.rsplit(".", 1)[-1]
+        return (line or None, name if _CLOSURE_NAME_RE.fullmatch(name) else None)
+
     def _symbol_key(self, path: str, symbol: IndexedSymbol) -> tuple[Any, ...]:
         key = ("symbol", symbol.symbol_id)
         self._named.setdefault(
@@ -1328,8 +1539,29 @@ class _Tally:
                         "kind": self._leaf_kind[leaf],
                         "share": round(min(weight / self._inclusive[sid], 1.0), 4),
                     }
+            closure = self._closure_item(sid, key)
+            if closure is not None:
+                item["closure"] = closure
             out.append(item)
         return out
+
+    def _closure_item(self, sid: str, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        """The ``closure`` of *sid*'s callee *key*: the share of *sid*'s time that
+        reached it from closures running while *sid* is not (:meth:`_closure`),
+        with the closure's ``line`` and ``name`` when one closure holds it all and
+        they are known, ``several`` when more than one does."""
+        closures = self._closures.get((sid, key))
+        if not closures:
+            return None
+        share = round(min(sum(closures.values()) / self._inclusive[sid], 1.0), 4)
+        if len(closures) > 1:
+            return {"share": share, "several": True}
+        ((line, name),) = closures
+        return {
+            **({"line": line} if line is not None else {}),
+            **({"name": name} if name is not None else {}),
+            "share": share,
+        }
 
     def drivers(self, sid: str) -> list[dict[str, Any]]:
         """*sid*'s ``drivers``: ``function`` (with ``path`` and ``line`` in the repo) and ``share``."""
@@ -1394,13 +1626,16 @@ class _Tally:
         if at is not None and any(self._child[i] for i in tail):
             self.child_processes += weight
         if any(self._wait[i] for i in tail) or (frames and frames[-1] in self._sleeps):
-            self.buckets["waits"] += weight
+            if not self._handed_off(tail):
+                self.buckets["waits"] += weight
             return
         owner = None if at is None or rows[at] is None else self._import_owner(frames, at)
         bucket = self._bucket(frames, at, owner)
         if bucket is not None:
             self.buckets[bucket] += weight
         if at is None:
+            if bucket == "libraries":
+                self._charge_unowned(frames, weight)
             return
         innermost = frames[at]
         hit = self._resolved.get(innermost)
@@ -1417,6 +1652,38 @@ class _Tally:
             why = "module_body" if hit is not None else str(self._reasons[innermost])
             self.self_unattributed[why] += weight
 
+    def _charge_unowned(self, frames: tuple[int, ...], weight: float) -> None:
+        """Library time with no repo frame, to the outermost frame's installed
+        package: the library the program handed the work to, not the ones it
+        calls in turn; the runtime and standard library above it (a microtask
+        queue, ``Thread.run``) name no package. A stack that loads code (import
+        machinery, a module body) is import time, never a library's work: calling
+        the library less moves none of it."""
+        if any(self._import[i] or self._module_body[i] for i in frames):
+            return
+        package = next((p for i in frames if (p := self._library_package[i]) is not None), None)
+        if package is not None:
+            self.unowned_libraries[package] += weight
+
+    def _handed_off(self, tail: Sequence[int]) -> bool:
+        """Whether a waiting stack waits on work the run sampled elsewhere: a result
+        another thread computes (:data:`_THREAD_RESULT_WAITS`) in a run of every
+        thread, or a Python worker process (:data:`_PYTHON_WORKER_PATHS`, a pool's
+        or pytest-xdist's wait on its workers) in a run of several processes. A
+        wait on a ``subprocess`` stays a wait: py-spy samples Python processes
+        only, so a ``git`` or a compiler it waits on is in no profile. That work
+        is on the other thread's or process's own stacks, so the wait counts in
+        no bucket: as a wait it would count the same time twice, and read as I/O.
+        A multiprocessing queue or pipe joins processes only, so in a run of
+        several processes its wait is on another process too. A wait on
+        anything else (I/O, a lock, a sleep, a thread's ``queue.Queue``) stays
+        a wait.
+        Ceiling: a future of a process pool reads as a thread's result, so a
+        py-spy run without ``--subprocesses`` leaves its wait out too."""
+        if self._threads_sampled and any(self._awaits_thread[i] for i in tail):
+            return True
+        return self._processes_sampled and any(self._python_worker[i] for i in tail)
+
     def _bucket(self, frames: tuple[int, ...], at: int | None, owner: int | None) -> str | None:
         """The split bucket of a stack that waits on nothing, given its innermost
         maintained repo frame's position *at* and its import's *owner*
@@ -1426,10 +1693,15 @@ class _Tally:
         time on its row, so it is ``repo_self`` whatever it loads: through repo
         module bodies (*owner*), or straight from the function into the import
         machinery (a library it imports). Moving the import is a change to repo
-        code, not calling a library less.
+        code, not calling a library less. A library a module body no function
+        owns imports is that module's import time, counted with the module
+        bodies in the rest: the time loads the library, and calling it less
+        moves none of it.
         """
         if owner is not None or (at is not None and self._imports_from(frames, at)):
             return "repo_self"
+        if self._module_imports(frames, at):
+            return None
         tail = frames if at is None else frames[at + 1 :]
         if any(self._library[i] for i in tail):
             return "libraries"
@@ -1450,11 +1722,57 @@ class _Tally:
         past any built-ins (cProfile's ``builtins.__import__``), straight into the
         interpreter's import machinery (:meth:`_interpreter_import`): an import its
         call started."""
-        below = next((i for i in frames[at + 1 :] if not self._native[i]), None)
+        return self._imports_below(frames, at) and self._calls_imports(frames[at])
+
+    def _module_imports(self, frames: tuple[int, ...], at: int | None) -> bool:
+        """Whether the frame at *at* is a module body or a class body of this
+        checkout whose stack goes on straight into the import machinery: an
+        import it runs itself. A class body runs when its module is imported,
+        not when anything calls it."""
         return (
-            below is not None
-            and self._interpreter_import(below)
-            and self._calls_imports(frames[at])
+            at is not None
+            and (self._repo_module(frames[at]) or self._class_body(frames[at]))
+            and self._imports_below(frames, at)
+        )
+
+    def _class_body(self, index: int) -> bool:
+        """Whether the frame at *index* is a Python class body of this checkout (not
+        a lambda or comprehension folded into the class, which runs when called).
+        Ceiling: a class defined inside a function runs its body per call, and
+        reads as import time here too."""
+        hit = self._resolved.get(index)
+        return (
+            hit is not None
+            and hit.symbol is not None
+            and hit.symbol.kind == "class"
+            and not hit.folded
+            and self._python[index]
+        )
+
+    def _imports_below(self, frames: tuple[int, ...], at: int) -> bool:
+        """Whether the stack goes on from position *at*, past any built-ins
+        (cProfile's ``builtins.__import__``) and a library's lazy module
+        ``__getattr__`` (``lib.x`` loading ``lib.x`` on first use), straight into
+        the interpreter's import machinery (:meth:`_interpreter_import`)."""
+        below = next(
+            (i for i in frames[at + 1 :] if not self._native[i] and not self._lazy_getattr(i)),
+            None,
+        )
+        return below is not None and self._interpreter_import(below)
+
+    def _lazy_getattr(self, index: int) -> bool:
+        """Whether the frame at *index* is a library package's module ``__getattr__``
+        (PEP 562, in its ``__init__.py``): a lazy loader when the stack goes on into
+        the import machinery (:meth:`_imports_below` asks only then). A qualified
+        name (``Proxy.__getattr__``) is a method, never this. Ceiling: a class's
+        ``__getattr__`` in an ``__init__.py`` whose profiler names it bare reads
+        as one too."""
+        frame = self._frames[index]
+        return (
+            self._python[index]
+            and self._library[index]
+            and frame.function == "__getattr__"
+            and frame.path.replace("\\", "/").endswith("/__init__.py")
         )
 
     def _interpreter_import(self, index: int) -> bool:
@@ -1643,6 +1961,7 @@ def accept_source_positions(
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
     dirty_paths: Collection[str] = (),
     origins: Mapping[str, str] | None = None,
+    read_lines: Callable[[str], Sequence[str] | None] | None = None,
 ) -> ProfileRun:
     """*run* with the TypeScript frames whose positions are the source's read as JavaScript.
 
@@ -1653,9 +1972,17 @@ def accept_source_positions(
     whose name the index holds in that file agrees when an indexed function
     of that name starts on its line, disagrees when it lies outside every one,
     and decides nothing on another line inside one (a multi-line signature).
-    A file is read as source when one of its frames agrees and none
-    disagrees, and only when the run's agreeing frames name at least
-    :data:`MIN_AGREEING_TS_FUNCTIONS` functions. Every other TypeScript frame
+    A frame the index has no function for at its line (a ``const`` arrow
+    nested in a function, which the index does not hold) agrees when
+    *read_lines* shows its own name bound there with a function starting at
+    its column (:func:`_bound_at`); that position singles it out, so it
+    agrees even when a function or type member of the same name sits
+    elsewhere in the file. A file is read as source when one of its frames
+    agrees and none disagrees, and only when the run's agreeing frames name
+    at least :data:`MIN_AGREEING_TS_FUNCTIONS` functions, or one of them is
+    bound under a type annotation (``const f: T = (...) =>``): a compiler
+    strips the annotation, so its output cannot put that function at that
+    column. Every other TypeScript frame
     stays as it is: :func:`refuse_compiled_positions` refuses a run with none
     accepted, and the resolver skips the rest (``unsupported_language``).
     Only formats that give a column (a function's start, as V8 and Bun write
@@ -1674,7 +2001,7 @@ def accept_source_positions(
         rel = _maintained_path(frame, root, is_dirty, origins)
         return _index_spelling(rel, symbols_by_file) if rel is not None else None
 
-    accepted = _accepted_files(typescript, index_path, symbols_by_file)
+    accepted = _accepted_files(typescript, index_path, symbols_by_file, read_lines)
     if accepted is None:
         return run
 
@@ -1708,36 +2035,99 @@ def _accepted_files(
     typescript: Sequence[ProfileFrame],
     index_path: Callable[[ProfileFrame], str | None],
     symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None = None,
 ) -> set[str] | None:
     """The files one of whose frames agrees and none disagrees, or None when they
-    name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all."""
-    agreeing: dict[str, set[str]] = defaultdict(set)
-    disagreeing: set[str] = set()
-    for frame in typescript:
-        rel = index_path(frame)
-        verdict = _ts_position_verdict(frame, symbols_by_file[rel]) if rel is not None else None
-        if verdict is False:
-            disagreeing.add(rel)
-        elif verdict is not None:
-            agreeing[rel].add(verdict)
+    name fewer than :data:`MIN_AGREEING_TS_FUNCTIONS` functions in all and none
+    is bound under a type annotation (:func:`_bound_at`)."""
+    agreeing, disagreeing = _file_verdicts(typescript, index_path, symbols_by_file, read_lines)
     accepted = {rel for rel in agreeing if rel not in disagreeing}
-    if sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
+    typed = any(isinstance(v, _Bound) and v.typed for rel in accepted for v in agreeing[rel])
+    if not typed and sum(len(agreeing[rel]) for rel in accepted) < MIN_AGREEING_TS_FUNCTIONS:
         return None
     return accepted
 
 
-def _ts_position_verdict(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> str | bool | None:
-    """The id of the function *frame* starts where, False when it lies outside every
-    indexed function of its name, None when it says nothing (no function of its name,
-    or a line inside one)."""
+def _file_verdicts(
+    typescript: Sequence[ProfileFrame],
+    index_path: Callable[[ProfileFrame], str | None],
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> tuple[dict[str, set[str | _Bound]], set[str]]:
+    """Per indexed file, what its frames agree on (:func:`_ts_position_verdict`),
+    and the files one of whose frames disagrees."""
+    agreeing: dict[str, set[str | _Bound]] = defaultdict(set)
+    disagreeing: set[str] = set()
+    texts: dict[str, Sequence[str] | None] = {}
+    for frame in typescript:
+        rel = index_path(frame)
+        if rel is None:
+            continue
+        if rel not in texts:
+            texts[rel] = read_lines(rel) if read_lines is not None else None
+        verdict = _ts_position_verdict(frame, symbols_by_file[rel], texts[rel])
+        if verdict is False:
+            disagreeing.add(rel)
+        elif verdict is not None:
+            agreeing[rel].add(verdict)
+    return agreeing, disagreeing
+
+
+@dataclass(frozen=True)
+class _Bound:
+    """A frame's function found by its source line (:func:`_bound_at`): where it
+    starts, and whether a type annotation stands between its name and ``=``."""
+
+    line: int
+    typed: bool
+
+
+def _ts_position_verdict(
+    frame: ProfileFrame, symbols: Sequence[IndexedSymbol], lines: Sequence[str] | None = None
+) -> str | _Bound | bool | None:
+    """The id of the function *frame* starts where, or its :class:`_Bound` when the
+    source binds its name there; False when it lies outside every indexed function
+    of its name, None when it says nothing (no function of its name, or a line
+    inside one)."""
     named = [s for s in symbols if s.name == frame.function
              and s.kind in ("function", "method", "constructor")]
-    if not named:
-        return None
     starting = [s for s in named if s.start_line == frame.line]
     if starting:
         return starting[0].symbol_id
+    bound = _bound_at(frame, lines)
+    if bound is not None:
+        return bound
+    if not named:
+        return None
     return None if any(s.start_line < frame.line <= s.end_line for s in named) else False
+
+
+def _bound_at(frame: ProfileFrame, lines: Sequence[str] | None) -> _Bound | None:
+    """The function *frame* names, found by its source line: ``const``, ``let`` or
+    ``var`` binds the frame's own name on its line, optionally under a type
+    annotation, and a function starts at its column right after the ``=``: an
+    arrow function (its parameter list closes on the line and an ``=>``
+    follows), or, after ``function``, the parameter list V8 starts it at,
+    followed by its body. None when the line reads any other way (a call, a
+    parenthesised value).
+    """
+    name, column = frame.function, frame.column
+    if not name or not column or lines is None or not 1 <= frame.line <= len(lines):
+        return None
+    # V8 and Bun count columns in UTF-16 code units.
+    units = lines[frame.line - 1].encode("utf-16-le")
+    if (column - 1) * 2 > len(units):
+        return None
+    head = units[: (column - 1) * 2].decode("utf-16-le", errors="replace")
+    tail = js_tail(lines, frame.line, column, units=units)
+    bound = re.fullmatch(
+        rf"\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?P<type>\s*:[^;]*?)?\s*=\s*"
+        r"(?P<fn>(?:async\s+)?function\b\s*\*?\s*[\w$]*\s*)?",
+        head,
+    )
+    if bound is None or not js_starts_function(tail, keyword=bound.group("fn") is not None):
+        return None
+    return _Bound(frame.line, bound.group("type") is not None)
 
 
 def _maintained_path(

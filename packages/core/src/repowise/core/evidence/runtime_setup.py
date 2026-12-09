@@ -10,7 +10,8 @@ the stored entry-point flag ranked by
 ``package main`` packages (:func:`~repowise.core.analysis.published_packages.go_main_packages`)
 and ``package.json`` ``bin`` files (:func:`~repowise.core.ingestion.always_run.own_code`).
 A Python web app's entry file that builds an ASGI app at module level is
-served under uvicorn, for the agent to drive with requests.
+served under uvicorn, for the agent to drive with requests; a WSGI app (Flask,
+or the app a ``wsgi.py`` builds) is served by gunicorn under ``perf profile``.
 Benchmarks are the stored functions :func:`~repowise.core.code_origin.is_benchmark_function`
 accepts.
 
@@ -25,14 +26,16 @@ finishes (:func:`_jvm_target`): JDK Flight Recorder through
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..analysis.published_packages import go_imports_pprof, go_serves
 from ..code_origin import is_benchmark_function
 from ..test_runners.stacks import Stack
 from .profile_convert import TS_PROFILE_RECIPE
@@ -43,6 +46,8 @@ if TYPE_CHECKING:
 #: Where recipes write profiles, repo-relative; the index lives here too.
 PROFILE_DIR = ".repowise"
 EVIDENCE_STATUS_COMMAND = "repowise evidence status"
+#: Profiles a command and stores the run in one step.
+PERF_PROFILE = "repowise perf profile"
 #: Targets of one class shown per unit; the default answer stays small.
 PER_CLASS = 3
 CLASS_ORDER = ("entry_point", "benchmark", "unit_test")
@@ -156,6 +161,10 @@ class RuntimeInputs:
     #: A run of a class that may lead a speed answer (``evidence.hotness.LEAD_CLASSES``:
     #: an entry point, a load test or production) is stored, at any commit.
     leads: bool = False
+    #: ``(source, manifest)`` of each error tracker production code reports to,
+    #: while no ``error_event`` run is stored (:func:`unconnected_error_reporters`);
+    #: ``evidence setup``'s loader reads it, the other callers leave it empty.
+    error_reporters: tuple[tuple[str, str], ...] = ()
 
 
 async def _stored_benchmarks(session: Any, repository_id: str) -> set[tuple[str, str]]:
@@ -222,6 +231,88 @@ async def load_runtime_inputs(session: Any, repository_id: str) -> RuntimeInputs
         ),
         leads=any(run.workload_class in LEAD_CLASSES for run in runs),
     )
+
+
+#: The evidence kind an error tracker's groups are stored as.
+ERROR_KIND = "error_event"
+
+
+async def error_reporters(session: Any, repository_id: str) -> tuple[tuple[str, str], ...]:
+    """``(source, manifest)`` for each error tracker a manifest of production code
+    declares a runtime dependency reporting to
+    (:func:`~repowise.core.ingestion.external_systems.classifier.error_reporter`), sorted.
+
+    A manifest counts only when its folder holds production code, by the stored
+    ``code_origin`` of the files under it: a manifest's own origin says nothing
+    (``pom.xml`` and ``Cargo.toml`` are ``build`` files wherever they sit), while
+    a test fixture's, an example's or a vendored copy's folder holds no production
+    file. A dev dependency, or one in a ``requirements-test.txt`` (any
+    :data:`~repowise.core.ingestion.external_systems.pypi.DEV_GROUPS` group), does
+    not count either.
+    """
+    from sqlalchemy import select
+
+    from ..ingestion.external_systems.classifier import error_reporter
+    from ..persistence.models import ExternalSystem
+
+    rows = await session.execute(
+        select(ExternalSystem.name, ExternalSystem.ecosystem, ExternalSystem.declared_in).where(
+            ExternalSystem.repository_id == repository_id,
+            ExternalSystem.is_dev_dep.is_(False),
+        )
+    )
+    found = {
+        (source, row.declared_in)
+        for row in rows
+        if (source := error_reporter(row.name, row.ecosystem)) is not None
+        and not _dev_requirements(row.declared_in)
+    }
+    folders = {posixpath.dirname(m) for _, m in found}
+    # One indexed lookup per folder that declares a tracker: a repository has a handful.
+    production = {f for f in folders if await _holds_production_code(session, repository_id, f)}
+    return tuple(sorted(f for f in found if posixpath.dirname(f[1]) in production))
+
+
+def _dev_requirements(manifest: str) -> bool:
+    """Whether *manifest* is a ``requirements-<group>.txt`` of a development group."""
+    from ..ingestion.external_systems.pypi import DEV_GROUPS, requirements_group
+
+    name = posixpath.basename(manifest)
+    return name.startswith("requirements") and requirements_group(name) in DEV_GROUPS
+
+
+async def _holds_production_code(session: Any, repository_id: str, folder: str) -> bool:
+    """Whether a stored ``production`` file sits under *folder* (``""``: the repository)."""
+    from sqlalchemy import select
+
+    from ..persistence.models import HealthFileMetric
+
+    query = select(HealthFileMetric.file_path).where(
+        HealthFileMetric.repository_id == repository_id,
+        HealthFileMetric.code_origin == "production",
+    )
+    if folder:
+        escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(HealthFileMetric.file_path.like(f"{escaped}/%", escape="\\"))
+    return (await session.execute(query.limit(1))).first() is not None
+
+
+async def unconnected_error_reporters(
+    session: Any, repository_id: str
+) -> tuple[tuple[str, str], ...]:
+    """:func:`error_reporters` while no ``error_event`` run is stored; empty once one is."""
+    from sqlalchemy import select
+
+    from ..persistence.models import EvidenceRun
+
+    stored = await session.execute(
+        select(EvidenceRun.id)
+        .where(EvidenceRun.repository_id == repository_id, EvidenceRun.kind == ERROR_KIND)
+        .limit(1)
+    )
+    if stored.first() is not None:
+        return ()
+    return await error_reporters(session, repository_id)
 
 
 async def stored_target_classes(session: Any, repository_id: str) -> tuple[str, ...]:
@@ -645,10 +736,26 @@ _VALUE_OPTIONS = frozenset(
 _ASGI_APP = re.compile(
     r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:fastapi\.|starlette\.applications\.)?(?:FastAPI|Starlette)\s*\("
 )
+#: A module-level Flask application: ``app = Flask(...)``, annotated or not.
+_FLASK_APP = re.compile(r"(?m)^([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*(?:flask\.)?Flask\s*\(")
+#: The application a ``wsgi.py`` builds at module level, by the names gunicorn and
+#: Django use: Django's ``get_wsgi_application()``, a factory's ``create_app()``.
+#: Only a call: ``app = None`` builds nothing to serve.
+_WSGI_FILE_APP = re.compile(
+    r"(?m)^(app|application)\s*(?::[^=\n]+)?=\s*[A-Za-z_][\w.]*\s*\("
+)
 _SERVE_REASON = (
     "Send the requests of a representative workload to the server while it runs (your client, a "
     "load tool or the app's own scripts), then stop it with Ctrl-C; an idle server measures only "
     "its startup."
+)
+#: Seconds a WSGI app is served under ``perf profile`` before it is stopped.
+_SERVE_S = 60
+_PROFILE_SERVE_REASON = (
+    "Send the requests of a representative workload to the server while it runs (your client, a "
+    f"load tool or the app's own scripts); it stops after {_SERVE_S} s (or at Ctrl-C) and the "
+    "command stores the run itself, as a load test: its rows are checked by sending the same load "
+    "again. Without requests the profile holds little but its startup."
 )
 
 
@@ -663,6 +770,37 @@ def _asgi_apps(
     found, and the server's own settings (host, port, reload) are uvicorn's
     defaults.
     """
+    return _module_apps(repo_root, root, owners, entry_files, lambda rel: _ASGI_APP)
+
+
+def _wsgi_apps(
+    repo_root: Path, root: str, owners: _Owners, entry_files: Sequence[str]
+) -> list[tuple[str, str]]:
+    """``(module, app)`` for each stored entry file of the unit that builds a WSGI app at module level:
+    a Flask app in any entry file, or ``app`` or ``application`` in a ``wsgi.py``.
+
+    Ceiling: a factory only gunicorn's ``module:create_app()`` reaches, with no
+    ``wsgi.py`` calling it, is not found; nor is a WSGI framework other than Flask
+    outside a ``wsgi.py``. An entry file holding an ASGI app is left to uvicorn.
+    """
+    return _module_apps(
+        repo_root,
+        root,
+        owners,
+        entry_files,
+        lambda rel: _WSGI_FILE_APP if posixpath.basename(rel) == "wsgi.py" else _FLASK_APP,
+    )
+
+
+def _module_apps(
+    repo_root: Path,
+    root: str,
+    owners: _Owners,
+    entry_files: Sequence[str],
+    pattern: Callable[[str], re.Pattern[str]],
+) -> list[tuple[str, str]]:
+    """``(module, app)`` for each stored entry file of the unit whose module-level
+    assignment *pattern* (chosen by the file's unit-relative path) finds."""
     found: list[tuple[str, str]] = []
     for path in entry_files:
         rel = _owned(root, owners, path)
@@ -676,7 +814,7 @@ def _asgi_apps(
         except OSError:
             continue
         # Of several apps in one file, the one named ``app`` is the one served.
-        if names := _ASGI_APP.findall(text):
+        if names := pattern(rel).findall(text):
             found.append((module, "app" if "app" in names else names[0]))
     return found[:PER_CLASS]
 
@@ -710,7 +848,60 @@ def _served_apps(
             prerequisites=[*needs, *install],
         )
         out.append({**target, "reason": target["reason"] or _SERVE_REASON, "serves": True})
+    asgi = {module for module, _ in _asgi_apps(repo_root, root, owners, inputs.entry_files)}
+    # gunicorn serves on POSIX only, and Windows refuses perf profile --duration.
+    wsgi = [] if os.name == "nt" else _wsgi_apps(repo_root, root, owners, inputs.entry_files)
+    for module, app in wsgi:
+        if module not in asgi:
+            out.append(_wsgi_target(stack, repo_root, commit, f"{module}:{app}"))
     return out
+
+
+def _wsgi_target(stack: Stack, repo_root: Path, commit: str | None, app: str) -> dict[str, Any]:
+    """WSGI *app* (``module:name``) served by gunicorn under ``perf profile``,
+    stopped after :data:`_SERVE_S` seconds, which stores the run itself as a
+    ``load_test``: its rows are checked by sending the load again, not by timing
+    a command.
+
+    py-spy samples the server and its workers from outside, so nothing is
+    installed in the app's environment but gunicorn, when the unit does not
+    declare it. Like an ASGI app it carries a reason (send it requests), so it
+    leads ``next_call`` as an entry point waiting for its run, never as a plain
+    step. Ceiling: gunicorn serves on POSIX only, with its own defaults
+    (127.0.0.1:8000, one sync worker).
+    """
+    root = stack.root
+    # perf profile names the profile's file itself, so the target names none.
+    workload, _ = _named(root, f"serve {app}", ".speedscope.json")
+    prefix = _env_prefix(stack)
+    declared = _declares(repo_root, root, "gunicorn")
+    if not declared and prefix[:2] == ["uv", "run"]:
+        prefix = [*prefix, "--with", "gunicorn"]
+    python = " ".join([*prefix, "python"])
+    install = (
+        [] if declared or prefix[:2] == ["uv", "run"] else [f"{python} -m pip install gunicorn"]
+    )
+    server = " ".join([*prefix, "gunicorn", app])
+    command = (
+        f'{PERF_PROFILE} --duration {_SERVE_S} --profiler py-spy --workload "{workload}" '
+        f"-- {server}"
+    )
+    target = _target(
+        "entry_point",
+        workload,
+        cwd=str(repo_root / root) if root else str(repo_root),
+        command=command,
+        profile=None,
+        commit=commit,
+        prerequisites=[*(stack.requires if prefix[:2] != ["uv", "run"] else ()), *install],
+        reason=_PROFILE_SERVE_REASON,
+    )
+    return {**target, "serves": True}
+
+
+def stores_run(target: Mapping[str, Any]) -> bool:
+    """Whether *target*'s command stores its run itself (``perf profile``), with no ingest line."""
+    return (target["command"] or "").startswith(PERF_PROFILE)
 
 
 def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
@@ -746,7 +937,17 @@ def _pytest_benchmark(stack: Stack, repo_root: Path, commit: str | None) -> dict
 
 
 def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
-    """Whether a Python manifest at the unit's root declares pytest-benchmark,
+    """Whether a Python manifest at the unit's root declares pytest-benchmark
+    (:func:`_declares`).
+
+    Ceiling: a benchmark file alone is not enough, since asv and plain scripts
+    use the same names and ``--benchmark-only`` needs the plugin.
+    """
+    return _declares(repo_root, root, "pytest-benchmark")
+
+
+def _declares(repo_root: Path, root: str, dist: str) -> bool:
+    """Whether a Python manifest at the unit's root declares *dist*,
     as the package layer finds and reads them
     (:func:`~repowise.core.ingestion.external_systems.manifests_in`, the
     pypi reader with PEP 735 groups).
@@ -756,15 +957,14 @@ def _declares_pytest_benchmark(repo_root: Path, root: str) -> bool:
     decision for the registry, unit deps and advisories) and lag a manifest
     edited since the last index.
 
-    Ceiling: a benchmark file alone is not enough, since asv and plain scripts
-    use the same names and ``--benchmark-only`` needs the plugin. A declaration
-    the reader does not parse (a tool's own environment table) is not seen.
+    Ceiling: a declaration the reader does not parse (a tool's own
+    environment table) is not seen.
     """
     from ..analysis.external_systems.pypi_imports import pypi_dist_key
     from ..ingestion.external_systems import manifests_in, pypi
 
     return any(
-        pypi_dist_key(record.name) == "pytest-benchmark"
+        pypi_dist_key(record.name) == dist
         for manifest in manifests_in(repo_root / root, "pypi")
         for record in pypi.parse(manifest, repo_root, dependency_groups=True)
     )
@@ -828,6 +1028,78 @@ def _go_bench_results(root: str, rel_dir: str, cwd: str, commit: str | None) -> 
     )
 
 
+#: Where the recipe asks a Go program to serve net/http/pprof: the port its docs use.
+GO_PPROF_ADDR = "localhost:6060"
+#: A pprof CPU profile one recipe run records, in seconds.
+GO_PPROF_SECONDS = 120
+
+
+def _go_run_target(root: str, rel: str, cwd: str, commit: str | None) -> dict[str, Any]:
+    """A Go ``main`` package of a unit that serves nothing: no profiler flag, so no command."""
+    workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
+    return _target(
+        "entry_point",
+        workload,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason="go run takes no profiler flag; profile this program through a benchmark or test.",
+    )
+
+
+def _go_server_target(
+    root: str, main_dir: Path, rel: str, cwd: str, commit: str | None
+) -> dict[str, Any]:
+    """A Go ``main`` package run as it serves, profiled through net/http/pprof: never a step.
+
+    ``go run`` and a built binary take no profiler flag, so the program serves
+    pprof (one it lacks is added for the run, behind a build tag so a normal
+    build leaves it out) and ``go tool pprof`` records it under load. Like the
+    JVM target, the ingest line is in the reason, so the target is shown but
+    not offered (no ``ingest``) until the run exists. A program that runs and
+    exits is still best profiled through a benchmark or test.
+    """
+    package = _go_package_arg(rel)
+    name, profile = _named(root, f"go run {package}", ".pprof")
+    command = (
+        f"go tool pprof -proto -seconds {GO_PPROF_SECONDS} -output {_from(root, profile)} "
+        f"http://{GO_PPROF_ADDR}/debug/pprof/profile"
+    )
+    if go_imports_pprof(main_dir):
+        serve = (
+            f"It imports net/http/pprof: start it with pprof served on {GO_PPROF_ADDR} (or put "
+            "the address it uses in the command; on a mux of its own, pprof answers where the "
+            "program mounts it)"
+        )
+    else:
+        serve = (
+            f"Add a file to {package} for the run, with `//go:build pprof` first so a normal "
+            'build leaves it out: `package main`, `import ("net/http"; _ "net/http/pprof")` and '
+            f'`func init() {{ go http.ListenAndServe("{GO_PPROF_ADDR}", nil) }}`. Start it with '
+            f"`go run -tags pprof {package}`"
+        )
+    ingest = evidence_ingest_line(profile, name, "load_test", commit) if commit else None
+    reason = (
+        f"{serve}, drive it with its real requests, and run this command while they run; it "
+        f"records {GO_PPROF_SECONDS} s. Then run"
+        + (f": {ingest}." if ingest else " evidence add; evidence needs a git checkout for the commit.")
+    )
+    target = _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=command,
+        profile=profile,
+        commit=commit,
+        input_format="pprof",
+        # A build that cannot read pprof says so instead.
+        reason=reason if _readable("pprof") else None,
+    )
+    # Takes no arguments: the run it records is the one the agent started.
+    return {**target, "serves": True}
+
+
 def _go_targets(
     stack: Stack,
     repo_root: Path,
@@ -841,21 +1113,21 @@ def _go_targets(
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)
     out: list[dict[str, Any]] = []
-    for main in mains:
-        rel = "" if main == root else _owned(root, owners, main, dir_language="go")
-        if rel is None:
-            continue
-        workload, _ = _named(root, f"go run {_go_package_arg(rel)}", "")
+    owned = [
+        (main, rel)
+        for main in mains
+        if (rel := "" if main == root else _owned(root, owners, main, dir_language="go")) is not None
+    ]
+    # A main package serves when its own files start a server; the one main
+    # package of a unit also when the unit's code does (miniflux starts it in
+    # internal/). Of several, one serving tells nothing about its siblings.
+    sole_serves = len(owned) == 1 and go_serves(repo_root / root, recursive=True)
+    for main, rel in owned:
+        serves = sole_serves or go_serves(repo_root / main, recursive=False)
         out.append(
-            _target(
-                "entry_point",
-                workload,
-                cwd=cwd,
-                command=None,
-                profile=None,
-                commit=commit,
-                reason="go run takes no profiler flag; profile this program through a benchmark or test.",
-            )
+            _go_server_target(root, repo_root / main, rel, cwd, commit)
+            if serves
+            else _go_run_target(root, rel, cwd, commit)
         )
     out = out[:PER_CLASS]
     bench_dirs = sorted(
@@ -1020,7 +1292,8 @@ def _node_targets(
                 profile=profile,
                 commit=commit,
                 input_format="cpuprofile",
-                prerequisites=[_fresh(_from(root, profile))],
+                # The program imports its dependencies from node_modules, whatever the test runner.
+                prerequisites=[*filter(None, [stack.install]), _fresh(_from(root, profile))],
                 timed=_rerun(root, f"node {rel}"),
             )
         )
@@ -1135,6 +1408,33 @@ def _dotnet_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[st
     return {**target, "serves": True}
 
 
+def _native_target(stack: Stack, repo_root: Path, commit: str | None) -> dict[str, Any]:
+    """A C or C++ run under gperftools, for the agent to start: never a step.
+
+    Which binary to measure is the agent's call: the build is the project's
+    own, so no command names it. Like the JVM target, the target is shown
+    but not offered (no ``ingest``) until the run exists; the reason carries
+    the ``perf profile`` line, which stores the run itself once the binary
+    is built.
+    """
+    root = stack.root
+    cwd = str(repo_root / root) if root else str(repo_root)
+    name, _ = _named(root, "native run", ".pb.gz")
+    return _target(
+        "entry_point",
+        name,
+        cwd=cwd,
+        command=None,
+        profile=None,
+        commit=commit,
+        reason=(
+            "Build the project first (its build file says how: autotools, CMake or Meson), "
+            "then run `repowise perf profile -- <binary> <args>` with the built binary in "
+            "place of <binary>: it stores the run itself, so no ingest line is needed."
+        ),
+    )
+
+
 def runtime_targets(
     stack: Stack,
     repo_root: Path,
@@ -1186,8 +1486,9 @@ def offered_targets(
 
 
 def is_offered(target: Mapping[str, Any]) -> bool:
-    """Whether the plan offers *target*: it prints an ingest line for its run."""
-    return bool(target["ingest"])
+    """Whether the plan offers *target*: it prints an ingest line for its run, or its
+    command stores the run itself."""
+    return bool(target["ingest"]) or stores_run(target)
 
 
 def _unit_targets(
@@ -1210,6 +1511,8 @@ def _unit_targets(
         found = [_jvm_target(stack, repo_root, commit)]
     elif stack.language == "dotnet":
         found = [_dotnet_target(stack, repo_root, commit)]
+    elif stack.language in ("c", "cpp"):
+        found = [_native_target(stack, repo_root, commit)]
     else:
         found = []
     return sorted(found, key=lambda t: CLASS_ORDER.index(t["class"]))
@@ -1303,14 +1606,19 @@ def timed_target(
 
 __all__ = [
     "CLASS_ORDER",
+    "ERROR_KIND",
     "EVIDENCE_STATUS_COMMAND",
+    "PERF_PROFILE",
     "PROFILE_DIR",
     "RuntimeInputs",
+    "error_reporters",
     "evidence_ingest_line",
     "is_offered",
     "load_runtime_inputs",
     "offered_targets",
     "runtime_targets",
     "stored_target_classes",
+    "stores_run",
     "timed_target",
+    "unconnected_error_reporters",
 ]

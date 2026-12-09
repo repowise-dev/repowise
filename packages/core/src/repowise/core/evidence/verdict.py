@@ -201,6 +201,16 @@ _SILENCE_WORDS: dict[str, tuple[str, str]] = {
         INVESTIGATE,
         "{pct} of its time is a database write ({callee}), and no rule names a batch for it",
     ),
+    "db_read": (
+        INVESTIGATE,
+        "{pct} of its time is database work ({callee} leads), and no rule reads whether it "
+        "repeats per item or per request",
+    ),
+    "db_read_own_loop": (
+        INVESTIGATE,
+        "{pct} of its time is database work ({callee} leads) in a loop of its own, and no rule "
+        "reads whether that loop already reads in batches",
+    ),
     "db_grouped": (
         INVESTIGATE,
         "{pct} of its time is one grouped read ({callee}) that already loads every item's rows",

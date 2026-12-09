@@ -354,6 +354,15 @@ describe("setup steps on the rows", () => {
     expect(row(testsOnly, "evidence").tone).toBe("off");
   });
 
+  it("reads an evidence step with no files as the error tracker, in core's words", () => {
+    const impact = "The code reports errors to Sentry and none is stored.";
+    const errors = row(deriveSetup(withSteps([["evidence_found", { details: [], impact }]]), OPTS), "evidence");
+    expect(errors.tone).toBe("found");
+    expect(errors.detail).toEqual({ text: impact });
+    expect(errors.files).toEqual([]);
+    expect(errors.buildPrompt!()).toContain("repowise evidence setup --format json");
+  });
+
   it("builds depth rows from the unlocked steps, in a fixed order, with core's words", () => {
     const view = deriveSetup(
       withSteps([

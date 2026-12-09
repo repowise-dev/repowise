@@ -16,6 +16,7 @@ def test_public_names_are_the_engine_objects():
     assert embed.serving is _state.serving
     assert embed.request_context is _state.request_context
     assert set(embed.__all__) == {
+        "DecisionAuthority",
         "embedded_context",
         "open_store",
         "publishable",

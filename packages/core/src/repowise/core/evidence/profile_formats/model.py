@@ -90,6 +90,9 @@ class ProfileRun:
     ordering_only: bool = False
     #: When the run started, when the file records it as a wall-clock time (pprof ``time_nanos``).
     measured_at: datetime | None = None
+    #: How many processes the file sampled, when it names them (py-spy's speedscope
+    #: ``Process <pid> Thread <tid>``); None when it does not say.
+    processes: int | None = None
 
 
 class StackTally:

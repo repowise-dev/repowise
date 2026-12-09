@@ -242,10 +242,17 @@ def test_write_picks_gitlab_for_a_gitlab_repository(repo: Path) -> None:
     assert "include it from .gitlab-ci.yml" in result.stdout
 
 
-def test_ci_needs_write(repo: Path) -> None:
-    result = _setup("--ci", "gitlab")
+def test_ci_needs_write(repo: Path, instrumented) -> None:
+    from repowise.cli.platform import telemetry
+
+    # Left behind by a helper a test called outside the group; not this run's.
+    telemetry.add_command_outcome(interactive=False)
+    result, event = instrumented(evidence_cmd.evidence_group, ["setup", "--ci", "gitlab"])
 
     assert result.exit_code == 2
+    assert "repowise evidence setup --write --ci gitlab" in result.stderr
+    assert event["status"] == "usage_error"
+    assert event["extra"] == {"failure_reason": "ci_needs_write"}
     assert not (repo / ".gitlab").exists()
 
 
@@ -273,3 +280,90 @@ def test_workspace_member_prints_the_running_command_name(
     ev = CliRunner().invoke(evidence_cmd.evidence_group, ["setup"])
     assert ev.exit_code == 0, (ev.output, ev.exception)
     assert "evidence reads" in ev.output
+
+
+def test_a_runtime_targets_installs_print_once_beside_it() -> None:
+    """A server target never reaches next_call, so its install (dotnet-trace) prints with it."""
+    trace = "dotnet tool install --global dotnet-trace"
+    target = {"class": "entry_point", "workload": "dotnet run", "command": "dotnet-trace collect -p <pid>",
+              "reason": "Start the program to measure.", "ingest": None,
+              "prerequisites": [trace, "git clean -fqx -- .repowise/dotnet-run.nettrace"]}
+    unit = {
+        "root": "", "stack": "dotnet", "runner": "dotnet test", "package_manager": "dotnet",
+        "coverage": {"command": "dotnet test", "prerequisites": ["dotnet restore"], "found": [], "ingest": None,
+                     "reason": None, "notes": []},
+        "runtime": [target, {**target, "workload": "dotnet run 2", "prerequisites": [trace, "dotnet restore"]}],
+    }
+    text = "\n".join(evidence_cmd._setup_lines(unit))
+    assert text.count(f"needs: [cyan]{trace}[/cyan]") == 1
+    assert text.count("dotnet restore") == 1 and "git clean" not in text
+    assert text.index(trace) < text.index("dotnet-trace collect")
+
+
+def test_an_error_tracker_in_the_code_is_offered_beside_the_runnable_steps(repo: Path) -> None:
+    from repowise.core.persistence.models import ExternalSystem, HealthFileMetric
+
+    _index(repo)
+    without = _setup().stdout
+
+    async def declare() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                session.add(ExternalSystem(repository_id="r1", name="sentry-sdk", ecosystem="pypi",
+                                           declared_in="pyproject.toml"))
+                session.add(HealthFileMetric(repository_id="r1", file_path="app/__init__.py",
+                                             code_origin="production"))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(declare())
+    payload = json.loads(_setup("--format", "json").stdout)
+    text = _setup().stdout
+
+    assert payload["errors"]["source"] == "sentry"
+    # The tests still run first; the tracker needs the person's token.
+    assert payload["next_call"]["purpose"].startswith("Profile python tests (unit_test)")
+    words = " ".join(text.split())
+    assert "Production errors: Sentry is declared in pyproject.toml." in words
+    assert "pip install repowise-sentry" in words
+    assert "repowise config set plugins.sentry.runtime_root <path>" in words
+    assert "REPOWISE_PLUGIN_SENTRY_TOKEN=<token> in .repowise/.env" in words
+    assert "SENTRY_TOKEN=<token> in its environment" not in words
+    # Everything else is printed as it was (log lines aside).
+    offer = text[text.index("Production errors") : text.index("Next")]
+    assert _plain(text.replace(offer, "")) == _plain(without)
+
+
+def _plain(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if not line[:4].isdigit()]
+
+
+def test_the_collector_config_prints_with_its_call() -> None:
+    from rich.console import Console
+
+    from repowise.core.evidence.setup import errors_offer
+
+    console = Console(record=True, width=200)
+    offer = errors_offer(Path("/r"), [("opentelemetry", "go.mod")])
+    evidence_cmd._print_call_body(offer, console)
+
+    text = console.export_text()
+    assert "traces: {exporters: [file]}" in text
+    assert "add to the Collector's config:" in text
+    assert "repowise evidence add traces.json --runtime-root <path>" in text
+
+
+def test_an_unreadable_dependency_list_costs_only_the_error_offer(repo: Path, monkeypatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from repowise.core.evidence import runtime_setup
+
+    _index(repo)
+    without = json.loads(_setup("--format", "json").stdout)
+
+    async def broken(*_a):
+        raise OperationalError("select", {}, Exception("no such table: external_systems"))
+
+    monkeypatch.setattr(runtime_setup, "unconnected_error_reporters", broken)
+    assert json.loads(_setup("--format", "json").stdout) == without

@@ -54,7 +54,7 @@ _CLASS_DECL_RE = re.compile(
 
 # A class route; ``[Route("")]`` is one too, and stops a base class's applying.
 _ROUTE_PREFIX_RE = re.compile(
-    r"""\b(?:RoutePrefix|Route)\s*\(\s*(?:template\s*=\s*)?['"]([^'"]*)['"]""",
+    r"""\b(?:RoutePrefix|Route)\s*\(\s*(?:template\s*[=:]\s*)?['"]([^'\"]*)['"]""",
     re.IGNORECASE,
 )
 
@@ -63,13 +63,13 @@ _ROUTE_PREFIX_RE = re.compile(
 # Group 2 is the argument list's paren, group 3 a literal path argument.
 _ASPNET_VERB_ATTR_RE = re.compile(
     r"""(?<=[\[,])\s*Http(Get|Post|Put|Delete|Patch)\b"""
-    r"""(?:(\s*\()\s*(?:template\s*=\s*)?(?:['"]([^'"]*)['"])?)?""",
+    r"""(?:(\s*\()\s*(?:template\s*[=:]\s*)?(?:['"]([^'"]*)['"])?)?""",
     re.IGNORECASE,
 )
 
 # Action-level [Route("path")] in an attribute list
 _ASPNET_ACTION_ROUTE_RE = re.compile(
-    r"""\bRoute\s*\(\s*(?:template\s*=\s*)?['"]([^'"]+)['"]""",
+    r"""\bRoute\s*\(\s*(?:template\s*[=:]\s*)?['"]([^'"]+)['"]""",
     re.IGNORECASE,
 )
 
@@ -177,7 +177,9 @@ def _class_entries(classes: list[_Class]) -> dict[str, str]:
     values: dict[str, set[str | None]] = {}
     for cls in classes:
         route = cls.route
-        value = None if cls.route_unreadable else f"{cls.base}\t{_NO_ROUTE if route is None else route}"
+        value = (
+            None if cls.route_unreadable else f"{cls.base}\t{_NO_ROUTE if route is None else route}"
+        )
         values.setdefault(cls.name, set()).add(value)
     out: dict[str, str] = {}
     for name, seen in values.items():
@@ -223,7 +225,11 @@ def _enclosing(classes: list[_Class], pos: int) -> _Class | None:
 def _controller_name(name: str) -> str:
     """What ``[controller]`` stands for: *name* without a ``Controller`` suffix in
     any case, as ASP.NET Core reads it."""
-    return name[: -len("Controller")] if name.lower().endswith("controller") and len(name) > 10 else name
+    return (
+        name[: -len("Controller")]
+        if name.lower().endswith("controller") and len(name) > 10
+        else name
+    )
 
 
 def _action_name(code: str, block: str, block_end: int) -> str | None:
@@ -383,6 +389,7 @@ def _token_values(
         "action": _action_name(code, block, block_end),
         "area": area.group(1) if area else None,
     }
+
 
 def _masked(ctx: ScanContext) -> str:
     """*ctx*'s code with comments and strings blanked, offsets kept."""

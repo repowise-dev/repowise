@@ -7,8 +7,10 @@ production statement (``statement_stats``) joins to these rows through
 :func:`repowise.core.evidence.statement_join.match_statement`.
 
 What is read (Python; TypeScript and JavaScript in a repo with a Prisma
-schema, :mod:`.prisma_queries`; ceiling: other languages issue no sites yet,
-so their statements stay unjoined, never wrong):
+schema, :mod:`.prisma_queries`; Go literal SQL, :mod:`.go_queries`; Java
+literal SQL and native queries, :mod:`.java_queries`; ceiling:
+other languages issue no sites yet, so their statements stay unjoined, never
+wrong):
 
 * PostgREST client calls (``client.table("x").insert(...)``,
   ``.delete().eq("col", ...)``, ``client.rpc("fn", {"p_a": ...})``), their
@@ -29,7 +31,13 @@ so their statements stay unjoined, never wrong):
 * database schedules: ``cron.schedule(...)`` in SQL or Python files, each
   statement of the job as a site with no function;
 * Prisma Client calls (``prisma.user.findMany({...})``) and literal SQL in
-  TypeScript and JavaScript, against the repo's ``schema.prisma``.
+  TypeScript and JavaScript, against the repo's ``schema.prisma``;
+* TypeORM repository, entity manager and query builder calls on decorated entities;
+* literal SQL in Go functions that send it themselves (``db.Query(q, ...)``),
+  and in a Go module's ``.sql`` files (with no function);
+* literal SQL in Java methods that send it themselves (``JdbcTemplate``,
+  ``JdbcClient``, JDBC) and Spring Data JPA native ``@Query`` methods, with
+  the tables JPA maps kept open.
 
 A name the index cannot read (only known at run time) is kept as a site with
 no name, so it can make a join ambiguous but never wrong. Test, docs-example,
@@ -67,16 +75,32 @@ from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
+from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
+from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
+from .go_queries import SENDS as _GO_SENDS
+from .go_queries import SUFFIX as _GO_SUFFIX
+from .go_queries import read_go_sites
+from .java_queries import CLASS_RE as _JAVA_CLASS_RE
+from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
+from .java_queries import MANIFESTS as _JAVA_MANIFESTS
+from .java_queries import MAPS_RE as _JAVA_MAPS_RE
+from .java_queries import OTHER_JVM as _OTHER_JVM
+from .java_queries import PREFILTER_RE as _JAVA_PREFILTER_RE
+from .java_queries import SUFFIX as _JAVA_SUFFIX
+from .java_queries import read_java_sites
 from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
 from .sqlalchemy_models import DECLARES_RE, declared_tables
+from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
+from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
+from .typeorm_queries import read_typeorm_sites
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 9
+STATEMENT_SITES_VERSION = 12
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2690,6 +2714,9 @@ def read_sites(
     """
     sites = read_python_sites(texts, inputs, graph, origins)
     sites.extend(read_prisma_sites(texts, inputs))
+    sites.extend(read_typeorm_sites(texts, inputs))
+    sites.extend(read_go_sites(texts, inputs))
+    sites.extend(read_java_sites(texts, inputs))
     scheduled = []
     for path, text in texts.items():
         # Only SQL and Python schedule database jobs: a JavaScript ``cron.schedule`` is node-cron.
@@ -2713,6 +2740,8 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
     names = set(inputs.get("names") or ())
     helpers = set(inputs.get("helpers") or ())
     for path in changed:
+        if _touches_go(repo_path, path, inputs) or _touches_java(repo_path, path, inputs):
+            return True
         if not path.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)):
             continue
         if path in files:
@@ -2732,14 +2761,98 @@ def _touches(repo_path: Path, changed: Iterable[str], inputs: Mapping[str, Any])
             or helpers & set(_WORD_RE.findall(text))
         ):
             return True
-        # TypeScript and JavaScript issue sites only beside a Prisma schema.
-        if path.lower().endswith(".prisma") or (
-            inputs.get("prisma")
-            and path.lower().endswith(_PRISMA_SUFFIXES)
-            and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
-        ):
+        if _touches_js(path, text, inputs, helpers):
             return True
     return False
+
+
+def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[str]) -> bool:
+    """The first entity or schema enables its reader, even in an existing checkout."""
+    if path.lower().endswith(".prisma"):
+        return True
+    if not path.lower().endswith(_PRISMA_SUFFIXES):
+        return False
+    if _TYPEORM_ENTITY_RE.search(text) or (
+        inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
+    ):
+        return True
+    return bool(
+        inputs.get("prisma")
+        and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
+    )
+
+
+def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Go site: a ``go.mod`` (its requirements
+    decide how the module is read), a Go file the read parsed, one that now
+    holds SQL, reads a SQL constant or defines a function named like a send,
+    a gone Go file when the last read saw such a function, or a ``.sql`` file
+    beside a Go module (a statement it may embed or load)."""
+    if posixpath.basename(path) == "go.mod":
+        return True
+    if path.lower().endswith(".sql"):
+        return bool(inputs.get("go"))
+    if not path.endswith(_GO_SUFFIX):
+        return False
+    if path in set(inputs.get("files") or ()):
+        return True
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return bool(inputs.get("sends"))  # it may have defined one
+    words = set(_WORD_RE.findall(text))
+    return bool(
+        _GO_PREFILTER_RE.search(text)
+        or set(inputs.get("names") or ()) & words
+        or _GO_SENDS.keys() & set(_GO_FUNC_NAME_RE.findall(text))
+    )
+
+
+def _touches_java(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
+    """Whether a changed path can move a Java site: a Java build file (its
+    dependencies decide which tables stay open), or, in a repo read for Java,
+    a file the last read used, a JPA mapping or ``.sql`` file, or a JVM file
+    that may now matter (:func:`_java_text_matters`)."""
+    base = posixpath.basename(path)
+    if base in _JAVA_MANIFESTS:
+        return True
+    if not inputs.get("java"):
+        return False
+    if path in set(inputs.get("files") or ()) or _JAVA_CONFIG_RE.search(path):
+        return True
+    if base.lower().endswith(("orm.xml", ".hbm.xml", ".sql")):
+        return True
+    if not path.endswith((_JAVA_SUFFIX, *_OTHER_JVM)):
+        return False
+    try:
+        text = (repo_path / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False  # gone, and the read never used it
+    return _java_text_matters(path, text, inputs)
+
+
+def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Java file that now holds SQL, maps a table, imports a library that
+    writes SQL or reads a SQL constant of another file; another JVM file that
+    maps a table."""
+    from .java_queries import _imports
+
+    if _JAVA_MAPS_RE.search(text):
+        return True
+    if not path.endswith(_JAVA_SUFFIX):
+        return False
+    opens, jpa = _imports(text)
+    names = set(inputs.get("java_names") or ())
+    classes = set(inputs.get("java_classes") or ())
+    if classes & set(_JAVA_CLASS_RE.findall(text)):
+        return True  # a class that may shadow a superclass or a send
+    return bool(
+        _JAVA_PREFILTER_RE.search(text)
+        or opens
+        or jpa
+        or "withTableName" in text
+        or names & set(_WORD_RE.findall(text))
+    )
 
 
 def sites_fingerprint(repo_path: Path) -> str:
@@ -2752,21 +2865,86 @@ def sites_fingerprint(repo_path: Path) -> str:
 
 def sites_relevant(paths: Iterable[str]) -> bool:
     """Whether any of *paths* can change the stored sites (a false yes costs one read)."""
-    return any(p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",)) for p in paths)
+    return any(
+        p.lower().endswith(_SUFFIXES + _PRISMA_SUFFIXES + (".prisma",))
+        or _go_input(p)
+        or _java_input(p)
+        for p in paths
+    )
+
+
+def _go_input(path: str) -> bool:
+    """Whether *path* is read for Go sites: a Go file or a module's ``go.mod``."""
+    return path.endswith(_GO_SUFFIX) or posixpath.basename(path) == "go.mod"
+
+
+def _java_input(path: str) -> bool:
+    """Whether *path* is read for Java sites: a JVM source, a build file, a JPA
+    mapping, a Spring Boot or JPA configuration file (its naming strategy)."""
+    base = posixpath.basename(path)
+    return (
+        path.endswith((_JAVA_SUFFIX, *_OTHER_JVM))
+        or base in _JAVA_MANIFESTS
+        or base.endswith(("orm.xml", ".hbm.xml"))
+        or bool(_JAVA_CONFIG_RE.search(path))
+    )
+
+
+#: What :func:`_java_texts` reads: Java and the other JVM sources, build files,
+#: JPA mappings and Spring Boot or JPA configuration.
+_JAVA_READ = frozenset(
+    {_JAVA_SUFFIX, ".xml", ".gradle", ".kts", ".toml", ".properties", ".yml", ".yaml", *_OTHER_JVM}
+)
+
+
+def _java_texts(read: Any) -> dict[str, str]:
+    """With a Java build file: the Java files, every build file, JPA mapping
+    files, and the other JVM files that map a table. *read* is
+    :func:`_repo_texts`'s reader of one walk."""
+    found = {p: c for p, _suffix, c in read(_JAVA_READ) if _java_input(p)}
+    if not any(posixpath.basename(p) in _JAVA_MANIFESTS for p in found):
+        return {}
+    return {
+        p: c
+        for p, c in found.items()
+        if not p.endswith((*_OTHER_JVM, ".kts"))
+        or _JAVA_MAPS_RE.search(c)
+        or posixpath.basename(p) in _JAVA_MANIFESTS
+    }
 
 
 def _repo_texts(repo_path: Path) -> dict[str, str]:
-    """The files sites are read from: Python and SQL, and with a Prisma schema
-    (a ``.prisma`` file declaring a model) the TypeScript and JavaScript too."""
-    from .extractors.base import iter_source_files, make_exclude_predicate
+    """The files sites are read from: Python and SQL, TypeORM candidates,
+    with a Prisma schema the remaining TypeScript and JavaScript too,
+    and with a ``go.mod`` the Go files and every ``go.mod``.
+
+    One walk of the repo serves every read (each read once walked it again).
+    """
+    from .extractors.base import make_exclude_predicate, read_source_files, walk_source_files
     from .repo_contracts import _repo_exclude_patterns, _with_repo_excludes
 
     exclude = _with_repo_excludes(make_exclude_predicate(()), _repo_exclude_patterns(repo_path))
-    suffixes = {*_SUFFIXES, ".prisma"}
-    texts = {p: c for p, _suffix, c in iter_source_files(repo_path, suffixes, exclude)}
-    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
-        more = iter_source_files(repo_path, set(_PRISMA_SUFFIXES), exclude)
-        texts.update({p: c for p, _suffix, c in more})
+    suffixes = frozenset({*_SUFFIXES, ".prisma"})
+    walked = list(
+        walk_source_files(
+            repo_path, suffixes | frozenset(_PRISMA_SUFFIXES) | {".mod", _GO_SUFFIX} | _JAVA_READ
+        )
+    )
+
+    def read(extensions: Any) -> Any:
+        return read_source_files(walked, frozenset(extensions), exclude)
+
+    texts = {p: c for p, _suffix, c in read(suffixes)}
+    prisma = any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items())
+    for path, _, source in read(_PRISMA_SUFFIXES):
+        if prisma or _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source):
+            texts[path] = source
+    mods = {p: c for p, _suffix, c in read({".mod"})}
+    mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
+    if mods:
+        texts.update(mods)
+        texts.update({p: c for p, _suffix, c in read({_GO_SUFFIX})})
+    texts.update(_java_texts(read))
     return texts
 
 
@@ -2786,7 +2964,14 @@ async def read_statement_sites(
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
     origins = await load_origins(session, repo_id, texts)
-    texts = {p: t for p, t in texts.items() if origins.get(p) not in _SKIPPED_ORIGINS}
+    # A Java build file is ``build`` code; its dependencies still say which
+    # libraries write SQL (:mod:`.java_queries`).
+    texts = {
+        p: t
+        for p, t in texts.items()
+        if origins.get(p) not in _SKIPPED_ORIGINS
+        or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
+    }
     graph = graph_calls(
         (
             await session.execute(

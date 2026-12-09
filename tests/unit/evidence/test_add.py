@@ -497,6 +497,8 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     assert payload["stored"] is True
     assert (payload["profiles"], payload["conversion"]["total"]) == (3, 12.0)
     assert "warnings" not in payload
+    # The parent's wait on its pool is the workers' work, which the run holds: no wait.
+    assert payload["conversion"]["wait_share"] == 0.0
     (run,), (cost,) = _stored(root)
     assert run.total_value == 12.0
     # The pool wait is the parent's; build's own time is every process's.
@@ -506,6 +508,26 @@ def test_a_parent_and_its_workers_merge_into_one_run(indexed) -> None:
     again = _ingest(root, files[::-1], workload="app", workload_class="entry_point", commit=head)
     assert again["restamped"] is True
     assert len(_stored(root)[0]) == 1
+
+
+def test_one_file_of_several_processes_holds_its_workers(indexed) -> None:
+    root, head = indexed
+    # py-spy --subprocesses: the parent waiting on its pool and a worker, named by process.
+    doc = json.loads(_sampled(root, [["build", _POOL], ["build"]], [3.0, 6.0]))
+    doc["exporter"] = "py-spy@0.4.4"
+    main, worker = ({**doc["profiles"][0], "samples": [s], "weights": [w], "name": name}
+                    for s, w, name in zip(doc["profiles"][0]["samples"], doc["profiles"][0]["weights"],
+                                          ('Process 10 Thread 10 "a"', 'Process 11 Thread 11 "b"'),
+                                          strict=True))
+    doc["profiles"] = [main, worker]
+
+    payload = _ingest(root, json.dumps(doc).encode(), workload="app", workload_class="entry_point",
+                      commit=head, value_kind="wall")
+
+    assert payload["stored"] is True and payload["profiles"] == 1
+    assert payload["conversion"]["child_process_share"] > 0
+    assert "warnings" not in payload
+    assert payload["conversion"]["wait_share"] == 0.0
 
 
 def test_re_adding_a_run_after_a_join_change_rebuilds_its_rows(indexed, monkeypatch) -> None:
@@ -948,3 +970,138 @@ def test_a_stored_profile_rebuilds_the_performance_causes_at_once(
     </testsuite></testsuites>"""
     _ingest(root, report, workload="pytest tests", workload_class="unit_test", commit=head)
     assert len(calls) == 1
+
+
+# -- --runtime-root: a profile recorded where the code ran, not in the checkout ------
+
+
+def _in_container(root: Path, path: str) -> bytes:
+    data = json.loads(_sampled(root, [["build"]] * 40, [0.1] * 40))
+    data["shared"]["frames"][0]["file"] = path
+    return json.dumps(data).encode()
+
+
+def test_a_profile_recorded_in_a_container_joins_under_its_runtime_root(indexed) -> None:
+    root, head = indexed
+
+    payload = _ingest(
+        root, _in_container(root, "/app/src/app.py"), workload="app",
+        workload_class="entry_point", commit=head, runtime_root="/app/",
+    )
+
+    assert (payload["stored"], payload["matched"]) == (True, 1)
+    (run,), costs = _stored(root)
+    assert [c.symbol_id for c in costs] == ["src/app.py::build"]
+    # The checkout the source was read from is still the one recorded.
+    assert run.checkout_root == str(root.resolve())
+
+
+def test_a_runtime_root_is_part_of_the_runs_identity_and_the_checkout_adds_nothing(
+    indexed, monkeypatch
+) -> None:
+    from repowise.core.evidence import ingest
+
+    root, head = indexed
+    texts: list[str] = []
+    real = ingest.run_key
+    monkeypatch.setattr(ingest, "run_key", lambda text, *a, **k: texts.append(text) or real(text, *a, **k))
+    checkout = str(root.resolve()).replace("\\", "/")
+    for runtime_root in (None, checkout, "/app"):
+        path = (checkout if runtime_root is None else runtime_root) + "/src/app.py"
+        _ingest(root, _in_container(root, path), workload=f"app {runtime_root}",
+                workload_class="entry_point", commit=head, runtime_root=runtime_root)
+    plain, named, app = (json.loads(t) for t in texts)
+    assert "runtime_root" not in plain
+    assert named == {**plain, "runtime_root": checkout}
+    assert app == {**plain, "runtime_root": "/app"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/srv/app/src/app.py", "/app2/src/app.py", "/app/.venv/lib/python3.12/site-packages/src/app.py"],
+    ids=["elsewhere", "sibling", "installed_copy"],
+)
+def test_a_frame_outside_the_runtime_root_never_joins(indexed, path) -> None:
+    root, head = indexed
+    payload = _ingest(
+        root, _in_container(root, path), workload="app", workload_class="entry_point",
+        commit=head, runtime_root="/app",
+    )
+    assert (payload["stored"], payload["reason"]) == (False, "nothing_matched")
+    assert _stored(root) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("runtime_root", "data", "says"),
+    [
+        ("app", None, "not an absolute path"),
+        ("./app", None, "not an absolute path"),
+        ("/app", b'{"format": "repowise-evidence-v1", "kind": "benchmark", "benchmarks": []}',
+         "names its files already"),
+    ],
+    ids=["relative", "dot", "v1_file"],
+)
+def test_a_runtime_root_that_cannot_place_frames_is_refused(indexed, runtime_root, data, says) -> None:
+    root, head = indexed
+    with pytest.raises(EvidenceRefusedError, match=says) as refused:
+        _ingest(
+            root, data or _speedscope(root), workload="app", workload_class="entry_point",
+            commit=head, runtime_root=runtime_root,
+        )
+    assert refused.value.option == "--runtime-root"
+    assert _stored(root) == ([], [])
+
+
+def test_a_trimpath_go_profile_of_another_module_is_refused_with_the_reason(indexed) -> None:
+    root, head = indexed
+    data = (Path(__file__).resolve().parents[2] / "fixtures" / "pprof_go" / "trimpath.pprof").read_bytes()
+    with pytest.raises(EvidenceRefusedError, match="-trimpath") as refused:
+        _ingest(root, data, workload="go", workload_class="entry_point", commit=head)
+    assert refused.value.code == "invalid_evidence"
+    assert _stored(root) == ([], [])
+
+
+def test_a_source_batch_names_the_runtime_root_its_profile_ran_under(indexed) -> None:
+    from repowise.core.evidence.add import ingest_batch
+    from repowise.core.evidence.sources import SourceBatch
+
+    root, head = indexed
+    batch = SourceBatch(
+        kind="profile", workload="app", workload_class="entry_point", commit=head,
+        data=_in_container(root, "/app/src/app.py"), format="speedscope", runtime_root="/app",
+    )
+
+    async def run() -> dict:
+        engine = create_engine(f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await session.get(Repository, "r1")
+                return await ingest_batch(session, repo, batch, repo_path=root)
+        finally:
+            await engine.dispose()
+
+    payload = asyncio.run(run())
+    assert (payload["stored"], payload["matched"]) == (True, 1)
+
+
+@pytest.mark.parametrize(
+    ("go_mods", "refused"),
+    [({"": "example.com/pprofgo"}, False),
+     ({"old": "example.com/pprofgo", "new": "example.com/pprofgo"}, True),
+     ({"": "example.com/other"}, True)],
+    ids=["own_module", "declared_twice", "another_module"],
+)
+def test_a_trimpath_profile_anchors_only_a_module_one_go_mod_declares(indexed, go_mods, refused) -> None:
+    root, head = indexed
+    for directory, module in go_mods.items():
+        (root / directory).mkdir(exist_ok=True)
+        (root / directory / "go.mod").write_text(f"module {module}\n\ngo 1.21\n")
+    data = (Path(__file__).resolve().parents[2] / "fixtures" / "pprof_go" / "trimpath.pprof").read_bytes()
+    if refused:
+        with pytest.raises(EvidenceRefusedError, match="-trimpath"):
+            _ingest(root, data, workload="go", workload_class="entry_point", commit=head)
+        return
+    # Placed in the module's directory: calc/calc.go is not in this Python index.
+    payload = _ingest(root, data, workload="go", workload_class="entry_point", commit=head)
+    assert payload["stored"] is False
+    assert "not_indexed" in payload["conversion"]["skipped_share_by_reason"]

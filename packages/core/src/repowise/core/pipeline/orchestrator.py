@@ -115,6 +115,9 @@ class PipelineResult:
     doc_drift_report: Any | None = None
     """``DocDriftReport`` or None — populated by ``_run_doc_drift_analysis``."""
 
+    dead_code_failed: bool = False
+    """The dead-code pass raised, so ``dead_code_report`` is None and the store records it."""
+
     # Traversal stats
     traversal_stats: Any | None = None
     """``TraversalStats`` from the file traverser, or None."""
@@ -150,6 +153,12 @@ class PipelineResult:
     during the run. The caller's final persist then skips the index portion —
     it is already on disk — and writes only analysis + generation. False for
     every non-resume caller, which persist the full result as before."""
+
+    analysis_persisted_incrementally: bool = False
+    """True when this run's ANALYSIS checkpoint wrote the analysis rows. The
+    final persist then skips writing them again. False when the checkpoint
+    failed or did not run (a resumed run that reused the persisted analysis
+    included), so the final persist writes them as before."""
 
     authoritative_page_types: set[str] = field(default_factory=set)
     """Structural page types this run fully decided — i.e. its emitted set is
@@ -353,6 +362,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         git_meta_map=run.git_meta_map,
         git_summary=run.git_summary,
         dead_code_report=run.dead_code_report,
+        dead_code_failed=run.dead_code_failed,
         decision_report=run.decision_report,
         health_report=run.health_report,
         doc_drift_report=run.doc_drift_report,
@@ -372,6 +382,9 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         vector_store=run.vector_store,
         index_persisted_incrementally=(
             resume_controller.index_persisted if resume_controller is not None else False
+        ),
+        analysis_persisted_incrementally=(
+            resume_controller.analysis_persisted if resume_controller is not None else False
         ),
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,

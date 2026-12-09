@@ -23,7 +23,7 @@ from __future__ import annotations
 import gzip
 import re
 import zlib
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import PurePosixPath, PureWindowsPath
 
 from repowise.core.frame_resolver import SHARED_LIBRARY_RE, ProfileFrame
@@ -203,7 +203,6 @@ class _Profile:
                 _int64(values[count_at]) if count_at is not None and count_at < len(values) else None
             )
             tally.add(tuple(stack), float(weight), samples)
-        _refuse_trimmed_paths(frames)
         return ProfileRun(
             frames=tuple(frames),
             stacks=tally.stacks(),
@@ -243,16 +242,24 @@ class _Profile:
         return tuple(out)
 
 
-def _refuse_trimmed_paths(frames: list[ProfileFrame]) -> None:
-    """A Go build with ``-trimpath`` names files by import path, under no checkout."""
+def refuse_trimmed_paths(frames: Sequence[ProfileFrame]) -> None:
+    """Refuse a Go build with ``-trimpath`` whose files no ``go.mod`` here declares.
+
+    Such a build names its files by import path, under no checkout. Called at
+    conversion, after the paths of the repository's own modules are put under
+    the root (:func:`~repowise.core.frame_resolver.anchor_module_frames`): a
+    profile with no Go file left under any directory names none of them.
+    """
     go_paths = [f.path for f in frames if f.language == "go"]
     if go_paths and not any(
         PurePosixPath(p).is_absolute() or PureWindowsPath(p).is_absolute() for p in go_paths
     ):
         raise EvidenceFormatError(
             f"the profile's Go files are import paths (such as {go_paths[0]}), not files "
-            "of a checkout: the binary was built with -trimpath",
-            "profile a build without -trimpath so frames carry the checkout's paths",
+            "of a checkout: the binary was built with -trimpath, and no go.mod of this "
+            "repository declares that module",
+            "profile this repository's own binary, or a build without -trimpath so frames "
+            "carry the checkout's paths",
         )
 
 

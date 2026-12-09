@@ -108,6 +108,7 @@ def test_instructions_name_no_tool_the_server_does_not_serve(
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.mcp_server import _state, _tool_selection, create_mcp_server
 
+    _index(tmp_path)
     monkeypatch.setattr(_state, "_repo_path", _state._repo_path)
     monkeypatch.setattr(_state, "_force_single_repo", _state._force_single_repo)
     monkeypatch.setattr(mcp._mcp_server, "instructions", mcp.instructions)
@@ -174,19 +175,55 @@ def test_the_no_index_line_goes_out_only_without_an_index(
     assert (NO_INDEX_LINE in _serve(monkeypatch, tmp_path, tmp_path)) is shown
 
 
-def test_served_from_its_root_the_text_only_loses_the_no_index_line(
+def test_served_from_its_root_the_text_is_the_same_from_a_subdirectory(
     tmp_path: Any, monkeypatch: Any
 ) -> None:
     from repowise.core.registry.instructions import NO_INDEX_LINE
 
-    before = _serve(monkeypatch, tmp_path, tmp_path).splitlines()
     _index(tmp_path)
     text = _serve(monkeypatch, tmp_path, tmp_path)
-    assert NO_INDEX_LINE in before
-    assert text.splitlines() == [line for line in before if line != NO_INDEX_LINE]
+    assert NO_INDEX_LINE not in text
+    assert "Paths in replies" not in text
     sub = tmp_path / "pkg"
     sub.mkdir()
     assert _serve(monkeypatch, tmp_path, sub) == text
+
+
+@pytest.mark.parametrize("rows", [0, None])
+def test_with_no_index_the_text_says_so_first_and_names_no_tool(
+    tmp_path: Any, monkeypatch: Any, rows: int | None
+) -> None:
+    # Every tool there returns only the setup notice; a head saying "call
+    # repowise first" sent agents through that notice once per tool.
+    from repowise.core.registry import mcp_tool_registry
+    from repowise.core.registry.instructions import (
+        NO_INDEX_HEAD,
+        NO_INDEX_LINE,
+        server_instructions,
+    )
+
+    if rows is not None:
+        _index(tmp_path, rows=rows)
+    text = _serve(monkeypatch, tmp_path, tmp_path)
+    assert text.splitlines() == [NO_INDEX_HEAD, NO_INDEX_LINE]
+    assert not any(entry.name in text for entry in mcp_tool_registry.entries())
+    assert len(text) < len(server_instructions(None, indexed=True))
+
+
+def test_known_no_index_overrides_brief_and_unknown_keeps_the_call_first_head() -> None:
+    from repowise.core.registry.instructions import (
+        _HEAD,
+        NO_INDEX_HEAD,
+        NO_INDEX_LINE,
+        server_instructions,
+    )
+
+    assert server_instructions(None, indexed=False, brief=True) == NO_INDEX_HEAD
+    assert server_instructions(None, indexed=False, extra=["note"]).endswith(NO_INDEX_LINE)
+    unknown = server_instructions(None, indexed=None)
+    assert unknown.startswith(_HEAD) and NO_INDEX_LINE in unknown
+    # A no-checkout server answers from a stored index; the state is not its.
+    assert server_instructions(None, indexed=False, no_checkout=True).startswith(_HEAD)
 
 
 def test_served_from_outside_its_root_the_text_names_the_root(

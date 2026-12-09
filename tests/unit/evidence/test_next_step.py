@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from repowise.core.evidence.next_step import (
+    NextStep,
     eager_default_fact,
     explain,
     grouped_read_fact,
@@ -258,7 +259,9 @@ def test_silence(symbol: str, inside: list[dict[str, Any]]) -> None:
     assert next_step(_row(symbol, inside), language) is None
 
 
-def test_orm_read_per_call_says_count_never_batch_without_a_loop() -> None:
+def test_orm_read_nothing_shows_repeating_is_silent() -> None:
+    # No loop, lazy load or middleware says how often one request runs it: a
+    # page query run once and a per-row read look the same, so no step (F-HO-3).
     row = _row(
         "users/models.go::UserModel::isFollowing",
         [GORM_FIRST, _c("gorm.io/gorm.(*DB).Where", "library", 0.001)],
@@ -270,11 +273,10 @@ def test_orm_read_per_call_says_count_never_batch_without_a_loop() -> None:
             }
         ],
     )
-    step = next_step(row, "go")
-    assert step.rule == "db_read"
-    assert "one ORM or driver call" in step.why and "runtime.cgocall" in step.why
-    assert "cannot split" in step.why  # never a CPU cost claim
-    assert "batch" not in step.next and "ProfileSerializer.Response 100%" in step.next
+    assert next_step(row, "go") is None
+    found = explain(row, "go")
+    assert found.reason == "db_read" and found.callee == "gorm.io/gorm.(*DB).First"
+    assert found.share == pytest.approx(1.0, abs=0.01)
 
 
 def test_orm_read_in_a_loop_on_the_driver_chain_says_batch() -> None:
@@ -304,14 +306,12 @@ def test_orm_read_in_a_loop_on_the_driver_chain_says_batch() -> None:
         _row("users/models.go::UserModel::isFollowing", [GORM_FIRST], drivers), "go", [loop]
     )
     assert "N+1" in step.next and "ArticlesSerializer.Response" in step.next
+    assert "one ORM or driver call" in step.why and "runtime.cgocall" in step.why
+    assert "cannot split" in step.why  # never a CPU cost claim
     # A loop in some other caller, not a measured driver, does not count.
     other = {**loop, "path": ["x.go::Other", "users/models.go::UserModel::isFollowing"]}
-    assert (
-        "N+1"
-        not in next_step(
-            _row("users/models.go::UserModel::isFollowing", [GORM_FIRST], drivers), "go", [other]
-        ).next
-    )
+    row = _row("users/models.go::UserModel::isFollowing", [GORM_FIRST], drivers)
+    assert next_step(row, "go", [other]) is None
 
 
 def test_orm_read_from_middleware_runs_per_request() -> None:
@@ -336,6 +336,13 @@ def test_two_queries_name_both_and_builders_are_not_queries() -> None:
             _c("gorm.io/gorm.(*DB).Find", "library", 0.85, ("runtime.cgocall", "native", 0.76)),
             _c("gorm.io/gorm.(*DB).Count", "library", 0.149, ("runtime.cgocall", "native", 0.14)),
             _c("gorm.io/gorm.(*DB).Model", "library", 0.001),
+        ],
+        [
+            {
+                "name": "AuthMiddleware",
+                "share": 1.0,
+                "symbol": "users/middlewares.go::AuthMiddleware",
+            }
         ],
     )
     step = next_step(row, "go")
@@ -460,7 +467,6 @@ def test_a_static_finding_writes_why_only_when_it_agrees_with_the_callee() -> No
         ("conf.py::snapshot", "python", [_c("deepcopy", "library", 0.8)], "deep_copy"),
         ("poll.py::wait_ready", "python", [_c("sleep", "wait", 0.9)], "sleep"),
         ("run.go::build", "go", [_c("os/exec.(*Cmd).Run", "library", 0.9)], "subprocess"),
-        ("app.py::rows", "python", [_c("Session.execute", "library", 0.9)], "db_read"),
     ],
 )
 def test_lexicon_entries(
@@ -468,6 +474,43 @@ def test_lexicon_entries(
 ) -> None:
     step = next_step(_row(symbol, inside, klass="entry_point"), language)
     assert step is not None and step.rule == rule
+
+
+def test_a_library_call_spent_deep_copying_names_the_copy() -> None:
+    from repowise.core.evidence.next_step import Silence
+
+    # Prisma's contract validation (F-PH-4): arktype's attach clones the whole input
+    # (deepClone) because one schema default queues a morph.
+    attach = _c("BaseNode.attach", "library", 0.96, ("deepClone", "library", 0.53))
+    row = _row("validators.ts::validateSqlContractStructure", [attach], klass="entry_point")
+    step = next_step(row, "typescript")
+    assert step is not None and (step.rule, step.leaf) == ("library_copy", "deepClone")
+    assert step.why == "53% of it is deepClone deep-copying data inside BaseNode.attach"
+    assert step.next.startswith("BaseNode.attach spends most of its time deep-copying its input (deepClone)")
+    # Two callees that each copy a little pool into one family, but neither copy holds
+    # a quarter of the function: no step about the first.
+    pooled = [
+        _c("prepareA", "library", 0.31, ("deepClone", "library", 0.16)),
+        _c("prepareB", "library", 0.30, ("deepClone", "library", 0.15)),
+    ]
+    assert next_step(_row("v.ts::validate", pooled, klass="entry_point"), "typescript") is None
+    # Silent when the copy holds under half the callee's time, or the leaf is a
+    # helper outside the closed list (a bare or private clone may copy one level).
+    for leaf in (("deepClone", "library", 0.4), ("_clone", "library", 0.53), ("clone", "library", 0.9)):
+        quiet = _c("BaseNode.attach", "library", 0.96, leaf)
+        found = explain(_row("v.ts::validate", [quiet], klass="entry_point"), "typescript")
+        assert isinstance(found, Silence) and found.reason == "unnamed"
+    # Python's copy.deepcopy under a library call reads the same.
+    py = _c("BaseModel.model_copy", "library", 0.9, ("deepcopy", "library", 0.8))
+    step = next_step(_row("svc.py::snapshot", [py], klass="entry_point"), "python")
+    assert step is not None and step.rule == "library_copy"
+
+
+def test_a_deep_copy_step_skips_the_copy_of_a_value_nothing_else_holds() -> None:
+    # The copy protects a value something else keeps; one nothing else reads needs none (F-HO-AN-3).
+    row = _row("conf.py::snapshot", [_c("deepcopy", "library", 0.8)], klass="entry_point")
+    step = next_step(row, "python")
+    assert step.next.startswith("skip the copy when nothing else keeps the original")
 
 
 # Irreducible work (F-NS-2, F-NS-4): decoding the run's input, plugin discovery.
@@ -545,6 +588,14 @@ def _counts_row(inside: list[dict[str, Any]]) -> dict[str, Any]:
     )
 
 
+def _read_as(row: dict[str, Any], language: str, findings: list[dict[str, Any]] = ()) -> str:
+    """``step:<rule>`` for a row with a step, ``silent:<reason>`` for one without."""
+    found = explain(row, language, findings)
+    if isinstance(found, NextStep):
+        return f"step:{found.rule}"
+    return f"silent:{found.reason}"
+
+
 GORM_FIND = _c("gorm.io/gorm.(*DB).Find", "library", 0.9956, ("runtime.cgocall", "native", 0.9356))
 GORM_GROUP = _c(
     "gorm.io/gorm.(*DB).Group",
@@ -570,27 +621,27 @@ def test_one_grouped_read_is_silent() -> None:
     assert next_step(in_list, "python") is None
 
 
-def test_a_read_without_a_grouping_builder_keeps_its_step() -> None:
+def test_a_read_without_a_grouping_builder_is_no_grouped_read() -> None:
     # The run did not sample a builder: nothing says the query is grouped.
-    assert next_step(_counts_row([GORM_FIND]), "go").rule == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go") == "silent:db_read"
     # A Group from a package that is not a database driver says nothing.
     other = _c("example.com/stats.(*Agg).Group", "library", 0.01)
-    assert next_step(_counts_row([GORM_FIND, other]), "go").rule == "db_read"
+    assert _read_as(_counts_row([GORM_FIND, other]), "go") == "silent:db_read"
     # A dataframe group_by, or the repo's own group_by, is no query builder.
     for name, kind in (("DataFrame.group_by", "library"), ("report.group_by", "repo")):
         row = _row("report.py::rows", [_c("Session.execute", "library", 0.9), _c(name, kind, 0.03)])
-        assert next_step(row, "python").rule == "db_read", name
+        assert _read_as(row, "python") == "silent:db_read", name
 
 
-def test_a_grouped_read_beside_another_query_or_in_a_loop_keeps_its_step() -> None:
+def test_a_grouped_read_beside_another_query_or_in_a_loop_is_no_grouped_read() -> None:
     count = _c("gorm.io/gorm.(*DB).Count", "library", 0.2, ("runtime.cgocall", "native", 0.2))
     find = _c("gorm.io/gorm.(*DB).Find", "library", 0.78, ("runtime.cgocall", "native", 0.7))
-    step = next_step(_counts_row([find, count, GORM_GROUP]), "go")
-    assert step.rule == "db_read" and "2 ORM or driver calls" in step.why
+    assert _read_as(_counts_row([find, count, GORM_GROUP]), "go") == "silent:db_read"
     # A second read, however small its share, is a second query.
     tiny = _c("gorm.io/gorm.(*DB).Count", "library", 0.005)
-    assert next_step(_counts_row([GORM_FIND, GORM_GROUP, tiny]), "go").rule == "db_read"
-    # A loop in the function itself repeats the grouped read.
+    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP, tiny]), "go") == "silent:db_read"
+    # A loop in the function itself repeats the grouped read. It stays silent
+    # as a read: the finding does not say whether that loop reads in chunks.
     own = static_finding(
         "articles/models.go",
         "BatchGetFavoriteCounts",
@@ -598,17 +649,20 @@ def test_a_grouped_read_beside_another_query_or_in_a_loop_keeps_its_step() -> No
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]).rule == "db_read"
+    assert _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [own]) == "silent:db_read_own_loop"
     # A loop in the function over some other I/O does not repeat the read.
     http = {**own, "boundary": "network", "sink": "http.Get"}
     assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [http]) is None
     # Nor does a loop over another database call, one the run never measured.
     count = {**own, "sink": "Count"}
     assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [count]) is None
-    # A loop whose sink is the grouped read, or names none, keeps the step.
+    # A loop whose sink is the grouped read, or names none, makes it a read again.
     for sink in ("db.Find(&rows)", None):
         found = {**own, "sink": sink}
-        assert next_step(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found]).rule == "db_read"
+        assert (
+            _read_as(_counts_row([GORM_FIND, GORM_GROUP]), "go", [found])
+            == "silent:db_read_own_loop"
+        )
     loop = static_finding(
         "articles/serializers.go",
         "Response",
@@ -635,7 +689,12 @@ def test_only_leading_workloads_get_a_step() -> None:
 
 def test_verify_command_per_workload_class() -> None:
     assert verify_command("repowise status", "entry_point") == (
-        "repowise perf measure --save before -- repowise status before the change, then --against before after it"
+        "repowise perf measure --save before -- repowise status\n"
+        "repowise perf measure --against before -- repowise status"
+    )
+    assert verify_command("repowise status", "entry_point", check="pytest tests/test_a.py") == (
+        'repowise perf measure --save before --check "pytest tests/test_a.py" -- repowise status\n'
+        "repowise perf measure --against before -- repowise status"
     )
     assert '--workload "api load" --class load_test' in verify_command("api load", "load_test")
     assert (
@@ -668,8 +727,8 @@ def test_verify_command_per_workload_class() -> None:
 def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
     assert workload_command(name) == name
     assert verify_command(name, "entry_point") == (
-        f"repowise perf measure --save before -- {name} before the change, "
-        "then --against before after it"
+        f"repowise perf measure --save before -- {name}\n"
+        f"repowise perf measure --against before -- {name}"
     )
 
 
@@ -695,9 +754,10 @@ def test_a_name_that_reads_as_a_command_is_the_command(name: str) -> None:
     ],
 )
 def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -> None:
+    placeholder = f"<command that runs {name}>"
     assert verify_command(name, "entry_point") == (
-        f"repowise perf measure --save before -- <command that runs {name}> before the change, "
-        "then --against before after it"
+        f"repowise perf measure --save before -- {placeholder}\n"
+        f"repowise perf measure --against before -- {placeholder}"
     )
     # A load test's name is a name there: it stays as written.
     assert f'--workload "{name}" --class load_test' in verify_command(name, "load_test")
@@ -707,8 +767,8 @@ def test_a_descriptive_name_gets_a_placeholder_never_a_fake_command(name: str) -
 def test_a_stored_command_is_what_the_rerun_runs(name: str) -> None:
     assert workload_command(name, "uv run black src") == "uv run black src"
     assert verify_command(name, "entry_point", "pytest t.py", command="uv run black src") == (
-        'repowise perf measure --save before --check "pytest t.py" -- uv run black src '
-        "before the change, then --against before after it"
+        'repowise perf measure --save before --check "pytest t.py" -- uv run black src\n'
+        "repowise perf measure --against before -- uv run black src"
     )
     # Load tests and production windows name the workload, never the command.
     assert verify_command(name, "load_test", command="x") == verify_command(name, "load_test")
@@ -775,7 +835,7 @@ def test_only_a_loop_finding_makes_a_database_read_an_n_plus_one() -> None:
         {"boundary_kind": "db", "path": ["a.py::hold", "a.py::read"]},
     )
     row = _row("a.py::read", [_c("Session.execute", "library", 0.9)], drivers, klass="entry_point")
-    assert "N+1" not in next_step(row, "python", [lock]).next
+    assert next_step(row, "python", [lock]) is None
     assert "N+1" in next_step(row, "python", [{**lock, "kind": "io_in_loop"}]).next
 
 
@@ -844,13 +904,12 @@ def test_django_queryset_evaluation_is_database_work() -> None:
         [DJANGO_ITER, _c("MP_Node.get_children", "library", 0.049)],
         [{"name": "InclusionNode.render", "share": 0.954}],
     )
-    step = next_step(row, "python")
-    assert step is not None and step.rule == "db_read"
-    assert "94% QuerySet.__iter__" in step.why
-    assert "InclusionNode.render 95%" in step.next and "cache the result" in step.next
-    assert "N+1" not in step.next  # no loop in the row says per item
+    # A template tag's read: nothing says it runs once per item, so no step.
+    assert next_step(row, "python") is None
+    found = explain(row, "python")
+    assert found.reason == "db_read" and found.share == pytest.approx(0.938)
     for name in ("QuerySet.__len__", "QuerySet.__bool__", "QuerySet.iterator"):
-        assert next_step(_row("a.py::f", [_c(name, "library", 0.9)]), "python").rule == "db_read"
+        assert _read_as(_row("a.py::f", [_c(name, "library", 0.9)]), "python") == "silent:db_read"
 
 
 @pytest.mark.parametrize(
@@ -1308,10 +1367,10 @@ def test_a_go_read_whose_source_groups_is_silent_when_the_run_missed_the_builder
         "a database call runs once per loop iteration",
         {"boundary_kind": "db", "sink_call": "Find"},
     )
-    assert next_step(_counts_row([GORM_FIND]), "go", [fact, own]).rule == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go", [fact, own]) == "silent:db_read_own_loop"
     # A fact about another function says nothing about this one.
     other = grouped_read_fact("articles/models.go::Other", _COUNTS_SOURCE)
-    assert next_step(_counts_row([GORM_FIND]), "go", [other]).rule == "db_read"
+    assert _read_as(_counts_row([GORM_FIND]), "go", [other]) == "silent:db_read"
 
 
 @pytest.mark.parametrize(
