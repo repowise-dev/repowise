@@ -62,6 +62,20 @@ _PLUGIN_STATE_WORDS = {
 }
 
 
+def _has_reason(row: dict) -> bool:
+    """A suggested, installed or connected plugin: one with something to say here."""
+    installed = row["package"] is not None and row["state"] != "not_installed"
+    return bool(row["signal"]) or installed or row["state"] == "synced"
+
+
+def _plugin_words(row: dict) -> str:
+    """Why the repo suggests it, then its state: ``found X; needs Y``."""
+    words = _PLUGIN_STATE_WORDS.get(row["state"], row["state"])
+    if row["state"] == "needs_settings" and row["missing"]:
+        words = f"needs {', '.join(m['key'] for m in row['missing'])}"
+    return f"found {row['signal']['evidence']}; {words}" if row["signal"] else words
+
+
 def plugin_rows(ctx: CheckContext) -> list[DoctorCheck]:
     """One row per plugin this repository gives a reason for or has set up.
 
@@ -76,16 +90,8 @@ def plugin_rows(ctx: CheckContext) -> list[DoctorCheck]:
     except Exception:  # the plugins command has its own report; doctor goes on
         return []
     out = []
-    for row in rows:
-        installed = row["package"] is not None and row["state"] != "not_installed"
-        if not (row["signal"] or installed or row["state"] == "synced"):
-            continue
-        words = _PLUGIN_STATE_WORDS.get(row["state"], row["state"])
-        if row["state"] == "needs_settings" and row["missing"]:
-            words = f"needs {', '.join(m['key'] for m in row['missing'])}"
-        if row["signal"]:
-            words = f"found {row['signal']['evidence']}; {words}"
-        fix = row["next_command"]
+    for row in filter(_has_reason, rows):
+        words, fix = _plugin_words(row), row["next_command"]
         out.append(
             _check(
                 f"Plugin: {row['title']}",

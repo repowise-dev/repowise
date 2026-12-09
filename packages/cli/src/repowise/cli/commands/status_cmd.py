@@ -168,17 +168,21 @@ def _refresh_git_history_coverage(
         return False
     stored_count = coverage[count_key]
     coverage[count_key] = live_count
-    for key in ("files_eligible", "eligible_files"):
-        eligible = coverage.get(key)
-        if isinstance(eligible, int) and not isinstance(eligible, bool) and live_count > eligible:
-            # Every file with history is eligible: files added since the stamp
-            # raise both counts, never "21/17 files".
-            coverage[key] = live_count
+    _raise_eligible(coverage, live_count)
     return (
         isinstance(stored_count, int)
         and not isinstance(stored_count, bool)
         and live_count < stored_count
     )
+
+
+def _raise_eligible(coverage: dict[str, Any], live_count: int) -> None:
+    """Every file with history is eligible: files added since the stamp raise
+    both counts, never "21/17 files"."""
+    for key in ("files_eligible", "eligible_files"):
+        eligible = coverage.get(key)
+        if isinstance(eligible, int) and not isinstance(eligible, bool) and live_count > eligible:
+            coverage[key] = live_count
 
 
 def _working_tree_file_count(repo_path: Path) -> int:

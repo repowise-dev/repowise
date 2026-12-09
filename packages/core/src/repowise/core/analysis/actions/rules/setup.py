@@ -311,8 +311,17 @@ def _state_line(row: Any) -> str:
         return f"{item.package} is installed but did not load, and `repowise plugins` says why."
     if row.state == "not_synced":
         return "It is set up, and the first sync stores what it reads."
+    line = _settings_line(row)
+    if item.id == "sentry":
+        line += f" {SENTRY_BASE_URL_NOTE}"
+    return line
+
+
+def _settings_line(row: Any) -> str:
+    """Install, or the settings still missing, each named once; a secret is the person's."""
     from repowise.core.plugins.catalog import missing_settings
 
+    item = row.entry
     missing = missing_settings(row)
     plain = ", ".join(m["key"] for m in missing if not m["secret"])
     secrets = ", ".join(m["key"] for m in missing if m["secret"])
@@ -321,20 +330,18 @@ def _state_line(row: Any) -> str:
         line = f"Install {item.package} where repowise runs, then give it its settings."
     else:
         line = f"It still needs {plain}." if plain else ""
-    if secrets:
-        # Named once: before install as the setting it asks for, after it as what is left.
-        who = (
-            f"{secrets} is a secret"
-            if installing
-            else f"It {'also' if plain else 'still'} needs {secrets}, a secret"
-        )
-        line += (
-            f" {who} only the person has, so they save it "
-            "themselves with `repowise config set-secret` in their own terminal."
-        )
-    if item.id == "sentry":
-        line += f" {SENTRY_BASE_URL_NOTE}"
-    return line
+    if not secrets:
+        return line
+    # Named once: before install as the setting it asks for, after it as what is left.
+    who = (
+        f"{secrets} is a secret"
+        if installing
+        else f"It {'also' if plain else 'still'} needs {secrets}, a secret"
+    )
+    return (
+        f"{line} {who} only the person has, so they save it "
+        "themselves with `repowise config set-secret` in their own terminal."
+    ).lstrip()
 
 
 def _plugin_steps(row: Any) -> tuple[ActionCommand, ...]:

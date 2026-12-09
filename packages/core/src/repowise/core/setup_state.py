@@ -130,11 +130,32 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     """
     if not root:
         return
+    last = read_setup_state(root)
+    rungs, completed = _rungs(block, last)
+    answer = {
+        "open": block.get("open", 0),
+        "offer": None if completed else block.get("offer"),
+        "dismissed": bool(block.get("dismissed")),
+        "completed": completed,
+        **rungs,
+    }
+    for key in ("agent", "unlocks"):
+        if block.get(key) is not None:
+            answer[key] = block[key]
+    if any(last.get(k) != v for k, v in answer.items()) or not last:
+        write_setup_state(root, **answer)
+
+
+def _rungs(block: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """``rungs_done``, ``rungs_open`` and ``rungs_reached`` to store, and ``completed``.
+
+    Reached is the block's merged with the stored one, so a slower read
+    cannot reopen what a newer one closed.
+    """
     from repowise.core.analysis.actions.setup import rungs_done_now, stored_rungs_done
 
-    last = read_setup_state(root)
-    block_reached = block.get("rungs_reached", block.get("rungs_done"))
-    done = {r for r in [*(block_reached or ()), *stored_rungs_done(last)] if isinstance(r, int)}
+    block_reached = block.get("rungs_reached", block.get("rungs_done")) or ()
+    done = {r for r in [*block_reached, *stored_rungs_done(last)] if isinstance(r, int)}
     opened = block.get("rungs_open")
     completed = bool(block.get("completed")) or (
         isinstance(opened, list) and bool(done) and set(opened) <= done
@@ -142,20 +163,12 @@ def record_setup(root: str | Path, block: Mapping[str, Any]) -> None:
     opened = opened if isinstance(opened, list) else []
     agent = block.get("agent") or last.get("agent")
     called = isinstance(agent, Mapping) and agent.get("state") == "called"
-    answer = {
-        "open": block.get("open", 0),
-        "offer": None if completed else block.get("offer"),
-        "dismissed": bool(block.get("dismissed")),
-        "completed": completed,
+    rungs = {
         "rungs_done": rungs_done_now(done, opened, called),
         "rungs_open": opened,
         "rungs_reached": sorted(done),
     }
-    for key in ("agent", "unlocks"):
-        if block.get(key) is not None:
-            answer[key] = block[key]
-    if any(last.get(k) != v for k, v in answer.items()) or not last:
-        write_setup_state(root, **answer)
+    return rungs, completed
 
 
 def suggestions_unlocked(root: str | Path, view: Mapping[str, Any] | None = None) -> bool:
