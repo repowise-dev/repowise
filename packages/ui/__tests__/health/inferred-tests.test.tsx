@@ -208,7 +208,29 @@ describe("InferredTestsView", () => {
     // Both sides named, and the denominator is files rather than lines: there
     // is no line-level evidence behind this basis to count.
     expect(screen.getByText("1 of 2 files")).toBeInTheDocument();
-    expect(screen.getByText(/The graph finds no test for the other\s+1/)).toBeInTheDocument();
+    expect(screen.getByText(/the graph finds no test for the other\s+1/)).toBeInTheDocument();
+  });
+
+  it("reads in one line under the figure, the rest behind How this is counted", () => {
+    const { container } = render(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+    expect(screen.getByText(/^Inferred from the dependency graph\. A test reaches/)).toBeInTheDocument();
+    expect(screen.queryByText(/No coverage report has been ingested/)).toBeNull();
+    const disclosures = container.querySelectorAll("details");
+    expect(disclosures.length).toBe(2);
+    for (const d of disclosures) expect(d.open).toBe(false);
+  });
+
+  it("drops its own add-a-report section when the host shows the coverage step", () => {
+    const { rerender } = render(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+    expect(screen.getByText("Sharpen this with a coverage report")).toBeInTheDocument();
+    rerender(
+      <InferredTestsView data={response()} untestedFindings={[]} onOpenFile={vi.fn()} addReportShown={false} />,
+    );
+    expect(screen.queryByText("Sharpen this with a coverage report")).toBeNull();
   });
 
   it("lists code that owes no test as not applicable, never as unreached", () => {
@@ -227,7 +249,7 @@ describe("InferredTestsView", () => {
 
     expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("src/api_pb2.py")).toHaveLength(0);
-    expect(screen.getByText(/1 is generated, vendored/)).toBeInTheDocument();
+    expect(screen.getByText(/1 generated or vendored file is left out/)).toBeInTheDocument();
   });
 
   it("says the ranking was trimmed rather than letting it read as the repo", () => {

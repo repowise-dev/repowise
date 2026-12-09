@@ -15,7 +15,7 @@ from repowise.core.analysis.actions.engine import (
     rule_actions,
     with_setup,
 )
-from repowise.core.analysis.actions.model import RULE_RUNG, RULE_VIEW, RUNGS
+from repowise.core.analysis.actions.model import RULE_PAYOFF, RULE_RUNG, RULE_VIEW, RUNGS
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
@@ -268,6 +268,21 @@ def test_setup_rows_rank_in_ladder_order() -> None:
         "team": 6,
         "depth": 7,
     }
+
+
+def test_every_step_a_page_shows_has_a_short_payoff() -> None:
+    # The band on the page says this one line; impact keeps the full account.
+    assert set(RULE_PAYOFF) == {r for r, v in RULE_VIEW.items() if v is not None}
+    for rule, payoff in RULE_PAYOFF.items():
+        assert len(payoff) <= 72, rule
+        assert payoff.endswith(".") and not any(c in payoff for c in ";:—"), rule
+
+
+def test_rows_carry_the_payoff_of_their_rule() -> None:
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=FRESH)
+    rows = {a["rule"]: a for a in view["horizons"]["week"]["actions"]}
+    assert rows["coverage_found"]["payoff"] == RULE_PAYOFF["coverage_found"]
+    assert rows["sync_hook_missing"]["payoff"] is None
 
 
 def test_setup_rules_run_in_action_rules_order() -> None:

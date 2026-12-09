@@ -26,7 +26,7 @@ import {
   listHealthFindings,
   updateFindingStatus,
 } from "@/lib/api/code-health";
-import { PageStepBand } from "@/components/setup/page-step";
+import { PageStepBand, usePageStep } from "@/components/setup/page-step";
 
 export function TestsView({ repoId: id }: { repoId: string }) {
   const router = useRouter();
@@ -62,11 +62,18 @@ export function TestsView({ repoId: id }: { repoId: string }) {
   );
 
   // A local index takes its report from the CLI, so the reader is shown it.
-  // Tests work from the graph alone; an open coverage step rides above them.
+  // Tests work from the graph alone; an open coverage step rides above them,
+  // and the view then leaves its own add-a-report ask out.
+  const step = usePageStep(id, "repo.tests");
   return (
     <>
       <PageStepBand repoId={id} view="repo.tests" className="mb-4" />
-      <CoverageView adapter={adapter} copy={copy} coverageCommand={COVERAGE_ADD_COMMAND} />
+      <CoverageView
+        adapter={adapter}
+        copy={copy}
+        coverageCommand={COVERAGE_ADD_COMMAND}
+        setupStepShown={step !== null}
+      />
     </>
   );
 }

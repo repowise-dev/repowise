@@ -1168,7 +1168,7 @@
     },
     "tests": {
       "title": "Tests",
-      "description": "Which code your tests reach: measured from a coverage report when one is ingested, inferred from the dependency graph otherwise.",
+      "description": "Which code your tests reach.",
       "promptAction": "Copy prompt",
       "cleanTitle": "No untested hotspots across {files} measured files",
       "cleanBody": "Every file that changes often or that much of the code depends on has tests watching it.",
@@ -3642,6 +3642,9 @@
       "hidden": {
         "tests": "Coverage step hidden. Show",
         "docs": "Documentation step hidden. Show"
+      },
+      "hosted": {
+        "docs": "Or use repowise.dev, model included"
       }
     }
   }

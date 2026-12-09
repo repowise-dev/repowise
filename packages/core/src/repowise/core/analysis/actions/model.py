@@ -111,6 +111,24 @@ RULE_VIEW: dict[str, str | None] = {
     "decisions_unchecked": "repo.decisions",
 }
 
+#: One short line per rule with a view: what the person gets, said on that
+#: page's step band. The row's ``impact`` keeps the full account (and any cost
+#: or ask-first warning) for Setup, ``repowise next`` and the agent's prompt.
+#: Every rule with a view has one (a test holds it).
+RULE_PAYOFF: dict[str, str] = {
+    "docs_model_ready": "Add a model to write how and why into every page.",
+    "provider_missing": "Set a provider to get written answers, not only code.",
+    "coverage_found": "Add the report on disk to see what is tested, not guessed.",
+    "coverage_missing": "Add a coverage report to see what is tested, not guessed.",
+    "coverage_stale": "Refresh the coverage report so changed files read as measured.",
+    "evidence_found": "Add the runs on disk to rank code by measured time.",
+    "runtime_missing": "Connect a real run to rank code by measured time.",
+    "runtime_stale": "Refresh the runtime evidence so times match this commit.",
+    "sources_unsynced": "Sync your sources to see production data beside the code.",
+    "settings_suggested": "Apply the settings suggested for how this repository is used.",
+    "decisions_unchecked": "Check the decisions found in history so agents follow them.",
+}
+
 Horizon = Literal["week", "quarter"]
 HORIZONS: tuple[str, ...] = get_args(Horizon)
 

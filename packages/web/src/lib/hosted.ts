@@ -83,3 +83,17 @@ export function pickNudge(
   if (!identity || identity.signed_in || !identity.hints_enabled || !tipsShown) return null;
   return candidates.find((c): c is NudgeId => Boolean(c)) ?? null;
 }
+
+/**
+ * Where the page's one tip shows. A setup step band open on the page counts
+ * as that tip's place: the tip folds into the band as a quiet link rather
+ * than standing as a second banner asking for the same moment. With no band
+ * (none open, or hidden to its chip) the tip keeps its own banner.
+ */
+export function placeNudge(
+  id: NudgeId | null,
+  stepBandShown: boolean,
+): { id: NudgeId; place: "banner" | "band" } | null {
+  if (!id) return null;
+  return { id, place: stepBandShown ? "band" : "banner" };
+}

@@ -3708,6 +3708,8 @@ export interface NextAction {
   view?: string | null;
   /** The plugin catalog entry a setup step connects, by id (sentry, postgres, forge); None for any other step. */
   plugin?: string | null;
+  /** One short line on what a setup step gives, for the band on its view; impact keeps the full account. None off the ladder. */
+  payoff?: string | null;
 }
 
 export interface NodeSearchResult {

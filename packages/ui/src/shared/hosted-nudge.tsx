@@ -6,6 +6,15 @@ import { DismissibleNotice } from "./dismissible-notice";
 
 const STORAGE_PREFIX = "repowise:hosted-nudge-dismissed:";
 
+/** Whether this browser dismissed the tip `id`; false when storage is blocked. */
+export function hostedNudgeDismissed(id: string): boolean {
+  try {
+    return window.localStorage.getItem(STORAGE_PREFIX + id) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export interface HostedNudgeProps {
   /** Remembers the dismissal, per browser. */
   id: string;

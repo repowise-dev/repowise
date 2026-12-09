@@ -7,19 +7,26 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { doneFixture, stepFixture, stepsFixture } from "./setup-fixture";
 
-const mocks = vi.hoisted(() => ({ getRepoSetup: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getRepoSetup: vi.fn(), identity: null as unknown, coverageProps: vi.fn() }));
 
 vi.mock("@/lib/api/setup", () => ({ getRepoSetup: mocks.getRepoSetup }));
 vi.mock("@/lib/hooks/use-repo", () => ({ useRepo: () => ({ repo: { name: "acme" } }) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock("@repowise-dev/ui/health", () => ({ CoverageView: () => <p>coverage view</p> }));
+vi.mock("@repowise-dev/ui/health", () => ({
+  CoverageView: (props: unknown) => {
+    mocks.coverageProps(props);
+    return <p>coverage view</p>;
+  },
+}));
+vi.mock("@/lib/hooks/use-hosted-identity", () => ({ useHostedIdentity: () => ({ identity: mocks.identity }) }));
 
 import { PageStepBand } from "./page-step";
 import { TestsView } from "@/components/tests/tests-view";
 
 const coverage = stepFixture("coverage_missing", {
   title: "Add a test coverage report",
-  impact: "Tested and untested code read as measured.",
+  impact: "Without one, Repowise cannot tell tested code from untested code.",
+  payoff: "Add a coverage report to see what is tested, not guessed.",
   command: "repowise coverage setup",
   view: "repo.tests",
   rung: 4,
@@ -30,7 +37,10 @@ function withSetup(node: React.ReactNode, steps = [coverage]) {
   return render(<SWRConfig value={{ provider: () => new Map() }}>{node}</SWRConfig>);
 }
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  mocks.identity = null;
+});
 afterEach(() => vi.clearAllMocks());
 
 describe("PageStepBand", () => {
@@ -39,10 +49,14 @@ describe("PageStepBand", () => {
     Object.assign(navigator, { clipboard: { writeText } });
     withSetup(<PageStepBand repoId="r1" view="repo.tests" />);
     expect(await screen.findByRole("region", { name: "Add a test coverage report" })).toBeTruthy();
+    expect(screen.getByText("Add a coverage report to see what is tested, not guessed.")).toBeTruthy();
+    expect(screen.queryByText(coverage.impact)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
     const prompt = writeText.mock.calls[0]![0] as string;
     expect(prompt).toContain("repowise reports for acme: Add a test coverage report.");
     expect(prompt).toContain("`repowise coverage setup`");
+    // The full account rides in the prompt, not the band.
+    expect(prompt).toContain(coverage.impact);
   });
 
   it("leaves a chip after dismissal that brings the step back, per repo", async () => {
@@ -67,6 +81,32 @@ describe("PageStepBand", () => {
     expect(await screen.findByRole("region", { name: "Write the docs with a model" })).toBeTruthy();
   });
 
+  it("folds the page's hosted tip into the band as a quiet link", async () => {
+    mocks.identity = { signed_in: false, hints_enabled: true };
+    const model = stepFixture("docs_model_ready", { title: "Write the docs with a model", view: "repo.docs" } as never);
+    withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />, [model]);
+    const link = await screen.findByRole("link", { name: "Or use repowise.dev, model included" });
+    expect(link.getAttribute("href")).toContain("src=local_web_docs");
+    // One tip per page: no banner beside the band.
+    expect(screen.queryByText(/Want AI-written docs/)).toBeNull();
+  });
+
+  it("keeps the tip's own banner when no step band shows", async () => {
+    mocks.identity = { signed_in: false, hints_enabled: true };
+    withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />);
+    expect(await screen.findByText(/Want AI-written docs/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Or use repowise.dev, model included" })).toBeNull();
+  });
+
+  it("leaves the tip out of the band once this browser dismissed it", async () => {
+    mocks.identity = { signed_in: false, hints_enabled: true };
+    window.localStorage.setItem("repowise:hosted-nudge-dismissed:docs", "1");
+    const model = stepFixture("docs_model_ready", { title: "Write the docs with a model", view: "repo.docs" } as never);
+    withSetup(<PageStepBand repoId="r1" view="repo.docs" nudges={["docs"]} />, [model]);
+    expect(await screen.findByRole("region", { name: "Write the docs with a model" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Or use repowise.dev, model included" })).toBeNull();
+  });
+
   it("shows nothing on a page no open step is for", async () => {
     withSetup(<PageStepBand repoId="r1" view="repo.docs" />);
     await vi.waitFor(() => expect(mocks.getRepoSetup).toHaveBeenCalled());
@@ -80,13 +120,19 @@ describe("page wiring", () => {
     const band = await screen.findByRole("region", { name: "Add a test coverage report" });
     const view = screen.getByText("coverage view");
     expect(band.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The view does not ask for a report a second time.
+    await vi.waitFor(() =>
+      expect(mocks.coverageProps).toHaveBeenLastCalledWith(expect.objectContaining({ setupStepShown: true })),
+    );
   });
 
-  it("mounts the docs step under the Documentation bar", () => {
+  it("mounts the docs step in the reading column, carrying the page's tip", () => {
     const source = readFileSync(
       path.resolve(__dirname, "../docs/docs-explorer.tsx"),
       "utf8",
     );
-    expect(source).toMatch(/<PageStepBand\s+repoId=\{repoId\}\s+view="repo\.docs"/);
+    expect(source).toMatch(/topSlot=\{\s*<PageStepBand\s+repoId=\{repoId\}\s+view="repo\.docs"/);
+    expect(source).toContain('nudges={[hasStubs && "docs"]}');
+    expect(source).not.toContain("<HostedNudgeSlot");
   });
 });

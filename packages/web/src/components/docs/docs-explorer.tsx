@@ -32,8 +32,7 @@ import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
 import { useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
 import { useModelReady } from "@/components/setup/use-setup-actions";
-import { PageStepBand } from "@/components/setup/page-step";
-import { HostedNudgeSlot } from "@/components/hosted/hosted-nudge-slot";
+import { PageStepBand, usePageStep } from "@/components/setup/page-step";
 import { isStubPage, isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
 import { search as searchPages } from "@/lib/api/search";
 import { getPageById, listAllPages } from "@/lib/api/pages";
@@ -118,6 +117,8 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     () => showsModelAsk(selectedPage, hasStubs, pages),
     [selectedPage, hasStubs, pages],
   );
+  const stepSkip = modelAskShown ? MODEL_ASK_RULES : NO_RULES;
+  const modelStep = usePageStep(repoId, "repo.docs", stepSkip)?.rule === "docs_model_ready";
   // Read only where the model ask shows: the landing page, with stubs left.
   const modelReady = useModelReady(selectedPage?.page_type === "repo_overview" && hasStubs ? repoId : null);
   const bulk = useBulkGenerate(repoId);
@@ -354,6 +355,17 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           persona={persona}
           sidebarOpen={sidebarOpen}
           onGenerated={handleGenerated}
+          // The open docs step, in the reading column; it also carries the
+          // page's one hosted tip while pages are still rendered from structure.
+          topSlot={
+            <PageStepBand
+              repoId={repoId}
+              view="repo.docs"
+              skip={stepSkip}
+              nudges={[hasStubs && "docs"]}
+              className="mb-5"
+            />
+          }
         />
       </div>
     );
@@ -407,7 +419,8 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           )}
           {selectedPage && <PageAsk page={selectedPage} />}
           <BulkWriteButton
-            count={stubCount}
+            // The docs model step's band, when open, is this action's one ask.
+            count={modelStep ? 0 : stubCount}
             running={bulk.jobId != null}
             onClick={bulk.open}
           />
@@ -431,21 +444,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
         </DocsHeader>
 
         <BulkGenerateDialogs flow={bulk} repoId={repoId} onGenerated={handleGenerated} />
-
-        {/* An open docs step (a model to write them) under the bar. */}
-        <PageStepBand
-          repoId={repoId}
-          view="repo.docs"
-          skip={modelAskShown ? MODEL_ASK_RULES : NO_RULES}
-          className="mx-3 mt-2 sm:mx-6"
-        />
-
-        {/* Only while pages are still rendered from structure. */}
-        <HostedNudgeSlot
-          candidates={[hasStubs && "docs"]}
-          repoId={repoId}
-          className="mx-3 mt-2 sm:mx-6"
-        />
 
         {selectedPage?.page_type === "repo_overview" && (
           <NoProseNotice
@@ -483,8 +481,8 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
 }
 
 /** The step the landing page's NoProseNotice asks for in its own words. */
-const MODEL_ASK_RULES = ["docs_model_ready"] as const;
-const NO_RULES = [] as const;
+const MODEL_ASK_RULES: readonly string[] = ["docs_model_ready"];
+const NO_RULES: readonly string[] = [];
 
 /** The landing page's NoProseNotice is up: while it shows, it is the docs model step. */
 function showsModelAsk(

@@ -7,7 +7,8 @@
  * next` and the Setup page show.
  *
  * - Partial: the page works without the step. `StepBand` is one line under
- *   the page header: the payoff, the agent prompt, the command on request.
+ *   the page header: the short payoff, the agent prompt, the command on
+ *   request (with the step's full account). The page never repeats it.
  *   Dismissed, it folds to a small chip that brings it back.
  * - Stale: the step's own `_stale` rule is open (data measured at another
  *   commit). Same band, warning tone, and the action is the refresh.
@@ -32,8 +33,10 @@ export interface StepRow {
   rule: string;
   /** Core's title, backticks stripped. */
   title: string;
-  /** Core's payoff line. */
+  /** Core's full account of the step (and any cost or ask-first warning); shown with the command. */
   impact: string;
+  /** Core's one short payoff line, what the band says. Falls back to the title. */
+  payoff: string;
   /** What the person or their agent runs. */
   command: string | null;
   view: string | null;
@@ -50,6 +53,7 @@ export function stepsForView(actions: readonly NextAction[] | undefined, view: s
       rule: a.rule,
       title: a.title.replace(/`/g, ""),
       impact: a.impact,
+      payoff: a.payoff ?? a.title.replace(/`/g, ""),
       command: a.command ?? null,
       view: a.view ?? null,
       rung: a.rung ?? null,
@@ -127,7 +131,17 @@ export interface StepBandProps {
   onRefresh?: (() => void) | undefined;
   /** Runs when the prompt is copied (a telemetry hook). */
   onCopyPrompt?: (() => void) | undefined;
+  /** A quiet link at the end of the band, e.g. the page's one hosted tip folded in. */
+  secondary?: StepSecondary | undefined;
   className?: string | undefined;
+}
+
+/** A quiet outbound link the host folds into the band. */
+export interface StepSecondary {
+  label: string;
+  href: string;
+  /** Runs on click (the host's own tracking or dismissal). */
+  onClick?: (() => void) | undefined;
 }
 
 /** Partial or stale: one line under the page header; dismissed, a small chip. */
@@ -188,7 +202,17 @@ type OpenBandProps = Omit<StepBandProps, "dismissed" | "onRestore"> & {
 };
 
 /** The band itself. A stale step with no refresh of the host's opens on its command. */
-function OpenBand({ ref, step, prompt, labels, onDismiss, onRefresh, onCopyPrompt, className }: OpenBandProps) {
+function OpenBand({
+  ref,
+  step,
+  prompt,
+  labels,
+  onDismiss,
+  onRefresh,
+  onCopyPrompt,
+  secondary,
+  className,
+}: OpenBandProps) {
   const stale = step.state === "stale";
   const [showCommand, setShowCommand] = useState(stale && !onRefresh);
   return (
@@ -228,6 +252,17 @@ function OpenBand({ ref, step, prompt, labels, onDismiss, onRefresh, onCopyPromp
               {showCommand ? labels.hideCommand : labels.showCommand}
             </button>
           )}
+          {secondary && (
+            <a
+              href={secondary.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={secondary.onClick}
+              className="px-2 text-xs text-[var(--color-text-tertiary)] underline-offset-2 transition-colors hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            >
+              {secondary.label}
+            </a>
+          )}
           <button
             type="button"
             onClick={onDismiss}
@@ -239,7 +274,10 @@ function OpenBand({ ref, step, prompt, labels, onDismiss, onRefresh, onCopyPromp
         </div>
       </div>
       {showCommand && step.command && (
-        <div className="max-w-2xl">
+        <div className="mt-1 max-w-2xl">
+          <p className="text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+            {step.impact}
+          </p>
           <CommandLine command={step.command} />
         </div>
       )}
@@ -247,17 +285,17 @@ function OpenBand({ ref, step, prompt, labels, onDismiss, onRefresh, onCopyPromp
   );
 }
 
-/** The step's title and payoff; a stale step leads with a warning dot. */
+/** The step's one short payoff line; a stale step leads with a warning dot. */
 function StepPayoff({ step }: { step: StepRow }) {
   return (
-    <p className="min-w-0 flex-1 basis-64 text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+    <p className="min-w-0 flex-1 basis-56 text-[13px] leading-relaxed text-[var(--color-text-primary)] [text-wrap:pretty]">
       {step.state === "stale" && (
         <span
           aria-hidden
           className="mr-2 inline-block h-1.5 w-1.5 -translate-y-px rounded-full bg-[var(--color-warning)] align-middle"
         />
       )}
-      <span className="text-[var(--color-text-primary)]">{step.title}.</span> {step.impact}
+      {step.payoff}
     </p>
   );
 }

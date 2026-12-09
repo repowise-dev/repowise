@@ -18,7 +18,8 @@ const action = (over: Partial<NextAction>): NextAction =>
     rule: "coverage_missing",
     tier: "improve_signal",
     title: "Add a test coverage report",
-    impact: "Tested and untested code read as measured.",
+    impact: "Without one, Repowise cannot tell tested code from untested code.",
+    payoff: "Add a coverage report to see what is tested, not guessed.",
     command: "repowise coverage setup",
     view: "repo.tests",
     rung: 4,
@@ -54,6 +55,12 @@ describe("stepsForView", () => {
     ]);
     expect(rows[0]!.title).toBe("Add the coverage report at lcov.info");
     expect(rows[0]!.rung).toBe(4);
+    expect(rows[0]!.payoff).toBe("Add a coverage report to see what is tested, not guessed.");
+  });
+
+  it("falls back to the title when a server serves no payoff", () => {
+    const [row] = stepsForView([action({ payoff: null, title: "Add `lcov.info`" })], "repo.tests");
+    expect(row!.payoff).toBe("Add lcov.info");
   });
 
   it("is empty without rows or for a row no page carries", () => {
@@ -63,7 +70,7 @@ describe("stepsForView", () => {
 });
 
 describe("StepBand", () => {
-  it("shows the payoff and the prompt, and reveals the command on request", () => {
+  it("says the short payoff only, and reveals the full account with the command", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     const onCopy = vi.fn();
@@ -79,10 +86,13 @@ describe("StepBand", () => {
       />,
     );
     expect(screen.getByRole("region", { name: open.title })).toHaveAttribute("data-state", "open");
-    expect(screen.getByText(open.impact, { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(open.payoff)).toBeInTheDocument();
+    expect(screen.queryByText(open.impact)).toBeNull();
+    expect(screen.queryByText(open.title)).toBeNull();
     expect(screen.queryByText("repowise coverage setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show command" }));
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
+    expect(screen.getByText(open.impact)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Hide command" }));
     expect(screen.queryByText("repowise coverage setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
@@ -157,6 +167,28 @@ describe("StepBand", () => {
     expect(screen.queryByText("repowise coverage setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onRefresh).toHaveBeenCalledOnce();
+  });
+});
+
+describe("StepBand secondary link", () => {
+  it("ends the band with the host's quiet link", () => {
+    const onClick = vi.fn();
+    render(
+      <StepBand
+        step={open}
+        prompt={() => ""}
+        labels={LABELS}
+        dismissed={false}
+        onDismiss={() => {}}
+        onRestore={() => {}}
+        secondary={{ label: "Or use repowise.dev, model included", href: "https://repowise.dev/hosted", onClick }}
+      />,
+    );
+    const link = screen.getByRole("link", { name: "Or use repowise.dev, model included" });
+    expect(link).toHaveAttribute("href", "https://repowise.dev/hosted");
+    expect(link).toHaveAttribute("target", "_blank");
+    fireEvent.click(link);
+    expect(onClick).toHaveBeenCalledOnce();
   });
 });
 
