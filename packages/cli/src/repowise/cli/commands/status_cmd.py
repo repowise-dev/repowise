@@ -1289,4 +1289,4 @@ def _agent_line(repo_path: Path, view: dict | None) -> str | None:
     if step is None or step["stage"] != "connect_agent":
         return None
     command = f" [bold]{escape(step['command'])}[/bold]" if step["command"] else ""
-    return f"[cyan]●[/cyan] {escape(step['impact'])}{command}"
+    return f"{escape(step['impact'])}{command}"

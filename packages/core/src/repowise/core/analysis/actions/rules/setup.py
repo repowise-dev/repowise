@@ -470,9 +470,8 @@ def provider_none(facts: SetupFacts) -> RuleOutcome:
         rule,
         title="Answers that explain how and why",
         impact=(
-            "With a model, get_answer writes an answer from the code that explains how and why, "
-            "instead of only the matching files. It needs a model key or a local model, and a "
-            "key may cost money, so ask first."
+            "With a model, get_answer explains how and why, not only which files match. "
+            "It needs a model key or a local model, and a key may cost money, so ask first."
         ),
         why=(WhyFact("model found", "none: no key, local model or signed-in agent CLI"),),
         surface="setup",
