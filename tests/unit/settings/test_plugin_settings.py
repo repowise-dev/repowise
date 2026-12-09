@@ -154,7 +154,7 @@ def test_source_values_split_plain_and_secret_and_name_what_is_missing(monkeypat
 
 def test_fix_command_is_the_one_command_that_sets_it() -> None:
     assert fix_command(DB) == "repowise config set plugins.synctest.db '<value>'"
-    assert fix_command(TOKEN) == "export REPOWISE_PLUGIN_SYNCTEST_TOKEN=<value>"
+    assert fix_command(TOKEN) == "repowise config set-secret REPOWISE_PLUGIN_SYNCTEST_TOKEN"
     assert fix_command(ENDPOINT) == "export REPOWISE_PLUGIN_SYNCTEST_ENDPOINT=<value>"
 
 

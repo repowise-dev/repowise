@@ -117,6 +117,12 @@ FAILURE_REASONS: dict[str, str] = {
     "config_unreadable": "A config file does not parse.",
     "env_only": "The setting can only be set through its environment variable.",
     "invalid_value": "The value is not one the setting accepts.",
+    "not_a_repo_secret": "config set-secret was given a variable that is not a plugin secret or provider key.",
+    "not_a_variable_name": "config set-secret was given something other than a variable name.",
+    "needs_human": "No value came in, so a person runs the command and types it.",
+    "env_tracked": "Git tracks .repowise/.env, so a secret saved there would be committed.",
+    "unreadable_value": "The value holds a line break or ' #' that .repowise/.env would cut short.",
+    "env_unwritable": "The .repowise/.env file could not be read or written.",
     # Workspaces.
     "workspace_not_found": "No workspace at or above the folder.",
     "no_system_graph": "The workspace has no cross-repo graph yet.",
