@@ -37,6 +37,15 @@
     "katex": "^0.18.2",
     "postcss-selector-parser": "^7.1.6",
     "@azure/msal-node": "^7.1.0",
-    "glob": "^14.0.6"
+    "glob": "^14.0.6",
+    "@vscode/test-cli": {
+      "minimatch": "^11.0.8"
+    },
+    "@vscode/vsce": {
+      "minimatch": "^11.0.8"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.8"
+    }
   }
 }
