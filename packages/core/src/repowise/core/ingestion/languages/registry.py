@@ -288,6 +288,10 @@ class LanguageRegistry:
         """Return the union of all generated-file suffixes."""
         return frozenset(sf for s in self._specs.values() for sf in s.generated_suffixes)
 
+    def lock_filenames(self) -> frozenset[str]:
+        """Every language's lockfile names (``Cargo.lock``, ``go.sum``), lowercased."""
+        return frozenset(f.lower() for s in self._specs.values() for f in s.lock_files)
+
     def extensions_for(self, tags: Iterable[str]) -> frozenset[str]:
         """Return extensions for a specific set of language tags."""
         tag_set = set(tags)

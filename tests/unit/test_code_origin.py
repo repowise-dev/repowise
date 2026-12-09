@@ -147,6 +147,12 @@ _OWN_HEADER = (
         ("Src/Build/Compiler.cs", "production"),
         ("src/build/scripts/bundle.py", "tooling"),
         ("src/build/generated/x.ts", "generated"),
+        # A package manager writes its lockfile; the manifest beside it is the project's.
+        ("Cargo.lock", "generated"),
+        ("services/api/go.sum", "generated"),
+        ("web/package-lock.json", "generated"),
+        ("Gemfile.lock", "generated"),
+        ("go.mod", "production"),
         ("src/build/__tests__/a.ts", "test"),
         # A ``tools/`` folder inside the product is its own code.
         ("lib/ai/tools/get-weather.ts", "production"),
@@ -1527,10 +1533,16 @@ def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
         "\t'object' == typeof exports && 'object' == typeof module\n"
         "\t\t? (module.exports = o())\n"
     )
-    assert code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head) == "generated"
+    assert (
+        code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head)
+        == "generated"
+    )
     # Only as the file's opening comment: code that mentions it, or another note, stays ours.
     assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
-    assert code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n") == "production"
+    assert (
+        code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n")
+        == "production"
+    )
     # Only a script or stylesheet: a C file under the same comment is not a bundle.
     banner = "/*! For license information please see app.js.LICENSE.txt */\n"
     assert code_origin("src/main.c", banner + "int main(void) { return 0; }\n") == "production"
