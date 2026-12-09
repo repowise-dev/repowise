@@ -10,7 +10,8 @@ offer reaches the handshake of its next session.
 The refresh never touches the response: it runs as its own task after the
 call returns and swallows every failure. A served checkout is settled for the
 server process once a refresh succeeds or the last answer cannot change
-(completed, dismissed, or already offering). A failed refresh is retried on a
+(dismissed, already offering, or completed with every rung that has steps
+done). A failed refresh is retried on a
 later session's call, at most :data:`MAX_ATTEMPTS` times per process, so a
 broken store cannot start a task on every call.
 
@@ -53,14 +54,20 @@ def _needed(root: str) -> bool:
     """Whether the last answer could still turn into an offer.
 
     Missing, written before any agent call, or read with a fact unavailable:
-    refresh. Completed or dismissed never offers again, and an answer that
-    already offers is what the handshake shows.
+    refresh. Dismissed never offers again, and an answer that already offers
+    is what the handshake shows. Completed offers again only when a rung with
+    steps is not done yet (an answer written before setup completed per rung
+    counts the running system as not done), so that one refresh either offers
+    the pass or marks the rung done.
     """
+    from repowise.core.analysis.actions.setup import RUNGS_WITH_ROWS, stored_rungs_done
     from repowise.core.setup_state import FINISH_SETUP_OFFER, read_setup_state
 
     state = read_setup_state(root)
-    if state.get("completed") or state.get("dismissed"):
+    if state.get("dismissed"):
         return False
+    if state.get("completed"):
+        return not stored_rungs_done(state) >= RUNGS_WITH_ROWS
     return state.get("offer") != FINISH_SETUP_OFFER
 
 

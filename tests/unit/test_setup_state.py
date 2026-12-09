@@ -52,6 +52,21 @@ def test_no_steps_are_offered_once_done_declined_or_not_yet_offered(
     assert offered_steps(tmp_path) == 0
 
 
+def test_rungs_done_never_shrink_and_completed_follows_the_last_read(tmp_path: Path) -> None:
+    (tmp_path / ".repowise").mkdir()
+    agent = {"state": "called", "first_call_at": "2026-12-01T10:00:00Z", "configured": []}
+    record_setup(tmp_path, {"open": 0, "completed": True, "rungs_done": [1, 2, 3], "agent": agent})
+    # A later read that lists fewer rungs (a fact unread) keeps the stored ones.
+    record_setup(
+        tmp_path, {"open": 2, "offer": "finish_setup", "completed": False, "rungs_done": [4]}
+    )
+    state = read_setup_state(tmp_path)
+    assert state["rungs_done"] == [1, 2, 3, 4]
+    assert state["completed"] is False and offered_steps(tmp_path) == 2
+    # A block without the agent fact leaves the stored one.
+    assert state["agent"] == agent
+
+
 def test_the_sync_hook_read(tmp_path: Path) -> None:
     from repowise.cli.hooks import install
 

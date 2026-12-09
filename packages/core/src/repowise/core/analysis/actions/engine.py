@@ -12,7 +12,15 @@ from typing import Any, NamedTuple
 
 from .context import RepoContext, build_context
 from .facts import RepoFacts
-from .model import HORIZONS, RULE_RANK, TIER_RANK, Action, RuleOutcome, shared_priority
+from .model import (
+    HORIZONS,
+    RULE_RANK,
+    RULE_RUNG,
+    TIER_RANK,
+    Action,
+    RuleOutcome,
+    shared_priority,
+)
 from .model import NEXT_ACTIONS_HEAD as NEXT_ACTIONS_HEAD  # its old home
 from .rules import code, hygiene, signal
 from .rules.setup import SETUP_RULES, SUPERSEDES
@@ -219,7 +227,12 @@ def rank_actions(
     """
     if setup is not None:
         ruled = with_setup(ruled, setup)
-    actions = [Ranked(weight, action) for weight, action in ruled["actions"]]
+    # Each row says which setup rung it stands on (``None`` off the ladder);
+    # added here so a view stored before rows carried it reads the same.
+    actions = [
+        Ranked(weight, {**action, "rung": RULE_RUNG.get(action["rule"])})
+        for weight, action in ruled["actions"]
+    ]
     states = states or {}
     horizons: dict[str, Any] = {}
     for horizon in HORIZONS:
@@ -260,20 +273,29 @@ def rank_actions(
     }
     if setup is not None:
         answer = states.get(SETUP_STATE_ID)
-        # A snoozed step is still to do: it comes back, so setup is not complete.
-        snoozed = sum(
-            1
-            for r in actions
-            if "week" in r.action["horizons"]
-            and r.action["tier"] == "improve_signal"
-            and (record := states.get(r.action["id"])) is not None
-            and record.state == "snoozed"
-            and _hidden(r.action, record, now)
-        )
         view["setup"] = setup_block(
-            horizons, setup, answer is not None and answer.state == "dismissed", snoozed=snoozed
+            horizons,
+            setup,
+            answer is not None and answer.state == "dismissed",
+            pending_rungs=_pending_rungs(actions, states, now),
         )
     return view
+
+
+def _pending_rungs(
+    actions: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime
+) -> set[int]:
+    """The rungs with a setup step left in the week: shown, or hidden only by a
+    snooze, which comes back, so that rung is not done."""
+    pending: set[int] = set()
+    for r in actions:
+        a = r.action
+        if "week" not in a["horizons"] or a["tier"] != "improve_signal" or a["rung"] is None:
+            continue
+        record = states.get(a["id"])
+        if not _hidden(a, record, now) or (record is not None and record.state == "snoozed"):
+            pending.add(a["rung"])
+    return pending
 
 
 def _anchor(iso: str | None) -> datetime | None:

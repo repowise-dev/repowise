@@ -268,8 +268,9 @@ def _assemble(
 async def setup_facts(session: AsyncSession, repo: Repository) -> Any | None:
     """The live setup facts for *repo*, or ``None`` when its checkout is not on this machine.
 
-    The rewrite hook's state comes from the last probe's doctor rows when
-    there is one; the server never reads the agent's settings itself.
+    The rewrite hook's state, and the agents whose config names the server,
+    come from the last probe when there is one; the server never reads the
+    agent's settings itself.
     """
     from repowise.core.persistence.crud.analysis.setup_facts import load_setup_facts
 
@@ -280,9 +281,24 @@ async def setup_facts(session: AsyncSession, repo: Repository) -> Any | None:
     async def checkout(known: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
         return await _checkout_facts(repo.id, root, known)
 
+    probe = _probes.get(repo.id)
     return await load_setup_facts(
-        session, repo.id, root, rewrite_hook=_cached_rewrite_hook(repo.id), checkout=checkout
+        session,
+        repo.id,
+        root,
+        rewrite_hook=_cached_rewrite_hook(repo.id),
+        checkout=checkout,
+        configured_agents=None if probe is None else lambda: _configured_agents(probe),
     )
+
+
+def _configured_agents(probe: _Probe) -> list[str]:
+    """The agents the probe's ``repowise agents`` listing shows registered, by name."""
+    return [
+        str(row.get("display_name", ""))
+        for row in _listing_rows(probe.agents)
+        if row.get("registrations")
+    ]
 
 
 async def _checkout_facts(
@@ -384,9 +400,14 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
     """The Setup payload's ``setup`` and ``read_hooks`` sections, each with its flag.
 
     ``setup`` is the same ranked view Do next reads (``load_actions_view``):
-    the steps are its visible ``improve_signal`` actions, in its order.
+    the steps are its visible ``improve_signal`` actions, in its order, each
+    with its rung, and the onboarding step ``repowise next`` leads with.
     """
-    from repowise.core.analysis.actions.setup import AGENT_CALLS_UNLOCK, SYNCED_COMMITS_UNLOCK
+    from repowise.core.analysis.actions.setup import (
+        AGENT_CALLS_UNLOCK,
+        SYNCED_COMMITS_UNLOCK,
+        view_onboarding,
+    )
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
 
     out: dict[str, Any] = {"setup_available": False, "setup": None}
@@ -396,6 +417,7 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
             view = (
                 await load_actions_view(session, repo.id, setup=facts) if facts is not None else None
             )
+        step = view_onboarding(view, repo.local_path) if view is not None else None
     except Exception:  # the rest of the page must not fail on its account
         logger.warning("setup: setup steps unavailable for %s", repo.id, exc_info=True)
         view = None
@@ -405,6 +427,7 @@ async def setup_sections(session: AsyncSession, repo: Repository) -> dict[str, A
         out["setup"] = {
             **view["setup"],
             "actions": [a for a in week if a["tier"] == "improve_signal"],
+            "onboarding_step": step,
             "thresholds": {
                 "agent_calls": AGENT_CALLS_UNLOCK,
                 "synced_commits": SYNCED_COMMITS_UNLOCK,

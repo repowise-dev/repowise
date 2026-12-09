@@ -192,6 +192,7 @@ def test_json_carries_the_onboarding_step_text_leads_with(canned, tmp_path: Path
     step = json.loads(_run(str(tmp_path), "--format", "json").stdout)["onboarding"]
     assert step == {
         "stage": "connect_agent",
+        "rung": 2,
         "title": "Connect your coding agent",
         "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
         "command": "repowise agents add",
@@ -391,12 +392,19 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     week = view["horizons"]["week"]["actions"]
     sync = next(a for a in week if a["rule"] == "sync_hook_missing")
     assert sync["tier"] == "improve_signal" and sync["command"] == "repowise hook install"
+    # Each row names its setup rung; the onboarding step leads with the agent rung.
+    assert sync["rung"] == 1
+    assert {a["rung"] for a in week if a["tier"] != "improve_signal"} <= {None}
+    assert view["onboarding"]["stage"] == "connect_agent" and view["onboarding"]["rung"] == 2
     setup = view["setup"]
+    assert setup["agent"]["state"] in ("none", "configured")
+    assert 1 not in setup["rungs_done"]
     assert setup["open"] == view["horizons"]["week"]["by_tier"]["improve_signal"]
     # No agent has called this index yet, so the pass is not offered.
     assert setup["offer"] is None and setup["dismissed"] is False
     stored = json.loads((repo_path / ".repowise" / "setup.json").read_text(encoding="utf-8"))
     assert stored["open"] == setup["open"] and stored["offer"] is None
+    assert stored["agent"] == setup["agent"] and stored["rungs_done"] == setup["rungs_done"]
 
     result = _run(str(repo_path), "--dismiss", "setup")
     assert result.exit_code == 0 and "stop offering" in result.output
@@ -496,9 +504,9 @@ def test_a_wired_agent_that_has_not_called_is_asked_not_connected_again(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Right after init wired an agent, next says what the init panel says: ask it."""
-    monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ("Claude Code", "VS Code"))
     work = [_action(1, "act_now", "Rotate the key in `src/settings.py`")]
-    canned(_view(work, work, setup={"agent_calls": 0}))
+    agent = {"state": "configured", "configured": ["Claude Code", "VS Code"]}
+    canned(_view(work, work, setup={"agent_calls": 0, "agent": agent}))
 
     out = _run(str(tmp_path)).output
     assert out.startswith("Finish setup first\n  - Ask your agent about this repo\n")

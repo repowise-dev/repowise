@@ -96,7 +96,7 @@ async def test_the_view_records_the_answer_and_a_dismissal_holds(indexed) -> Non
     assert view["setup"]["open"] >= 1
 
 
-async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
+async def test_the_offer_is_made_once_per_rung(indexed) -> None:
     from repowise.core.setup_state import offered_steps, read_setup_state
 
     root, factory, repo_id = indexed
@@ -114,7 +114,7 @@ async def test_the_offer_is_made_at_most_once_per_repo(indexed) -> None:
 
         # A row unlocked later appears, but the offer and the lines stay gone.
         facts = with_current_call(await load_setup_facts(session, repo_id, root))
-        assert facts.completed is True
+        assert facts.rungs_done == frozenset(range(1, 8))
         later = replace(facts, sync_hook=True, background_records=0, claude_code_calls=25)
         view = await load_actions_view(session, repo_id, setup=later)
     assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None

@@ -157,11 +157,25 @@ class SetupThresholds(BaseModel):
     synced_commits: int
 
 
+class SetupOnboardingStep(BaseModel):
+    """The one step a person takes next (``core.analysis.actions.setup.view_onboarding``)."""
+
+    stage: Literal["connect_agent", "build_docs", "write_docs"]
+    rung: int
+    title: str
+    impact: str
+    #: ``None`` when the step is not a command (ask an agent that is connected).
+    command: str | None = None
+
+
 class SetupSteps(ActionsSetup):
     """Setup steps left (the same rows Do next shows) and the agent-pass offer."""
 
     #: The visible ``improve_signal`` actions, in Do next's order.
     actions: list[NextAction] = Field(default_factory=list)
+    #: The step ``repowise next`` leads with (connect an agent, then the docs);
+    #: ``None`` once past it.
+    onboarding_step: SetupOnboardingStep | None = None
     thresholds: SetupThresholds
 
 
