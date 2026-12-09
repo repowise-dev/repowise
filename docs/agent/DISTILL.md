@@ -183,9 +183,9 @@ and applies them to the command as written:
 
 Rules come from `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), the
 project's `.claude/settings.json` and `.claude/settings.local.json`, and the
-managed policy. Allow rules count only from your own files and the managed
-policy: a committed `.claude/settings.json` arrives with every clone, so its
-allow rules do not approve a rewrite (its deny and ask rules still apply).
+managed policy, the same files Claude Code reads. A team's committed allow
+rules count as they do in Claude Code, which applies them once you trust the
+folder.
 
 To keep tests and builds distilled without a prompt, allow them in Claude Code:
 

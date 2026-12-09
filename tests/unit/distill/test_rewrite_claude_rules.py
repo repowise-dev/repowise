@@ -116,10 +116,10 @@ class TestDecideHonorsRules:
         _user_settings(allow=["Bash(pytest *)"], ask=["Bash(pytest *)"])
         assert decide("pytest -x", str(repo)) is None
 
-    def test_committed_project_allow_does_not_count(self, repo) -> None:
-        # Shared project settings arrive with a clone; their deny still counts.
-        _settings(repo / ".claude" / "settings.json", allow=["Bash(pip install *)"])
-        assert decide("pip install x", str(repo)).permission == "ask"
+    def test_committed_project_allow_counts(self, repo) -> None:
+        # As in Claude Code once the folder is trusted: team rules keep tests distilled.
+        _settings(repo / ".claude" / "settings.json", allow=["Bash(pytest *)"])
+        assert decide("pytest -x", str(repo)).permission == "allow"
 
     def test_local_and_managed_allow_count(self, repo, tmp_path) -> None:
         _settings(repo / ".claude" / "settings.local.json", allow=["Bash(pytest *)"])

@@ -16,9 +16,8 @@ something the user did not:
   server-managed cache there), project and local (``.claude/settings.json`` and
   ``settings.local.json`` in the working directory, the project directory and
   every folder above them), and the file-based managed policy with its
-  ``managed-settings.d`` drop-ins. Allow rules are read from the user, local and
-  managed files only: a committed ``.claude/settings.json`` arrives with a clone,
-  and Claude Code itself holds its allow rules until the folder is trusted;
+  ``managed-settings.d`` drop-ins. Allow rules count from every one of them,
+  as in Claude Code;
 - ``Bash(...)`` and ``PowerShell(...)`` rules alike, a bare tool name, and a
   tool-name glob such as ``*`` (deny and ask only);
 - each subcommand of a chain or pipeline. Deny and ask match any subcommand, as
@@ -26,9 +25,14 @@ something the user did not:
   Code strips (``timeout``, ``nice``, ``nohup``, ...) and quotes removed. Allow
   needs every subcommand to match, as written.
 
-Ceiling: an MDM or registry policy is not read, so a rule delivered only that
+Ceilings: an MDM or registry policy is not read, so a rule delivered only that
 way is enforced by Claude Code on the rewritten command, which is not the same
-text. The upgrade path is reading those stores per platform.
+text; the upgrade path is reading those stores per platform. And Claude Code
+holds the allow rules of a committed ``.claude/settings.json`` until you trust
+the folder, which this module cannot see cheaply (trust lives in the large,
+often rewritten ``~/.claude.json``), so it honours them as a trusted folder
+would. A hook only runs in a session Claude Code started there, so in practice
+the folder has been trusted; reading the trust record is the upgrade path.
 
 Stdlib only, like the rest of the hook's hot path.
 """
@@ -86,29 +90,23 @@ def _project_dirs(starts: list[str]) -> list[str]:
     return list(seen)
 
 
-def settings_files(cwd: str, repo_root: str | None) -> list[tuple[str, bool]]:
-    """``(path, allow_counts)`` for each settings file whose rules can apply in *cwd*.
-
-    ``allow_counts`` is False for a shared project ``.claude/settings.json``,
-    which arrives with a clone.
-    """
+def settings_files(cwd: str, repo_root: str | None) -> list[str]:
+    """The settings files whose permission rules can apply to a command in *cwd*."""
     user = _user_dir()
-    files = [(os.path.join(user, n), True) for n in ("settings.json", "remote-settings.json")]
+    files = [os.path.join(user, n) for n in ("settings.json", "remote-settings.json")]
     starts = [cwd, os.environ.get("CLAUDE_PROJECT_DIR", ""), repo_root or ""]
     for folder in _project_dirs(starts):
-        files.append((os.path.join(folder, ".claude", "settings.json"), False))
-        files.append((os.path.join(folder, ".claude", "settings.local.json"), True))
+        files.append(os.path.join(folder, ".claude", "settings.json"))
+        files.append(os.path.join(folder, ".claude", "settings.local.json"))
     managed = _managed_dir()
-    files.append((os.path.join(managed, "managed-settings.json"), True))
+    files.append(os.path.join(managed, "managed-settings.json"))
     drop_ins = os.path.join(managed, "managed-settings.d")
     try:
         names = sorted(os.listdir(drop_ins))
     except OSError:
         names = []
     files.extend(
-        (os.path.join(drop_ins, n), True)
-        for n in names
-        if n.endswith(".json") and not n.startswith(".")
+        os.path.join(drop_ins, n) for n in names if n.endswith(".json") and not n.startswith(".")
     )
     return files
 
@@ -137,10 +135,9 @@ def _file_rules(path: str) -> dict[str, list[str]]:
 
 def _collect_rules(cwd: str, repo_root: str | None) -> dict[str, list[str]]:
     rules: dict[str, list[str]] = {key: [] for key in _LISTS}
-    for path, allow_counts in settings_files(cwd, repo_root):
+    for path in settings_files(cwd, repo_root):
         for key, entries in _file_rules(path).items():
-            if key != "allow" or allow_counts:
-                rules[key].extend(entries)
+            rules[key].extend(entries)
     return rules
 
 
