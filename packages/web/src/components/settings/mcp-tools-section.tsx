@@ -23,15 +23,20 @@ function enabledNames(surface: McpToolSurface): Set<string> {
 }
 
 /**
- * One line on the tools a repository offers: each client's default, a named
- * set and its size, or a custom list and its size. Keys are under
+ * One line on the tools a repository offers: each client's default (with
+ * its sizes when the server sends the profiles), a named set and its size,
+ * or a custom list and its size. Keys are under
  * `settings.mcpTools`.
  */
 export function mcpToolsSummaryText(
   surface: McpToolSurface,
   t: (key: string, values?: Record<string, string | number>) => string,
 ): string {
-  if (surface.override == null) return t("perRepoDefault");
+  if (surface.override == null) {
+    const standard = surface.profiles?.standard?.length;
+    const core = surface.profiles?.core?.length;
+    return standard && core ? t("perRepoDefaultCounts", { standard, core }) : t("perRepoDefault");
+  }
   const count = surface.tools.filter((tool) => tool.enabled).length;
   return surface.profile ? t("perRepoProfile", { profile: surface.profile, count }) : t("perRepoCustom", { count });
 }

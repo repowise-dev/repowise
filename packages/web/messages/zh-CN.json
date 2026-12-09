@@ -1260,6 +1260,7 @@
       "chooseTools": "选择工具",
       "chooseToolsFor": "为 {repo} 选择工具",
       "perRepoDefault": "各客户端的默认工具集",
+      "perRepoDefaultCounts": "各客户端的默认工具集：Claude Code 中 {standard} 个工具，其他客户端 {core} 个",
       "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} 工具集，{count} 个工具",
       "perRepoCustom": "自定义列表，{count} 个工具"
     },
@@ -3279,7 +3280,7 @@
       "globalLead": "设置向导按仓库区分：每个仓库的索引、编程智能体以及同步。",
       "noRepos": "添加一个仓库后即可设置。",
       "telemetryTitle": "匿名使用遥测",
-      "telemetryDescription": "匿名使用统计能看出哪些命令被使用，让修复用在要紧的地方。统计只包含命令名称和大致的运行环境，从不包含代码、路径或名称。本页面不会改变它，请在本机终端中查看或更改。",
+      "telemetryDescription": "匿名使用统计从不包含代码、路径或名称，能看出修复最该用在哪里。本页面不会改变任何设置。请在本机终端中查看或关闭它。",
       "telemetryCheckLabel": "查看是否已开启",
       "telemetryOffLabel": "关闭遥测",
       "telemetryOffHint": "停止从本机发送任何使用统计。设置 DO_NOT_TRACK=1 效果相同。",

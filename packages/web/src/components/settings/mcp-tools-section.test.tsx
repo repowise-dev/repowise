@@ -169,8 +169,13 @@ describe("McpToolsSection", () => {
 describe("tools per repository summary", () => {
   const t = (key: string, values?: Record<string, string | number>) => `${key}:${JSON.stringify(values ?? {})}`;
 
-  it("says each client's default when nothing is set", () => {
-    expect(mcpToolsSummaryText({ ...surface, override: null } as never, t)).toBe("perRepoDefault:{}");
+  it("says each client's default when nothing is set, with its sizes", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: null } as never, t)).toBe(
+      'perRepoDefaultCounts:{"standard":1,"core":1}',
+    );
+    expect(mcpToolsSummaryText({ ...surface, override: null, profiles: undefined } as never, t)).toBe(
+      "perRepoDefault:{}",
+    );
   });
 
   it("names a set profile and how many tools it turns on", () => {

@@ -1446,6 +1446,7 @@
       "chooseTools": "Choose tools",
       "chooseToolsFor": "Choose tools for {repo}",
       "perRepoDefault": "Each client's default set",
+      "perRepoDefaultCounts": "Each client's default, {standard} tools in Claude Code and {core} elsewhere",
       "perRepoProfile": "{profile, select, core {Core} lean {Lean} standard {Standard} all {All} other {{profile}}} set, {count, plural, one {# tool} other {# tools}}",
       "perRepoCustom": "Custom list, {count, plural, one {# tool} other {# tools}}"
     },
@@ -3466,7 +3467,7 @@
       "globalLead": "Setup is per repository: its index, its coding agent and keeping it in sync.",
       "noRepos": "Add a repository to set it up.",
       "telemetryTitle": "Anonymous usage telemetry",
-      "telemetryDescription": "Anonymous usage counts show which commands get used, so fixes go where they matter. They hold command names and a coarse environment, never code, paths or names. Nothing on this page changes it. Check or change it from a terminal on this machine.",
+      "telemetryDescription": "Anonymous usage counts, never code, paths or names, show where fixes matter most. This page changes nothing. Check or turn them off from a terminal on this machine.",
       "telemetryCheckLabel": "Check whether it's on",
       "telemetryOffLabel": "Turn it off",
       "telemetryOffHint": "Stops every usage count from this machine. Setting DO_NOT_TRACK=1 does the same.",
