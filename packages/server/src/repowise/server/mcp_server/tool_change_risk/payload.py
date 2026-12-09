@@ -149,11 +149,12 @@ def _attach_health(
         directive["next_actions"].append(action)
     if payload.get("patch_coverage") and not diagnostics:
         payload["patch_coverage"] = _compact_patch_coverage(payload["patch_coverage"])
-    ordered = {
-        "directive": directive,
-        "health_delta": block,
-        "new_duplication": _new_duplication_block(delta),
-    }
+    ordered = {"directive": directive, "health_delta": block}
+    # Default responses never grow: an available block with no pairs says
+    # nothing the clear verdict does not, so it is left out.
+    duplication = _new_duplication_block(delta)
+    if duplication["pairs"] or duplication["status"] == "unavailable":
+        ordered["new_duplication"] = duplication
     for key, value in payload.items():
         ordered[key] = value
     payload.clear()

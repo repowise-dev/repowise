@@ -327,16 +327,10 @@ def test_a_change_with_no_added_lines_in_a_function_reports_none(make_repo):
 # -- the wire shape ---------------------------------------------------------
 
 
-def test_the_block_is_a_sibling_of_health_delta_not_part_of_it(make_repo, monkeypatch):
+def _change_risk_payload(repo: Repo, monkeypatch) -> dict:
+    import asyncio
     import importlib
     from types import SimpleNamespace
-
-    repo = make_repo()
-    _seed_with_index(
-        repo,
-        {_ORIGINAL: python_helper("load_env"), _OTHER: python_complex("other", 3)},
-    )
-    repo.commit("copy", {_COPY: python_helper("read_env")})
 
     module = importlib.import_module("repowise.server.mcp_server.tool_change_risk")
     module._DELTA_SERVICES.clear()
@@ -345,10 +339,18 @@ def test_the_block_is_a_sibling_of_health_delta_not_part_of_it(make_repo, monkey
         return SimpleNamespace(path=str(repo.path), alias=None)
 
     monkeypatch.setattr(module, "_resolve_repo_context", _context)
+    return asyncio.run(module.get_change_risk("HEAD", baseline=0))
 
-    import asyncio
 
-    result = asyncio.run(module.get_change_risk("HEAD", baseline=0))
+def test_the_block_is_a_sibling_of_health_delta_not_part_of_it(make_repo, monkeypatch):
+    repo = make_repo()
+    _seed_with_index(
+        repo,
+        {_ORIGINAL: python_helper("load_env"), _OTHER: python_complex("other", 3)},
+    )
+    repo.commit("copy", {_COPY: python_helper("read_env")})
+
+    result = _change_risk_payload(repo, monkeypatch)
 
     assert list(result)[:3] == ["directive", "health_delta", "new_duplication"]
     block = result["new_duplication"]
@@ -357,3 +359,28 @@ def test_the_block_is_a_sibling_of_health_delta_not_part_of_it(make_repo, monkey
     assert block["pairs"][0]["new_file"] == _COPY
     assert block["pairs"][0]["existing_file"] == _ORIGINAL
     assert "new_duplication" not in result["health_delta"]
+
+
+def test_an_empty_available_block_is_left_out_of_the_payload(make_repo, monkeypatch):
+    """Default responses never grow: no pairs and a working index add no key."""
+    repo = make_repo()
+    _seed_with_index(
+        repo,
+        {_ORIGINAL: python_helper("load_env"), _OTHER: python_complex("other", 3)},
+    )
+    fresh = (
+        "\n\ndef scale(value, factor):\n"
+        "    if factor < 0:\n"
+        "        raise ValueError(factor)\n"
+        "    return value * factor\n"
+    )
+    repo.commit("edit", {_OTHER: python_complex("other", 3) + fresh})
+
+    dup = compare(repo).new_duplication
+    assert dup is not None
+    assert dup.status == "available"
+    assert dup.pairs == ()
+
+    result = _change_risk_payload(repo, monkeypatch)
+
+    assert "new_duplication" not in result
