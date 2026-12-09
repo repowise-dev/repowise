@@ -238,9 +238,10 @@ def _sync(root: Path) -> dict[str, Any]:
 
 
 def _sources(root: Path) -> dict[str, Any]:
-    from repowise.core.source_sync import unsynced_sources
+    from repowise.core.source_sync import sources_by_sync
 
-    return {"unsynced_sources": unsynced_sources(root)}
+    unsynced, synced = sources_by_sync(root)
+    return {"unsynced_sources": unsynced, "source_synced": bool(synced)}
 
 
 def _plugins(root: Path, known: dict[str, Any]) -> dict[str, Any]:

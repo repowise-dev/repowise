@@ -114,7 +114,8 @@ async def test_the_offer_is_made_once_per_rung(indexed) -> None:
 
         # A row unlocked later appears, but the offer and the lines stay gone.
         facts = with_current_call(await load_setup_facts(session, repo_id, root))
-        assert facts.rungs_done == frozenset(range(1, 8))
+        # Nothing of the running system is connected here, so that rung stays open.
+        assert facts.rungs_done == frozenset(range(1, 8)) - {5}
         later = replace(facts, sync_hook=True, background_records=0, claude_code_calls=25)
         view = await load_actions_view(session, repo_id, setup=later)
     assert view["setup"]["open"] >= 1 and view["setup"]["offer"] is None

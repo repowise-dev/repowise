@@ -16,6 +16,7 @@ from .model import (
     HORIZONS,
     RULE_RANK,
     RULE_RUNG,
+    RULE_VIEW,
     TIER_RANK,
     Action,
     RuleOutcome,
@@ -227,10 +228,18 @@ def rank_actions(
     """
     if setup is not None:
         ruled = with_setup(ruled, setup)
-    # Each row says which setup rung it stands on (``None`` off the ladder);
-    # added here so a view stored before rows carried it reads the same.
+    # Each row says which setup rung it stands on and the web view its payoff
+    # shows on (``None`` off the ladder); added here so a view stored before
+    # rows carried them reads the same.
     actions = [
-        Ranked(weight, {**action, "rung": RULE_RUNG.get(action["rule"])})
+        Ranked(
+            weight,
+            {
+                **action,
+                "rung": RULE_RUNG.get(action["rule"]),
+                "view": RULE_VIEW.get(action["rule"]),
+            },
+        )
         for weight, action in ruled["actions"]
     ]
     states = states or {}

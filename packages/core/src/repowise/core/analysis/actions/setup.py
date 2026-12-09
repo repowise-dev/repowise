@@ -9,7 +9,8 @@ same ranking.
 
 Every row belongs to a rung of the setup ladder (``model.RULE_RUNG``), and
 setup completes per rung: a rung is done once a read that saw every fact
-shows no open and no snoozed row on it, and stays done
+shows no open and no snoozed row on it (the running system also needs an
+evidence run or a synced source stored), and stays done
 (``.repowise/setup.json`` ``rungs_done``). The finish-setup pass is offered
 from the first agent call while a rung not done yet has a row, until the
 person dismisses it (``repowise next --dismiss setup``), which holds for
@@ -78,6 +79,8 @@ class SetupFacts:
     plugins: tuple[Any, ...] | None = None
     #: Plugin sources whose settings are all set but that never synced, by name.
     unsynced_sources: tuple[str, ...] | None = None
+    #: A configured plugin source has stored a sync.
+    source_synced: bool | None = None
     background_records: int | None = None
     #: Settings ``config list --suggested`` names, by key; read once unlocked.
     suggested_settings: tuple[str, ...] | None = None
@@ -191,7 +194,8 @@ def setup_block(
     works through exactly those. *pending_rungs* are the rungs with a visible
     step or one hidden only by a snooze (it comes back): no other rung is
     left, so a read that saw every fact adds them to the done ones, less
-    *unread_rungs*, where a rule could not tell this time. Setup is complete
+    *unread_rungs*, where a rule could not tell this time, and less the
+    running system until an evidence run or a synced source is stored. Setup is complete
     while every pending rung is done; a step on a rung not done yet opens it
     again. ``rungs_open`` names the pending rungs, so a stale answer written
     after a newer one cannot reopen a rung that answer closed
@@ -202,6 +206,10 @@ def setup_block(
     done = set(setup.rungs_done)
     if setup.readable:
         done |= set(RUNGS.values()) - set(pending_rungs) - set(unread_rungs)
+        if not (setup.runtime_stored or setup.source_synced):
+            # The running system is done when it is connected, not when no row
+            # asks yet: a plugin step that shows up later offers the pass once.
+            done -= {RUNGS["running_system"]} - set(setup.rungs_done)
     completed = bool(done) and set(pending_rungs) <= done
     offered = left > 0 and not dismissed and not completed and (setup.agent_calls or 0) > 0
     return {

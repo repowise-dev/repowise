@@ -393,7 +393,7 @@ def test_a_real_index_lists_live_setup_steps_and_dismiss_stops_the_offer(tmp_pat
     sync = next(a for a in week if a["rule"] == "sync_hook_missing")
     assert sync["tier"] == "improve_signal" and sync["command"] == "repowise hook install"
     # Each row names its setup rung; the onboarding step leads with the agent rung.
-    assert sync["rung"] == 1
+    assert sync["rung"] == 1 and sync["view"] is None
     assert {a["rung"] for a in week if a["tier"] != "improve_signal"} <= {None}
     assert view["onboarding"]["stage"] == "connect_agent" and view["onboarding"]["rung"] == 2
     setup = view["setup"]

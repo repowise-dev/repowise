@@ -61,14 +61,14 @@ def _key(root: str) -> str:
 
 
 def _needed(root: str) -> bool:
-    """Whether the last answer can still change: not completed, not dismissed.
+    """Whether the last answer can still change.
 
-    An answer that offers the pass is refreshed too, so its step count and the
-    offer itself follow what was done since. Dismissed never offers again.
-    Completed offers again only when a rung with steps is not done yet (an
-    answer written before setup completed per rung counts the running system
-    as not done), so that one refresh either offers the pass or marks the rung
-    done.
+    Dismissed never offers again. Completed offers again only while a rung
+    with steps is not done yet (an answer written before setup completed per
+    rung counts the running system as not done), so a refresh either offers
+    the pass or marks the rung done. An answer that offers the pass is
+    refreshed too, so its step count and the offer itself follow what was
+    done since.
     """
     from repowise.core.analysis.actions.setup import RUNGS_WITH_ROWS, stored_rungs_done
     from repowise.core.setup_state import read_setup_state

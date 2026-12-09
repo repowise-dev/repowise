@@ -829,6 +829,7 @@ async def test_setup_carries_the_steps_the_offer_and_the_read_hooks(
     assert steps["agent_calls"] == 0
     # Each step names its rung, and the payload leads with the same step `next` does.
     assert {a["rule"]: a["rung"] for a in steps["actions"]}["coverage_found"] == 4
+    assert {a["rule"]: a["view"] for a in steps["actions"]}["coverage_found"] == "repo.tests"
     assert steps["onboarding_step"]["stage"] == "connect_agent"
     assert steps["onboarding_step"]["rung"] == 2
     assert steps["agent"]["state"] in ("none", "configured")

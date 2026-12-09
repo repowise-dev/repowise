@@ -90,6 +90,27 @@ RULE_RUNG: dict[str, int] = {
     "decisions_unchecked": RUNGS["depth"],
 }
 
+#: The web view each ``improve_signal`` rule's payoff shows on, by view id
+#: (the telemetry ``properties.view`` vocabulary); ``None`` when no one view
+#: shows it. Every rule in :data:`RULE_RUNG` has an entry (a test holds it).
+RULE_VIEW: dict[str, str | None] = {
+    "sync_hook_missing": None,
+    "docs_model_ready": "repo.docs",
+    "provider_missing": "repo.chat",
+    "coverage_found": "repo.tests",
+    "coverage_missing": "repo.tests",
+    "coverage_stale": "repo.tests",
+    "evidence_found": "repo.production",
+    "runtime_missing": "repo.production",
+    "runtime_stale": "repo.production",
+    "plugin_suggested": "repo.production",
+    "sources_unsynced": "repo.production",
+    "settings_suggested": "repo.settings",
+    "always_load_suggested": None,
+    "distill_suggested": None,
+    "decisions_unchecked": "repo.decisions",
+}
+
 Horizon = Literal["week", "quarter"]
 HORIZONS: tuple[str, ...] = get_args(Horizon)
 

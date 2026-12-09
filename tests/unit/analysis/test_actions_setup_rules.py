@@ -15,7 +15,7 @@ from repowise.core.analysis.actions.engine import (
     rule_actions,
     with_setup,
 )
-from repowise.core.analysis.actions.model import RULE_RUNG, RUNGS
+from repowise.core.analysis.actions.model import RULE_RUNG, RULE_VIEW, RUNGS
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
@@ -252,6 +252,8 @@ def test_setup_rows_rank_in_ladder_order() -> None:
     stored = {"coverage_missing", "coverage_stale", "runtime_missing", "runtime_stale"}
     assert set(RULE_RUNG) == {r.__name__ for r in rules.SETUP_RULES} | stored
     assert set(RULE_RUNG.values()) <= set(RUNGS.values())
+    # Every setup rule names the web view its payoff shows on; None is a value, a gap is not.
+    assert set(RULE_VIEW) == set(RULE_RUNG)
     block = ACTION_RULES[-len(RULE_RUNG) :]
     assert set(block) == set(RULE_RUNG)
     assert [RULE_RUNG[r] for r in block] == sorted(RULE_RUNG[r] for r in block)
@@ -281,6 +283,12 @@ def test_every_row_in_the_view_carries_its_rung() -> None:
         "coverage_found": 4,
         "evidence_found": 5,
         "decisions_unchecked": 7,
+    }
+    assert {a["rule"]: a["view"] for a in rows} == {
+        "sync_hook_missing": None,
+        "coverage_found": "repo.tests",
+        "evidence_found": "repo.production",
+        "decisions_unchecked": "repo.decisions",
     }
 
 
@@ -734,3 +742,20 @@ def test_plugin_rows_keep_catalog_order_once_ranked() -> None:
     view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=facts)
     rows = view["horizons"]["week"]["actions"]
     assert [a["plugin"] for a in rows if a["plugin"]] == ["sentry", "postgres", "forge"]
+
+
+def test_the_running_system_is_done_once_connected_not_while_nothing_asks() -> None:
+    ruled = rule_actions(RepoFacts(anchor=None))
+    # Finished with nothing connected and no running-system step: complete, rung 5 open.
+    quiet = replace(DONE, runtime_stored=False, evidence_files=(), source_synced=False)
+    block = rank_actions(ruled, {}, now=NOW, setup=quiet)["setup"]
+    assert block["completed"] is True and 5 not in block["rungs_done"]
+    # A plugin source configured later: its step offers the pass once.
+    later = replace(quiet, unsynced_sources=("errors",), rungs_done=frozenset(block["rungs_done"]))
+    block = rank_actions(ruled, {}, now=NOW, setup=later)["setup"]
+    assert block["completed"] is False and block["offer"] == "finish_setup"
+    # A synced source (or an evidence run) is what marks it done, and done stays done.
+    synced = replace(quiet, source_synced=True)
+    assert 5 in rank_actions(ruled, {}, now=NOW, setup=synced)["setup"]["rungs_done"]
+    kept = replace(quiet, rungs_done=frozenset(RUNGS.values()))
+    assert 5 in rank_actions(ruled, {}, now=NOW, setup=kept)["setup"]["rungs_done"]
