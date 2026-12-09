@@ -219,7 +219,6 @@ def render(
     """The ranked list, opening with *lead* (see :func:`lead_step`) under its own heading."""
     from rich.markup import escape
 
-    from repowise.core.analysis.actions import TIER_LABELS
     from repowise.core.analysis.actions.model import RUNGS
 
     h = view["horizons"][horizon]
@@ -234,6 +233,16 @@ def render(
     shown = rest[:limit] if limit >= ALL else _head(rest, limit, led)
     # The default list folds the depth rows into one line; --all lists them.
     tune = 0 if limit >= ALL else sum(a.get("rung") == RUNGS["depth"] for a in rest)
+    _render_tiers(shown, tune)
+
+    console.print()
+    _render_footer(view, h, shown, limit, lead, led)
+
+
+def _render_tiers(shown: list[dict[str, Any]], tune: int) -> None:
+    """*shown* by tier, setup rows by rung, and *tune* folded depth rows as one line."""
+    from repowise.core.analysis.actions import TIER_LABELS
+
     for tier, heading in TIER_LABELS.items():
         rows = [a for a in shown if a["tier"] == tier]
         folded = tune if tier == "improve_signal" else 0
@@ -247,9 +256,6 @@ def render(
         else:
             for action in rows:
                 _render_action(action)
-
-    console.print()
-    _render_footer(view, h, shown, limit, lead, led)
 
 
 def _head(
