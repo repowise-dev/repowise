@@ -33,7 +33,7 @@ _SRC_DIRS = [
 def test_graph_and_embedding_extras_on_all_supported_pythons() -> None:
     with (Path(__file__).resolve().parents[3] / "pyproject.toml").open("rb") as project:
         extras = tomllib.load(project)["project"]["optional-dependencies"]
-    assert extras["graph-extra"] == ["graspologic-native>=1.2.5,<2"]
+    assert extras["graph-extra"] == ["graspologic-native>=1.3.1,<2"]
     assert extras["local-embed"] == ["fastembed>=0.7,<1"]
 
 
