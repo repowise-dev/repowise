@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -130,13 +129,10 @@ async def _connect(root: Path, tracker: CatalogEntry) -> dict[str, Any]:
 def _catalog_row(root: Path, entry_id: str) -> CatalogRow | None:
     """*entry_id*'s catalog row for the checkout at *root*."""
     from repowise.core.plugins.catalog import catalog_rows
-    from repowise.core.repo_config import load_repo_env
 
-    # Settings resolve as a sync run in *root* would see them: the process
-    # environment over the checkout's own .env (the server loaded only the one
-    # it started in). Signals only order rows, and the tracker is chosen already.
-    environ = {**load_repo_env(root), **os.environ}
-    rows = catalog_rows(root, signals={}, environ=environ)
+    # Settings resolve as a sync run in *root* would see them (the catalog reads
+    # the checkout's own .env). Signals only order rows, and the tracker is chosen already.
+    rows = catalog_rows(root, signals={})
     return next((r for r in rows if r.entry.id == entry_id), None)
 
 
