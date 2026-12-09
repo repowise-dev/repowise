@@ -112,9 +112,12 @@ def _configured(
     return tuple(n for n in last if isinstance(n, str)) if isinstance(last, list) else ()
 
 
-async def dismiss_setup(session: AsyncSession, repo_id: str) -> None:
-    """Record that the person declined the finish-setup pass."""
-    await set_action_state(session, repo_id, SETUP_STATE_ID, state="dismissed")
+async def dismiss_setup(session: AsyncSession, repo_id: str, *, dismissed: bool = True) -> None:
+    """Record that the person declined the finish-setup pass, or (*dismissed*
+    false) clear that answer so the pass is offered again."""
+    await set_action_state(
+        session, repo_id, SETUP_STATE_ID, state="dismissed" if dismissed else None
+    )
 
 
 # -- the index ----------------------------------------------------------------

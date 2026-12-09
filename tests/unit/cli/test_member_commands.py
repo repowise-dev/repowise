@@ -177,7 +177,7 @@ def test_next_for_a_member_names_it_in_its_commands(
         "summary": {"week": "1 setup step.", "quarter": "1 setup step."},
         "setup": {"agent_calls": 1},
     }  # fmt: skip
-    monkeypatch.setattr(next_cmd, "load_view", lambda root: view)
+    monkeypatch.setattr(next_cmd, "load_view", lambda root, keep_setup=False: view)
     monkeypatch.setattr(next_cmd, "_connected_agents", lambda root: ())
     monkeypatch.setattr("repowise.core.index_scope.load_index_scope", lambda root: None)
     monkeypatch.chdir(tmp_path)

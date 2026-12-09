@@ -1,8 +1,10 @@
 """Setup prompts: the whole pass (FINISH_SETUP), its workspace form, and one step.
 
 FINISH_SETUP hands an agent the ``repowise next`` loop, as CONNECT_EVIDENCE
-hands it the ``evidence setup`` loop: the commands come from that output, so
-the text names none. ``repowise next --prompt setup`` prints it, the web's
+hands it the ``evidence setup`` loop: the commands come from that output. It
+names only the two whose handling differs, a plugin install (after the
+person's yes) and a secret (the person runs it). ``repowise next --prompt
+setup`` prints it, the web's
 Setup hero copies it, and ``packages/ui`` mirrors :data:`FINISH_SETUP` in
 ``health/ai-prompts/setup-prompt.ts``, held equal by a parity test.
 """
@@ -18,25 +20,33 @@ from .sections import repo_suffix
 
 FINISH_SETUP = (
     "Finish setting up Repowise for this repository. From the repository root, run "
-    "`repowise next --format json`. Work only through the actions whose tier is "
-    "`improve_signal`, in the order printed. Each one has a `command`, or a `next_call` "
-    "with the directory (`cwd`) it runs in. Run it exactly as printed, without changing "
-    "its flags. When an action's `commands` has a `cli` ending in `--format json` (the "
-    "coverage and runtime evidence setup actions), run that `cli` instead. It prints a "
-    "`next_call`: run its "
-    "steps, then run that `cli` again, until `next_call` is null or repeats. A step with "
-    "`<args>` in it is yours to finish: replace "
+    "`repowise next --format json`. If its `onboarding` has the `stage` `build_docs` and "
+    "no model is set up here (no configured provider and no provider API key in the "
+    "environment), run that `command` first. It then builds the pages from code and spends "
+    "nothing. With a model set up it writes them with that model, a spend to ask me about. "
+    "Then work through the actions whose tier is `improve_signal`, in the order printed. "
+    "Each one has a `command`, or a `next_call` with the directory (`cwd`) it runs in. Run "
+    "it as printed, keeping its flags. When an action's `commands` has a `cli` ending in "
+    "`--format json` (the coverage and runtime evidence setup actions), run that `cli` "
+    "instead. It prints a `next_call`: run its steps, then run that `cli` again, until "
+    "`next_call` is null or repeats. A step with `<args>` in it is yours to finish: replace "
     "`<args>` with arguments of a representative run, in the command and in its ingest "
     "line's workload. If the program cannot run here, run the steps of `next_call.fallback` "
     "instead, when it has one. If a step fails, read the error, fix the cause (a missing tool or "
     "dependency) and run it again once. After each action, run `repowise next --format "
     "json` again and continue with what it prints. Stop when no `improve_signal` action "
     "is left, or when it repeats one you already ran.\n"
-    "Do not spend money, and do not turn on anything that sends code to a model, without "
-    "asking. If an action needs a model or would spend, or a `next_call`'s `purpose` asks "
-    "for what only I have (a token, an account's names), ask me one question, once, listing the "
-    "options it prints (for example a signed-in Claude Code or a local Ollama) and what the "
-    "steps need, and skip what I say no to or leave out. Never make up a token or a name. "
+    "An action with a `plugin` connects the running system, and its `commands` list every "
+    "step it has left. `repowise plugins add <id>` installs the plugin once I agree, run "
+    "with `--yes`. A `repowise config set-secret <VAR>` step is mine to run in my own "
+    "terminal, so hand me the command and never ask for the token in chat. A placeholder "
+    "such as `<value>` is filled in with what I give you, never run as printed.\n"
+    "Do not spend money, install a plugin, or turn on anything that sends code to a model, "
+    "without asking. If an action needs a model or would spend, installs a plugin, or a "
+    "step asks for what only I have (a token, an account's names, a `<value>`), ask me one "
+    "question, once, listing the options it prints (for example a signed-in Claude Code or "
+    "a local Ollama), what the steps need and any `set-secret` command for me to run, and "
+    "skip what I say no to or leave out. Never make up a token or a name. "
     "Ask me nothing else.\n"
     "When you are done, reply in at most six lines: what you turned on, what you skipped "
     "and why, anything I need to restart, and the one action from `repowise next` worth "
