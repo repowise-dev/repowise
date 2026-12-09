@@ -151,14 +151,41 @@ _METRICS_ONLY = re.compile(r"prometheus|metric")
 def error_reporter(name: str, ecosystem: str) -> str | None:
     """``sentry`` or ``opentelemetry`` when *name*, declared in an *ecosystem*
     manifest, is a package that reports errors there; None otherwise."""
-    key = name.strip().lower()
-    if ecosystem == "pypi":
-        key = re.sub(r"[-_.]+", "-", key)
+    key = _key(name, ecosystem)
     for source, pattern in _ERROR_REPORTERS.get(ecosystem, ()):
         if pattern.fullmatch(key):
             metrics = source == "opentelemetry" and _METRICS_ONLY.search(key)
             return None if metrics else source
     return None
+
+
+#: Postgres client drivers per manifest ecosystem, as the parsers name them: a
+#: program that declares one talks to a Postgres database. Left out: ORMs and
+#: query builders (SQLAlchemy, Prisma, Diesel's sqlx), which say nothing about
+#: which database until a URL names it, and no stored fact holds that URL.
+_POSTGRES_DRIVERS: dict[str, re.Pattern[str]] = {
+    "pypi": re.compile(r"psycopg2?(-binary)?|asyncpg|pg8000"),
+    "npm": re.compile(r"pg|postgres|pg-promise|@neondatabase/serverless|@vercel/postgres"),
+    "go": re.compile(r"github\.com/jackc/pgx(/v\d+)?|github\.com/lib/pq|gorm\.io/driver/postgres"),
+    "maven": re.compile(r"(org\.postgresql|io\.r2dbc):(r2dbc-)?postgresql"),
+    "gem": re.compile(r"pg"),
+    "cargo": re.compile(r"(tokio-|deadpool-)?postgres"),
+    # Npgsql's Entity Framework provider is how most .NET apps declare it.
+    "nuget": re.compile(r"npgsql(\.entityframeworkcore\.postgresql)?"),
+}
+
+
+def postgres_driver(name: str, ecosystem: str) -> str | None:
+    """``postgres`` when *name*, declared in an *ecosystem* manifest, is a Postgres
+    client driver (:data:`_POSTGRES_DRIVERS`); None otherwise."""
+    pattern = _POSTGRES_DRIVERS.get(ecosystem)
+    return "postgres" if pattern is not None and pattern.fullmatch(_key(name, ecosystem)) else None
+
+
+def _key(name: str, ecosystem: str) -> str:
+    """*name* as the per-ecosystem patterns match it: lowercase, PyPI's separators folded."""
+    key = name.strip().lower()
+    return re.sub(r"[-_.]+", "-", key) if ecosystem == "pypi" else key
 
 
 def display_name_for(name: str) -> str:

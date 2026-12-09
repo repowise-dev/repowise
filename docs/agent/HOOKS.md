@@ -107,6 +107,9 @@ nothing: the generated `CLAUDE.md` already carries the indexed commit.
 - **Index behind**: indexed commit vs `HEAD` with a changed-file count, and the
   trust rule (a `stale_warning` fires only when a file a response served has
   changed).
+- **Setup unfinished**: while the finish-setup pass is offered, one line with
+  the steps left and `repowise next --prompt setup`, read from
+  `.repowise/setup.json`. Silent once setup is done or the pass is dismissed.
 
 With `decisions.session_start: true` (off by default, `repowise decision
 config session-start --on`) it also carries the decisions most relevant to
@@ -302,7 +305,8 @@ Codex support, the safety model and the per-repo config are in
 `~/.codex/config.toml` is untouched):
 
 - **SessionStart**: a short note reminding Codex to use the repowise MCP tools,
-  plus the same relevance-ranked decisions Claude Code receives when
+  the same setup line Claude Code receives while the finish-setup pass is
+  offered, plus the same relevance-ranked decisions when
   `decisions.session_start` is on.
 - **PostToolUse** (the shell tool, and `apply_patch` / `Edit` / `Write`): after
   a successful `git commit`, `merge`, `rebase`, `cherry-pick` or `pull`, compares

@@ -35,6 +35,8 @@ async def indexed(tmp_path: Path, monkeypatch: Any):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     monkeypatch.setattr(_setup_refresh, "_settled", set())
     monkeypatch.setattr(_setup_refresh, "_attempts", {})
+    monkeypatch.setattr(_setup_refresh, "_sessions", {})
+    monkeypatch.setattr(_setup_refresh, "_running", set())
     root = (tmp_path / "repo").resolve()
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -96,7 +98,7 @@ async def test_a_first_core_call_records_the_offer_for_the_next_handshake(
     assert state["offer"] == FINISH_SETUP_OFFER and state["open"] >= 1
     assert _server._setup_extra(str(root)) == [MCP_SETUP_LINE]
 
-    # Once per process: a later call reads nothing and starts nothing.
+    # Once per session: a later call in it reads nothing and starts nothing.
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
     assert not _setup_refresh._tasks
 
@@ -145,9 +147,8 @@ async def test_the_next_core_session_is_sent_the_setup_line(indexed, monkeypatch
     [
         {"open": 3, "offer": None, "dismissed": False, "completed": True},
         {"open": 3, "offer": None, "dismissed": True, "completed": False},
-        {"open": 3, "offer": FINISH_SETUP_OFFER, "dismissed": False, "completed": False},
     ],
-    ids=["completed", "dismissed", "already-offered"],
+    ids=["completed", "dismissed"],
 )
 async def test_no_refresh_when_the_answer_cannot_change(indexed, monkeypatch, last) -> None:
     root, factory = indexed
@@ -226,10 +227,13 @@ async def test_a_failed_refresh_is_retried_on_a_later_session(indexed, monkeypat
     await _settle()
     assert read_setup_state(root)["offer"] == FINISH_SETUP_OFFER
 
-    # Settled: a third session starts nothing.
+    # The success cleared the failures: an offering answer is refreshed again
+    # by a third session, once.
     _as_agent_call(monkeypatch, "s3")
     _setup_refresh.schedule_setup_refresh({"answer": "ok"})
-    assert not _setup_refresh._tasks
+    assert len(_setup_refresh._tasks) == 1
+    await _settle()
+    assert _setup_refresh._attempts[str(root)] == 0
 
 
 async def test_unreadable_setup_facts_are_retried_too(indexed, monkeypatch) -> None:
@@ -377,3 +381,101 @@ async def test_an_undone_dismissal_offers_again_on_a_full_read(indexed, monkeypa
 
     state = read_setup_state(root)
     assert state["dismissed"] is False and state["offer"] == FINISH_SETUP_OFFER
+
+
+async def test_an_offering_answer_is_refreshed_once_in_each_later_session(
+    indexed, monkeypatch
+) -> None:
+    """Steps done with single commands lower the count the handshake and hooks read."""
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=99, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    fresh = read_setup_state(root)
+    assert fresh["offer"] == FINISH_SETUP_OFFER and 1 <= fresh["open"] < 99
+    assert not _setup_refresh._settled
+
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert not _setup_refresh._tasks  # the same session does not read again
+
+    write_setup_state(root, open=99)
+    _as_agent_call(monkeypatch, "s2")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert read_setup_state(root)["open"] == fresh["open"]
+
+
+async def test_a_refresh_that_ends_the_offer_settles_the_checkout(indexed, monkeypatch) -> None:
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+    await _dismiss_like_the_cli(root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert read_setup_state(root)["offer"] != FINISH_SETUP_OFFER
+    assert str(root) in _setup_refresh._settled
+
+
+async def test_a_default_repo_elsewhere_settles_an_offering_root(
+    indexed, monkeypatch, tmp_path
+) -> None:
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server import _helpers
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    async def elsewhere(_repo: Any) -> Any:
+        return SimpleNamespace(path=tmp_path / "other", session_factory=factory, alias=None)
+
+    monkeypatch.setattr(_helpers, "_resolve_repo_context", elsewhere)
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert str(root) in _setup_refresh._settled
+    assert read_setup_state(root)["open"] == 2
+
+
+async def test_a_session_seen_before_or_a_running_refresh_starts_nothing(
+    indexed, monkeypatch
+) -> None:
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    write_setup_state(root, open=2, offer=FINISH_SETUP_OFFER, dismissed=False, completed=False)
+
+    _as_agent_call(monkeypatch, "a")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    _as_agent_call(monkeypatch, "b")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert len(_setup_refresh._tasks) == 1  # b waits for a later call: a is running
+    await _settle()
+
+    _as_agent_call(monkeypatch, "a")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert not _setup_refresh._tasks  # a already refreshed in its session
+    _as_agent_call(monkeypatch, "b")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    assert len(_setup_refresh._tasks) == 1
+    await _settle()
+
+
+async def test_an_answer_that_did_not_land_counts_as_a_failure(indexed, monkeypatch) -> None:
+    from repowise.core import setup_state
+
+    root, factory = indexed
+    _serve(monkeypatch, root, factory)
+    monkeypatch.setattr(setup_state, "write_setup_state", lambda *_a, **_k: None)
+
+    _as_agent_call(monkeypatch, "s1")
+    _setup_refresh.schedule_setup_refresh({"answer": "ok"})
+    await _settle()
+    assert not _setup_refresh._settled
+    assert _setup_refresh._attempts[str(root)] == 1

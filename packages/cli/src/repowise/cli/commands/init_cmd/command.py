@@ -638,7 +638,7 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:
-            raise click.ClickException(str(exc)) from exc
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return

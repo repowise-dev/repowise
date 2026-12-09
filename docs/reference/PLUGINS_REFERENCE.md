@@ -173,7 +173,7 @@ def register():
 | Kind | Key | Where its value comes from |
 |------|-----|----------------------------|
 | Plain | `plugins.<plugin>.<name>` | `.repowise/config.yaml`, or `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` when the file is unset |
-| Secret (`secret=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that environment variable only; listings show it as set, never its value |
+| Secret (`secret=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that environment variable, or the repository's git-ignored `.repowise/.env` where `repowise config set-secret` saves it; listings show it as set, never its value |
 | Destination (`destination=True`) | `REPOWISE_PLUGIN_<PLUGIN>_<NAME>` | that variable in the process environment only, never the repository's config or `.repowise/.env` |
 
 Declare any URL or host a secret is sent to as a destination. A repository can
@@ -186,11 +186,14 @@ The person using the plugin then sets them like any other setting:
 
 ```bash
 repowise config set plugins.linear.teams '["ENG"]'
-export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
+repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN
 ```
 
-The variable can also go in the repository's `.repowise/.env`, and an exported
-one wins over the file. In a workspace each member reads its own `.env`, so a
+`config set-secret` asks for the value without showing it (or reads it from
+stdin) and saves it in the repository's git-ignored `.repowise/.env`, so every
+later run has it. An exported variable wins over the file. `repowise plugins`
+and `repowise sources sync` name this command for each secret still missing.
+An agent hands the command to the person and never pipes in a secret itself. In a workspace each member reads its own `.env`, so a
 token one member sets is never used for another.
 
 A setting with no default (`None`) is required. If a key or variable is
@@ -395,7 +398,7 @@ def register():
 | `measured_at` | When the run was measured (for a window, its end) |
 | `entries` and `document` | `repowise-evidence-v1` entries of `kind`, and the document's other fields (`value_kind`, `unit`, totals, `tool`, `window`, `base_commit_sha`) |
 | `data` and `format` | Or a file's bytes in a registered `profile-format`, such as pprof bytes a profiler service returns; `value_kind` names the clock when the bytes do not. The bytes must read as a run of `kind` |
-| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document` |
+| `window` | `(start, end)`, the wall-clock window `data` covers when its format states none, such as a continuous profiler's merged profile for the window it read. What `evidence add --window` sets. Not set together with a `window` in `document`. An error batch with no event (`{"resourceSpans": []}`) stores an empty run over it |
 | `next_cursor` | Where the next fetch resumes once this batch is stored; `None` keeps the cursor as it was |
 | `note` | One sentence about the run for whoever ran the sync, such as that it is a baseline; `sources sync` prints it after what it stored. Never a credential |
 
@@ -558,7 +561,7 @@ bugs live there. It runs once you give it a token that can read the
 repository's pull or merge requests and issues:
 
 ```bash
-export REPOWISE_PLUGIN_FORGE_TOKEN=$(gh auth token)   # or a GitLab token with read_api
+gh auth token | repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN   # or a GitLab token with read_api
 repowise sources sync --source forge
 ```
 
@@ -697,7 +700,7 @@ Then configure it and sync:
 
 ```bash
 export REPOWISE_PLUGIN_MYTRACKER_URL=https://tracker.example.com
-export REPOWISE_PLUGIN_MYTRACKER_TOKEN=...
+repowise config set-secret REPOWISE_PLUGIN_MYTRACKER_TOKEN
 repowise sources sync
 ```
 

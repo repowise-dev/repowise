@@ -24,7 +24,7 @@ Create a personal API key in Linear's settings (the API section). Read
 access is enough. Then, in a repository repowise has indexed:
 
 ```bash
-export REPOWISE_PLUGIN_LINEAR_TOKEN=lin_api_...
+repowise config set-secret REPOWISE_PLUGIN_LINEAR_TOKEN   # paste the key when asked
 repowise sources sync --source linear
 ```
 
@@ -34,7 +34,7 @@ personal key, anything else as a Bearer token.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `REPOWISE_PLUGIN_LINEAR_TOKEN` | (required) | Personal API key or OAuth access token. Read from the environment only, never written down |
+| `REPOWISE_PLUGIN_LINEAR_TOKEN` | (required) | Personal API key or OAuth access token. A secret, saved with `repowise config set-secret` in the git-ignored `.repowise/.env`, or exported |
 | `plugins.linear.teams` | every team the token can see | Team keys whose issues commits may name |
 | `plugins.linear.bug_labels` | `bug`, `defect`, `regression`, `incident` | Labels that make an issue a bug, matched without case |
 
